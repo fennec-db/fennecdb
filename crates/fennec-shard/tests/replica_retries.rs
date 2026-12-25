@@ -176,6 +176,9 @@ struct Rules {
     /// Whether what no rule takes is answered as a node from before
     /// identities answers it ([`Proxy::before_identities`]).
     old: bool,
+    /// Whether a freeze and a thaw reach the node naming no move
+    /// ([`Proxy::before_moves_names`]).
+    unnamed: bool,
 }
 
 type Shared = Arc<(Mutex<Rules>, Condvar)>;
@@ -259,6 +262,14 @@ impl Proxy {
     fn before_identities(&self) {
         self.rules.0.lock().unwrap().old = true;
     }
+
+    /// Has the node take a freeze and a thaw as 0.2.0 takes them, whoever
+    /// asks: the move they name not passed on, so a freeze is its process's
+    /// memory's, gone as the node starts again; and a `lineage` naming no
+    /// `instance`, which 0.2.0 names as it freezes.
+    fn before_moves_names(&self) {
+        self.rules.0.lock().unwrap().unnamed = true;
+    }
 }
 
 fn serve(mut client: TcpStream, target: &str, rules: &Shared) {
@@ -270,7 +281,7 @@ fn serve(mut client: TcpStream, target: &str, rules: &Shared) {
         .next()
         .unwrap_or("")
         .to_string();
-    let (act, old) = {
+    let (act, old, unnamed) = {
         let mut r = rules.0.lock().unwrap();
         r.seen.push(line.clone());
         let rule = r
@@ -281,8 +292,19 @@ fn serve(mut client: TcpStream, target: &str, rules: &Shared) {
             rule.times = rule.times.saturating_sub(1);
             rule.act
         });
-        (act, r.old)
+        (act, r.old, r.unnamed)
     };
+    let bytes = match unnamed && (line.contains("/freeze ") || line.contains("/thaw ")) {
+        true => unproposed(&bytes),
+        false => bytes,
+    };
+    if act.is_none() && unnamed && line.contains("/lineage ") {
+        if let Some(answer) = asked_of(target, &bytes) {
+            let _ = client.write_all(&without_instances(&answer));
+        }
+        let _ = client.shutdown(Shutdown::Both);
+        return;
+    }
     if act.is_none() && old && line.contains("/_admin/") {
         if line.contains("/reclaim ") {
             let body = r#"{"error":"no such admin endpoint"}"#;
@@ -2830,6 +2852,128 @@ fn a_router_promoted_behind_a_moves_flip_opens_no_second_primary() {
         assert!(beside("hook-secrets").contains("whsec_kept"));
         assert!(beside("quota").contains(r#""rows":77"#));
     }
+}
+
+/// The source of a move left to an operator takes no write once its node is
+/// started again, as an upgrade or a crash starts it: its freeze is kept
+/// beside its file, and a node of 0.2.0, which keeps none, is asked for it
+/// again at the router's next look -- while the target does not answer too,
+/// nothing judged. In the node's memory alone it ended there, and the router
+/// had the tenant's writes answered 200 by the source while the target held
+/// others it had acknowledged. A look between two of the runbook's steps
+/// leaves the file an operator put in the source's place as it is.
+#[test]
+fn a_judged_moves_source_takes_no_write_once_its_node_started_again() {
+    for (tag, old, silent) in [
+        ("js", false, false),
+        ("jz", true, false),
+        ("jt", true, true),
+    ] {
+        let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
+        let (n1, n2) = (node(&t1), node(&t2));
+        let before_names = |p: &Proxy| {
+            if old {
+                p.before_moves_names()
+            }
+        };
+        let (p1, p2) = (Proxy::to(n1.port), Proxy::to(n2.port));
+        before_names(&p1);
+        let over = router_on_disk(&n2, false);
+        put_node(over.0, "n1", &p1.addr, &t1, "");
+        put_node(over.0, "n2", &p2.addr, &t2, "");
+        create_acme(over.0);
+        let taken = taken_mid_move(&over, &p2, "flipped");
+        assert_eq!(write_acme(over.0, "acknowledged").0, 200);
+
+        let mut dir = opened(&taken, true);
+        if silent {
+            let mut n = dir.node("n2").unwrap().clone();
+            n.addr = "127.0.0.1:1".into();
+            dir.set_node("n2", n).unwrap();
+        }
+        let (after, leading) = router_over(dir, false);
+        let why = match silent {
+            true => "its target `n2` does not answer",
+            false => "its move to `n2` may have been done",
+        };
+        until("the move left was never named", || {
+            repair(after).1.contains(why)
+        });
+        assert_eq!(write_acme(after, "refused").0, 503, "{tag}");
+
+        let again = killed(&n1, &t1);
+        assert_eq!(frozen(&again), !old, "{tag}: as its node started again");
+        let q1 = Proxy::to(again.port);
+        before_names(&q1);
+        put_node(after, "n1", &q1.addr, &t1, "");
+        leading.look_at_moves();
+        assert!(frozen(&again), "{tag}: thawed for good by a restart");
+        let (status, body) = write_acme(after, "the other lacks it");
+        assert_eq!(status, 503, "{tag}: {body}");
+        if silent {
+            continue;
+        }
+
+        // The runbook's steps, a look between each two of them.
+        let of = "/_admin/tenants/acme";
+        let read = |what: &str| by_hand(n2.port, "GET", &format!("{of}/{what}"), &t2, b"").1;
+        let (image, hooks) = (read("file"), read("hook-secrets"));
+        assert_eq!(by_hand(again.port, "DELETE", of, &t1, b"").0, 204);
+        leading.look_at_moves();
+        for (what, body, made) in [("file", image, 201), ("hook-secrets", hooks, 200)] {
+            let target = format!("{of}/{what}");
+            let (status, said) = by_hand(again.port, "PUT", &target, &t1, &body);
+            let said = String::from_utf8_lossy(&said).into_owned();
+            assert_eq!(status, made, "{tag}: {what}: {said}");
+            leading.look_at_moves();
+            assert!(!frozen(&again), "{tag}: the operator's file frozen");
+        }
+        assert_eq!(by_hand(n2.port, "DELETE", of, &t2, b"").0, 204);
+        repair(after);
+        until_written(after, "by hand");
+        let (_, rows) = query(after, "/t/acme/query", "get notes select title");
+        for title in ["one", "acknowledged", "by hand"] {
+            assert!(
+                rows.contains(&format!("\"{title}\"")),
+                "{tag}: {title}: {rows}"
+            );
+        }
+        let marked = q1.seen("/acme/freeze ");
+        leading.look_at_moves();
+        assert_eq!(q1.seen("/acme/freeze "), marked, "held past its move's end");
+    }
+}
+
+/// A move its router stopped in, whose source's node was killed meanwhile
+/// and started again, is undone as any: the source, frozen still, is thawed
+/// by the move's name and takes writes, the image gone from the target, and
+/// nothing of the freeze is left for the node's next start.
+#[test]
+fn a_moves_source_started_again_is_thawed_by_the_router_that_undoes_it() {
+    let (n1, n2) = (node("sr1"), node("sr2"));
+    let dir = Directory::in_memory();
+    let db = Arc::clone(dir.db());
+    let (before, stopped) = router_over(dir, false);
+    put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), "sr1", "");
+    put_node(before, "n2", &format!("127.0.0.1:{}", n2.port), "sr2", "");
+    create_acme(before);
+    stopped.stop_moves_at("installed");
+    let (status, body) = move_acme(before, "n2");
+    assert_eq!(status, 500, "{body}");
+    let again = killed(&n1, "sr1");
+    assert!(frozen(&again), "thawed by its node's restart");
+    let mut dir = Directory::load(db).unwrap();
+    let mut n = dir.node("n1").unwrap().clone();
+    n.addr = format!("127.0.0.1:{}", again.port);
+    dir.set_node("n1", n).unwrap();
+    let (after, router) = router_over(dir, false);
+    until_written(after, "two");
+    until("the move never ended", || !router.claimed("acme"));
+    assert!(!n2.holds("acme"), "the target kept the image");
+    assert!(!again.dir.join("acme.frozen").exists());
+    let (status, body) = move_acme(after, "n2");
+    assert_eq!(status, 200, "{body}");
+    reads(n2.port, "acme", "get notes select title", "\"two\"");
 }
 
 /// A promoted router's look whose digest of the target went unanswered --

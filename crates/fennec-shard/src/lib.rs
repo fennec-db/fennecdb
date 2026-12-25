@@ -344,6 +344,11 @@ pub struct Router {
     /// tenant and its own id, as the last look at each found
     /// ([`Router::undo_moves`]).
     judged: Mutex<HashMap<String, u64>>,
+    /// Held as a look holds a move's source frozen ([`Router::hold_source`])
+    /// and as an undo thaws one and drops its mark ([`Router::undo_move`]):
+    /// one after the other, so no freeze lands after the thaw that ended its
+    /// move, which a node of 0.2.0, taking no move's name, kept for good.
+    holding: Mutex<()>,
     /// The step of a move a test has this router stop at, and whether it
     /// stopped there: as a router killed there, nothing after it done and
     /// nothing undone, its leasing and repairs ended ([`Router::stop_moves_at`]).
@@ -939,6 +944,7 @@ impl Router {
             copy_waiting: AtomicUsize::new(0),
             unhomed: AtomicUsize::new(0),
             judged: Mutex::new(HashMap::new()),
+            holding: Mutex::new(()),
             stop: Default::default(),
             cfg,
         })
@@ -7520,7 +7526,10 @@ impl Router {
         if let (Some(to), false) = (&m.to, m.ours) {
             self.never_flipped(&m, to)?;
         }
-        self.thaw_source(tenant, &m.from, m.id, m.to.as_deref())?;
+        {
+            let _one = self.holding.lock().unwrap_or_else(|e| e.into_inner());
+            self.thaw_source(tenant, &m.from, m.id, m.to.as_deref())?;
+        }
         fennec_http::log!(
             "tenant `{tenant}`'s move off `{}`, left in its middle, is undone: it takes writes \
              there",
@@ -7559,6 +7568,60 @@ impl Router {
                 ),
             )),
         }
+    }
+
+    /// Has the source of `m` hold its tenant frozen, by the move's name: a
+    /// move this router may not undo by itself ([`Self::never_flipped`]),
+    /// its target maybe the tenant's primary for a while. A node keeps such
+    /// a freeze beside the file and has it over its restarts
+    /// (`fennec_http::tenants`), asked again writing nothing. One of 0.2.0
+    /// has it in its memory: started again, for its upgrade or after a
+    /// crash, it answered writes 200 beside the target's, each copy then
+    /// holding acknowledged writes the other lacks. Asked at every look, it
+    /// takes them until the next, no longer.
+    ///
+    /// Not where the file there is another than the directory names: one an
+    /// operator put in the source's place (`deploy/RUNBOOK.md`, *A move left
+    /// in its middle*), whose hook secrets are set next, or the tenant's
+    /// primary, moved back since where this directory is far behind. Its
+    /// node says which it is; one of 0.2.0 only as it freezes it, thawed at
+    /// once then. Nor of a move ended since `m` was read. What fails is
+    /// asked again at the next look, and what the look does next says why.
+    fn hold_source(&self, m: &directory::OwnMove) {
+        // Another look's hold, or an undo's thaw: this one's comes next.
+        let Ok(_one) = self.holding.try_lock() else {
+            return;
+        };
+        let (marked, placed) = {
+            let dir = self.read_dir();
+            let placed = dir.placed_instance(&m.tenant, &m.from);
+            (dir.own_move(&m.tenant), placed)
+        };
+        let Ok(n) = self.node(&m.from) else {
+            return;
+        };
+        if marked.as_ref() != Some(m) {
+            return;
+        }
+        let another = |answer: &std::io::Result<(u16, Vec<u8>)>| match answer {
+            Ok((200, body)) => (instances_at(&fields_of(body)).first())
+                .is_some_and(|id| placed.is_some_and(|placed| placed != *id)),
+            _ => false,
+        };
+        let base = format!("/_admin/tenants/{}", m.tenant);
+        let ask = |method: &str, what: &str| {
+            self.as_holder(&n, method, &format!("{base}/{what}"), Some(m.id), b"")
+        };
+        if !another(&ask("GET", "lineage")) && another(&ask("POST", "freeze")) {
+            let _ = ask("POST", "thaw");
+        }
+    }
+
+    /// One look at the moves left ([`Self::undo_moves`]), as the checks'
+    /// thread makes one every [`readers::CHECK_EVERY`]: a test's.
+    #[doc(hidden)]
+    pub fn look_at_moves(&self) {
+        self.undo_moves(false);
     }
 
     /// Refuses to undo the move `m`, begun on another history than this
@@ -7610,16 +7673,19 @@ impl Router {
     /// again only where a repair `asked`: its two copies were walked whole
     /// at every look. By its own id: kept by its tenant's name, a move
     /// judged once and ended by an operator had every later one of the
-    /// tenant passed over.
+    /// tenant passed over. Its source is held frozen at every look all the
+    /// same, as that of any move another router may have ended is
+    /// ([`Self::hold_source`]).
     pub(crate) fn undo_moves(&self, asked: bool) -> Vec<(String, String)> {
         if self.read_dir().following() || self.stopped() {
             return Vec::new();
         }
-        let mut left = self.read_dir().own_moves();
-        if !asked {
-            let judged = self.judged();
-            left.retain(|m| judged.get(&m.tenant) != Some(&m.id));
-        }
+        let left = self.read_dir().own_moves();
+        // An operator's, unasked: its source held and no more.
+        let held = match asked {
+            true => HashMap::new(),
+            false => self.judged().clone(),
+        };
         let mut nodes = std::collections::BTreeMap::new();
         let mut answers = |node: &str| {
             *nodes.entry(node.to_string()).or_insert_with(|| {
@@ -7644,6 +7710,12 @@ impl Router {
             if !answers(&m.from) {
                 let w = format!("its move is not undone: `{}` does not answer", m.from);
                 failed.push((m.tenant, w));
+                continue;
+            }
+            if m.to.is_some() && !m.ours {
+                self.hold_source(&m);
+            }
+            if held.get(&m.tenant) == Some(&m.id) {
                 continue;
             }
             let to = m.to.filter(|to| self.read_dir().node(to).is_some());
