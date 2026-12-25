@@ -2944,6 +2944,50 @@ fn a_judged_moves_source_takes_no_write_once_its_node_started_again() {
     }
 }
 
+/// A look's freeze of a source is over before the thaw that ends its move is
+/// sent, a repair undoing the move beside the look: a node of 0.2.0 takes no
+/// move's name, and a freeze landing after the thaw held the tenant for good,
+/// no router's to end.
+#[test]
+fn a_look_holding_a_source_is_over_before_the_thaw_that_ends_its_move() {
+    let (n1, n2) = (node("hr1"), node("hr2"));
+    let (p1, p2) = (Proxy::to(n1.port), Proxy::to(n2.port));
+    p1.before_moves_names();
+    let over = router_on_disk(&n2, false);
+    put_node(over.0, "n1", &p1.addr, "hr1", "");
+    put_node(over.0, "n2", &p2.addr, "hr2", "");
+    create_acme(over.0);
+    let taken = taken_mid_move(&over, &p2, "flipped");
+    assert_eq!(write_acme(over.0, "acknowledged").0, 200);
+    let (after, leading) = router_over(opened(&taken, true), false);
+    until("the move left was never named", || {
+        repair(after)
+            .1
+            .contains("its move to `n2` may have been done")
+    });
+    p1.arm("/acme/freeze ", Act::Hold, 1);
+    let looking = std::thread::spawn(move || leading.look_at_moves());
+    p1.wait_holding();
+    // An operator keeps the source's copy, which ends the move at the next
+    // repair.
+    let gone = by_hand(n2.port, "DELETE", "/_admin/tenants/acme", "hr2", b"");
+    assert_eq!(gone.0, 204);
+    let thawed = p1.seen("/acme/thaw ");
+    let repaired = std::thread::spawn(move || repair(after));
+    // Long enough for a thaw that waits for no look, and for none at all
+    // where it does.
+    let end = Instant::now() + Duration::from_millis(500);
+    while p1.seen("/acme/thaw ") == thawed && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    p1.release();
+    looking.join().unwrap();
+    let (status, body) = repaired.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+    until_written(after, "two");
+    assert!(!frozen(&n1));
+}
+
 /// A move its router stopped in, whose source's node was killed meanwhile
 /// and started again, is undone as any: the source, frozen still, is thawed
 /// by the move's name and takes writes, the image gone from the target, and
