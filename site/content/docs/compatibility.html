@@ -97,6 +97,16 @@ as a break:</p>
     row 2 whoever owned it. Now the second is refused where it stands
     (<a href="fennecql.html#statements">Statements</a>). A named statement
     defined so before reads as it did.</li>
+  <li><b>A request is read whole.</b> v0.2.0 passed over what a route did
+    not know: a <code>"require": 1</code> beside a <code>query</code>, a
+    <code>limit=</code> on a <code>DELETE</code>, a clause given twice, a
+    misspelt <code>since</code>, an <code>If-None-Match: "*"</code>. The
+    write was made, or the rows answered, without it. Each is
+    <code>400</code> now, before anything is written, naming what was not
+    read and what to write instead (<a href="http-reference.html#whole">A
+    request is read whole</a>). And in a list of the query string a value in
+    double quotes is the text between them, <code>in.("Doe, Jane",Ada)</code>,
+    where v0.2.0 looked for it quotes and all.</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a

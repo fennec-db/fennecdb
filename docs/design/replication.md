@@ -4509,7 +4509,17 @@ nothing at once, while a commit to where nothing but those were written
 since the consumer's place writes nothing (`unmoved`, the change ring's
 `changed_collections_since`): a sink that committed every answer
 committed its own commit's empty answer, 30 000 fsynced writes in a few
-idle minutes. A feed kept for it alone has no token (`Replication`'s
+idle minutes. What a page or a consumer is asked with is read or refused
+(400, `cdc::unread`, `since_in`; [http.md](http.md#what-a-route-takes)): a
+page's query string is `since`, `consumer`, `limit` and `wait`, each once,
+and a consumer's body `since` alone. With `since` misspelt a page began at
+the last write on disk and its reader took every write before it as read,
+and `{"sinse": 0}` made a consumer there, past every write it was made for;
+`collection=orders` was passed over, each line naming its own. `since`
+beside `consumer` is a page read from elsewhere once, the consumer left
+where it stands. A consumer is no row, so an `If-Match` on one is refused
+rather than passed over ([http.md](http.md#row-tags)). A feed kept for it
+alone has no token (`Replication`'s
 token is an `Option`: an empty one matched an empty `Bearer`). Keeping it
 cost nothing measurable, 16 400 single puts a second over HTTP either way,
 and 9 000 rows of 128 dimensions read back at 283 000 a second.

@@ -1216,7 +1216,7 @@ types take <code>'meta.lang'</code> as a path of it.</p>
 <table>
 <tbody>
 <tr><td><b>Operators</b></td><td><code>=</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>~</code> <code>has</code> <code>in</code></td></tr>
-<tr><td><b>Word forms</b></td><td><code>eq</code> <code>ne</code> <code>lt</code> <code>lte</code> <code>gt</code> <code>gte</code> <code>like</code> <code>has</code> <code>in</code></td></tr>
+<tr><td><b>Word forms</b></td><td><code>eq</code> <code>ne</code> <code>lt</code> <code>lte</code> <code>gt</code> <code>gte</code> <code>like</code> <code>has</code> <code>in</code>. <code>like</code> is <code>~</code>: it finds its text anywhere in the field, whatever its case, and a <code>%</code> in it is itself. For SQL's pattern write <code>raw("title like 'old%'")</code></td></tr>
 <tr><td><b>Null</b></td><td><code>{ summary: null }</code> becomes <code>is null</code>; <code>{ summary: { not: null } }</code> becomes <code>is not null</code></td></tr>
 <tr><td><b>Combining</b></td><td><code>or(...)</code> <code>not(...)</code> <code>and(...)</code> — <code>where</code> already <code>and</code>s</td></tr>
 <tr><td><b>Inner queries</b></td><td><code>where('customer', 'in', db.from('customers').select('id').where({ country: 'TR' }))</code> — <code>customer in (get customers select id where country = $1)</code>, run once before the query, its one column the list (<a href="fennecql-lookup.html#subqueries">Subqueries</a>)</td></tr>

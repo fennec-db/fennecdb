@@ -125,7 +125,9 @@ replica and wrong for anyone who wanted an audit log.</p>
 <p>A shape picks the rows of one collection the client keeps, by a filter the
 server applies. It cannot be "the latest 100": <code>order</code>,
 <code>limit</code>, <code>offset</code> and <code>count</code> are
-refused.</p>
+refused, and so is <code>lookup</code>: a shape is one collection's. An
+<code>in</code> takes each text it lists whole, a comma or a bracket in it
+its own: <code>{ author: { in: ['Doe, Jane'] } }</code> is one author.</p>
 
 <p>"The last 100 orders" is two things, and there are two ways to get it:</p>
 

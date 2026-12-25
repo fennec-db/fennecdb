@@ -867,6 +867,12 @@ A write without a key is rendered after the lock as before; with one, 16
 200 single puts a second over HTTP against 18 300 -- with its statements
 parsed each time and the collection made if missing every time, 14 600.
 
+A request has one key: a write with two `Idempotency-Key` fields is 400
+(`two Idempotency-Key fields`), as one with two `Authorization`s is. The
+first was kept and the second passed over, so where a proxy put its own
+before the client's, the client's retry, which came without the proxy's or
+under another, made the write twice.
+
 **A key is stamped, judged and swept by its database's clock**
 (`idempotent::now_ms`, `sweep::pass_held`). `keep` stamps a key's `at`,
 and `answered` judges its age, by `Database::now_ms` -- the time
@@ -1879,6 +1885,79 @@ consumer's, goes into the path and into `?consumer=` alike and is read the
 same in both; the entry Worker decodes so (`entry.js`), and a client sends a
 literal `+` as `%2B`.
 
+## What a route takes
+
+**A route reads what it is sent, or refuses it** (400), before anything is
+written: a parameter of the query string or a member of the body it does not
+know, one given twice, and a value it cannot take. HTTP asks for nothing of
+the kind, and up to 1.0.0-rc.1 what no route read was passed over, a filter,
+a limit or a guard its caller believed was held. Each of these answered 200:
+`DELETE /t?status=eq.old&limit=1` deleted every old row, and `DELETE
+/t?where=owner = 1 require 1` every row of the owner; `{"query": "del ..",
+"dry_run": true}` deleted, and so did `POST /query?dry_run=true`; `"params":
+{"owner": 1}`, read as the one parameter, made `owner != $1` true of every
+row; a `/near` whose body said `filter`, other vector databases' name for
+it, showed every owner's rows; `limit=1&limit=3` answered three;
+`/_changes?sinse=0` began at the last write, and its reader took every write
+before it as read. 1.0 freezes what a request is taken for, so what it takes
+in silence today it could never refuse again; what it refuses, a 1.x may
+still come to read.
+
+*The rule, and what it leaves.* A route that writes refuses all of it; one
+that reads refuses it where what would be dropped is a filter or a limit. So
+a read whose answer has neither -- `/_metrics`, `/_whoami`, a node's lists --
+passes over a query string, as it did, and so does a header no route knows:
+proxies add theirs, and HTTP has a server ignore them. `If-Unmodified-Since`
+holds nothing here and `Prefer` asks for nothing, which the reference says
+beside `If-Match`. An unknown `Fennec-` header is passed over too, though
+the name is ours: refused, a client from after 1.0 could not talk to a
+server from before it. What a router and its nodes send each other passes
+over a member it does not know for the same reason ([OpenAPI](#openapi)).
+
+*One rule, a line a route.* A route whose query string is a short list names
+it: `api::parameters(req, "/_changes", &PAGE)`; one that takes none says
+where its options go (`api::no_parameters`); one whose parameter is one word
+reads it by `api::one_word`. `GET /<name>` tells its filters from its clauses
+in the walk that reads them (`conditions`), and refuses there a clause given
+twice; the filters and `where=` may come again, each an `and`. A write by a
+filter takes no clause (`clause_of_a_write`): FennecQL's own `set` and `del`
+pick their rows with `order` and `limit`, and REST may gain them, but the
+words were dropped while the write ran. `where=` is a condition alone: what
+was parsed is compared whole with a `get` of nothing else (`lone_condition`),
+so a clause FennecQL gains later is refused with no line here, where each was
+named before, and `require` was not. A `/query` body, and a `/batch` line,
+is its text and its `params`: the members it read are counted against those
+it holds (`parse_query`), a member given twice being the JSON reader's
+refusal already, so nothing is walked again and the names are looked at only
+to word the refusal (`not_a_query`). Each refusal names what was read and
+what to write, and one a request earns by its names alone waits for no
+other write's fsync (`refusal_read`).
+
+*A list is written as PostgREST's* (`listed`): `in.(a,"b,c")`, a comma, a
+bracket or a blank in double quotes the value's own, `\"` a quote and `\\` a
+backslash. Split at every comma, `not.in.("old","new")` named the two texts
+with their quotes on, which no row holds, and a `DELETE` took every row; and
+a shape's `in` of `Doe, Jane` followed the rows of `Doe` and of `Jane`, so
+both sync clients quote such a text now ([Sync
+scenarios](native-and-sync.md#sync-scenarios)). A backslash before any other
+character is refused, since PostgREST reads it as that character and JSON as
+an escape. An empty item beside others, `in.(a,,b)`, is the empty text still,
+which is how clients up to 1.0.0-rc.1 send one; alone it is refused, being a
+list of nothing as often. `like` keeps its meaning, the text anywhere in the
+field whatever its case: giving it SQL's would have changed every `like` of
+0.2.0 without a word, and refusing a `%` would refuse a search for `50%`, so
+the reference says it and names `where=title like 'old%'`.
+
+Held by fennec-http's `tests/api.rs` (`a_write_by_a_filter_takes_no_clause`,
+`a_where_holds_no_clause_past_its_condition`,
+`a_clause_of_the_query_string_is_given_once`,
+`a_statement_s_body_holds_its_text_and_its_parameters_alone`,
+`a_list_of_the_query_string_is_read_as_it_is_quoted`,
+`a_near_s_body_is_read_whole_or_refused` and those beside them),
+`tests/cdc.rs`, `tests/changes.rs` and `tests/schema.rs`, each naming what
+stays taken beside what is refused; and by `tests/openapi.rs`, which sends
+each body the document closes a member it does not know.
+
 ## JSON from stored rows
 
 **A plain `get` is written as JSON from the stored documents**
@@ -2056,8 +2135,10 @@ serves -- a `PATCH` naming every field is the same write.
 *Nowhere else.* `If-Match` and `If-None-Match` hold a write to the row
 `/<name>/<id>` names; a write that names none is never made as though it
 were held. On a write by a filter, `/all` or `POST /<name>`, either is
-400, read before the lock in one pass over the headers (`asked`); a
-`/_schema` plan or apply too. `/query`, `/batch` and `/_call` returned
+400, read before the lock in one pass over the headers (`off_write`); a
+`/_schema` plan or apply too, a consumer of `/_changes` and every write
+under a router's `/_shard/` (`asked`), where a tenant deleted under an
+`If-Match` was gone whatever the header named. `/query`, `/batch` and `/_call` returned
 before that check, so `POST /query` with a `set` under `If-Match: "nope"`
 wrote: they refuse `If-Match` whatever they run, and `If-None-Match`
 where they write -- on a read it is the poll's (`content_tag`, `etag`),
@@ -2073,6 +2154,18 @@ then `If-Match: "x"` was 412 over the very row it named, and
 `If-None-Match` naming the row on its first line let a write over it.
 `Preconditions` keeps which of the two were sent and reads every line of
 one where it judges it (`every_line_of_a_precondition_counts`).
+
+*A list that does not read.* It names no row, which is safe for `If-Match`
+-- 412, nothing written -- and the opposite for `If-None-Match`, whose write
+goes through where no tag matches: `If-None-Match: "*"`, a create that never
+writes over as a client quoting every tag spells it, wrote over the row, and
+so did `true`, `%2A` and a tag without its quotes. A write's
+`If-None-Match` is `*` alone or tags in double quotes, each line read whole
+(`reads`), or 400
+(`an_if_none_match_that_is_no_list_is_refused_on_a_write`). `"*"` is a tag by
+the standard's letter, and refused all the same: no row's tag is one, each
+being 32 hex digits. A `GET`'s reads as before: a list that names nothing is
+answered with the row.
 
 *`Cache-Control: no-transform` beside a row's tag.* A proxy compressing an
 answer changes its bytes, and Cloudflare's edge weakens a strong `ETag` it
@@ -5307,7 +5400,18 @@ refused, so `additionalProperties: false`), a set of them whole
 required), a promotion, a follow and a reclaim (`Instances`, `Lineage`),
 the node's stream (`text/plain`, a line a tenant: `<tenant> <since>
 <history> <image>`; it was written as a JSON object, which no client ever
-sent) and an update's fields (`Fields`, one at least). Seven of a node's
+sent) and an update's fields (`Fields`, one at least). A body whose route
+refuses a member it does not know ([What a route takes](#what-a-route-takes))
+is closed in the document too (`additionalProperties: false`: `Query`,
+`Call`, `Near`, `Description`, `Quota`, a consumer's), `Query` as two whole
+objects, one for each name of its text, so that a body holding both fits
+neither; fennec-server's `tests/openapi.rs` sends each closed body with a
+member `nosuch` and holds the 400 to name it, and each answer's status and
+JSON to what the document says of them. The bodies a router and a node send
+each other (`Promote`, `Follow`, `LeaseGrant`, `Reclaim`) are open on
+purpose, and say so: a router is upgraded before its nodes, and what a
+newer one adds an older one passes over. So is every answer: a client reads
+past a member it does not know. Seven of a node's
 26 bodies were a bare `{"type": "object"}` before, and a hook's event `{}`,
 in which a field made required or removed showed nothing. A body taking any field -- a
 document (`Document`, `Fields`) or a hook's event (`Event`) -- stays open

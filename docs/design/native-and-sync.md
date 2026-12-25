@@ -737,7 +737,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 134 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 135 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the
@@ -791,6 +791,19 @@ without which a page on another origin could not send the one or read the
 other. `fennec.js` grew 113.3 -> 132.5 KB, 31.1 -> 35.8 KB brotli -- 3.1 KB
 of it code, the rest the comments -- and the browser module did not change
 by a byte.
+
+*A shape's list quotes a text the server would read as another*
+(`sync::shape::listed`, `web/fennec.js`'s `listedValue`). A shape's `in`
+goes as `in.(open,new)`, which the server split at every comma: `in: ['Doe,
+Jane']` followed the rows of `Doe` and of `Jane` and none of its own, in
+both runners alike. A text holding a comma or a bracket, beginning with a
+quote, with a blank at an end, or empty, goes in double quotes, `\` before
+each quote and backslash in it, which the server reads as PostgREST does
+([http.md](http.md#what-a-route-takes)). No other text is quoted: a server
+from before the quotes reads a quote as part of the text, and an app's
+clients meet it until it is upgraded. A blank is what either language's
+trimming takes, so both quote the same texts, one scenario holding every
+kind of them and `web/fennec.sync.test.js` a replica of a live server.
 
 ## Seeds in parts
 
