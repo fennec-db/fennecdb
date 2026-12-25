@@ -249,6 +249,14 @@ prompt. <code>fennec --help</code> lists each, and <code>fennec &lt;command&gt;
     over stdio: <a href="mcp.html">Agents and MCP</a>.</li>
 </ul>
 
+<p id="flags-twice">A flag given twice takes its last value, unless it adds
+one more, as <code>fennec import</code>'s <code>--index</code>,
+<code>--vector</code> and <code>--cast</code> do, or holds one thing and is
+refused a second time, the refusal saying why. One of a command's own flags
+standing where another's value was left out (<code>--file $OUT
+--dry-run</code> with <code>OUT</code> unset) is refused too, never taken for
+the value.</p>
+
 <p id="exit-codes">Each command reads its own flags alone: one it does not
 read — another command's among them — is refused, as is a flag missing its
 value; and every refusal of the line — an argument missing, a flag the

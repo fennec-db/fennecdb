@@ -169,7 +169,10 @@ Shell commands
 
 fn main() {
     fennec_ql::install();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = fennec_abi::given::arguments().unwrap_or_else(|why| {
+        eprintln!("{why}");
+        exit::now(Code::Refused)
+    });
 
     // The subcommand has to be caught before the positional path: the arm
     // below treats anything not starting with a dash as a file path.

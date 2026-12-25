@@ -3,7 +3,8 @@
 //! line left empty. An empty FENNEC_REPLICATION_TOKEN is no token -- the
 //! primary's ask for one is said before anything is sent -- and an empty
 //! `--token` is refused; an empty key file, from the flag or FENNEC_KEY_FILE,
-//! is refused rather than taken for none, which would write in the clear.
+//! is refused rather than taken for none, which would write in the clear. So
+//! is a variable that is not text, which was read as one not set.
 
 use std::process::{Command, Output};
 
@@ -45,6 +46,92 @@ fn an_empty_replication_token_is_none_or_refused() {
     let out = fennec(&["backup", PRIMARY, out_file, "--token", ""], &[]);
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
     assert!(said(&out).contains("--token is empty"), "{}", said(&out));
+}
+
+/// A variable that is not text is refused (2) naming it, nothing written:
+/// read as one not set, FENNEC_KEY_FILE wrote an archive in the clear, and
+/// AWS_ENDPOINT_URL sent one to another store. Read only by a command that
+/// takes its flag, and where the flag is not given. A token no request can
+/// send -- a line's end after it -- is refused likewise.
+#[cfg(unix)]
+#[test]
+fn a_variable_that_is_not_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::temp_dir().join(format!("fennec-cli-raw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let raw = std::ffi::OsStr::from_bytes(b"\xff\xfe\x01");
+    let run = |args: &[&str], env: &[(&str, &std::ffi::OsStr)]| {
+        Command::new(env!("CARGO_BIN_EXE_fennec"))
+            .env_remove("FENNEC_REPLICATION_TOKEN")
+            .env_remove("FENNEC_KEY_FILE")
+            .env("AWS_ACCESS_KEY_ID", "id")
+            .env("AWS_SECRET_ACCESS_KEY", "secret")
+            .envs(env.iter().copied())
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    let token = ["--token", "t"];
+    for (args, var) in [
+        (vec!["backup", PRIMARY, "out"], "FENNEC_REPLICATION_TOKEN"),
+        (
+            [&["backup", PRIMARY, "out"], &token[..]].concat(),
+            "FENNEC_KEY_FILE",
+        ),
+        (vec!["verify", "s3://bkt/app"], "AWS_ENDPOINT_URL"),
+    ] {
+        let out = run(&args, &[(var, raw)]);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
+        assert!(
+            said(&out).contains(&format!("{var} is set and is not text (UTF-8): ")),
+            "{args:?}: {}",
+            said(&out)
+        );
+    }
+    let line = std::ffi::OsStr::new("repl\n");
+    let out = run(
+        &["backup", PRIMARY, "out"],
+        &[("FENNEC_REPLICATION_TOKEN", line)],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert!(
+        said(&out).contains("FENNEC_REPLICATION_TOKEN ends in white space, which no request"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "written");
+
+    // `fennec key` takes neither flag, and reads neither variable.
+    let env = [("FENNEC_KEY_FILE", raw), ("FENNEC_REPLICATION_TOKEN", raw)];
+    let out = run(&["key", "archive.key"], &env);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A duration ending in a letter of two bytes was a panic, and a prune told
+/// `--keep 7ü` ended in an abort: refused (2) with the flag's words.
+#[test]
+fn a_duration_that_is_none_is_refused() {
+    for (args, flag) in [
+        (&["prune", "archive", "--keep", "7ü"][..], "--keep"),
+        (&["prune", "archive", "--keep", "36501d"], "--keep"),
+        (
+            &["archive", PRIMARY, "archive", "--image-every", "1ü"],
+            "--image-every",
+        ),
+    ] {
+        let out = fennec(args, &[]);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
+        let last = args.last().unwrap();
+        assert!(
+            said(&out).contains(&format!("{flag} expects a duration like "))
+                && said(&out).contains(&format!("36500d at most, got `{last}`")),
+            "{args:?}: {}",
+            said(&out)
+        );
+    }
 }
 
 /// `fennec key` writes a key its owner alone can read: mode 0600, and on

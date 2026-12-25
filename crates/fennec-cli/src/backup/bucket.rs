@@ -79,8 +79,8 @@ pub fn place(
              backup` writes and `fennec restore` reads"
         ));
     }
-    let var = |n: &str| std::env::var(n).ok();
-    let bucket = Bucket::open(line, endpoint, &var)?.logging(|l| eprintln!("{l}"));
+    let bucket = fennec_abi::given::reading(|var| Bucket::open(line, endpoint, var))??
+        .logging(|l| eprintln!("{l}"));
     Ok(Place {
         bucket: Arc::new(bucket),
         url: url.to_string(),

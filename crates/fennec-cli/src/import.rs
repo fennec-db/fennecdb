@@ -3,6 +3,7 @@
 
 use crate::exit::{self, Code};
 use crate::stop;
+use fennec_abi::given;
 use fennec_core::prelude::*;
 use fennec_import::follow::{self, lsn_text, Event, Follow};
 use fennec_import::{args, load, map, pg, sqlite, Options, Source};
@@ -100,10 +101,8 @@ pub fn main(args: &[String]) -> Code {
     let mut i = 0;
     let next = |i: &mut usize, flag: &str| -> String {
         *i += 1;
-        match args.get(*i) {
-            Some(v) => v.clone(),
-            None => fail(&format!("{flag} expects a value")),
-        }
+        let own = |word: &str| given::lists(USAGE, word);
+        given::value(args, *i, flag, "fennec import", own).unwrap_or_else(|e| fail(&e))
     };
     while i < args.len() {
         match args[i].as_str() {

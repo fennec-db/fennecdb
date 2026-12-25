@@ -101,6 +101,28 @@ fn minus_c_takes_a_v_as_its_text() {
     assert!(!text(&out.stderr).is_empty());
 }
 
+/// A name in another encoding ended the shell in a panic: it is refused (2)
+/// with the line, naming it, and nothing is opened.
+#[cfg(unix)]
+#[test]
+fn a_name_that_is_not_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = Dir::new("bytes");
+    let out = Command::new(BIN)
+        .current_dir(&dir.0)
+        .arg(std::ffi::OsStr::from_bytes(b"caf\xe9.fennec"))
+        .args(["-c", "collections"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains(r#"an argument is not text (UTF-8): "caf\xE9.fennec""#),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(dir.names(), Vec::<String>::new());
+}
+
 #[test]
 fn version_without_dashes_is_still_a_file() {
     let dir = Dir::new("word");
