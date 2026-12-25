@@ -7,7 +7,7 @@ npm, and the `fennec-web` bundle of each release.
 | --- | --- |
 | `fennec.js` | the client: the module's glue, persistence and the sync layer, a dependency-free ES module that imports and re-exports the two below |
 | `builder.js`, `http.js` | the query builder and the HTTP client |
-| `client.js` | the two of them, and nothing that could pull in the engine, sync or storage: `@fennecdb/web/client`, 13 KB brotli in an app's bundle |
+| `client.js` | the two of them, and nothing that could pull in the engine, sync or storage: `@fennecdb/web/client`, 14 KB brotli in an app's bundle |
 | `fennec.d.ts`, `client.d.ts` | their types |
 | `schema.js`, `schema.d.ts` | a schema declared in code, Drizzle's way: `@fennecdb/web/schema` |
 | `fennec.wasm` | the engine with every index and the schema check: 304 KB brotli |
