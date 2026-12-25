@@ -337,7 +337,7 @@ impl<'a> View<'a> {
     fn shown_fields(&self) -> Option<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
         for r in &self.rules {
-            for f in r.read_fields.as_ref()? {
+            for f in r.read_fields.as_deref()? {
                 if !out.contains(f) {
                     out.push(f.clone());
                 }

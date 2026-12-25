@@ -639,16 +639,16 @@ struct Rule {
     /// The line of the policy it stands on.
     line: usize,
     /// `None` for `*`.
-    collection: Option<String>,
+    collection: Option<Arc<str>>,
     ops: u8,
     /// The writes named one by one, which an `append-only` line refuses.
     named: u8,
     /// `update(a, b)`: the fields an update by this rule may change; `None`
     /// for every one (`update`, `write`).
-    fields: Option<Vec<String>>,
+    fields: Option<Arc<[String]>>,
     /// `read(a, b)`: the fields a row this rule admits shows; `None` for
     /// every one (`read`).
-    read_fields: Option<Vec<String>>,
+    read_fields: Option<Arc<[String]>>,
     /// With `$jwt.<claim>` as parameter `k`, the claim `claims[k]`, as the
     /// policy writes it.
     filter: Option<Expr>,
@@ -757,12 +757,15 @@ pub struct Scope {
     roles: (Claims, Arc<str>),
 }
 
+/// A rule as one token holds it, made for each of its rules at every
+/// request: what the policy says is the policy's own, shared, and what is
+/// worked out of the token's claims ([`Held`]) is a pointer until it is.
 #[derive(Clone)]
 struct Bound {
-    collection: Option<String>,
+    collection: Option<Arc<str>>,
     ops: u8,
-    fields: Option<Vec<String>>,
-    read_fields: Option<Vec<String>>,
+    fields: Option<Arc<[String]>>,
+    read_fields: Option<Arc<[String]>>,
     /// The token's value of each claim the rule names ([`Rule::claims`]),
     /// for its filters to be bound to; none once they are.
     values: Vec<Value>,
@@ -792,7 +795,7 @@ enum Held {
     Claims {
         rule: Arc<Expr>,
         pass: bool,
-        bound: OnceLock<Expr>,
+        bound: OnceLock<Box<Expr>>,
     },
     /// Made for this request: its inner `get`s held or answered.
     Token(Expr),
@@ -824,7 +827,7 @@ impl Bound {
         Some(match f.as_ref()? {
             Held::Policy(e) => e,
             Held::Claims { rule, pass, bound } => {
-                bound.get_or_init(|| bind_held(rule, &self.values, *pass))
+                bound.get_or_init(|| Box::new(bind_held(rule, &self.values, *pass)))
             }
             Held::Token(e) => e,
         })
@@ -834,9 +837,10 @@ impl Bound {
     fn take_filter(&mut self) -> Option<Expr> {
         Some(match self.filter.take()? {
             Held::Policy(e) => Arc::unwrap_or_clone(e),
-            Held::Claims { rule, pass, bound } => bound
-                .into_inner()
-                .unwrap_or_else(|| bind_held(&rule, &self.values, pass)),
+            Held::Claims { rule, pass, bound } => match bound.into_inner() {
+                Some(e) => *e,
+                None => bind_held(&rule, &self.values, pass),
+            },
             Held::Token(e) => e,
         })
     }
@@ -869,6 +873,12 @@ impl Rule {
     /// Whether the rule is one of `collection`'s ([`covers`]).
     fn covers(&self, collection: &str) -> bool {
         covers(self.collection.as_deref(), collection)
+    }
+
+    /// The collections it names: its own, and those its inner `get`s read.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let reads = self.reads.iter().map(String::as_str);
+        self.collection.as_deref().into_iter().chain(reads)
     }
 }
 
@@ -1041,8 +1051,7 @@ impl Access {
                 continue;
             }
             let r = rule(line, n + 1).map_err(at)?;
-            let mut named = r.collection.iter().chain(&r.reads);
-            if let Some(c) = named.find(|c| fennec_core::declared::own(c)) {
+            if let Some(c) = r.names().find(|c| fennec_core::declared::own(c)) {
                 return Err(servers(c));
             }
             rules.push(r);
@@ -1054,7 +1063,7 @@ impl Access {
         for r in &rules {
             let Some(c) = &r.collection else { continue };
             let named = r.named & (UPDATE | DELETE) != 0;
-            if named && append_only.iter().any(|a| a == "*" || a == c) {
+            if named && append_only.iter().any(|a| a == "*" || **a == **c) {
                 return Err(format!(
                     "policy line {}: `{c}` is append-only, and the rule grants `update` or \
                      `delete` there",
@@ -1355,7 +1364,9 @@ impl Access {
             Some(Value::List(l)) => l.iter().any(|v| v.as_text() == Some(role)),
             _ => false,
         };
-        let mut rules = Vec::new();
+        // A policy of a line or two is most of them: a `Vec`'s first room is
+        // four rules', which is most of what such a token's request allocates.
+        let mut rules = Vec::with_capacity(self.rules.len().min(4));
         // Each rule bound for a place under an odd number of `not`s as
         // well, where a rule reads another collection: what a `not ... in`
         // over its collection is held to ([`hold`]).
@@ -1957,11 +1968,11 @@ fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
     }
     Ok(Rule {
         line: at,
-        collection: (collection != "*").then(|| collection.to_string()),
+        collection: (collection != "*").then(|| collection.into()),
         ops,
         named,
-        fields,
-        read_fields,
+        fields: fields.map(Into::into),
+        read_fields: read_fields.map(Into::into),
         filter,
         held,
         before,
@@ -2537,10 +2548,7 @@ fn ring(rules: &[Rule]) -> Option<String> {
         None
     }
     let mut done = Vec::new();
-    let starts = rules
-        .iter()
-        .flat_map(|r| r.collection.iter().chain(&r.reads))
-        .map(String::as_str);
+    let starts = rules.iter().flat_map(Rule::names);
     for start in starts {
         let Some(ring) = walk(&reads, &mut vec![(start, 0)], &mut done) else {
             continue;

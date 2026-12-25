@@ -530,6 +530,16 @@ thousand rows, a row by id or a `set` is what it was: single-stepped
 (`tools/instr/trace.py`), a row by id takes 24 fewer of the server's own
 instructions, and one with a second term beside the id 58 more, of 14 000.
 
+A `Bound` is made for each rule a token has at every request, so what it
+holds is asked of the heap each time: the policy's own collection, field
+lists and text are shared (`Arc`), a filter with claims in it is a pointer
+until it is bound, and the list has room for the policy's rules where they are
+under four, not a `Vec`'s first four. By the gate's workloads, heap bytes and
+allocations a request: a row by id under `t read` 2 000 in 49 on main and
+1 423 in 47 now, a scoped `set` 4 130 in 138 and 3 839 in 122, a scoped insert
+3 750 in 100 and 3 459 in 84. With the lists copied and the filters in place
+it was 2 288, 4 318 and 3 938, and the gate failed all three.
+
 What stays is a time's. `at < '2099-01-01'` keeps `at >= "0000-01-01"` beside
 it, as a claim's did: to every comparison there is a time before year 0 is an
 int, and passes no edge an int does not, so no type answers it, and it is 165
