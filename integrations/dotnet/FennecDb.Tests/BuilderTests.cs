@@ -473,6 +473,24 @@ public sealed class BuilderTests(Servers servers)
             Refused(() => Query.From("t").Require(1).ToInsertNew(new { a = 1 })));
     }
 
+    // The list of the fields a user may see, empty, showed them all.
+    [Fact]
+    public void SelectOfAnEmptyListIsRefused()
+    {
+        var docs = Query.From("docs").Select("title");
+        foreach (var made in new Func<Query>[]
+        {
+            () => docs.Select(new List<string>()),
+            () => docs.Select(Array.Empty<string>()),
+            () => docs.Select(new List<object?>(), Array.Empty<int>()),
+            () => docs.Lookup("notes", on: "doc_id", select: []),
+        })
+            Assert.Equal("select names the fields it answers, one at least: '*' is every one",
+                Assert.Throws<FennecQueryException>(made).Message);
+        foreach (var all in new[] { docs.Select(), docs.Select("*"), docs.Select(new List<string> { "*" }) })
+            Assert.Equal("get docs", all.ToFennecQL().Text);
+    }
+
     // Inside a value there is no text for it to be: an expression went out as {}, a param and a query as their
     // properties, a json field holding what each was made of.
     [Fact]

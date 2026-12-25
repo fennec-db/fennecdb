@@ -396,6 +396,9 @@ internal static class Builder
         return false;
     }
 
+    // The fields a user may see, none of them, were every one.
+    public const string NoField = "select names the fields it answers, one at least: '*' is every one";
+
     /// <summary>Select's and Group's arguments, a list among them taken for its items as the JS builder's
     /// flat() takes it.</summary>
     public static List<object?> Flat(object?[] args)
@@ -795,7 +798,8 @@ public sealed class Query
     /// <summary>The collection the query is over.</summary>
     public string Collection => _s.Collection;
 
-    /// <summary><c>select a, b</c>; none, or <c>"*"</c>, is every field. Aggregates go in the same list as
+    /// <summary><c>select a, b</c>; none, or <c>"*"</c>, is every field, and a list that holds none is refused.
+    /// Aggregates go in the same list as
     /// FennecQL spells them and answer under that name: <c>Select("status", "count(*)", "sum(total)").Group("status")</c>;
     /// an expression -- <see cref="Computed.Expr"/>, <see cref="Computed.Bucket"/>, <see cref="Computed.CountDistinct"/>,
     /// <see cref="Computed.First"/>, <see cref="Computed.Last"/> -- under the name its <see cref="Computed.As"/> gives
@@ -803,6 +807,8 @@ public sealed class Query
     public Query Select(params object?[] columns)
     {
         var flat = Builder.Flat(columns);
+        // An empty `string[]` is `columns` itself, told from none given by its type.
+        if (flat.Count == 0 && (columns.Length > 0 || columns is string[])) throw Builder.Refuse(Builder.NoField);
         if (flat.Count == 0 || flat.Contains("*")) return new(_s with { Project = null, Aggregate = false });
         var (items, aggregate) = Builder.Columns(flat, false);
         return new(_s with { Project = items, Aggregate = aggregate });
@@ -1046,6 +1052,7 @@ public sealed class Query
         if ((child.Count > 1 || parentKey is not null) && parent.Count != child.Count)
             throw Builder.Refuse($"lookup pairs {child.Count} child fields with {parent.Count} parent fields");
         var cols = select is null ? null : Builder.Flat(select.ToArray());
+        if (cols is { Count: 0 }) throw Builder.Refuse(Builder.NoField);
         List<SelectItem>? project = null;
         var aggregate = false;
         if (cols is not null && !cols.Contains("*")) (project, aggregate) = Builder.Columns(cols, false);
