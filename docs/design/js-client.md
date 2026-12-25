@@ -1328,7 +1328,7 @@ leave the module *short*, no 4 MiB of it in one piece to hold aside again: the
 next read then had nothing to be refused from, and stopped at its first text.
 Short, it is asked for 64 KiB in one piece before each row, a delete too
 (`takes_away`). `parity.test.js` fills modules of 24 MiB until they refuse and
-asks nine statements of each in turn, none of which may stop it; without these
+asks ten statements of each in turn, none of which may stop it; without these
 asks they did.
 
 Each statement alone, over a database of 10 MB opened again from the same
@@ -1373,6 +1373,9 @@ under either, where a `set` of a field with no index took half a second.
   common words, under 24 MiB. What each word of a text would grow is known only
   once the text is read, and asked of every write it would be an application's
   commonest path.
+- *A `lookup` for every row of a collection of some 262 144 or more*, with no
+  `limit`, `in` or filter to bring them under it: `select` lists the page at
+  once, 16 bytes a row, 8 MB of 524 000 rows of an int under 24 MiB.
 - *A body of some 9 MB*, a text, a row or a million numbers, read at 35 MiB of
   64: past the 1 MB an object reads (`body`), so no caller of one can send it.
 
@@ -1380,7 +1383,7 @@ A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 276 163 bytes, 557 011 as gzip and 463 364 as brotli,
+*What it weighs.* 1 276 562 bytes, 557 182 as gzip and 463 526 as brotli,
 against 905 705, 377 169 and 311 156 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its
