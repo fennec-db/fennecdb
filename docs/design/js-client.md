@@ -1524,10 +1524,12 @@ nor the shape's key waits for the server, as every insert does.
 `integrations/sync-scenarios.json` holds both runners to what they share --
 the option sent, a held row passed over, a `require` unmet here and there --
 and names where they differ: the native core sends its statement whole, as
-`insert`, and reads no count from its answer. Weighed: refusing the option on
-a replica, one line that a 1.x could have lifted. But the docs teach the
-option for a lock, the types give it on a replica's builder, and `insertNew`
-in its place answers a held row with an error to catch where this answers 0.
+`insert`, and reads no count from its answer, so there a row made under the
+document's own id stays though the server passed it over, and a lock is an
+`insertNew`. Weighed: refusing the option on a replica, one line that a 1.x
+could have lifted. But the docs teach the option for a lock, the types give
+it on a replica's builder, and `insertNew` in its place answers a held row
+with an error to catch where this answers 0.
 
 ## Seeds in parts
 

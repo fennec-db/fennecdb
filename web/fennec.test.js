@@ -1536,7 +1536,7 @@ test('a database in the page refuses an idempotency key and a wait on every call
     for (const call of writes) await assert.rejects(async () => call({ wait: 100 }), /not `wait`$/);
     assert.equal(db.rows('get docs count')[0].count, 0);
     // None given, and what a caller hands over both ways.
-    for (const o of [undefined, null, {}, { idempotencyKey: null }, { idempotencyKey: undefined, wait: undefined, signal: undefined }]) db.run(...put, o);
+    for (const o of [undefined, null, {}, { idempotencyKey: null, wait: null }, { idempotencyKey: undefined, wait: undefined, signal: undefined }]) db.run(...put, o);
     assert.equal(db.rows('get docs count')[0].count, 5);
   } finally {
     db.close();

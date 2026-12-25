@@ -1804,7 +1804,7 @@ function heldOf(opts) {
  * write was made.
  */
 export function servers(opts) {
-  if (opts?.wait !== undefined) {
+  if (opts?.wait !== undefined && opts.wait !== null) {
     throw new FennecError('wait holds a write at a server: a database in the page has no other worker to wait for');
   }
   if (opts?.idempotencyKey !== undefined && opts.idempotencyKey !== null) {

@@ -156,10 +156,10 @@ still there.</p>
 <p>Every call takes one set of options, an object: <code>key</code>, where in
 the storage the database is kept, <code>piece</code>, the most bytes a row or
 a value holds, and <code>min</code>, <code>every</code>, <code>quiet</code>,
-<code>grace</code> and <code>sweep</code> for the alarm. Each call passes over
-the ones another reads. A name none of them reads, or the key as a text, is
-refused before anything is stored: passed over, the database went under the
-default key, over the one kept there.</p>
+<code>grace</code> and <code>sweep</code> for a checkpoint and the alarm. Each
+call passes over the ones another reads. A name none of them reads, or the key
+as a text, is refused before anything is stored: passed over, the database went
+under the default key, over the one kept there.</p>
 
 <div class="tbl">
 <table>
