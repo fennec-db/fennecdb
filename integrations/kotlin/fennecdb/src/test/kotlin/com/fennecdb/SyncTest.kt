@@ -540,16 +540,14 @@ class SyncTest {
             db.runList("""put tasks {key: "i"}""", emptyList(), idempotencyKey = "put-1")
         }
         assertEquals(listOf<Any?>(422, null), listOf(reused.status, reused.at))
-        // An empty key is one the server refuses, never a write sent as one that may run twice; a NaN is refused
-        // before a request is made, where `null` went in its place.
-        for (bare in listOf<suspend () -> Any?>(
-            { db.withIdempotencyKey("").run("""put tasks {key: "j"}""") },
-            { db.runList("""put tasks {key: "j"}""", emptyList(), idempotencyKey = "") },
-        )) {
-            val e = assertFailsWith<FennecException> { bare() }
-            assertEquals(400, e.status)
-            assertTrue("an Idempotency-Key is 1 to 255 bytes" in e.message!!, e.message)
+        // An empty key is refused, here or by the server, never sent as a write that may run twice; a NaN is
+        // refused before a request is made, where `null` went in its place.
+        assertFailsWith<IllegalArgumentException> { db.withIdempotencyKey("") }
+        val bare = assertFailsWith<FennecException> {
+            db.runList("""put tasks {key: "j"}""", emptyList(), idempotencyKey = "")
         }
+        assertEquals(400, bare.status)
+        assertTrue("an Idempotency-Key is 1 to 255 bytes" in bare.message!!, bare.message)
         for ((what, step) in listOf<Pair<String, suspend () -> Any?>>(
             "value" to { db.run("del tasks where priority != \$1", Double.NaN) },
             "priority" to { db.batch(listOf(Statement("put tasks \$1", listOf(mapOf("key" to "k", "priority" to Double.NaN))))) },
