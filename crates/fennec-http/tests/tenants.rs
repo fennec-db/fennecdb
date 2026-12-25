@@ -442,6 +442,47 @@ fn a_move_holds_its_source_over_a_restart_of_the_node() {
     }
 }
 
+/// A freeze from a router another was promoted over is refused where the
+/// node is leased by that one, as its promotion or its reclaim is: kept past
+/// the process, it held the tenant for a move the router alone still had,
+/// asked at every look of it. The one leasing the node, and a hand's naming
+/// none, freeze as ever.
+#[test]
+fn a_superseded_routers_freeze_is_refused() {
+    let n = start_with("freeze-superseded", admin_cfg(), |t| t.with_lease());
+    let grant = br#"{"ms":60000,"epoch":"e","primaries":["acme"],"authority":"eu","term":2,"history":"0000000000000009"}"#;
+    let r = call(n.port, "POST", "/_admin/lease", grant, Some(ADMIN));
+    assert_eq!(r.status, 200, "{}", r.text());
+    create(n.port, "acme");
+    let frozen = || n.tenants.get("acme").unwrap().is_frozen();
+    for (holder, status) in [
+        (Some("eu 1 0000000000000007"), 409),
+        (Some("eu 2 0000000000000009"), 200),
+        (None, 200),
+    ] {
+        let mut s = TcpStream::connect(("127.0.0.1", n.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let named = holder.map_or(String::new(), |h| {
+            format!("Fennec-Lease-Holder: {h}\r\nFennec-Instance: 00000000000000a1\r\n")
+        });
+        let target = "/_admin/tenants/acme/freeze";
+        write!(
+            s,
+            "POST {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Authorization: {ADMIN}\r\n{named}Content-Length: 0\r\n\r\n"
+        )
+        .unwrap();
+        let r = answer(s, "POST", target);
+        assert_eq!(r.status, status, "{holder:?}: {}", r.text());
+        assert_eq!(frozen(), status == 200, "{holder:?}");
+        assert_eq!(
+            n.dir.join("acme.frozen").exists(),
+            holder.is_some() && status == 200
+        );
+        n.tenants.thaw("acme").unwrap();
+    }
+}
+
 /// The admin's `schema` is a write of the tenant's as any is: refused, to
 /// come back, while a move holds it frozen. It asked the node's lease alone,
 /// and landed on a move's source after its export, lost at the flip.

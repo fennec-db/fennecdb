@@ -394,8 +394,11 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
                 .map(|tenant| crate::admin_query(&tenant, cfg, req))
         }
         // Each its move's, where the router names it (`Fennec-Instance`):
-        // `"frozen": true` from a thaw is another move's freeze, left.
-        (Method::Post, ["tenants", t, "freeze"]) => proposed(req)
+        // `"frozen": true` from a thaw is another move's freeze, left. A
+        // superseded router's freeze is refused: kept past this process, it
+        // would hold the tenant for a move that router's directory alone has.
+        (Method::Post, ["tenants", t, "freeze"]) => superseded(tenants, req)
+            .and_then(|_| proposed(req))
             .and_then(|of| tenants.freeze_as(t, of))
             .map(|id| {
                 Response::json(
@@ -650,13 +653,13 @@ fn lineage_json(tenant: &crate::tenants::Tenant) -> String {
     }
 }
 
-/// A promotion or a follow from a router a newer term superseded, on a
-/// node it leases: refused, so that a router promoted over one that is not
-/// gone keeps the old one from forking or re-pointing the copies it leases
-/// now -- the old one's lease round fails over a node it no longer
-/// reaches, promoting a replica the new one keeps following its primary. A
-/// call naming no holder -- an operator's, a router's from before terms --
-/// is let through.
+/// A promotion, a follow, a reclaim or a freeze from a router a newer term
+/// superseded, on a node it leases: refused, so that a router promoted over
+/// one that is not gone keeps the old one from forking, re-pointing or
+/// holding the copies it leases now -- the old one's lease round fails over
+/// a node it no longer reaches, promoting a replica the new one keeps
+/// following its primary. A call naming no holder -- an operator's, a
+/// router's from before terms -- is let through.
 fn superseded(tenants: &Tenants, req: &Request) -> Result<(), Refused> {
     let Some(lease) = tenants.lease() else {
         return Ok(());
