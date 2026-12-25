@@ -87,6 +87,7 @@ export function flag(v, what) {
  * one who asks for keys, and read as `{}` they answered every row.
  */
 export function fieldsOf(v, what) {
+  notText(v);
   const fields = Object.entries(v);
   if (typeof v !== 'object' || Array.isArray(v) || (!fields.length && !plain(v))) {
     throw new FennecError(`expected an object of fields as ${what}, not ${kindOf(v)}${typeof v.then === 'function' ? ': await it first' : ''}`);
@@ -345,10 +346,6 @@ export function sent(v, what = 'value') {
  */
 export function normalize(v, what = 'value') {
   if (v === null || typeof v !== 'object') return sent(v, what);
-  // A param is bound where a whole value stands, never from inside a list
-  // or a json value, where it would go as its own object; every builder
-  // refuses it in these words (builder-golden.json).
-  if (v instanceof Param) throw new FennecError('this object cannot be used as a fennecdb value (a param() inside a value)');
   if (v instanceof Date) return v.toISOString();
   if (ArrayBuffer.isView(v) && !(v instanceof DataView)) {
     const list = Array.from(v);
@@ -357,6 +354,7 @@ export function normalize(v, what = 'value') {
   }
   // A vector's numbers, asked here rather than each by a call.
   if (Array.isArray(v)) return v.map((x) => (typeof x === 'number' && x - x === 0 ? x : normalize(x, what)));
+  notText(v);
   // A plain object is a json field's value, each member as a value is.
   const proto = Object.getPrototypeOf(v);
   if (proto === Object.prototype || proto === null) {
@@ -367,6 +365,20 @@ export function normalize(v, what = 'value') {
     return out;
   }
   throw new FennecError(`this object cannot be used as a fennecdb value (${what})`);
+}
+
+/**
+ * Refuses, where a plain value goes, what is a part of the statement's
+ * text: inside a json field `inc(1)` was stored as `{"by":1}`, a condition
+ * as its nodes. A param is bound where a whole value stands, never from
+ * inside a list or a json value, where it would go as its own object. Every
+ * builder refuses each in these words (builder-golden.json).
+ */
+export function notText(v) {
+  const is = v instanceof Param ? 'a param() inside a value'
+    : v[EXPR] ? `an ${v[EXPR]}() where a plain value goes`
+      : v[NODE] && 'a condition where a plain value goes';
+  if (is) throw new FennecError(`this object cannot be used as a fennecdb value (${is})`);
 }
 
 /**
@@ -397,6 +409,7 @@ function counted(v, seen, what) {
   if (v !== null && typeof v === 'object') {
     const proto = Object.getPrototypeOf(v);
     if (proto === Object.prototype || proto === null) {
+      notText(v);
       const out = {};
       for (const [k, x] of Object.entries(v)) {
         if (x !== undefined) out[k] = counted(x, seen, k);
@@ -546,6 +559,11 @@ export function raw(sql, ...params) {
   return marked({ t: 'raw', sql, params });
 }
 
+// A `raw`'s or an `expr`'s text, a comment at its end closed with its line:
+// over what the builder writes after it, it took an update's `require`, and
+// the parenthesis a `raw` stands in.
+const ended = (text) => (/--|#/.test(text) ? `${text}\n` : text);
+
 // ------------------------------------------------------- values that compute
 
 // What `inc` and `expr` make: a value worked out over the row a `set`
@@ -677,7 +695,7 @@ function value(k, v, bind, write) {
     return bind(v.params[i++], k);
   });
   if (i !== v.params.length) throw new FennecError('expr(): too many parameters given');
-  return out;
+  return ended(out);
 }
 
 function toCond(x) {
@@ -824,19 +842,19 @@ export function render(c, bind, parent = null) {
       return `distance(${c.field}, ${bind(c.from, c.field)}) ${c.op} ${bind(c.value, c.field)}`;
     case 'raw': {
       let i = 0;
-      const out = c.sql.replace(/\?/g, () => {
+      const out = ended(c.sql.replace(/\?/g, () => {
         if (i >= c.params.length) {
           throw new FennecError('raw(): more `?` placeholders than parameters');
         }
         return bind(c.params[i++], 'raw');
-      });
+      }));
       if (i !== c.params.length) {
         throw new FennecError('raw(): too many parameters given');
       }
       // Beside another condition it is one of its own: an `or` in it, bare,
       // took the rows the other had left out -- `del docs where owner = $1
-      // and x = $2 or x = $3` was every owner's -- and a clause or a comment
-      // in it ends at the parenthesis.
+      // and x = $2 or x = $3` was every owner's -- and a clause in it is
+      // refused where the parenthesis closes.
       return parent ? `(${out})` : out;
     }
     default:

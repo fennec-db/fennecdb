@@ -40,6 +40,7 @@ import {
   jsonOf,
   kindOf,
   nameOf,
+  notText,
   only,
   plain,
   rowsOf,
@@ -1146,6 +1147,7 @@ function odd(x, what) {
   } else if (ArrayBuffer.isView(x)) {
     throw new FennecError(`${what} is ${kindOf(x)}, which JSON writes as an object -- did you mean Array.from(..)?`);
   } else if (typeof x.toJSON !== 'function') {
+    notText(x);
     if (!plain(x)) fieldsOf(x, 'a value');
     written(x, what);
   }

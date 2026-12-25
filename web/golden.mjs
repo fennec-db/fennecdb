@@ -524,6 +524,16 @@ c('expr beside inc and plain values', ['from', 'hits'], ['where', { $raw: ['n < 
 c('expr in an insert', ['from', 'locks'], ['toInsert', { name: 'job', at: { $expr: ['now()'] } }]);
 c('expr with more placeholders than parameters', docs, ['where', 'id', 1], ['toUpdate', { n: { $expr: ['n + ? + ?', 1] } }]);
 c('expr with more parameters than placeholders', docs, ['where', 'id', 1], ['toUpdate', { n: { $expr: ['n + ?', 1, 2] } }]);
+// Both are the statement's text: inside a value, or as a filter's, there is
+// none for them to be, and a json field held them as the object they are.
+c('an expr inside a document\'s list is refused', docs, ['toInsert', { meta: [{ $expr: ['now()'] }] }]);
+c('an inc inside a json value is refused', docs, ['where', 'id', 1], ['toUpdate', { meta: { n: { $inc: 1 } } }]);
+c('an expr as a filter\'s value is refused', docs, ['where', 'at', '>=', { $expr: ['now()'] }], Q);
+// A comment at the end of an expr's text, or a raw's, ends with its line: it
+// took what the builder wrote after it, a write's `require` among it.
+c('an expr ends its comment', docs, ['where', 'id', 1], ['toUpdate', { n: { $expr: ['n * ? -- doubled', 2] }, m: 1 }, { require: 1 }]);
+c('a raw ends its comment', docs, ['where', { $raw: ['a = ? -- the open ones', 1] }], ['toDelete', { require: 1 }]);
+c('a raw ends its comment beside another condition', docs, ['where', 'b', 2], ['where', { $raw: ['a = ? # the open ones', 1] }], Q);
 c('a compare-and-set names the version it read', docs, ['where', 'id', 4], ['where', 'version', 3], ['update', { v: 'new', version: { $inc: 1 } }]);
 
 // put ... if absent: a lock taken, or not, in one statement.

@@ -564,6 +564,11 @@ test('run, batch and call are held to how a statement is sent', async () => {
   await assert.rejects(db.run('del docs where owner != $1', [() => 'ada']), { message: 'value is a function -- did you mean to call it?' });
   await assert.rejects(db.run('put docs $1', [[{ id: 1, price: NaN }]]), { message: "price is NaN, a number JSON cannot carry -- did you mean 'null'?" });
   await assert.rejects(db.batch([['put docs {v: $1}', [Float32Array.of(1, Infinity)]]]), /value is Infinity, a number JSON cannot carry/);
+  for (const [v, what] of [[client.inc(1), 'an inc()'], [client.expr('now()'), 'an expr()'], [client.or({ a: 1 }), 'a condition']]) {
+    const words = `this object cannot be used as a fennecdb value (${what} where a plain value goes)`;
+    await assert.rejects(db.run('put docs $1', [[{ id: 1, meta: [v] }]]), { message: words });
+    await assert.rejects(db.batch([['set docs {meta: $1}', [v]]]), { message: words });
+  }
   assert.deepEqual(sent, []);
   const signal = new AbortController().signal;
   await db.run(text, [], { idempotencyKey: 'k', signal, wait: 100, read: false, after: { seq: 1, history: null } });
