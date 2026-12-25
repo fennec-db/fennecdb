@@ -2184,7 +2184,8 @@ fn serve_dir(
     // A replica's tenants have to be open to follow: nothing else touches
     // them there, and a follower that is not running is a replica falling
     // behind. Opening one starts its follower -- every tenant on a standby,
-    // and elsewhere those following a node of their own.
+    // and elsewhere those following a node of their own. And a tenant a
+    // move's freeze is kept for says in the log that it is frozen still.
     if let Some(url) = &follows {
         fennec_http::log!("following the tenants of: {url}");
     }
