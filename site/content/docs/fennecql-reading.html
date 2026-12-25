@@ -58,6 +58,37 @@ own: <a href="fennecql-lookup.html">Lookup and subqueries</a>,
 <a href="fennecql-aggregates.html">Aggregates and grouping</a> and
 <a href="fennecql-search.html">Text search</a>.</p>
 
+<h2 id="conditions">What a condition is</h2>
+
+<p>A <code>where</code> takes a test — a comparison, <code>in</code>,
+<code>has</code>, <code>is null</code>, a function that answers one — or
+several joined by <code>and</code>, <code>or</code> and <code>not</code>,
+as do a <code>having</code>, a <code>case when</code>, a <code>filter
+(where …)</code>, a <code>--policy</code>'s rule and a named statement's
+<code>check</code>.</p>
+
+<pre data-lang="fennecql">get orders where status = "open" or status = "held"
+get orders where status in ["open", "held"] and paid
+get orders where $1 = true or owner = $2
+</pre>
+
+<ul>
+  <li><b>A field alone is a test:</b> <code>paid</code>, <code>not
+    paid</code>. It holds unless the field is <code>null</code>,
+    <code>false</code>, 0 or empty — <code>""</code>, <code>[]</code>,
+    <code>{}</code> — whatever its type.</li>
+  <li><b>A value alone is none, and is refused:</b> a text, a number, a
+    list, a sum, a parameter. <code>status = "open" or "held"</code> held
+    for every row — <code>"held"</code> is no empty text — so a
+    <code>del</code> of two states was every row's; each side of an
+    <code>or</code> is a test of its own.</li>
+  <li><b>A parameter that is a flag is compared:</b> <code>$1 =
+    true</code>. A value a request binds may be the text <code>"0"</code>,
+    which is not empty. In a <a href="fennecql.html#named-statements">named
+    statement</a> one declared <code>bool</code> stands alone, as a claim
+    declared so does.</li>
+</ul>
+
 <h2 id="paging">Pages by parameters</h2>
 
 <p><code>limit</code>, <code>offset</code> and a facet's <code>top</code>

@@ -1644,8 +1644,15 @@ fn rule(line: &str) -> std::result::Result<Rule, String> {
             s = &s[at + 5 + len..];
         }
         out.push_str(s);
-        let stmt = fennec_ql::parse_one(&format!("get _ where {out}"))
-            .map_err(|e| format!("the filter: {e}"))?;
+        let stmt = fennec_ql::parse_one(&format!("get _ where {out}")).map_err(|e| {
+            // A refusal names the claim the policy wrote, not the parameter
+            // the rewrite made of it; the last first, `$12` before `$1`.
+            let mut why = format!("the filter: {e}");
+            for (k, name) in claims.iter().enumerate().rev() {
+                why = why.replace(&format!("${}", k + 1), &format!("$jwt.{name}"));
+            }
+            why
+        })?;
         let Statement::Select(mut sel) = stmt else {
             unreachable!("a get parses as a select")
         };
@@ -6526,6 +6533,48 @@ mod tests {
         assert!(e.contains("`$jwt.n` in arithmetic"), "{e}");
         assert!(Access::new(SECRET, "notes read where n - 1 = $jwt.n").is_ok());
         assert!(Access::new(SECRET, r#"notes read where x = $jwt."x-hasura-user-id""#).is_ok());
+    }
+
+    /// A claim alone held for every row wherever a token carried it, the
+    /// text `false` among them, and a `#>>` was the policy's own comment.
+    /// Refused where the policy is read, in the words it was written in.
+    #[test]
+    fn a_value_alone_or_a_hash_arrow_is_no_filter() {
+        let alone = |v: &str| format!("a value alone is no test: write `<a> = {v}`");
+        let claim = |c: &str| format!("{}, or `$jwt.{c} = true`", alone(&format!("$jwt.{c}")));
+        let path = "a json field's member is read by a path: `meta.source`".to_string();
+        for (bad, says) in [
+            (
+                "notes read where owner = $jwt.sub or $jwt.admin",
+                claim("admin"),
+            ),
+            ("notes read where $jwt.sub", claim("sub")),
+            ("notes read where not $jwt.banned", claim("banned")),
+            (
+                "notes read where state = 'open' or 'held'",
+                alone("\"held\""),
+            ),
+            (
+                "notes read where id in (get shares where $jwt.sub select note)",
+                claim("sub"),
+            ),
+            (
+                "notes read where meta #>> '{owner}' = $jwt.sub",
+                path.clone(),
+            ),
+            ("notes read where meta#>'{owner}' = $jwt.sub", path),
+        ] {
+            let e = Access::new(SECRET, bad).err().unwrap_or_default();
+            assert!(e.contains(&says), "{bad}: {e}");
+        }
+        for good in [
+            "notes read where owner = $jwt.sub or $jwt.admin = true",
+            "notes read where public or owner = $jwt.sub # > a field alone",
+            "#> a line's own comment\nnotes read where public",
+        ] {
+            let e = Access::new(SECRET, good).err();
+            assert_eq!(e, None, "{good}");
+        }
     }
 
     /// `/_whoami` names the roles the server read, from the claim it reads

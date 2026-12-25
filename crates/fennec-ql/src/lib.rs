@@ -974,10 +974,10 @@ mod tests {
     }
 
     /// `level(b) = "(" + level(b - 1) + ")" + op * b` from `from` to 511,
-    /// `level(from - 1) = "1"`: parentheses around a chain around
+    /// `level(from - 1)` the text `first`: parentheses around a chain around
     /// parentheses, as the reader of #780 built them.
-    fn staircase(from: usize, ops: &[&str]) -> String {
-        let mut s = String::from("1");
+    fn staircase(first: &str, from: usize, ops: &[&str]) -> String {
+        let mut s = String::from(first);
         for b in from..=511 {
             let mut n = format!("({s})");
             for op in ops {
@@ -1070,24 +1070,25 @@ mod tests {
             assert!(refusal(&using(513)).ends_with(TOO_DEEP));
             let reads = [
                 // 27 933 bytes: read, and `Database::query` aborted.
-                format!("get a where {} = 1", staircase(484, &["+1"])),
+                format!("get a where {} = 1", staircase("1", 484, &["+1"])),
                 // 16 187 bytes, an inner `get` beside it: the same.
                 format!(
                     "get a where {} = 1 and n in (get a select n)",
-                    staircase(496, &["+1"])
+                    staircase("1", 496, &["+1"])
                 ),
                 // 114 861 bytes: the parser aborted inside the `having`.
                 format!(
                     "get a select n, count(*) group n having {} = 1",
-                    staircase(384, &["+1"])
+                    staircase("1", 384, &["+1"])
                 ),
                 // 196 921 bytes: inside a join's `where`.
                 format!(
                     "select x.n from a x join b y on x.id = y.id where x.n = {}",
-                    staircase(256, &["+1"])
+                    staircase("1", 256, &["+1"])
                 ),
-                // 916 747 bytes: read, and its tree's drop aborted.
-                format!("get a where {}", staircase(1, &["+1", " or 1"])),
+                // 916 747 bytes: read, and its tree's drop aborted. Of `+1`
+                // and ` or 1` then, which is no test since.
+                format!("get a where {}", staircase("n", 1, &[" and n", " or n"])),
                 // 300 036 bytes: `using`'s chain, dropped as the refusal
                 // after it went out.
                 format!(
@@ -1203,7 +1204,7 @@ mod tests {
             db.execute(&parse_one("create collection a (n int)").unwrap())
                 .unwrap();
             // 3 000 levels from 505, then the 262 KB of 130 816.
-            for deep in [staircase(505, &["+1"]), staircase(1, &["+1"])] {
+            for deep in [staircase("1", 505, &["+1"]), staircase("1", 1, &["+1"])] {
                 for text in [
                     format!("create statement s($n int) check {deep} = 1 as get a select n"),
                     format!("create statement s() as get a select n where {deep} = 1"),

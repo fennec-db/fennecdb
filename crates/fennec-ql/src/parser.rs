@@ -543,6 +543,10 @@ impl Noting {
 struct Names {
     params: Vec<String>,
     claims: Vec<String>,
+    /// Whether each of the two, in that order, is declared `bool`: a test
+    /// where it stands alone ([`Parser::tested`]).
+    #[cfg(feature = "statements")]
+    tests: Vec<bool>,
     /// A bound statement's condition or body: where `new.` and `old.`
     /// read the row a write wrote, and no `$` names anything.
     #[cfg(feature = "statements")]
@@ -554,6 +558,22 @@ struct Names {
     /// A webhook consumer's condition or its `check` and body.
     #[cfg(feature = "statements")]
     hooked: Hooked,
+}
+
+#[cfg(feature = "statements")]
+impl Names {
+    /// A signature's: no row's, no slot's and no event's.
+    fn of(params: &[fennec_core::named::Param], claims: &[fennec_core::named::Claim]) -> Names {
+        let params_and_claims = (params.iter().map(|p| &p.ty)).chain(claims.iter().map(|c| &c.ty));
+        Names {
+            params: params.iter().map(|p| p.name.clone()).collect(),
+            claims: claims.iter().map(|c| c.name.clone()).collect(),
+            tests: params_and_claims.map(|t| *t == DataType::Bool).collect(),
+            bound: None,
+            scheduled: false,
+            hooked: Hooked::No,
+        }
+    }
 }
 
 /// Where a webhook consumer is being read, if one is.
@@ -3622,8 +3642,8 @@ impl Parser {
                     by.0 |= self.peek_kw("by");
                     sel.group = self.group_list()?;
                 }
-                Clause::Having => sel.having = Some(self.expr()?),
-                Clause::Where => sel.filter = Some(self.expr()?),
+                Clause::Having => sel.having = Some(self.condition()?),
+                Clause::Where => sel.filter = Some(self.condition()?),
                 Clause::Near => sel.near = Some(self.near()?),
                 Clause::Match => sel.matcher = Some(self.matcher()?),
                 Clause::Fuse => sel.fuse = Some(self.fuse()?),
@@ -4148,8 +4168,8 @@ impl Parser {
                     (l.project, l.aggregate) = (list.project, list.aggregate);
                 }
                 Clause::Group => l.group = self.group_list()?,
-                Clause::Having => l.having = Some(self.expr()?),
-                Clause::Where => l.filter = Some(self.expr()?),
+                Clause::Having => l.having = Some(self.condition()?),
+                Clause::Where => l.filter = Some(self.condition()?),
                 Clause::Order => {
                     self.order_list(&mut l.order)?;
                     if l.order.iter().any(crate::join::sort_is_distance) {
@@ -4511,7 +4531,7 @@ impl Parser {
                 Clause::Where => {
                     // The row an `exists` reads around it is the collection's.
                     let outer = std::mem::replace(&mut self.outer, Around::At(at));
-                    let e = self.expr();
+                    let e = self.condition();
                     self.outer = outer;
                     filter = Some(e?);
                 }
@@ -4827,19 +4847,10 @@ impl Parser {
                     return twice(self, "check");
                 }
                 self.skip();
-                self.def = Some(Box::new(Names {
-                    params: params.iter().map(|p| p.name.clone()).collect(),
-                    claims: claims
-                        .iter()
-                        .flatten()
-                        .map(|c: &Claim| c.name.clone())
-                        .collect(),
-                    bound: None,
-                    scheduled: false,
-                    hooked: Hooked::No,
-                }));
+                let claims: &[Claim] = claims.as_deref().unwrap_or_default();
+                self.def = Some(Box::new(Names::of(&params, claims)));
                 let at = self.i;
-                let e = self.expr();
+                let e = self.condition();
                 self.def = None;
                 let e = e?;
                 if let Some(why) = check_refused(&e) {
@@ -4889,13 +4900,7 @@ impl Parser {
                  end`",
             ));
         }
-        self.def = Some(Box::new(Names {
-            params: params.iter().map(|p| p.name.clone()).collect(),
-            claims: claims.iter().map(|c| c.name.clone()).collect(),
-            bound: None,
-            scheduled: false,
-            hooked: Hooked::No,
-        }));
+        self.def = Some(Box::new(Names::of(&params, &claims)));
         let body = self.body();
         self.def = None;
         let (body, starts, block) = body?;
@@ -5000,15 +5005,12 @@ impl Parser {
         }
         let bound = |condition| {
             Some(Box::new(Names {
-                params: Vec::new(),
-                claims: Vec::new(),
                 bound: Some(Bound {
                     events,
                     condition,
                     places: Vec::new(),
                 }),
-                scheduled: false,
-                hooked: Hooked::No,
+                ..Names::of(&[], &[])
             }))
         };
         let mut condition = None;
@@ -5021,7 +5023,7 @@ impl Parser {
         if self.eat_kw("where") {
             self.def = bound(true);
             let from = self.i;
-            let e = self.expr();
+            let e = self.condition();
             self.def = None;
             let e = e?;
             if let Some(why) = fennec_core::named::condition_refused(&e) {
@@ -5234,11 +5236,8 @@ impl Parser {
             ));
         }
         self.def = Some(Box::new(Names {
-            params: Vec::new(),
-            claims: Vec::new(),
-            bound: None,
             scheduled: true,
-            hooked: Hooked::No,
+            ..Names::of(&[], &[])
         }));
         let body = self.body();
         self.def = None;
@@ -5340,7 +5339,7 @@ impl Parser {
         bare: Option<usize>,
     ) -> Result<Statement> {
         use fennec_core::named::{
-            hook_condition_refused, hook_name_refused, valid_name, Definition, Webhook,
+            hook_condition_refused, hook_name_refused, valid_name, Definition, Param, Webhook,
             HOOKED_AND_OTHER, HOOKED_PARAMS, HOOKED_VALUES,
         };
         if let Some(dollar) = bare {
@@ -5377,22 +5376,20 @@ impl Parser {
         // The condition names no parameter, by name or by place: each is
         // refused where it stands.
         let names = |hooked| {
+            let params: &[Param] = match hooked {
+                Hooked::Body => &params,
+                _ => &[],
+            };
             Some(Box::new(Names {
-                params: match hooked {
-                    Hooked::Body => params.iter().map(|p| p.name.clone()).collect(),
-                    _ => Vec::new(),
-                },
-                claims: Vec::new(),
-                bound: None,
-                scheduled: false,
                 hooked,
+                ..Names::of(params, &[])
             }))
         };
         let mut condition = None;
         if self.eat_kw("where") {
             self.def = names(Hooked::Condition);
             let from = self.i;
-            let e = self.expr();
+            let e = self.condition();
             self.def = None;
             let e = e?;
             if let Some(why) = hook_condition_refused(&e) {
@@ -5420,7 +5417,7 @@ impl Parser {
                 self.skip();
                 self.def = names(Hooked::Body);
                 let from = self.i;
-                let e = self.expr();
+                let e = self.condition();
                 self.def = None;
                 let e = e?;
                 if let Some(why) = fennec_core::named::check_refused(&e) {
@@ -6293,12 +6290,75 @@ impl Parser {
         }
     }
 
+    /// An expression where a condition stands: a `where`'s, a `having`'s, a
+    /// `when`'s, a `filter`'s, a definition's `check` and its `where`.
+    fn condition(&mut self) -> Result<Expr> {
+        let e = self.expr()?;
+        self.tested(&e)?;
+        Ok(e)
+    }
+
+    /// `e`, read where a test stands -- a condition, a side of an `and` or
+    /// an `or`, what a `not` turns -- is one. A value is none: every one but
+    /// `0`, `""` and `[]` held, so the English `or`, `del t where b = 'y' or
+    /// 'z'`, was every row's delete, and a policy's `owner = $jwt.sub or
+    /// $jwt.admin` showed them all to a token whose `admin` was the text
+    /// `false`. A field alone stays (`where ready`), its type its schema's,
+    /// and a call; `true`, `false` and `null` say what they are.
+    #[inline(always)]
+    fn tested(&self, e: &Expr) -> Result<()> {
+        match e {
+            Expr::Lit(_) | Expr::Param(_) | Expr::Arith(..) => self.no_test(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::tested`]'s refusal, out of line. A parameter alone holds what
+    /// a request binds, the text `0` among it, but in a definition, where
+    /// one declared `bool` is a test, as a bound statement's `new.f` is, the
+    /// row's field. A stored definition's text reads as it did
+    /// (`crate::stored`).
+    #[cold]
+    #[inline(never)]
+    fn no_test(&self, e: &Expr) -> Result<()> {
+        if crate::stored() {
+            return Ok(());
+        }
+        let (mut value, mut or) = (String::from("<value>"), String::new());
+        match e {
+            Expr::Lit(Value::Bool(_) | Value::Null) => return Ok(()),
+            Expr::Lit(v @ (Value::Text(_) | Value::Int(_) | Value::Float(_))) => {
+                value.clear();
+                fennec_core::json::value_into(&mut value, v);
+            }
+            #[cfg(feature = "statements")]
+            Expr::Param(i) if self.defining() => {
+                let test = |d: &Names| d.bound.is_some() || d.tests.get(*i) == Some(&true);
+                if self.def.as_deref().is_some_and(test) {
+                    return Ok(());
+                }
+                or.push_str(", or declare it `bool`");
+            }
+            Expr::Param(i) => {
+                value = Tok::Param(*i).describe();
+                or = format!(", or `{value} = true`");
+            }
+            _ => {}
+        }
+        Err(self.taught(&format!(
+            "a value alone is no test: write `<a> = {value}`{or}"
+        )))
+    }
+
     // `a or b or c` leans left: `Or(Or(a, b), c)`. Read in a loop, each
     // `or` stacked over what came before it.
     fn or_expr(&mut self) -> Result<Expr> {
         let mut left = self.and_expr()?;
-        while self.eat_kw("or") {
+        while self.peek_kw("or") {
+            self.tested(&left)?;
+            self.skip();
             let right = self.over(1, Self::and_expr)?;
+            self.tested(&right)?;
             left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -6306,8 +6366,11 @@ impl Parser {
 
     fn and_expr(&mut self) -> Result<Expr> {
         let mut left = self.not_expr()?;
-        while self.eat_kw("and") {
+        while self.peek_kw("and") {
+            self.tested(&left)?;
+            self.skip();
             let right = self.over(1, Self::not_expr)?;
+            self.tested(&right)?;
             left = Expr::And(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -6316,7 +6379,8 @@ impl Parser {
     fn not_expr(&mut self) -> Result<Expr> {
         if self.eat_kw("not") {
             self.stand_over()?;
-            let out = self.not_expr().map(|e| Expr::Not(Box::new(e)));
+            let out =
+                (self.not_expr()).and_then(|e| self.tested(&e).map(|_| Expr::Not(Box::new(e))));
             // The level `stand_over` took.
             #[allow(clippy::arithmetic_side_effects)]
             {
@@ -6559,7 +6623,7 @@ impl Parser {
             self.subqueries += 1;
         }
         let filter = match self.eat_kw("where") {
-            true => self.expr().map(Some),
+            true => self.condition().map(Some),
             false => Ok(None),
         };
         // The one taken above.
@@ -7157,7 +7221,7 @@ impl Parser {
             {
                 self.depth += k;
             }
-            let when = self.expr();
+            let when = self.condition();
             // The levels taken above.
             #[allow(clippy::arithmetic_side_effects)]
             {
@@ -7194,7 +7258,7 @@ impl Parser {
         self.stand()?;
         let mut args = Vec::new();
         while self.eat_kw("when") {
-            args.push(self.expr()?);
+            args.push(self.condition()?);
             self.expect_kw("then")?;
             args.push(self.expr()?);
         }
