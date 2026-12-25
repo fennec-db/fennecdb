@@ -1023,8 +1023,8 @@ impl Router {
             listener.local_addr()?,
             tenants.len(),
         );
-        // A move inside this directory left in its middle is undone by the
-        // checks' thread, begun above ([`Self::undo_moves`]).
+        // A move inside this directory left in its middle is undone by a
+        // thread begun above ([`Self::undo_moves`]).
         for (t, p) in tenants {
             if p.state != State::Moving {
                 continue;
@@ -7735,8 +7735,8 @@ impl Router {
         Some((open.iter()).any(|t| matches!(t, Value::Object(t) if frozen(t))))
     }
 
-    /// One look at the moves left ([`Self::undo_moves`]), as the checks'
-    /// thread makes one every [`readers::CHECK_EVERY`]: a test's.
+    /// One look at the moves left ([`Self::undo_moves`]), as their thread
+    /// makes ([`Self::start_following`]): a test's.
     #[doc(hidden)]
     pub fn look_at_moves(&self) {
         self.undo_moves(false);

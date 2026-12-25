@@ -543,10 +543,21 @@ fn router() -> u16 {
 /// A router over `dir`, giving tenants replicas of their own where
 /// `replicas`: its port, and the router.
 fn router_over(dir: Directory, replicas: bool) -> (u16, Arc<Router>) {
+    router_with(
+        dir,
+        Config {
+            replicas,
+            ..Config::default()
+        },
+    )
+}
+
+/// A router over `dir`, `cfg`'s but for its address: its port, and the
+/// router.
+fn router_with(dir: Directory, cfg: Config) -> (u16, Arc<Router>) {
     let cfg = Config {
         addr: "127.0.0.1:0".into(),
-        replicas,
-        ..Config::default()
+        ..cfg
     };
     let router = Router::new(dir, cfg);
     let listener = router.bind().unwrap();
@@ -2480,6 +2491,47 @@ fn a_freeze_landing_after_its_moves_thaw_freezes_nothing() {
     let (status, body) = move_acme(port, "n2");
     assert_eq!(status, 200, "{body}");
     reads(n2.port, "acme", "get notes select title", "\"three\"");
+}
+
+/// The looks at the moves left go on while the checks of the read replicas
+/// wait for a node that says nothing: a move is undone as its source's node
+/// answers. On one thread, a look waited out every such node before it, and
+/// the source of a move an operator is to judge, its older node started
+/// again, took writes for 19.8 s where ten were promised.
+#[test]
+fn a_look_at_the_moves_waits_for_no_read_replicas_node() {
+    let (n1, n2, n3) = (node("lw1"), node("lw2"), node("lw3"));
+    let p3 = Proxy::to(n3.port);
+    let dir = Directory::in_memory();
+    let db = Arc::clone(dir.db());
+    let (before, stopped) = router_over(dir, false);
+    let at = |n: &Node| format!("127.0.0.1:{}", n.port);
+    put_node(before, "n1", &at(&n1), "lw1", "");
+    put_node(before, "n2", &at(&n2), "lw2", "");
+    create_acme(before);
+    stopped.stop_moves_at("frozen");
+    assert_eq!(move_acme(before, "n2").0, 500);
+    let mut dir = Directory::load(db).unwrap();
+    let mut n = dir.node("n1").unwrap().clone();
+    // Down until the check waits.
+    n.addr = "127.0.0.1:1".into();
+    dir.set_node("n1", n.clone()).unwrap();
+    n.addr = p3.addr.clone();
+    n.token = "adm-lw3".into();
+    n.region = "us".into();
+    dir.set_node("n3", n).unwrap();
+    dir.set_reader("acme", "n3", "http://127.0.0.1:1", None, true)
+        .unwrap();
+    p3.arm("GET /_admin/tenants ", Act::Hold, usize::MAX);
+    let cfg = Config {
+        reader_timeout: Duration::from_secs(600),
+        ..Config::default()
+    };
+    let (after, _) = router_with(dir, cfg);
+    p3.wait_holding();
+    put_node(after, "n1", &at(&n1), "lw1", "");
+    until_written(after, "two");
+    p3.release();
 }
 
 /// What the global router asks of a region's to move `acme` across regions

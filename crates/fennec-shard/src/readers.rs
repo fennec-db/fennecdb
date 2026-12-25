@@ -2384,12 +2384,20 @@ impl Router {
                 }
                 quotas.deliver_quotas();
             })?;
+        // The moves left in their middle ([`Router::undo_moves`]), on a
+        // thread of their own: a tenant one left frozen takes no write, and
+        // the checks below wait out each node that says nothing.
+        let mover = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("fennec-moves-left".into())
+            .spawn(move || loop {
+                mover.undo_moves(false);
+                std::thread::sleep(CHECK_EVERY);
+            })?;
         let checker = Arc::clone(self);
         std::thread::Builder::new()
             .name("fennec-readers-check".into())
             .spawn(move || loop {
-                // First: a tenant a move left frozen takes no write.
-                checker.undo_moves(false);
                 checker.check_copies();
                 checker.backfill_lineages();
                 std::thread::sleep(CHECK_EVERY);
