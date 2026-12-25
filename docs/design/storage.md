@@ -1590,10 +1590,23 @@ million, once.
 *The map's hash.* A map's probe is what an array's slot gave: `match` reads
 a document's length for each posting, a filtered `near` its node, an
 index's rows their locations. SipHash was most of it. The three maps of ids
-hash an id by one multiply now (`maps::IdKeys`), the halves of the product
-xored, with a number drawn at random for each map so that no writer
-chooses ids that fall together; the browser module and a simulation have no
-randomness to draw. So rows in the map before and after this gained: at
+hash an id by a multiply (`maps::IdKeys`), the halves of the product xored,
+and by a second and half a turn, with a number drawn at random for each map
+so that no writer chooses ids that fall together; the browser module and a
+simulation have no randomness to draw. The second came with 1.0.0: ids a
+stride apart leave the first product a stride apart too, and for one drawn
+number in a hundred that stride came back on itself after a few steps, so
+most of a map's ids shared a few of its groups of buckets. Over 1 500 drawn
+numbers and a table seven eighths full, ids 4 096 apart looked at 15 groups
+a hit and 15 a miss at the worst number, and one after another at 5 and 16;
+with the second multiply no number of the 1 500 passed 1.1 and 2.6 at any
+of nine strides. A map draws once and is one for as long as its database is
+open, so a server met it by its luck at the open and kept it. The median
+number paid for it: ids laid evenly, as an unmultiplied stride lays them,
+collide less than ids thrown at random, 1.0 groups a hit and 1.6 a miss
+against 1.1 and 2.0, a hit of 1 to 3 ns more on an M1. A test of one drawn
+number a stride had failed one CI run in a hundred, which is how it was
+found. So rows in the map before and after this gained: at
 snowflake ids `match` 1 115 -> 665 us, a filtered one 808 -> 408, a
 filtered `near` 30 -> 19, a `count` by a `@sorted` range 429 -> 144 to 208.
 
