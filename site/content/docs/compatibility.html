@@ -172,7 +172,9 @@ as a break:</p>
     share a list — and <a href="fennecql-indexes.html#two-indexes"><code>if not
     exists</code></a> 409 where a <code>@unique</code> or a <code>@ttl</code>
     asked for is not what stands. A named statement defined before opens as
-    it was, and is refused so when it is called. The native library reads its
+    it was, and is refused so when it is called, run by the clock or by a
+    hook; one bound to writes runs as it did, and the server names it on
+    stderr as it opens the file. The native library reads its
     parameters, an open's flags and a sync's configuration whole or refuses
     them, and makes no file named <code>:memory:</code>
     (<a href="mobile.html#abi">The C ABI</a>).</li>

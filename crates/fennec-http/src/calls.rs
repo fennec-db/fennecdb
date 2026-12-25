@@ -186,6 +186,28 @@ pub fn wait_ms_of(message: &str) -> u64 {
         .unwrap_or(1000)
 }
 
+/// What a line about `tenant`'s database starts with: nothing, for a
+/// server's one.
+fn in_tenant(tenant: Option<&str>) -> String {
+    tenant
+        .map(|t| format!("tenant `{t}`: "))
+        .unwrap_or_default()
+}
+
+/// Logs each statement `db` holds that is defined no more as it stands, for
+/// how it compares by order ([`Database::misordered`]), as the server starts
+/// and as a tenant (`tenant`) opens: stored before that was refused, one
+/// bound to writes runs on, a `del kids where n < new.w` taking every row
+/// where `n` is an int and `w` a text, and nothing else would say so.
+pub fn log_misordered(db: &Database, tenant: Option<&str>) {
+    for why in db.misordered() {
+        crate::log!(
+            "{}{why}: it was defined before this was refused, and is to be defined again",
+            in_tenant(tenant)
+        );
+    }
+}
+
 /// Logs each `call` line naming a statement `db` does not hold, or holds
 /// bound to writes or run by the clock, which no call of a token's runs,
 /// and each `wake` line naming one it does not hold, or holds callable or
@@ -198,11 +220,7 @@ pub fn log_unheld(access: Option<&Access>, db: &Database, tenant: Option<&str>) 
     let Some(access) = access else {
         return;
     };
-    let at = || {
-        tenant
-            .map(|t| format!("tenant `{t}`: "))
-            .unwrap_or_default()
-    };
+    let at = || in_tenant(tenant);
     let t = db.statements();
     for (line, name) in access.call_grants() {
         match t.get(name).map(|s| s.kind()) {

@@ -396,6 +396,7 @@ impl Server {
                 let _ = guard.install_plugin(&access::CheckPlugin);
             }
             calls::log_unheld(cfg.access.as_deref(), &guard, None);
+            calls::log_misordered(&guard, None);
             hooks::log_unheld(cfg.hooks.as_deref(), &guard);
             // The listings' `armed`: whether the hooks file names a hook,
             // and so holds its secret -- read once, at the start, as the
