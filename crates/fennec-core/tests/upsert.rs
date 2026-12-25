@@ -121,13 +121,6 @@ fn an_upsert_by_id_and_its_counts_and_refusals() {
     )
     .unwrap();
     assert_eq!(counts(&db, "m"), [("x".into(), 40)]);
-    // A field the collection does not have, read as the document's.
-    let e = run(
-        &mut db,
-        "put m {key: \"x\", n: 0} if absent else set {n: new.nope}",
-    )
-    .unwrap_err();
-    assert!(matches!(e, Error::NotFound(_)), "{e}");
     // `require` counts the rows set and made together, and puts the
     // statement back when they are not that many.
     let e = run(
@@ -140,6 +133,47 @@ fn an_upsert_by_id_and_its_counts_and_refusals() {
     // `else set` follows `if absent` alone.
     assert!(fennec_ql::parse_one("put m {key: \"x\"} else set {n: 1}").is_err());
     assert!(fennec_ql::parse_one("put m {key: \"x\"} if absent else {n: 1}").is_err());
+}
+
+/// The names an upsert's pairs write and read are held to the collection's
+/// before a document is written, conflict or none: a misspelt one landed
+/// every document until the first that met a row, and a name read as null
+/// wrote null over that row's value.
+#[test]
+fn an_upsert_naming_no_field_is_refused_where_nothing_conflicts_too() {
+    let mut db = rollups();
+    run(&mut db, "put m {id: 1, key: \"held\", n: 5}").unwrap();
+    let seq = db.change_seq();
+    for (set, why) in [
+        ("{zz: 1}", "field `zz` in collection `m`"),
+        ("{n: wx}", "field `wx`"),
+        ("{n: n + wx}", "field `wx`"),
+        ("{n: new.nope}", "field `nope`, read as `new.nope`"),
+        (
+            "{n: greatest(n, new.nope)}",
+            "field `nope`, read as `new.nope`",
+        ),
+    ] {
+        for key in ["fresh", "held"] {
+            let sql = format!("put m {{key: \"{key}\", n: 1}} if absent else set {set}");
+            let e = run(&mut db, &sql).unwrap_err();
+            assert_eq!(e, Error::NotFound(why.into()), "{sql}");
+        }
+    }
+    // As SQL writes them.
+    for (set, why) in [
+        ("zz = 1", "field `zz` in collection `m`"),
+        ("n = m.wx + excluded.n", "field `wx`"),
+        ("n = excluded.nope", "field `nope`, read as `new.nope`"),
+    ] {
+        let sql = format!(
+            "insert into m (key, n) values ('fresh', 1) on conflict (key) do update set {set}"
+        );
+        let e = run(&mut db, &sql).unwrap_err();
+        assert_eq!(e, Error::NotFound(why.into()), "{sql}");
+    }
+    assert_eq!(db.change_seq(), seq);
+    assert_eq!(counts(&db, "m"), [("held".into(), 5)]);
 }
 
 #[test]
