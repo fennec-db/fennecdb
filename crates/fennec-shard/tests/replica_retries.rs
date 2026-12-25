@@ -3272,7 +3272,7 @@ fn a_global_routers_thaw_undoes_the_regions_own_move_by_its_rule() {
 /// other freeze's place, the thaw that followed it ended that one.
 #[test]
 fn a_freeze_of_another_is_said_and_thawed_by_hand() {
-    for (tag, promoted) in [("fo", false), ("fp", true)] {
+    for (tag, promoted) in [("fo", false), ("fpr", true)] {
         let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
         let (n1, n2) = (node(&t1), node(&t2));
         let dir = Directory::in_memory();
