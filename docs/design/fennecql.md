@@ -114,31 +114,43 @@ second word and names the form holding both where there is one: a `where`'s
 and a `having`'s conditions go together with `and`, a list's names with a
 `,`.
 
-A document's fields are held to it by `Parser::field_once` as each is read
--- the field itself, a path into it, or one it is a path into, `{j.k: 1, j:
-{..}}` having lost the path -- for the first 32 of them, one by one, and
-past those by a sort of them all (`fields_once`), as a text of 100 000
-fields would compare 5 000 million pairs; the browser module, whose text is
-its own page's, reads them one by one however many they are, a sort of its
-own being bytes. An object's members are left to `Value::object`, which
-refused a key given twice from the start: a `.` in a member's name is no
-path. Its two other writers are an insert's columns, `insert into t (a, a)`,
-and SQL's `update t set a = 1, a = 2`. A document's key is moved out of its
-token now where it was copied, which paid for the whole: `ql-parse` counts
-0.2% more instructions than before the change (149 490 455 to 149 777 156
-for 200 rounds of its texts, callgrind, aarch64 musl), and the module is
-3.3 KB more, 1.5 KB of it by brotli.
+A document's fields are held to it by `Parser::field_once` as each is read:
+no field of its name before it, nor a path into it, `{j.k: 1, j: {..}}`
+having lost the path. A path after its field writes into what the field was
+given and stays, `{j: {}, j.at: now()}` being the one way a key of a new
+object takes an expression: an object in a text holds constants alone. The
+first 16 are compared one by one, and past those a set is asked for all
+(`fields_once`), as a text of 100 000 fields would compare 5 000 million
+pairs; the browser module compares them however many they are, 10 000 in a
+third of a second, the set being 4.1 KB of it, 1.4 KB by brotli. An object's
+members are left to `Value::object`, which refused a key
+given twice from the start: a `.` in a member's name is no path. Its two
+other writers are an insert's columns, `insert into t (a, a)`, and SQL's
+`update t set a = 1, a = 2`. A JSON body's fields, which the server read each
+beside every other -- 47 s of a thread for the 100 000 keys of 1 MB -- are
+looked up past 32 of them too, 0.1 s (`query::Met`). A document's key is moved out of its
+token now where it was copied, which paid for most of it: `ql-parse` counts
+0.2% more instructions than before the change (149 490 455 to 149 788 033
+for 200 rounds of its texts, callgrind, aarch64 musl), a `put` of 1 to 16
+fields 4 to 9% fewer, one of 17 to 100 5 to 13% more, and the module is 3.4 KB more, 1.5
+KB of it by brotli.
 
-`create table` reads SQL's column words as they come, and says no word
-twice where the two differ: `collate`, `null` beside `not null`, as
-PostgreSQL refuses them, and a second column `id`, which stood for the
-first. `not null not null` is the same said twice, and stays.
+`create table` reads SQL's column words as they come, and refuses what
+PostgreSQL does: a second `collate`, but `nocase`, which is no order and
+stands beside one, and `null` beside `not null`; and a second column `id`,
+which stood for the first. `not null not null` is the same said twice, and
+stays.
+
+`sum(a, b) filter (where ..)` folded `b` and passed `a` over, where `sum(a,
+b)` is refused: both values stay in the call now, for the check that refuses
+it (`query::grouped`).
 
 A stored definition's text reads as it did when it was defined, the last
 standing (`crate::stored`, the flag a number past a float's range is read
 under too): its record holds the digest of that tree, and an open that read
 another, or none, would mark the statement broken. Defining such a text
-again is refused. The corpus's entries for these texts are the test's own
+again is refused, and so is a description listing it (`/_schema/plan` of a
+server's own `GET /_schema`), which names the statement. The corpus's entries for these texts are the test's own
 (`tests/once.rs`); no text of the docs, the SDKs, the examples or v0.2.0's
 frozen corpus writes anything twice.
 

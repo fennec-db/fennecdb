@@ -94,9 +94,10 @@ pub enum What {
 /// FennecQL holds one (`make fennecql-corpus`).
 ///
 /// Still 4: a float past its range -- `1e400`, `1e-400` -- is refused in a
-/// text read afresh, where it was an infinity or 0, but a stored text
-/// reads it as it did (`fennec_ql::stored_definition`), so none reads as
-/// another tree.
+/// text read afresh, where it was an infinity or 0, and a clause, an option
+/// or a document's field written twice, whose last stood for both, but a
+/// stored text reads either as it did (`fennec_ql::stored_definition`), so
+/// none reads as another tree.
 pub const GRAMMAR_EPOCH: u32 = 4;
 
 /// What reads a named statement's stored text back into the tree it runs
