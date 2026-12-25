@@ -960,6 +960,19 @@ impl Listen {
         (self.looked.as_ref()).is_ok_and(|addrs| addrs.iter().any(|a| !a.ip().is_loopback()))
     }
 
+    /// Why the address is none, no lookup asked of it -- no port, or one
+    /// that is no number: `flag`'s own fault, refused with the line rather
+    /// than at the bind, which comes after the open.
+    pub fn malformed(&self, flag: &str) -> Option<String> {
+        let e = self.looked.as_ref().err()?;
+        (e.kind() == std::io::ErrorKind::InvalidInput).then(|| {
+            format!(
+                "{flag} {}: {e}: give <host>:<port>, as 127.0.0.1:8080",
+                self.given
+            )
+        })
+    }
+
     /// The listener, on the addresses judged, each tried in turn as a
     /// name's are; the lookup's own error where it failed.
     pub fn bind(&self) -> std::io::Result<TcpListener> {

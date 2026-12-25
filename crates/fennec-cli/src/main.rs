@@ -50,6 +50,7 @@ const READ_ONLY_REFUSAL: &str = "opened --read-only, the shell writes nothing: w
      HTTP to the server that has the file open, or open it without --read-only once nothing has";
 
 const USAGE: &str = r#"usage: fennec [file.fennec] [-c, --command "<query>"]
+                                        no file: a database in memory
        fennec --read-only <file.fennec> the file as it stood at the open, beside
                                         a server writing it: no lock, no write
        fennec -V, --version             prints `fennec <version>` and exits
@@ -248,7 +249,23 @@ fn main() {
                 println!("fennec {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
-            other if !other.starts_with('-') => path = Some(other.to_string()),
+            // `fennec "$DATA"` with DATA unset: refused at its open, a file
+            // named `.lock` made first.
+            "" => {
+                eprintln!(
+                    "the file's name is empty -- a variable given it unset? Name a file, or none \
+                     for a database in memory"
+                );
+                exit::now(Code::Refused);
+            }
+            other if !other.starts_with('-') => {
+                let instead = "name no file for a database in memory";
+                if let Err(why) = fennec_abi::given::on_disk("fennec", other, instead) {
+                    eprintln!("{why}");
+                    exit::now(Code::Refused);
+                }
+                path = Some(other.to_string());
+            }
             other => {
                 eprintln!("unknown option: {other}");
                 exit::now(Code::Refused);

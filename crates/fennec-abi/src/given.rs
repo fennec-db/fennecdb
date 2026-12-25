@@ -9,28 +9,51 @@
 //! bytes, and the server asked for none); a flag standing where a value was
 //! left out (`--http-token $TOKEN --http-read-only` with TOKEN unset: a token
 //! of that name, and a server that takes writes); a second of a flag that
-//! holds one thing, the first dropped. Every refusal is the text its binary
-//! says and exits 2 with, before a database is opened or made
-//! (docs/design/conventions.md#what-a-binary-is-given).
+//! holds one thing, the first dropped; a file named `:memory:`, made on the
+//! disk; a secret's file whose first character is an editor's mark. Every
+//! refusal is the text its binary says and exits 2 with, before a database
+//! is opened or made (docs/design/conventions.md#what-a-binary-is-given),
+//! and none says a value that may be a secret.
 
 use std::env::VarError;
 use std::time::Duration;
 
 /// The arguments after the binary's own name. One that is not text -- a
-/// file's name in another encoding -- is refused, where `std::env::args`
-/// ends the process in a panic.
+/// file's name in another encoding, a secret of raw bytes -- is refused by
+/// its place, where `std::env::args` ends the process in a panic. Its bytes
+/// are not said: they may be a password's, and a journal keeps stderr.
 pub fn arguments() -> Result<Vec<String>, String> {
-    std::env::args_os()
-        .skip(1)
-        .map(|a| {
-            a.into_string().map_err(|a| {
-                format!(
-                    "an argument is not text (UTF-8): {a:?}. Where it names a file, rename the \
-                     file, or give a link whose name is text"
-                )
-            })
+    let mut args: Vec<String> = Vec::new();
+    for a in std::env::args_os().skip(1) {
+        match a.into_string() {
+            Ok(a) => args.push(a),
+            Err(_) => return Err(not_text(&args)),
+        }
+    }
+    Ok(args)
+}
+
+/// What is said of the argument after `before`, one that is not text: the
+/// flag it follows, or its number. The word before it is said only where it
+/// is spelled as a flag of ours is, `-f` or `--s3-endpoint`, and no secret.
+fn not_text(before: &[String]) -> String {
+    let flag = |w: &&String| {
+        let long = w.strip_prefix("--");
+        let name = long.or_else(|| w.strip_prefix('-').filter(|n| n.len() == 1));
+        name.is_some_and(|n| {
+            n.starts_with(|c: char| c.is_ascii_lowercase())
+                && n.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
-        .collect()
+    };
+    let place = match before.last().filter(flag) {
+        Some(flag) => format!("the argument after {flag}"),
+        None => format!("argument {}", before.len() + 1),
+    };
+    format!(
+        "{place} is not text (UTF-8): write it as text or, where it names a file, give a link \
+         whose name is text"
+    )
 }
 
 /// The value of `flag`, `args[i]`: refused where there is none, and where it
@@ -54,6 +77,42 @@ pub fn value(
     }
 }
 
+/// Refuses `v`, what `flag` was given, where it is empty: `--file "$DATA"`
+/// with DATA unset, which a shell hands over as one empty argument.
+pub fn filled(flag: &str, v: &str) -> Result<(), String> {
+    match v {
+        "" => Err(format!(
+            "{flag} is empty -- a variable given it unset? Give it a value, or leave the flag out"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses `:memory:` as the file `flag` names, saying what to write
+/// `instead`: a database in memory to SQLite, it was a file of that name in
+/// the directory the process started in, the last run's rows in it at the
+/// next.
+pub fn on_disk(flag: &str, name: &str, instead: &str) -> Result<(), String> {
+    match name {
+        ":memory:" => Err(format!(
+            "{flag} {name} would be a file of that name: {instead}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses `bytes`, what a secret's or a key's file holds, where a byte
+/// order mark begins them, UTF-8's or UTF-16's, as an editor saves it and
+/// shows no one: a JWT secret taken with it verified no token its issuer
+/// signs. The refusal is what the caller says of the file it names.
+pub fn unmarked(bytes: &[u8]) -> Result<(), &'static str> {
+    const MARKS: [&[u8]; 3] = [b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff"];
+    match MARKS.iter().any(|mark| bytes.starts_with(mark)) {
+        true => Err("begins with a byte order mark: save it as UTF-8 without one"),
+        false => Ok(()),
+    }
+}
+
 /// Whether `word` is a flag `usage` lists, for [`value`]: one that begins an
 /// option's line, `-f` and `--file` of `  -f, --file <path>  ...`. A help
 /// names other commands' flags in its text, which are none of this one's,
@@ -74,6 +133,10 @@ pub fn lists(usage: &str, word: &str) -> bool {
     };
     matches!(word, "-h" | "--help") || usage.lines().any(of_the_line)
 }
+
+/// `--tls-ca`, which every binary that dials takes, for [`again`]: of two
+/// files the first's CAs were trusted by no dial.
+pub const ONE_CA: (&str, &str) = ("--tls-ca", "one file holds every CA");
 
 /// Why the flag `args[i]` is refused a second time, where it is one of
 /// `holds`, the flags that hold one thing, each with what to do instead. The
@@ -268,6 +331,57 @@ A flag given twice takes its last value
         // A dash alone refuses nothing: a random token may begin with one.
         assert_eq!(value(3, "--slot").unwrap(), "--elsewhere");
         assert_eq!(value(5, "--file").unwrap_err(), "--file expects a value");
+    }
+
+    /// By its flag or its number, and nothing of it or of a word before it
+    /// that is no flag: either may be a secret.
+    #[test]
+    fn an_argument_that_is_not_text_is_told_by_its_place() {
+        for (before, place) in [
+            ("--file", "the argument after --file is not text"),
+            ("import -f", "the argument after -f is not text"),
+            ("x --s3-endpoint", "the argument after --s3-endpoint is not"),
+            ("import", "argument 2 is not text"),
+            ("--http-token -hunter2", "argument 3 is not text"),
+            ("--http-token --Hunter2", "argument 3 is not text"),
+            ("--http-token=hunter2", "argument 2 is not text"),
+            ("--http-token --", "argument 3 is not text"),
+            ("--http-token --2-hunter", "argument 3 is not text"),
+        ] {
+            let said = not_text(&args(before));
+            assert!(said.starts_with(place), "{before}: {said}");
+            assert!(!said.to_lowercase().contains("hunter"), "{said}");
+        }
+        assert!(not_text(&[]).starts_with("argument 1 is not text"));
+    }
+
+    #[test]
+    fn a_file_that_names_none_or_memory_is_refused() {
+        assert_eq!(
+            filled("--file", "").unwrap_err(),
+            "--file is empty -- a variable given it unset? Give it a value, or leave the flag out"
+        );
+        assert_eq!(filled("--file", " "), Ok(()));
+        assert_eq!(
+            on_disk("--file", ":memory:", "name one").unwrap_err(),
+            "--file :memory: would be a file of that name: name one"
+        );
+        // A file so named, by a path of more than the name.
+        for taken in ["./:memory:", "memory", ":memory", ":MEMORY:", ""] {
+            assert_eq!(on_disk("--file", taken, ""), Ok(()), "{taken:?}");
+        }
+    }
+
+    #[test]
+    fn a_secret_behind_a_byte_order_mark_is_refused() {
+        for marked in [&b"\xef\xbb\xbfsecret"[..], b"\xff\xfes\0", b"\xfe\xff\0s"] {
+            let why = unmarked(marked).unwrap_err();
+            assert!(why.starts_with("begins with a byte order mark: "), "{why}");
+        }
+        // The bytes elsewhere, or a part of the mark, are the secret's own.
+        for taken in [&b""[..], b"secret", b"\xef\xbbs", b"s\xef\xbb\xbf", b"\xff"] {
+            assert_eq!(unmarked(taken), Ok(()), "{taken:?}");
+        }
     }
 
     #[test]

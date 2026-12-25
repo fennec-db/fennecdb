@@ -31,7 +31,9 @@ const BUILD: &str = if cfg!(feature = "test-clock") {
 const USAGE: &str = "\
 usage: fennec-server [options]
 
-  -f, --file <path>         persistent fennecdb file (in-memory when absent)
+  -f, --file <path>         persistent fennecdb file (in-memory when absent;
+                            `:memory:` would be a file so named, and is
+                            refused)
       --http <address>      where the HTTP/JSON endpoint listens
                             default: 127.0.0.1:8080. Port 0 takes one the
                             system picks: the `listening on: http://<address>`
@@ -171,7 +173,8 @@ usage: fennec-server [options]
                             each held to --policy: which collections, which
                             rows (`where owner = $jwt.sub`). Also read from
                             FENNEC_JWT_SECRET; at least 32 bytes
-      --jwt-secret-file <path>  the secret from a file
+      --jwt-secret-file <path>  the secret from a file, refused where a byte
+                            order mark begins it, as an editor may save one
       --jwt-keys <path>     instead of a secret, the keys of a JWKS file
                             (its `keys` list): `oct` keys take HS256 tokens,
                             `RSA` keys an identity provider's RS256 ones and
@@ -260,7 +263,7 @@ usage: fennec-server [options]
                             browser, with the token pasted into the page and
                             no authority of their own. Off by default; keep
                             it on a private network or behind your own auth
-      --studio-connect <origin>  an origin the studio's pages may also send
+      --studio-connect <origin>  one origin the studio's pages may also send
                             requests to: a router (https://router:8080)
       --mcp                 serve MCP, the Model Context Protocol, at POST
                             /mcp (/t/<tenant>/_mcp with --dir): an agent's
@@ -467,10 +470,11 @@ usage: fennec-server [options]
                             bound
 
 A flag given twice takes its last value, unless it is repeatable -- or one
-of the six that hold one thing, each refused a second time: --policy,
---hooks, --jwt-keys, --archive-to, --audit and --http-cors. A flag standing
-where another's value was left out (--http-token $TOKEN --http-read-only
-with TOKEN unset) is refused, never taken for the value.
+of those that hold one thing, each refused a second time: --policy, --hooks,
+--jwt-keys, --archive-to, --audit, --http-cors, --studio-connect and
+--tls-ca. A flag standing where another's value was left out (--http-token
+$TOKEN --http-read-only with TOKEN unset) is refused, never taken for the
+value.
 
 A token or key set empty in the environment is unset; one given empty as a
 flag is refused at the start, as is a variable that is not text, and a token
@@ -495,11 +499,11 @@ fn fail(msg: &str) -> ! {
 
 /// The flags that hold one thing, each refused a second time saying why
 /// (`given::again`): the first given was dropped, and with it a policy's
-/// rules, a hook, a key, the archive somebody counted on -- of two logs the
-/// second, which stayed empty. The later of every other flag is taken: the
-/// deploy kit's units put a deployment's own flags after theirs, and
-/// `examples/collab` gives a node another `--idempotency-ttl`.
-const HOLD_ONE: [(&str, &str); 6] = [
+/// rules, a hook, a key, a CA, an origin, the archive somebody counted on --
+/// of two logs the second, which stayed empty. The later of every other flag
+/// is taken: the deploy kit's units put a deployment's own flags after
+/// theirs, and `examples/collab` gives a node another `--idempotency-ttl`.
+const HOLD_ONE: [(&str, &str); 8] = [
     ("--policy", "one file holds every rule"),
     ("--hooks", "one file holds every hook"),
     ("--jwt-keys", "one file holds every key, in its `keys` list"),
@@ -509,15 +513,14 @@ const HOLD_ONE: [(&str, &str); 6] = [
     ),
     ("--audit", "one file takes the log"),
     ("--http-cors", "it takes one origin, or * for every one"),
+    ("--studio-connect", "it takes one origin"),
+    given::ONE_CA,
 ];
 
-/// What a JWT flag was told, refused at the start where it is empty.
+/// What a flag was told, refused at the start where it is empty: a JWT
+/// flag, the file, an address.
 fn told(value: &str, flag: &str) -> String {
-    if value.is_empty() {
-        fail(&format!(
-            "{flag} is empty -- a variable given it unset? Give it a value, or leave the flag out"
-        ));
-    }
+    given::filled(flag, value).unwrap_or_else(|e| fail(&e));
     value.to_string()
 }
 
@@ -629,24 +632,16 @@ fn health_check(addr: &str) -> Code {
     }
 }
 
-/// Turns tracing on when an endpoint is named, by flag or environment,
-/// and says where the spans go.
-fn start_tracing(options: fennec_http::trace::Options, service: &str) {
-    match options.settings(service) {
-        Err(e) => fail(&e),
-        Ok(None) => {}
-        Ok(Some(s)) => {
-            let (url, sample) = (s.endpoint.url(), s.sample);
-            if let Err(e) = fennec_http::trace::install(s) {
-                fail(&format!("could not start the tracing thread: {e}"));
-            }
-            fennec_http::log!("tracing: OTLP/HTTP JSON to {url}, sampling {sample}");
-            // The last second's spans go out before the process does.
-            durability::before_shutdown(|_| {
-                fennec_http::trace::flush(std::time::Duration::from_secs(2))
-            });
-        }
+/// Turns tracing on, an endpoint named by flag or environment, and says
+/// where the spans go.
+fn start_tracing(s: fennec_http::trace::Settings) {
+    let (url, sample) = (s.endpoint.url(), s.sample);
+    if let Err(e) = fennec_http::trace::install(s) {
+        fail(&format!("could not start the tracing thread: {e}"));
     }
+    fennec_http::log!("tracing: OTLP/HTTP JSON to {url}, sampling {sample}");
+    // The last second's spans go out before the process does.
+    durability::before_shutdown(|_| fennec_http::trace::flush(std::time::Duration::from_secs(2)));
 }
 
 fn main() {
@@ -763,8 +758,13 @@ fn main() {
             demanded.get_or_insert_with(|| flag.to_string());
         }
         match args[i].as_str() {
-            "--file" | "-f" => file = Some(next(&mut i, "--file")),
-            "--http" => http_cfg.addr = next(&mut i, "--http"),
+            "--file" | "-f" => {
+                let path = told(&next(&mut i, "--file"), "--file");
+                let instead = "leave --file out for a database in memory";
+                given::on_disk("--file", &path, instead).unwrap_or_else(|e| fail(&e));
+                file = Some(path);
+            }
+            "--http" => http_cfg.addr = told(&next(&mut i, "--http"), "--http"),
             // `--dir "$DATA"` with DATA unset put the tenants' files in the
             // directory the server was started in, off the volume meant.
             "--dir" => match next(&mut i, "--dir") {
@@ -815,7 +815,7 @@ fn main() {
                 let v = next(&mut i, "--max-memory");
                 http_cfg.max_memory = given::mib(flag, &v).unwrap_or_else(|e| fail(&e));
             }
-            "--metrics" => metrics = Some(next(&mut i, "--metrics")),
+            "--metrics" => metrics = Some(told(&next(&mut i, "--metrics"), "--metrics")),
             flag @ ("--tenant-max-bytes"
             | "--tenant-max-rows"
             | "--tenant-max-streams"
@@ -1234,21 +1234,22 @@ fn main() {
     // address and then answered nothing. The environment's are unset when
     // empty (`given::secret`), so only a flag reaches here empty.
     // Nor is one no request can carry (`given::carried`), which a variable's
-    // was held to as it was read: the server answered every request 401.
+    // was held to as it was read: the server answered every request 401. A
+    // name `--follow` takes is held to being one here too, before the file
+    // it is mirrored into is made.
     for (flag, value, carried) in [
         ("--http-token", http_cfg.token.as_deref(), true),
         ("--admin-token", http_cfg.admin_token.as_deref(), true),
         ("--replication-token", replication_token.as_deref(), true),
         ("--jwt-secret", jwt_secret.as_deref(), false),
         ("--jwt-keys", jwt_keys.as_deref(), false),
+        ("--follow-table", follow_table.as_deref(), false),
+        ("--follow-into", follow_into.as_deref(), false),
+        ("--follow-slot", follow_slot.as_deref(), false),
+        ("--follow-publication", follow_publication.as_deref(), false),
     ] {
         let Some(value) = value else { continue };
-        if value.is_empty() {
-            fail(&format!(
-                "{flag} is empty -- a variable given it unset? Give it a value, or leave \
-                 the flag out"
-            ));
-        }
+        given::filled(flag, value).unwrap_or_else(|e| fail(&e));
         if carried {
             given::carried(flag, value).unwrap_or_else(|e| fail(&e));
         }
@@ -1283,25 +1284,25 @@ fn main() {
         }
     }
 
-    // The files the flags name, opened as the user the server runs as: the
-    // CAs before any dial, the audit log before any request.
+    // The files the flags name, read as the user the server runs as: the
+    // CAs before any dial. The one a start makes, the audit log, waits for
+    // the whole line to be taken, below.
     if let Some(pem) = &tls_ca {
         fennec_http::dial::trust_ca(pem).unwrap_or_else(|e| fail(&e));
     }
-    if let Some(path) = &audit_path {
-        if let Err(e) = fennec_http::audit::open(std::path::Path::new(path)) {
-            fail(&format!("could not open {path}: {e}"));
-        }
-    }
     if let Some(path) = &jwt_secret_file {
         not_stdin("--jwt-secret-file", path);
-        match std::fs::read_to_string(path) {
-            Ok(s) if s.trim_end_matches(['\n', '\r']).is_empty() => {
-                fail(&format!("--jwt-secret-file {path} is empty"))
-            }
-            Ok(s) => jwt_secret = Some(s.trim_end_matches(['\n', '\r']).to_string()),
-            Err(e) => fail(&format!("could not read {path}: {e}")),
+        let secret = std::fs::read_to_string(path)
+            .unwrap_or_else(|e| fail(&format!("could not read {path}: {e}")));
+        // Taken with an editor's mark before it, the secret verified no
+        // token its issuer signs, each 401 for its signature.
+        given::unmarked(secret.as_bytes())
+            .unwrap_or_else(|why| fail(&format!("--jwt-secret-file {path} {why}")));
+        let secret = secret.trim_end_matches(['\n', '\r']);
+        if secret.is_empty() {
+            fail(&format!("--jwt-secret-file {path} is empty"));
         }
+        jwt_secret = Some(secret.to_string());
     }
     if let Some(path) = &policy_path {
         not_stdin("--policy", path);
@@ -1387,7 +1388,10 @@ fn main() {
         http_cfg.mcp = Some(Arc::new(o));
     }
 
-    start_tracing(tracing, "fennec-server");
+    // Read with the line, refused with it; its thread is started past it.
+    let tracing = tracing
+        .settings("fennec-server")
+        .unwrap_or_else(|e| fail(&e));
 
     let replicating = replication_token.as_deref().is_some_and(|t| !t.is_empty());
     if replica_of.is_some() && !replicating {
@@ -1513,6 +1517,10 @@ fn main() {
             keep: archive_keep,
         }
     });
+    if let (Some(b), Some(path)) = (&bucket, &file) {
+        b.check(std::path::Path::new(path))
+            .unwrap_or_else(|refused| fail(&refused.0));
+    }
     let archive = archive_to.map(|to| fennec_server::archive_self::ArchiveTo {
         dir: to.into(),
         key: archive_key,
@@ -1641,6 +1649,13 @@ fn main() {
             fail(&refused);
         }
     }
+    // An address that is none is the line's fault too: left to the bind, it
+    // was refused once the file was made and open.
+    for (flag, on) in ["--http", "--metrics"].iter().zip(&listeners) {
+        if let Some(refused) = on.malformed(flag) {
+            fail(&refused);
+        }
+    }
     // Every one shorter is on loopback alone, which a proxy or a router in
     // front takes past this machine: the first request through one warns
     // of them (`fennec_http::kept_short`), as of a hook's secret on such a
@@ -1688,8 +1703,7 @@ fn main() {
     {
         fail(&format!("could not open the metrics endpoint: {refused}"));
     }
-
-    if let Some(dir) = dir {
+    if dir.is_some() {
         if promote {
             fail(
                 "a tenant is promoted one at a time, by the router: \
@@ -1704,6 +1718,23 @@ fn main() {
         if metrics_cfg.is_some() {
             fail("with --dir the HTTP listener serves /_metrics: --metrics is for a --file server");
         }
+    }
+
+    // The line is taken whole, and only now what it has a start make: the
+    // audit log, before any request. Opened among the files read, a line
+    // refused after it -- a quota without --dir, a variable that is not
+    // text -- left a log made. The exporter's thread after it, which a log
+    // that cannot be opened starts none of.
+    if let Some(path) = &audit_path {
+        if let Err(e) = fennec_http::audit::open(std::path::Path::new(path)) {
+            fail(&format!("could not open {path}: {e}"));
+        }
+    }
+    if let Some(settings) = tracing {
+        start_tracing(settings);
+    }
+
+    if let Some(dir) = dir {
         let repl = replication_token.filter(|_| replicating).map(|token| {
             fennec_http::tenants::Replicated {
                 token,

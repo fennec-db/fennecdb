@@ -105,6 +105,58 @@ fn every_token_given_empty_as_a_flag_is_refused() {
     assert!(log.contains("is empty"), "{log}");
 }
 
+/// A secret's file an editor saved with a byte order mark is refused (2)
+/// naming it and the mark, before the database is made: taken with the mark
+/// in the secret, every token its issuer signs was 401, and every event a
+/// hook's sender signs. A key file was refused as no key, and not told why.
+#[test]
+fn a_secret_s_file_behind_a_byte_order_mark_is_refused() {
+    let at = |name: &str, text: &str| {
+        let path = tmp("tokens", name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let secret = "s".repeat(40);
+    let marked = at("marked.secret", &format!("\u{feff}{secret}\n"));
+    let key = at("marked.key", &format!("\u{feff}{}\n", "ab".repeat(32)));
+    let policy = at("marked.policy", "docs read\n");
+    let line = at("marked.hooks", &format!("# hooks\ngh github {marked}\n"));
+    let whole = at("marked-whole.hooks", "\u{feff}gh github nowhere\n");
+    let archive = tmp("tokens", "marked-archive");
+    let path = tmp("tokens", "marked.fennec");
+    let file = ["--file", path.to_str().unwrap()];
+    let mark = "begins with a byte order mark: save";
+    for (args, why) in [
+        (
+            &["--jwt-secret-file", &marked, "--policy", &policy][..],
+            format!("--jwt-secret-file {marked} {mark}"),
+        ),
+        (
+            &[
+                "--archive-to",
+                archive.to_str().unwrap(),
+                "--archive-key-file",
+                &key,
+            ],
+            format!("--archive-key-file {key}: {key} {mark}"),
+        ),
+        (
+            &["--hooks", &line],
+            format!("{line}: hooks file line 2: a secret {mark}"),
+        ),
+        (
+            &["--hooks", &whole],
+            format!("{whole}: the hooks file {mark}"),
+        ),
+    ] {
+        let (code, log) = ended(command_env(&[&file, args].concat(), &[]), EXIT);
+        assert_eq!(code, 2, "{args:?}: {log}");
+        assert!(log.contains(&why), "{args:?}: {log}");
+        assert!(!log.contains(&secret), "{args:?}: {log}");
+        assert!(!path.exists() && !archive.exists(), "{args:?}: {log}");
+    }
+}
+
 #[test]
 fn a_secret_set_empty_in_the_environment_is_none() {
     // Left empty, FENNEC_JWT_SECRET and FENNEC_JWT_KEYS were taken for keys,
@@ -139,6 +191,7 @@ fn a_variable_that_is_not_text_is_refused() {
     use std::os::unix::ffi::OsStrExt;
     let raw = std::ffi::OsStr::from_bytes(b"\xff\xfe\x01");
     let path = tmp("tokens", "raw.fennec");
+    let audit = tmp("tokens", "raw-audit.log");
     let run = |var: &str, args: &[&str]| {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_fennec-server"));
         // A bucket's credentials, which its address is refused after.
@@ -152,10 +205,18 @@ fn a_variable_that_is_not_text_is_refused() {
             .stderr(std::process::Stdio::piped());
         ended(cmd.spawn().unwrap(), EXIT)
     };
-    let file = ["--http", "127.0.0.1:0", "--file", path.to_str().unwrap()];
+    let file = [
+        "--http",
+        "127.0.0.1:0",
+        "--file",
+        path.to_str().unwrap(),
+        "--audit",
+        audit.to_str().unwrap(),
+    ];
     let archive = tmp("tokens", "raw-archive");
     let to = ["--archive-to", archive.to_str().unwrap()];
     let bucket = ["--archive-to", "s3://bkt/app"];
+    let restore = ["--restore-from", "s3://bkt/app"];
     let follow = [
         "--follow",
         "postgres://app@127.0.0.1:1/db",
@@ -171,6 +232,7 @@ fn a_variable_that_is_not_text_is_refused() {
         ("FENNEC_KEY_FILE", &to),
         ("AWS_ENDPOINT_URL", &bucket),
         ("AWS_SECRET_ACCESS_KEY", &bucket),
+        ("AWS_REGION", &restore),
         ("OTEL_EXPORTER_OTLP_ENDPOINT", &[]),
         ("PGPASSWORD", &follow),
     ] {
@@ -180,7 +242,11 @@ fn a_variable_that_is_not_text_is_refused() {
             log.contains(&format!("{var} is set and is not text (UTF-8): ")),
             "{var}: {log}"
         );
-        assert!(!path.exists() && !archive.exists(), "{var}: {log}");
+        let lock = path.with_extension("fennec.lock");
+        assert!(
+            [&path, &lock, &archive, &audit].iter().all(|p| !p.exists()),
+            "{var}: {log}"
+        );
     }
 
     let (code, log) = run("FENNEC_HTTP_TOKEN", &["--version"]);

@@ -100,6 +100,21 @@ pub struct BucketTo {
     pub keep: Option<Duration>,
 }
 
+impl BucketTo {
+    /// Refuses with the line, before a file is made, what [`start`] would
+    /// refuse under `<file>.lock` of the buckets it opens for `file`: an
+    /// endpoint, a region, the environment's keys. Nothing is asked of a
+    /// store, and `--restore-from` is read, as there, where the file is
+    /// missing.
+    pub fn check(&self, file: &Path) -> Result<(), Refused> {
+        let from = self.from.as_ref().filter(|_| !file.exists());
+        for url in self.to.iter().chain(from) {
+            bucket(url, self.endpoint.as_deref(), None)?;
+        }
+        Ok(())
+    }
+}
+
 /// A start refused: its words, and the code the process exits with.
 pub struct Refused(pub String, pub Code);
 
