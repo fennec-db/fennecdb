@@ -1501,6 +1501,10 @@ fennec types --lang python data.fennec              # a row in Python, Go, C#, S
                                                     # (a named statement's arguments and answer, too)
 </pre>
 
+<p><code>-o &lt;path&gt;</code> writes them to a file itself, and never over a
+database, a sealed backup or the file they are read from:
+<code>-o app.fennec</code> for <code>app.fennecql</code> is refused.</p>
+
 <pre data-lang="ts">import { Fennec } from './fennec.js';
 import type { FennecSchema } from './fennec-schema.js';
 

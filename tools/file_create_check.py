@@ -130,13 +130,6 @@ ALLOWED = {
             "renamed to its name once held to its size and range: it replaces nothing, so no mode is kept",
         ),
     },
-    "crates/fennec-cli/src/backup/bucket.rs": {
-        "fs::rename(": (
-            1,
-            "`fennec verify s3://`'s newest image, fetched 0600 by bucket_line::read::fetch into a "
-            "directory beside the others and moved in with them: it replaces nothing, so no mode is kept",
-        ),
-    },
     "crates/fennec-archive/src/node_archive.rs": {
         "fs::rename(": (1, "a tenant's archive directory moved aside, its inode and its mode with it"),
     },

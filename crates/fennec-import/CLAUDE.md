@@ -7,7 +7,13 @@
 ### Replication and archives
 
 **[`--follow` confirms nothing that is not on disk.](../../docs/design/replication.md#follow)**
-Every write is a put or delete by id; the mirror is a `fennec-server` thread,
+Every write is a put or delete by id but the copy's, which inserts, as a
+plain import's does: an id met twice stops it, never a row written over
+another (`load::repeated`). An option that would be passed over is refused
+(`args::option`, `map::typed_once`), in the names its reader has for the
+flags (`args::follow_flags`, `Options::follows`). What the file alone refuses
+comes before a slot is made (`follow::fits`), and an end no later start gets
+past names the slot it leaves (`follow::holding`). The mirror is a `fennec-server` thread,
 its collections' only writer. A follower that stops cleanly ends its
 stream as the protocol does and returns once the server let its slot go
 (`WalStream::end`), every read and write of that wait held to what is left
@@ -61,8 +67,9 @@ its values are looked at (`Source::next_counted`: a SQLite row its record's
 length and the defaults it lacks) and a number its field makes text as
 it is made (`adapt`), never value by value where the source knows them.
 A table's columns are read where SQLite puts them -- comments spaces, a
-VIRTUAL generated column in no record and named in the summary
-(`Source::left_out`), `""` kept as `column<N>`, a lacking column its
+VIRTUAL generated column in no record and named in the summary and in the
+refusal of a flag that names it (`Source::left_out`), `""` kept as
+`column<N>`, a lacking column its
 default as `valueFromExpr` reads it or refused (`default_of`) -- and a
 file beside a non-empty `-wal` or a hot `-journal`, looked for beside the
 file a link leads to and opened by that one path (`resolved`), or one

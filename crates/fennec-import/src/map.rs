@@ -40,13 +40,43 @@ impl Plan {
     }
 }
 
+/// A source's columns and its plan, the columns its rows do not carry
+/// ([`Source::left_out`]) said among the plan's warnings, and in the refusal
+/// of a flag that names one.
+///
+/// [`Source::left_out`]: crate::Source::left_out
+pub fn plan_of(src: &mut dyn crate::Source, opts: &Options) -> Result<(Vec<Column>, Plan)> {
+    let columns = src.columns()?;
+    let left_out = src.left_out();
+    let mut plan = planned(&columns, &left_out, opts)?;
+    plan.warnings
+        .extend(left_out.into_iter().map(|(_, said)| said));
+    Ok((columns, plan))
+}
+
 /// Produces a plan from the column list. It writes nothing.
 pub fn plan(columns: &[Column], opts: &Options) -> Result<Plan> {
+    planned(columns, &[], opts)
+}
+
+fn planned(columns: &[Column], left_out: &[(String, String)], opts: &Options) -> Result<Plan> {
     if columns.is_empty() {
         return Err(Error::Query("the source table has no columns".into()));
     }
+    // A name no row brings a value for: of a column left out it was said
+    // that the source has none of the name, which it has.
+    let at = |name: &str, flag: &str| {
+        if let Some(at) = columns.iter().position(|c| c.name == name) {
+            return Ok(at);
+        }
+        Err(match left_out.iter().find(|(n, _)| n == name) {
+            Some((_, said)) => Error::Type(format!("{said}, so no {flag} can name it")),
+            None => Error::NotFound(format!("the source has no `{name}` column ({flag})")),
+        })
+    };
     let mut warnings = Vec::new();
-    let id_col = pick_id(columns, opts, &mut warnings)?;
+    let id_col = pick_id(columns, opts, &at, &mut warnings)?;
+    typed_once(opts, id_col, &at)?;
 
     let mut fields: Vec<Field> = Vec::with_capacity(columns.len());
     let mut targets: Vec<Target> = Vec::with_capacity(columns.len());
@@ -113,19 +143,21 @@ pub fn plan(columns: &[Column], opts: &Options) -> Result<Plan> {
     })
 }
 
+/// Where the column a flag names is, or the refusal of one that is not
+/// there.
+type At<'a> = &'a dyn Fn(&str, &str) -> Result<usize>;
+
 /// Which column becomes the document id.
 fn pick_id(
     columns: &[Column],
     opts: &Options,
+    at: At,
     warnings: &mut Vec<String>,
 ) -> Result<Option<usize>> {
     match &opts.id {
         IdSource::Generated => Ok(None),
         IdSource::Column(name) => {
-            let i = columns
-                .iter()
-                .position(|c| &c.name == name)
-                .ok_or_else(|| Error::NotFound(format!("the source has no `{name}` column")))?;
+            let i = at(name, "--id")?;
             if columns[i].ty != Some(DataType::Int) {
                 return Err(Error::Type(format!(
                     "the `{name}` column is of type {}; a document id must be a positive integer",
@@ -155,7 +187,36 @@ fn pick_id(
     }
 }
 
-/// The target type of a column: `--cast` first, then `--vector`, then inference.
+/// Holds each `--cast` and `--vector` to a column of the source that is a
+/// field, given its type once. A name no column has was passed over, the
+/// column meant keeping the type found for it; of two types for one column
+/// the first was taken, a `--cast` over a `--vector`; and one for the
+/// document id went unused, `--cast id=int` too, which asks for what the id
+/// is.
+fn typed_once(opts: &Options, id_col: Option<usize>, at: At) -> Result<()> {
+    let casts = opts.casts.iter().map(|(name, _)| ("--cast", name));
+    let vectors = opts.vectors.iter().map(|(name, _)| ("--vector", name));
+    let mut typed = Vec::new();
+    for (flag, name) in casts.chain(vectors) {
+        let at = at(name, flag)?;
+        if Some(at) == id_col {
+            let or_none = match opts.follows {
+                true => "",
+                false => ", or give --id none to make it a field",
+            };
+            return Err(Error::Type(format!(
+                "`{name}` is the document id, always an integer: leave its {flag} out{or_none}"
+            )));
+        }
+        if typed.contains(&at) {
+            return Err(Error::Type(format!("`{name}` is given a type twice")));
+        }
+        typed.push(at);
+    }
+    Ok(())
+}
+
+/// The target type of a column: `--cast` or `--vector`, or inference.
 fn resolve_type(c: &Column, opts: &Options, warnings: &mut Vec<String>) -> Result<DataType> {
     if let Some((_, ty)) = opts.casts.iter().find(|(n, _)| *n == c.name) {
         return Ok(ty.clone());
@@ -313,6 +374,70 @@ mod tests {
         o.casts.push(("price".into(), DataType::Int));
         let p = plan(&c, &o).unwrap();
         assert_eq!(p.schema.field("price").unwrap().ty, DataType::Int);
+    }
+
+    /// `--cast` and `--vector` name a column of the source, each column
+    /// once, and never the one the ids come from: passed over, a name
+    /// misspelt left its column the type found for it; of two types the
+    /// first was taken; and the document id stayed an integer unsaid.
+    #[test]
+    fn a_type_is_given_a_column_once() {
+        let given = |flags: &[(&str, &str)], id: IdSource| {
+            let mut o = Options::new("m");
+            o.id = id;
+            for (flag, value) in flags {
+                crate::args::option(&mut o, flag, value).unwrap().unwrap();
+            }
+            plan(&cols(), &o)
+                .map(|p| p.schema)
+                .map_err(|e| e.to_string())
+        };
+        for (flags, says) in [
+            (
+                &[("--cast", "tilte=bytes")][..],
+                "not found: the source has no `tilte` column (--cast)",
+            ),
+            (
+                &[("--vector", "embd:8")],
+                "not found: the source has no `embd` column (--vector)",
+            ),
+            (
+                &[("--cast", "title=text"), ("--cast", "title=bytes")],
+                "type error: `title` is given a type twice",
+            ),
+            (
+                &[("--vector", "embed:8"), ("--vector", "embed:2")],
+                "type error: `embed` is given a type twice",
+            ),
+            (
+                &[("--vector", "embed:8"), ("--cast", "embed=bytes")],
+                "type error: `embed` is given a type twice",
+            ),
+            (
+                &[("--cast", "id=text")],
+                "type error: `id` is the document id, always an integer: leave its --cast out, \
+                 or give --id none to make it a field",
+            ),
+            (
+                &[("--cast", "id=int")],
+                "type error: `id` is the document id, always an integer: leave its --cast out, \
+                 or give --id none to make it a field",
+            ),
+        ] {
+            assert_eq!(given(flags, IdSource::Auto).unwrap_err(), says, "{flags:?}");
+        }
+        // A follower takes no `--id none`, so none is advised.
+        let mut o = Options::new("m");
+        o.follows = true;
+        o.casts.push(("id".into(), DataType::Int));
+        assert_eq!(
+            plan(&cols(), &o).unwrap_err().to_string(),
+            "type error: `id` is the document id, always an integer: leave its --cast out"
+        );
+        let both = [("--cast", "title=bytes"), ("--vector", "embed:8")];
+        assert!(given(&both, IdSource::Auto).is_ok());
+        let s = given(&[("--cast", "id=text")], IdSource::Generated).unwrap();
+        assert_eq!(s.field(RENAMED_ID).unwrap().ty, DataType::Text);
     }
 
     #[test]

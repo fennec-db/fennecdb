@@ -154,6 +154,12 @@ BREAKS = [
     {"surface": "fennec.d.ts", "symbol": "CallAnswer", "change": "declaration changed",
      "before": "e622e1112792", "after": "1c86f85ea8bf", "release": "1.0",
      "reason": "examples-small-gaps (wickfen's F12): a call's answer names the history its seq is a change of, history (a string, or null where the server names none), as run's and batch's do, so another client reads after it with { after: { seq, history } }. A member added to each half of the answer: a caller's code type-checks and runs as before, and changes nothing"},
+    {"surface": "cli", "symbol": "fennec exit 1", "change": "exit code meaning changed",
+     "before": "e68467f6aecd", "after": "5dcc2beaf7c5", "release": "1.0",
+     "reason": "freeze-copies (script-failures-exit-0): a script on stdin that a statement or a `.` command of failed runs on to its end as it did and exits 1 there, where it exited 0 and the cron that ran it was told that a migration refused half way went well; -c over the same text exits 1. A script that means to go on past a statement that may fail writes one that does not: `create collection if not exists`"},
+    {"surface": "cli", "symbol": "fennec exit 0", "change": "exit code meaning changed",
+     "before": "a2027ce966f8", "after": "af9b103ac087", "release": "1.0",
+     "reason": "freeze-copies (script-failures-exit-0): the same change's other half, 0 for a script every statement and `.` command of which did what it was asked. A session typed at a terminal ends 0 as it did, and so does -c: a caller of either changes nothing"},
 ]
 
 

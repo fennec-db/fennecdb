@@ -471,10 +471,10 @@ usage: fennec-server [options]
 
 A flag given twice takes its last value, unless it is repeatable -- or one
 of those that hold one thing, each refused a second time: --policy, --hooks,
---jwt-keys, --archive-to, --audit, --http-cors, --studio-connect and
---tls-ca. A flag standing where another's value was left out (--http-token
-$TOKEN --http-read-only with TOKEN unset) is refused, never taken for the
-value.
+--jwt-keys, --archive-to, --restore-from, --audit, --http-cors,
+--studio-connect and --tls-ca. A flag standing where another's value was
+left out (--http-token $TOKEN --http-read-only with TOKEN unset) is refused,
+never taken for the value.
 
 A token or key set empty in the environment is unset; one given empty as a
 flag is refused at the start, as is a variable that is not text, and a token
@@ -499,11 +499,12 @@ fn fail(msg: &str) -> ! {
 
 /// The flags that hold one thing, each refused a second time saying why
 /// (`given::again`): the first given was dropped, and with it a policy's
-/// rules, a hook, a key, a CA, an origin, the archive somebody counted on --
-/// of two logs the second, which stayed empty. The later of every other flag
-/// is taken: the deploy kit's units put a deployment's own flags after
-/// theirs, and `examples/collab` gives a node another `--idempotency-ttl`.
-const HOLD_ONE: [(&str, &str); 8] = [
+/// rules, a hook, a key, a CA, an origin, the archive somebody counted on,
+/// the line to start from -- of two logs the second, which stayed empty. The
+/// later of every other flag is taken: the deploy kit's units put a
+/// deployment's own flags after theirs, and `examples/collab` gives a node
+/// another `--idempotency-ttl`.
+const HOLD_ONE: [(&str, &str); 9] = [
     ("--policy", "one file holds every rule"),
     ("--hooks", "one file holds every hook"),
     ("--jwt-keys", "one file holds every key, in its `keys` list"),
@@ -511,6 +512,7 @@ const HOLD_ONE: [(&str, &str); 8] = [
         "--archive-to",
         "a server archives into one place, a directory or a bucket",
     ),
+    ("--restore-from", "a server starts from one line"),
     ("--audit", "one file takes the log"),
     ("--http-cors", "it takes one origin, or * for every one"),
     ("--studio-connect", "it takes one origin"),
@@ -1123,6 +1125,10 @@ fn main() {
             }
             "--studio-connect" => studio_connect = Some(next(&mut i, "--studio-connect")),
             "--follow" => follow_url = Some(next(&mut i, "--follow")),
+            // The last of two was mirrored, and the first said nowhere.
+            "--follow-table" if follow_table.is_some() => {
+                fail("--follow-table a second time: a server mirrors one table")
+            }
             "--follow-table" => follow_table = Some(next(&mut i, "--follow-table")),
             "--follow-into" => follow_into = Some(next(&mut i, "--follow-into")),
             "--follow-slot" => follow_slot = Some(next(&mut i, "--follow-slot")),
@@ -1134,7 +1140,7 @@ fn main() {
                 let as_import = format!("--{}", &flag["--follow-".len()..]);
                 match fennec_import::args::option(&mut follow_opts, &as_import, &v) {
                     Some(Ok(())) => follow_named = true,
-                    Some(Err(e)) => fail(&e.replace(&as_import, flag)),
+                    Some(Err(e)) => fail(&fennec_import::args::follow_flags(&e)),
                     None => fail(&format!("unknown option: {flag}\n\n{USAGE}")),
                 }
             }

@@ -671,6 +671,46 @@ fn records_before_the_durable_point_are_read_as_the_image_is() {
     cleanup(dir, path);
 }
 
+/// An image says at its front the change it is of and the history it holds,
+/// read off its first bytes alone (`engine::image_front`), as the image
+/// loaded whole says them: on the root's history, which it writes no record
+/// of, and on one forked, checked and plain. Cut inside that record or with
+/// a byte of it changed it is refused, never read as the root's.
+#[test]
+fn an_image_says_its_change_and_history_at_its_front() {
+    use fennec_core::engine::{image_front, plain_image, MAGIC};
+    let mut db = Database::new();
+    run(&mut db, "create collection t (v text)");
+    run(&mut db, "put t {v: \"one\"}");
+    let root = db.snapshot();
+    assert_eq!(
+        image_front(&root).unwrap(),
+        (db.change_seq(), Default::default())
+    );
+    db.fork(7).unwrap();
+    run(&mut db, &format!("put t {{v: \"{}\"}}", "x".repeat(4096)));
+    db.fork(9).unwrap();
+    let image = db.snapshot();
+    assert_eq!(db.history().lineage, [(7, 2), (9, 3)]);
+    for image in [plain_image(&image).unwrap(), image] {
+        let mut whole = Database::new();
+        whole.load(&image).unwrap();
+        let said = (whole.change_seq(), whole.history().clone());
+        assert_eq!(said, (3, db.history().clone()));
+        assert_eq!(image_front(&image).unwrap(), said);
+        assert_eq!(image_front(&image[..128]).unwrap(), said);
+        // The signature, the counter's head, then the history's record.
+        let at = MAGIC.len() + 17;
+        let e = image_front(&image[..at + 8]).unwrap_err().to_string();
+        assert!(e.contains("runs past the image's first 33 bytes"), "{e}");
+    }
+    let mut changed = db.snapshot();
+    changed[MAGIC.len() + 17 + 8] ^= 1;
+    let e = image_front(&changed).unwrap_err().to_string();
+    assert!(e.contains("fails its checksum"), "{e}");
+    assert!(image_front(b"no image").is_err());
+}
+
 /// A page lost across a record's head -- a disk's write cache, out of
 /// order -- stops the walk at the head, and the records after it are found
 /// at whatever byte they start. One whole after it claims the file durable

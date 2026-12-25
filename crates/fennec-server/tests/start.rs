@@ -251,10 +251,11 @@ fn refused(tag: &str, args: &[&str]) -> String {
 
 /// A flag that holds one thing is refused a second time, with why: the first
 /// given was dropped in silence, and with it a policy's rules, a hook, a
-/// key, a CA, the archive somebody counted on, an origin -- of two logs the
-/// second, which stayed empty. The later of any other flag stands for the
-/// one before: the deploy kit's units put a deployment's flags after theirs,
-/// and examples/collab gives a node another `--idempotency-ttl`.
+/// key, a CA, the archive somebody counted on, the line to start from, an
+/// origin -- of two logs the second, which stayed empty. The later of any
+/// other flag stands for the one before: the deploy kit's units put a
+/// deployment's flags after theirs, and examples/collab gives a node another
+/// `--idempotency-ttl`.
 #[test]
 fn a_flag_that_holds_one_thing_is_refused_a_second_time() {
     for (flag, why) in [
@@ -265,6 +266,7 @@ fn a_flag_that_holds_one_thing_is_refused_a_second_time() {
             "--archive-to",
             "a server archives into one place, a directory or a bucket",
         ),
+        ("--restore-from", "a server starts from one line"),
         ("--audit", "one file takes the log"),
         ("--http-cors", "it takes one origin, or * for every one"),
         ("--studio-connect", "it takes one origin"),

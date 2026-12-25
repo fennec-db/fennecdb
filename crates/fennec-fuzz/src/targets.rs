@@ -49,7 +49,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "image",
-        about: "a .fennec file opened read into memory (Database::load) and mapped as a server opens it (load_mapped: an image's index of its frames adopted, in shares on threads, the rest replayed in place), each read whole, its indexes built and its vectors linked, and its records applied as a replica applies a primary's",
+        about: "a .fennec file opened read into memory (Database::load) and mapped as a server opens it (load_mapped: an image's index of its frames adopted, in shares on threads, the rest replayed in place), each read whole, its indexes built and its vectors linked, its front alone read for the history it holds (engine::image_front), and its records applied as a replica applies a primary's",
         max_len: 256 << 10,
         smoke: 35_000,
         seeds: image_seeds,
@@ -1641,6 +1641,7 @@ fn image(data: &[u8]) {
         fennec_core::engine::resum_all(&mut file);
     }
     let _ = fennec_core::engine::check_records(&file);
+    let _ = fennec_core::engine::image_front(&file);
     let mut db = Database::new();
     db.set_clock(Some(CLOCK));
     if db.load(&file).is_ok() {
@@ -3390,6 +3391,7 @@ fn bucket_object(sealed: bool, bytes: &[u8]) {
     let first = u64::from_le_bytes(bytes[..8].try_into().unwrap()).max(1);
     let said = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
     let last = (bytes[16] & 1 == 1).then_some(said);
+    let short = bytes[16] & 2 == 2;
     let body = &bytes[17..];
     let name = Name::Segment { first, gen: 1 };
     let pick = Pick {
@@ -3398,6 +3400,7 @@ fn bucket_object(sealed: bool, bytes: &[u8]) {
         size: body.len() as u64,
         first,
         last,
+        short,
     };
     // The body as a head, its object's size the one the input says: taken,
     // that size is at least what the first write's head accounts for, its
@@ -3412,7 +3415,7 @@ fn bucket_object(sealed: bool, bytes: &[u8]) {
     if let Ok((end, _)) = checked(bucket_line(sealed), &pick, body.to_vec()) {
         assert!(end >= first);
         if let Some(l) = last {
-            assert_eq!(end, l);
+            assert!(end == l || short && end < l);
         }
     }
 }
@@ -4266,6 +4269,7 @@ mod tests {
                 size: body.len() as u64,
                 first,
                 last: Some(last),
+                short: false,
             };
             let opened = checked(bucket_line(true), &pick, body.to_vec());
             // Seeds of a first change one past the object's are refused.

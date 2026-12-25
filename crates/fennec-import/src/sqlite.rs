@@ -2252,16 +2252,17 @@ impl Source for Reader {
         self.table.row(&cell, self.pager.encoding).map(Some)
     }
 
-    fn left_out(&self) -> Vec<String> {
+    fn left_out(&self) -> Vec<(String, String)> {
         self.table
             .virtuals
             .iter()
             .map(|name| {
-                format!(
+                let said = format!(
                     "`{}` is a VIRTUAL generated column, which SQLite computes as a row \
                      is read and never stores: left out",
                     shown(name)
-                )
+                );
+                (name.clone(), said)
             })
             .collect()
     }

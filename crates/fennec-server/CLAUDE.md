@@ -47,7 +47,9 @@ the first is an image the archive refuses.
 (fennec-archive's `bucket_line::fence`) under `<file>.lock` before the file opens -- the
 store probed, a missing file restored as a reader before a live holder is
 asked, caught up to the line's end as the claim read it, a file there held
-to it -- and puts its `.start` there before any write. The engine refuses a
+to it -- and puts its `.start` there before any write. A `--restore-from`
+line not there fails the start unless it is the one `--archive-to` begins:
+no server starts empty for it. The engine refuses a
 write past the lease's end or the 30 s lag bound as its block lands
 (`Database::set_fence`, `Gate::writes`); `handle_home` refuses an unmarked
 request past the lease as it is let in and asks again as its answer goes

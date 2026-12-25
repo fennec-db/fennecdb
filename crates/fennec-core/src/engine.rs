@@ -1756,6 +1756,42 @@ pub fn plain_image(image: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The change an image is of and the history it holds, read off its first
+/// bytes, `front`: the counter's head and the history's record, which every
+/// image begins with ([`Database::snapshot`]), the root's where it has
+/// none. An archive asks it of its last image, which may be larger than the
+/// memory a read of the whole takes (`fennec_archive::archive`).
+#[cfg(not(target_arch = "wasm32"))]
+#[deny(clippy::arithmetic_side_effects)]
+pub fn image_front(front: &[u8]) -> Result<(u64, History)> {
+    if !front.starts_with(MAGIC) {
+        return Err(Error::Corrupt("invalid fennecdb signature".into()));
+    }
+    let mut walk = Walk::new(front, MAGIC.len());
+    let mut seq = 0;
+    while let Some(r) = walk.next()? {
+        if !r.holds(front) {
+            return Err(Error::Corrupt(format!(
+                "the record at {} fails its checksum",
+                r.at
+            )));
+        }
+        match r.kind {
+            REC_SEQ => seq = u64::from_le_bytes(r.body[..8].try_into().unwrap()),
+            REC_HISTORY => return Ok((seq, History::decode(r.body)?)),
+            _ => return Ok((seq, History::default())),
+        }
+    }
+    match walk.torn {
+        true => Err(Error::Corrupt(format!(
+            "the record at {} runs past the image's first {} bytes",
+            walk.pos,
+            front.len()
+        ))),
+        false => Ok((seq, History::default())),
+    }
+}
+
 /// A record inside a block, a spill or a land: `[kind][collection id]
 /// [length][body]`, with no sum of its own -- the record around it holds it.
 fn frame_into(out: &mut Vec<u8>, kind: u8, cid: u32, body: &[u8]) {

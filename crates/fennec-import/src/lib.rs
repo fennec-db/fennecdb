@@ -122,11 +122,12 @@ pub trait Source {
         None
     }
 
-    /// What the source has that its rows do not carry, a line each, which
-    /// the import's summary names beside its warnings: a SQLite table's
-    /// VIRTUAL generated columns, which SQLite computes as a row is read and
-    /// never stores.
-    fn left_out(&self) -> Vec<String> {
+    /// The columns the source has that its rows do not carry -- a SQLite
+    /// table's VIRTUAL generated ones, which SQLite computes as a row is read
+    /// and never stores -- each by its name and the line that says so, which
+    /// the import's summary has beside its warnings and the refusal of a flag
+    /// naming one says (`map::plan_of`).
+    fn left_out(&self) -> Vec<(String, String)> {
         Vec::new()
     }
 
@@ -181,6 +182,10 @@ pub struct Options {
     /// `--batch <N>` -- documents per `put` statement, at most: a batch is
     /// put sooner once its rows hold [`BATCH_BYTES`].
     pub batch: usize,
+    /// `--follow` -- a row is found again by its key, the document id, so no
+    /// refusal advises `--id none`. The follower sets it of itself
+    /// (`follow::ask`).
+    pub follows: bool,
 }
 
 /// The `put` batch size. The value fennec-bench uses in its own measurements
@@ -226,6 +231,7 @@ impl Options {
             filter: None,
             limit: None,
             batch: DEFAULT_BATCH,
+            follows: false,
         }
     }
 }

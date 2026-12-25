@@ -18,11 +18,14 @@ the tag before it (the first's, the head) and its place; its head names
 what it is (`seal::Binding`: role, archive, tenant, its name's numbers),
 which every read holds it to (`Archive::held`), one read unopened
 vouched for by its first frame (`seal::vouched_in`), `began` held and
-`presence` sealed. A frame holds a mebibyte at most (`seal::FRAME`), its
-length checked, never cast, a longer batch going out in frames of whole
-records; a key file others can read is warned of (`seal::open_key`), never
-refused. Versions 1 (0.1.7 to 0.2.0) and 2 still open, an
-older segment gone on in by none, an older image or segment read only
+`presence` sealed. An archive is sealed whole or not at all: whatever is
+about to write one, an archiver or a backup, is held first to the kind of
+what is there (`Archive::history`, `alike`), a node's root to its key before
+the node is dialled (`node_archive::held_to_key`). A frame holds a mebibyte at
+most (`seal::FRAME`), its length checked, never cast, a longer batch going
+out in frames of whole records; a key file others can read is warned of
+(`seal::open_key`), never refused. Versions 1 (0.1.7 to 0.2.0) and 2 still
+open, an older segment gone on in by none, an older image or segment read only
 before a line's first of version 3, an image of its end an upgraded
 archiver seals before writing on -- a node's, each tenant's as it starts,
 beside the stream -- where it stands noted once the file is in place
@@ -37,7 +40,8 @@ once with `If-None-Match: *` (`objects::Objects`), each data key naming
 the generation that put it (`names::Name`), a segment whole, never
 appended. The holder of generation `g` holds its claim `gen/<g>.claim` and
 renews by creating the next slot under `lease/<g>/`; a candidate takes the
-slot after the newest it saw only once 1.1 leases passed on its own boot
+slot after the newest it saw -- on a line its key opens alone, tried
+before it claims anything (`fence::opens`) -- only once 1.1 leases passed on its own boot
 clock (`lease::Moment`) since the answer that showed it, and a slot taken for `g + 1` ends `g` for any
 candidate (`fence::Watch`). No key a line writes is a proper prefix of
 another (`names::tests`): R2 lists such a pair out of byte order, which the
@@ -55,7 +59,10 @@ moves later only as a tick comes or a put returns (`fence::Lag`), and
 unmarked reads at the lease's end. A reader takes a generation's writes
 only up to where the generation above it on the line's chain began -- the
 `.start` naming it `after` (`read::View::range`), a `.start` off the chain
-read as nothing -- a rollup only wholly inside it; every key and record it reads is parsed strictly
+read as nothing -- a rollup only wholly inside it; a change missing is
+refused by its number but where an image ends the gap, which a restore
+around it passes and a verify names (`Pick::short`, `read::fetch_whole`);
+every key and record it reads is parsed strictly
 (`names`, `records`, fuzzed as `bucket_names` and `bucket_records`), every
 object held to its listed size and its range before it is placed
 (`read::checked`), its local name made from its numbers, read back whole

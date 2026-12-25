@@ -1972,8 +1972,10 @@ fn ended(a: Archiver, why: &str) -> std::io::Result<()> {
 /// the next, whose predecessor is still the generation that followed the
 /// node. Told the node moved, a holder goes on, and the one after it,
 /// whose predecessor then named this node, says nothing. The tenant on
-/// the other node is ahead of its line's end: taken, its image would have
-/// been the line going on (`Took::judge`), two databases in one line.
+/// the other node is another database, ahead of its line's end: told so of a
+/// node that is another, the holder begins it a line of its own, and the
+/// first stays the database it was (`Took::judge`), where its image was the
+/// line going on, two databases in one line.
 /// Mutations: no look at the predecessor's claim (the line goes on with
 /// the other node's image); the look at the claim of the generation just
 /// before rather than at the chain's head (the third holder goes on); the
@@ -2035,7 +2037,8 @@ fn a_holder_refuses_another_node_unless_told_it_moved() {
         "{:?}",
         a4.said.lock().unwrap()
     );
-    archived(&o, "acme", None, seq(&ay));
+    archived(&o, "acme.000002", None, seq(&ay));
+    assert_eq!(end_of(&o, "acme", None), seq(&ax));
     a4.finish().unwrap();
     let a5 = archiver(Arc::clone(&o), None, &y.url, options(&d));
     a5.wait_said("holding generation 5");

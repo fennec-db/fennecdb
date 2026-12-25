@@ -118,6 +118,14 @@ sqlite3 large-pages.sqlite "PRAGMA page_size=65536;
 CREATE TABLE t(a INTEGER PRIMARY KEY, b BLOB);
 INSERT INTO t VALUES (1, zeroblob(70000)), (2, x'0102');"
 
+# An `id` that is one tenant's alone, met twice in the table; and one that is
+# NULL in a row before the one holding the id that row is given.
+sqlite3 repeated.sqlite "PRAGMA page_size=512;
+CREATE TABLE t(tenant INTEGER, id INTEGER, who TEXT, PRIMARY KEY (tenant, id));
+INSERT INTO t VALUES (1, 1, 'a'), (2, 1, 'b'), (2, 2, 'c');
+CREATE TABLE gaps(id INTEGER, who TEXT);
+INSERT INTO gaps VALUES (1, 'a'), (NULL, 'b'), (2, 'c');"
+
 # A hot rollback journal: SQLite killed in the middle of a transaction whose
 # pages spilled into the file, so the file alone is torn and the journal
 # holds what puts it back.
