@@ -3410,8 +3410,8 @@ fn reads_time(sel: &Select) -> bool {
         || ranks.any(now)
 }
 
-/// The fields a filter pins to one value: the `field = value` terms of its
-/// top-level `and` chain.
+/// The fields a filter pins to one value, the `field = value` terms of its
+/// top-level `and` chain: what a document that leaves them out is given.
 fn pinned(e: &Expr, out: &mut Vec<(String, Value)>) {
     match e {
         Expr::And(a, b) => {
@@ -3426,6 +3426,27 @@ fn pinned(e: &Expr, out: &mut Vec<(String, Value)>) {
         },
         _ => {}
     }
+}
+
+/// Whether `doc` says what `field` holds: by its name, or, a path's, in the
+/// object it gives the field the path leads into. Asked by its name alone, a
+/// `meta: {owner: "bob"}` under `meta.owner = $jwt.sub` was stored as
+/// alice's, where `owner: "bob"` under `owner = $jwt.sub` is refused. A
+/// `null` is none; what a call makes is not known here, and takes the path.
+fn gives(doc: &[(String, Expr)], field: &str, params: &[Value]) -> bool {
+    doc.iter().any(|(k, e)| {
+        let into = field.strip_prefix(k.as_str());
+        let given = match e {
+            Expr::Lit(v) => Some(v),
+            Expr::Param(i) => params.get(*i),
+            _ => None,
+        };
+        match (into, into.and_then(|keys| keys.strip_prefix('.')), given) {
+            (Some(""), ..) => true,
+            (_, Some(keys), Some(v)) => !v.at_path(keys).is_null(),
+            _ => false,
+        }
+    })
 }
 
 impl Scope {
@@ -4229,7 +4250,7 @@ impl Scope {
                         ));
                     }
                     for (field, v) in &pins {
-                        if !doc.iter().any(|(k, _)| k == field) {
+                        if !gives(doc, field, params) {
                             doc.push((field.clone(), Expr::Lit(v.clone())));
                         }
                     }

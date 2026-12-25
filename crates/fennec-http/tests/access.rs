@@ -2753,6 +2753,55 @@ fn a_write_under_a_rule_naming_no_field_is_refused_as_a_read_is() {
     assert_eq!(said("insert logs {meta: {team: 1}}").0, 403);
 }
 
+/// A field a rule fixes is filled in where a row leaves it out, a path into
+/// a json field too, and never written over: `meta: {owner: "bob"}` was
+/// stored as the token's own, answered 200, where a plain field's is
+/// refused.
+#[test]
+fn a_path_a_rule_fixes_is_filled_in_and_never_written_over() {
+    let n = start_with(
+        "notes read,insert where meta.owner = $jwt.sub and team = 'red'\n",
+        &["create collection notes (n int, team text, meta json)"],
+    );
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    let put =
+        |doc: &str, params: &str| n.query_with(&alice, &format!("insert notes {doc}"), params);
+    // Left out: with its field, in the object given, and a `null` there.
+    let filled = [
+        ("{n: 1}", "[]"),
+        ("{n: 2, meta: {title: 'x'}}", "[]"),
+        ("{n: 3, meta: $1}", r#"[{"title":"x"}]"#),
+        ("{n: 4, meta: {owner: null, title: 'x'}}", "[]"),
+        ("{n: 5, meta.title: 'x'}", "[]"),
+        ("$1", r#"[[{"n":6,"meta":{"title":"x"}}]]"#),
+        ("{n: 7, meta: {owner: 'alice', title: 'x'}}", "[]"),
+    ];
+    for (doc, params) in filled {
+        assert_eq!(put(doc, params).0, 200, "{doc}");
+    }
+    let of = |n| format!(r#"{{"n":{n},"team":"red","meta":{{"owner":"alice","title":"x"}}}}"#);
+    let mut want = vec![r#"{"n":1,"team":"red","meta":{"owner":"alice"}}"#.to_string()];
+    want.extend((2..=7).map(of));
+    let rows = "get notes select n, team, meta order id";
+    assert_eq!(n.query(ROOT, rows).1, format!("[{}]", want.join(",")));
+    // Given as another's: refused, whichever way it is given.
+    for (doc, params) in [
+        ("{meta: {owner: 'bob', title: 'x'}}", "[]"),
+        ("{meta: {owner: {id: 'alice'}}}", "[]"),
+        ("{meta: $1}", r#"[{"owner":"bob"}]"#),
+        ("{meta.owner: 'bob'}", "[]"),
+        ("$1", r#"[[{"meta":{"owner":"bob"}}]]"#),
+        ("{team: 'blue'}", "[]"),
+    ] {
+        let (status, body) = put(doc, params);
+        assert_eq!(status, 403, "{doc}: {body}");
+    }
+    let doc = r#"{"meta":{"owner":"bob"}}"#;
+    let (status, body) = n.call(Some(&alice), "POST", "/notes", doc);
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(n.query(ROOT, "get notes count").1, r#"[{"count":7}]"#);
+}
+
 /// A row is written by any rule that admits it, whatever the others name
 /// and whichever line stands first: a `*` rule over a field one collection
 /// does not have refused every row another rule let in there, where it was
