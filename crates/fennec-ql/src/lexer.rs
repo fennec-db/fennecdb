@@ -381,6 +381,9 @@ fn escape(src: &str, chars: usize, counted: usize, i: usize, e: char) -> Result<
         #[allow(clippy::arithmetic_side_effects)]
         Some((c, past)) => Ok((c, own + past)),
         None => {
+            // As the text holds it: a `char` formatted was 274 bytes of the
+            // browser module for this alone.
+            let e = (src.get(i..).and_then(|t| t.get(..own))).unwrap_or_default();
             let why = format!("unknown escape `\\{e}`: a backslash itself is written `\\\\`");
             // Back over the `\` before it.
             Err(refused(src, chars, counted, i.saturating_sub(1), &why))

@@ -167,7 +167,7 @@ the nearest thing it holds.** The last look before 1.0 froze the language
 ran every spelling a hand, a template or another database's habit writes, and
 found some taken without a word as something else. A refusal can be lifted
 in any 1.x, and a text a 1.x read cannot be refused by the next, so each was
-refused then or never; two had a right reading at hand and took it. Each
+refused then or never; three had a right reading at hand and took it. Each
 refusal is a query error at its place, made before a statement of the text
 runs, and `tests/meant.rs` holds each beside the nearest text that stays.
 
@@ -224,12 +224,11 @@ pgvector's `<#>` among them, and a `--policy` file's (`access::uncommented`),
 where `notes read where meta #>> '{owner}' = $jwt.sub` granted every row with
 a `meta`. `2026-01-01` with no quotes was 2024, two seconds into 1970; the
 shape alone is refused, where a number ends at a `-`, and `2026 - 1 - 1` is
-the subtraction it says. A letter
-after a `\` was the letter, so `C:\Users` lost its `\` and what `json.dumps`
-wrote for `é` was stored as `u00e9`: JSON's escapes are read as the JSON
-reader reads them, a `\u` by its own code (`json::unicode_escape`), and any
-other letter or digit is refused; a mark after one stays the mark, `\%`, which
-the SQL page tells.
+the subtraction it says. A letter after a `\` was the letter, so `C:\Users`
+lost its `\` and what `json.dumps` wrote for `é` was stored as `u00e9`: JSON's
+escapes are read as the JSON reader reads them, a `\u` by its own code
+(`json::unicode_escape`), and any other letter or digit is refused; a mark
+after one stays the mark, `\%`, which the SQL page tells.
 
 **What `create table` takes.** SQLite reads a column's type out of any words,
 looking for `INT`, `CHAR` or `TEXT` anywhere in them, and so did `create
@@ -244,8 +243,9 @@ keeps reading a file's declarations as SQLite does, whatever they are.
 
 **Units, numbers and names.** `1M` is a month to whoever writes one and was a
 minute, so `@ttl(1M)` deleted a row 43 200 times too soon: the lone capital is
-refused wherever a duration is written (`Parser::unit`), and the other units
-mean one thing in any case. An `@text`'s `prefix` under its `prefix_min`
+refused wherever a duration is written (`Parser::unit`, and `@ttl`, which
+counts no months, in words of its own), and the other units mean one thing in
+any case. An `@text`'s `prefix` under its `prefix_min`
 indexed nothing while every tool showed it set; `b` past 1 took a short
 text's score below 0 and its row out of the answer; and `k1` and `b` are kept
 to hundredths, a finer number refused where it was rounded ([a number is read
@@ -261,16 +261,17 @@ a member of that name in a document. It is a token of its own (`Tok::Every`),
 which a list alone takes, for a JOIN to say which table's columns it is.
 
 A stored definition's text reads as it did when it was defined, refusals and
-the two changed readings alike (`crate::stored`): [the section
+the three changed readings alike (`crate::stored`): [the section
 above](#written-once) says why. The corpus holds an entry for each text of
 the repository's that was read and is refused now: `tests/meant.rs`'s own,
 Rust templates such as `get t where {}`, and two tests' that v0.2.0's frozen
-one holds, `EVERY 1M` and a default `$n int = 1e300`. The two changed readings it does not show, no text of the
-repository's writing a `get`'s `order by 1` or a page's `distinct` in a
-subquery whole: one that did would move a digest read afresh, which [its
-rule](#the-corpus) takes only with the grammar epoch raised. The epoch stays
-4, since what it guards, a stored statement's reading, does not move;
-`tests/meant.rs` holds both readings, afresh and stored.
+one holds, `EVERY 1M` and a default `$n int = 1e300`. The three changed
+readings it does not show, no text of the repository's writing a `\u00e9`, a
+`get`'s `order by 1` or a page's `distinct` in a subquery whole: one that did
+would move a digest read afresh, which [its rule](#the-corpus) takes only with
+the grammar epoch raised. The epoch stays 4, since what it guards, a stored
+statement's reading, does not move; `tests/meant.rs` holds both readings,
+afresh and stored.
 
 *What it costs.* COSTS
 

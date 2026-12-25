@@ -2551,11 +2551,12 @@ impl Parser {
         Ok(field)
     }
 
-    /// `u`, the unit after a duration's number `n`, in lower case. A capital
-    /// `M` alone is refused: `1M` is a month to whoever wrote it, as the
-    /// letter is elsewhere, and was read as a minute, so `@ttl(1M)` deleted
-    /// each row a minute old. A stored definition's text reads as it did
-    /// (`crate::stored`): `every 1M` is a minute there.
+    /// `u`, the unit after the number `n` of a `bucket` or an `every`, in
+    /// lower case. A capital `M` alone is refused, here and by `@ttl`: `1M`
+    /// is a month to whoever wrote it, as the letter is elsewhere, and was
+    /// read as a minute, so `@ttl(1M)` deleted each row a minute old. A
+    /// stored definition's text reads as it did (`crate::stored`): `every
+    /// 1M` is a minute there.
     #[inline(never)]
     fn unit(&self, n: i64, u: &str) -> Result<String> {
         if u == "M" && !crate::stored() {
@@ -2571,7 +2572,10 @@ impl Parser {
         self.expect(Tok::LParen)?;
         let n = self.int()?;
         let unit = match self.peek() {
-            Tok::Ident(u) => self.unit(n, u)?,
+            // `1M` is no minute ([`Self::unit`]), and no ttl counts months:
+            // the units it takes are named below.
+            Tok::Ident(u) if u == "M" && !crate::stored() => u.clone(),
+            Tok::Ident(u) => u.to_ascii_lowercase(),
             other => {
                 return self.err(format!(
                     "@ttl takes a duration such as 30s, 30m, 12h or 7d, not {}",
@@ -2659,7 +2663,7 @@ impl Parser {
                 "k1" | "b" => {
                     // BM25's `b` is a share: past 1 a short text's length
                     // took its score below 0, and its row out of the answer.
-                    let most = if lowered == "b" { 1 } else { 100 };
+                    let most = if lowered == "b" { 1u32 } else { 100 };
                     if !(0.0..=most as f64).contains(&v) {
                         let mut got = String::new();
                         fennec_core::num::f64_into(&mut got, v);

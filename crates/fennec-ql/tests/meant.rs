@@ -182,10 +182,7 @@ fn a_definitions_bool_is_a_test() {
     read("create statement s after insert t as set u {a: 1} where id = new.u and new.paid");
     read("create statement s on hook h where event.livemode as insert t {a: 1}");
     for on in ["after insert t", "on hook h"] {
-        let text = format!(
-            "create statement s {on} where {} as insert u {{a: 1}}",
-            "'x'"
-        );
+        let text = format!("create statement s {on} where 'x' as insert u {{a: 1}}");
         let (_, words) = refused(&text);
         assert!(words.starts_with(ALONE), "{text}: {words}");
     }
@@ -460,17 +457,17 @@ fn an_escape_is_jsons_or_refused() {
 /// `1M` is a month to whoever wrote it, and was a minute.
 #[test]
 fn a_capital_m_is_no_minute() {
-    for (head, tail) in [
-        ("create collection t (at timestamp @ttl(1", "))"),
-        ("alter collection t alter field at @ttl(30", ")"),
-        ("get t select bucket(at, 1", ") as m"),
-        ("get t select count(*) group bucket(at, 15", ")"),
+    // An expiry counts no months, and names the units it takes.
+    let expiry = "unknown unit `M` in @ttl: ms, s, m, h or d";
+    let width = "M`: `m` is a minute, `mo` a month";
+    for (head, tail, says) in [
+        ("create collection t (at timestamp @ttl(1", "))", expiry),
+        ("alter collection t alter field at @ttl(30", ")", expiry),
+        ("get t select bucket(at, 1", ") as m", width),
+        ("get t select count(*) group bucket(at, 15", ")", width),
     ] {
         let (_, words) = refused(&format!("{head}M{tail}"));
-        assert!(
-            words.ends_with("M`: `m` is a minute, `mo` a month"),
-            "{words}"
-        );
+        assert!(words.ends_with(says), "{words}");
         read(&format!("{head}m{tail}"));
         // Every other unit in capitals is the one unit it names.
         alike(&format!("{head}H{tail}"), &format!("{head}h{tail}"));
