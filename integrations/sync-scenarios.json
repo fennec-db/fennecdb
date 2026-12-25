@@ -827,8 +827,8 @@
       ]
     },
     {
-      "name": "an insert's require goes with it, and a require cannot name the temporary id of a row the server has not answered",
-      "covers": "fennecql-writing.html#require: a row named by its temporary id is reached on the server by its key in a second line, which would split the count; one named by anything else is counted by the one statement",
+      "name": "an insert's require goes with it, and a require cannot reach a row the server has not answered",
+      "covers": "fennecql-writing.html#require: the insert may yet be refused, and a guard behind it would come back for a reason of its own; and named by its temporary id the row is reached by a second line, which would split the count",
       "steps": [
         {"do": "start"},
         {"do": "seed", "seq": 3, "rows": "@open"},
@@ -836,15 +836,12 @@
           "requests": [{"path": "/query", "key": "<w1>", "body": [
             {"query": "put tasks {status: $1, title: $2, key: $3} require 1", "params": ["open", "new", "<k1>"]}]}],
           "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "key": "<k1>", "title": "new"}]}, "pending": 1}},
-        {"do": "write", "write": {"update": "tasks", "set": {"title": "Y"}, "where": {"id": 4503599627370496}, "require": 1}, "expect": {
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "Y"}, "where": {"title": "new"}, "require": 1}, "expect": {
           "error": "a write with `require` cannot reach a row whose insert the server has not answered yet", "requests": [], "pending": 1,
           "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "new"}]}}},
-        {"do": "write", "write": {"update": "tasks", "set": {"title": "Y"}, "where": {"title": "new"}, "require": 1}, "expect": {
-          "requests": [], "pending": 2,
-          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "Y"}]}}},
-        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 1,
-          "requests": [{"path": "/query", "body": [{"query": "set tasks {title: $1} where title = $2 require 1", "params": ["Y", "new"]}]}]}},
-        {"do": "answer", "status": 200, "seq": 5, "body": {"affected": 1}, "expect": {"pending": 0}}
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "Y"}, "where": {"id": 4503599627370496}, "require": 1}, "expect": {
+          "error": "a write with `require` cannot reach a row whose insert the server has not answered yet", "requests": [], "pending": 1}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 0}}
       ]
     },
     {

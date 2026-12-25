@@ -920,9 +920,9 @@ const GUARDED: &str = "a `get ... require` counts the replica's rows and is not 
 const UPSERT_KEY: &str = "an upsert into a synced collection names each document's key or id: \
                           the replica finds the row by it, and the server's copy is matched by it";
 
-/// A write with `require` naming, by its temporary id, a row whose insert
-/// the server has not answered: refused before anything is applied, as the
-/// browser's sync refuses it (`integrations/sync-scenarios.json`).
+/// A write with `require` that reaches a row whose insert the server has not
+/// answered: refused before anything is applied, as the browser's sync
+/// refuses it (`integrations/sync-scenarios.json`).
 const REQUIRE_UNANSWERED: &str =
     "a write with `require` cannot reach a row whose insert the server has not answered yet";
 
@@ -3486,11 +3486,11 @@ impl Sync {
                 // temporary id the server never saw: a write that names it
                 // reaches the row there by its key, in a line after its own.
                 // Any other reaches it as it is written, once the insert
-                // before it landed. By its key too, an increment landed
-                // twice, and behind an insert the server passed over or
-                // refused, a delete took the row of whoever holds the key.
-                let keys: Vec<Value> = match key {
-                    Some(_) if named => self
+                // before it landed: by its key too, behind an insert the
+                // server passed over or refused, a delete took the row of
+                // whoever holds the key.
+                let waiting: Vec<Value> = match key {
+                    Some(_) => self
                         .temps
                         .iter()
                         .filter(|t| {
@@ -3498,11 +3498,13 @@ impl Sync {
                         })
                         .map(|t| Value::Text(t.key.clone()))
                         .collect(),
-                    _ => Vec::new(),
+                    None => Vec::new(),
                 };
                 // `require` counts the rows the server's copy of the write
-                // finds: with a second line the count would be split between
-                // two statements, the first of which finds none.
+                // finds. The insert of one it has not answered may yet be
+                // refused, and the guard behind it then for a reason of its
+                // own, `edited by another` where no one edited; and named by
+                // its temporary id the count is split between two lines.
                 let required = matches!(
                     s,
                     Statement::Update {
@@ -3513,9 +3515,10 @@ impl Sync {
                         ..
                     }
                 );
-                if required && !keys.is_empty() {
+                if required && !waiting.is_empty() {
                     return Err(Error::Query(REQUIRE_UNANSWERED.into()));
                 }
+                let keys = if named { waiting } else { Vec::new() };
                 let response = db.execute_with(s, params)?;
                 undo.push_str(",\"del\":[],\"put\":");
                 json::escape_into(&mut undo, &rows_json(&before));

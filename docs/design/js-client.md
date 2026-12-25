@@ -1572,10 +1572,10 @@ What is written behind such an insert goes to the server as it is written,
 and by the row's key only where it names the temporary id
 ([native-and-sync.md](native-and-sync.md#sync-core)): by the key beside it, a
 delete of `owner = 'b'` behind a lock not taken deleted a's. By that id it
-still does, the id saying nothing else of the row; the pages say to await the
-lock first. Weighed: taking the key out of the lines queued behind an insert
-that wrote nothing, which a leader would do for its followers' queues, for
-the one write that is left.
+still does, the id saying nothing else of the row; the page says to await the
+lock first. Weighed and not built: taking the key out of the lines queued
+behind an insert that wrote nothing, in both runners, a leader rewriting its
+followers' stored texts for it, for the one write that is left.
 
 `require n` beside several documents would be asked of each line, so it is
 all of them or 0, and refused otherwise. A document naming neither its id
