@@ -180,7 +180,7 @@ beside the name first.</p>
 <tr><td><code>.tables</code></td><td>the collections</td></tr>
 <tr><td><code>.stats</code></td><td>storage statistics: each collection's documents, the bytes of its live records and of the dead ones <code>compact</code> gives back, its segments and vector indexes</td></tr>
 <tr><td><code>.functions</code></td><td>the registered functions and plugins</td></tr>
-<tr><td><code>.save &lt;path&gt;</code></td><td>writes a snapshot of the database to a file</td></tr>
+<tr><td><code>.save &lt;path&gt;</code></td><td>writes a snapshot of the database to a file, over the one there already, another database too</td></tr>
 <tr><td><code>.checkpoint</code></td><td>rewrites the file and saves the vector graphs in it, so the next open is fast</td></tr>
 <tr><td><code>.quit</code></td><td>exits</td></tr>
 </tbody>
@@ -216,6 +216,9 @@ deletes every row before a <code>where</code> under it is refused.</p>
 <p>Piped from a file, a statement runs once the next one begins, and a paste
 is read the same way, its lines all there at once — a <code>.</code> command in
 either waits behind the statement before it, and runs once that has.
+A script goes on past a statement or a command that failed, and its exit code
+says that one did (<a href="#exit-codes">1</a>); one that stops being text, a
+byte that is no UTF-8 in it, ends there, what waited for that line not run.
 <code>-c</code> reads its text whole, as <code>POST /query</code> does, so a
 text that does not parse runs nothing. A line that begins no statement — a
 <code>where</code> after a read that already ran at Enter, a
@@ -257,7 +260,8 @@ flag names (<code>--tls-ca</code>'s CAs, <code>--key-file</code>'s key) is
 opened, read or made. Its exit code says
 how it ended: <code>0</code> when it did what it was asked (or printed
 <code>--help</code> or <code>--version</code>); <code>1</code> when its work
-failed — a statement of <code>-c</code>, a file that cannot be opened or
+failed — a statement of <code>-c</code>, a statement or a <code>.</code>
+command of a script on stdin, which runs to its end first, a file that cannot be opened or
 synced or whose lock another holds, an import, a backup, an archive or a
 restore, a <code>verify</code> finding what cannot be restored, a key
 <code>fennec key</code> cannot make (the system giving it no randomness) or
@@ -265,4 +269,5 @@ write, the file <code>fennec types</code> reads or the one it writes;
 <code>2</code> when the
 line was refused before anything ran — a flag, a value or an argument, a file
 it would write over without <code>--force</code>, or a subcommand this build
-was made without.</p>
+was made without. A session typed at a terminal ends <code>0</code> whatever
+was refused in it.</p>

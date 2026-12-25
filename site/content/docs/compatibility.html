@@ -97,6 +97,24 @@ as a break:</p>
     row 2 whoever owned it. Now the second is refused where it stands
     (<a href="fennecql.html#statements">Statements</a>). A named statement
     defined so before reads as it did.</li>
+  <li><b>A copy refuses what it would lose.</b> v0.2.0's
+    <code>fennec import</code> wrote a row over the one before it where their
+    ids were the same, and took the last of two <code>--table</code>s or
+    <code>--where</code>s and passed over a misspelt <code>--cast</code>
+    (<a href="import.html">Import</a>). Its <code>fennec backup</code> put
+    another database's image into an archive, and one in the clear into a
+    sealed one; its <code>fennec restore</code> read a <code>--to</code> with
+    no zone as UTC and passed over a <code>--to</code> beside one backup's
+    file; <code>verify --tenants</code> of an empty directory passed
+    (<a href="replication.html">Replication</a>). <code>fennec types -o</code>
+    wrote over a database, and <code>fennec-server --restore-from</code> an
+    address with nothing there served an empty one. Each is refused now, in
+    words that say what to write instead.</li>
+  <li><b>A script piped to the shell exits 1 where any of it failed.</b> It
+    runs to its end as before; v0.2.0 then exited 0. A
+    <code>create collection</code> in a script that is run again is
+    <code>create collection if not exists</code>
+    (<a href="shell.html#exit-codes">The shell</a>).</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a

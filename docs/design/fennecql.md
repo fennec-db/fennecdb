@@ -1005,7 +1005,18 @@ command -- `.quit` too -- waits behind the statement before it
 (`deferred`), as does a statement a `;` ends at a line's end (`take`'s
 `hold`): run there, `del notes;` then `where id = 3` deleted every row,
 and a `.quit` between `del notes` and its `where` ran the `del` alone.
-Bracketed paste is not read: it needs the terminal out of its line mode. A new
+Bracketed paste is not read: it needs the terminal out of its line mode. A
+script runs to its end past a statement refused or failing, a `.` command
+not known, given no path or whose work failed, and exits 1 for it there
+(`Reader::failed`), as sqlite3 ends one: up to v0.2.0 it exited 0
+whatever failed in it, where `-c` over the same text exits 1, and cron was
+told that a migration refused half way went well. A session typed at a
+terminal exits 0 whatever was refused in it, its user having read it. A
+script that stops being text -- a byte that is no UTF-8 -- ends there, 1,
+and what waits is not run, since the line that does not read may go on with
+it: read as the script's end, one in the `where` under `del notes` had the
+`del` delete every row (`a_script_that_does_not_read_runs_nothing_that_waits`).
+A new
 statement form or lexer syntax owes this: a place in fennec-cli's `kind`
 (every statement named, so a new write cannot run at Enter by default); a
 mark in `Parser::cut` where the end of the text decides a reading the
