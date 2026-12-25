@@ -1353,10 +1353,10 @@ beside a frozen tenant, and each image renamed over the file carries its
 identity on, the sidecar synced before the rename where a note is kept
 (`Freezes::swapping`), but takes another inode: so each of the four names the
 file as it stands in the note first (`Freezes::rebind`, `rebind_beside`). And
-nothing writes a frozen tenant, so a file further on
-was written by a server that keeps no freeze: the note is let go. A file that
-follows is held by none, a copy taking no write but its primary's: a failover
-would have promoted it frozen.
+nothing writes a frozen tenant, so a file further on was written by a server
+that keeps no freeze: the note is let go. A file that follows is held by none,
+a copy taking no write but its primary's: a failover would have promoted it
+frozen.
 
 **It goes with what ended the freeze.** A thaw unlinks it and syncs the
 directory before the tenant takes a write, and is refused (500), the tenant
@@ -1366,10 +1366,10 @@ writes -- and syncs nothing, since a note beside no file goes at the next
 start; a create and an install remove it before theirs has the name. `fennec
 restore` and `fennec backup --force` remove it once their file is in place
 (`instance::replaced_beside`): taken with the identity, before the rename, it
-was gone where that failed and the source stayed. A move that a
-hand's thaw ended, or that ended with its source's file, is remembered as one
-a named thaw did, so a router that looks after it still freezes nothing by
-it, and an operator's file put in the source's place takes its hook secrets.
+was gone where that failed and the source stayed. A move that a hand's thaw
+ended, or that ended with its source's file, is remembered as one a named thaw
+did, so a router that looks after it still freezes nothing by it, and an
+operator's file put in the source's place takes its hook secrets.
 
 **What goes beside a tenant's file asks its freeze first**
 (`open_kept_frozen`). A quota, a hook and a follow naming no file were refused
@@ -1453,10 +1453,10 @@ Rejected:
 What is left open:
 
 - A node of 0.2.0 or 1.0.0-rc.1 restarted, for the window above. Restarted
-  before the router promoted since first looked, with the move's target silent,
-  for as long as that is: the move may have been done, and its source takes
-  writes the target lacks. As the target answers, the two differ and the
-  source is held for an operator. And as the source of a move across regions,
+  before the router promoted first looked, with the move's target silent, it is
+  told from one never frozen by nothing, and takes writes until the target
+  answers: the move may have been done, and the two then differ and the source
+  is held for an operator. As the source of a move across regions it takes them
   for as long as the finish waits, since the name its freeze carried is in no
   directory. No such node is restarted with a move left
   (`fennec_router_tenants_moving`, `deploy/RUNBOOK.md`).
@@ -1473,9 +1473,9 @@ What is left open:
 - A router promoted behind even the mark knows of no move, and the freeze that
   a restart ended is kept: an operator thaws the tenant or moves it again, as
   the log says at each start of its node.
-- A node rolled back to 0.2.0 passes over the note and lets its tenant take
-  writes. Upgraded again, one it wrote is let go; one it did not reads as it
-  did, and is frozen until thawed, its move ended meanwhile or not.
+- A node rolled back to 0.2.0 or 1.0.0-rc.1 passes over the note and lets its
+  tenant take writes. Upgraded again, one it wrote is let go; one it did not
+  reads as it did, and is frozen until thawed, its move ended meanwhile or not.
 - A frozen old primary told to follow, its node killed between the identity
   turned and `.follows` written, opens as any old primary there does.
 
