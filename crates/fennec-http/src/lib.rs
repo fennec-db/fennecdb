@@ -3966,8 +3966,28 @@ fn early_put(
 /// scoped one. The plan and the apply are made under the write lock, so
 /// nothing changes the schema between them.
 fn handle_schema(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &Who) -> Response {
+    // What each route reads of its query string, the one word it takes:
+    // `POST /_schema/apply?dry_run=1` changed the schema, and a plan with
+    // `mode` misspelt told a client whose schema was not there of nothing
+    // refused.
+    let asked = match (req.method, req.segments().as_slice()) {
+        (Method::Get | Method::Head, ["_schema"]) => {
+            api::one_word(req, "/_schema", "as", "fennecql")
+        }
+        (Method::Post, ["_schema", "plan"]) => {
+            api::one_word(req, "/_schema/plan", "mode", "follow")
+        }
+        (Method::Post, ["_schema", "apply"]) => {
+            let why = "`/_schema/apply` takes no query string: what it applies is its body";
+            api::no_parameters(req, why).map(|()| false)
+        }
+        _ => Ok(false),
+    };
+    let asked = match asked {
+        Ok(asked) => asked,
+        Err(e) => return error_response(&e),
+    };
     let body = std::str::from_utf8(&req.body).unwrap_or("");
-    let follow = req.query.iter().any(|(k, v)| k == "mode" && v == "follow");
     let full = matches!(who, Who::Full);
     // A scoped token's: the collections it may read, each without the
     // fields no read rule grants it.
@@ -3986,7 +4006,7 @@ fn handle_schema(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &
         (Method::Get | Method::Head, ["_schema"]) => {
             let guard = held::read(db);
             let schemas = visible(&guard);
-            let fennecql = req.query.iter().any(|(k, v)| k == "as" && v == "fennecql");
+            let fennecql = asked;
             // The statements bound to each collection's writes, to the
             // server's token alone: a binding's name, its text and the
             // collections it writes are the schema's, which a scoped token
@@ -4066,7 +4086,7 @@ fn handle_schema(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &
             }
             return Response::json(200, described);
         }
-        (Method::Post, ["_schema", "plan"]) if follow => {
+        (Method::Post, ["_schema", "plan"]) if asked => {
             // A scoped token compares what it may read: a collection it may
             // not is one the server does not have, for it.
             let schemas = visible(&held::read(db));
