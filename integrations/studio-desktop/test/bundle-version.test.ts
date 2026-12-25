@@ -33,20 +33,27 @@ for (const [version, numbers] of [
 	["1.0.0-rc.2", "1.0.0"],
 	["1.4.12", "1.4.12"],
 ] as const) {
-	test(`the app and the wrapper around it say ${version} whole, and ${numbers} where numbers are read`, { skip }, () => {
-		const dir = join(work, version);
-		const app = join(dir, "fennec studio.app");
-		const wrapper = join(dir, "wrapped", "fennec studio.app");
-		bundle(app, version);
-		bundle(wrapper, version);
-		const env = { ...process.env, ELECTROBUN_APP_VERSION: version, ELECTROBUN_BUILD_DIR: dir, ELECTROBUN_APP_NAME: "fennec studio" };
-		for (const [one, more] of [
-			[app, {}],
-			[wrapper, { ELECTROBUN_WRAPPER_BUNDLE_PATH: wrapper }],
-		] as const) {
-			const r = spawnSync(process.execPath, [script], { env: { ...env, ...more }, encoding: "utf8" });
-			assert.equal(r.status, 0, r.stderr);
-			assert.deepEqual(said(one), { CFBundleName: "fennec studio", CFBundleShortVersionString: version, CFBundleVersion: numbers });
-		}
-	});
+	// Hutch names the app by its channel, but in the stable one: `npm run dev`'s
+	// is `fennec studio-dev.app`, and the name it hands the hook says none.
+	for (const [channel, bundled] of [
+		["stable", "fennec studio.app"],
+		["dev", "fennec studio-dev.app"],
+	] as const) {
+		test(`the ${channel} app and the wrapper around it say ${version} whole, and ${numbers} where numbers are read`, { skip }, () => {
+			const dir = join(work, version, channel);
+			const app = join(dir, bundled);
+			const wrapper = join(dir, "wrapped", bundled);
+			bundle(app, version);
+			bundle(wrapper, version);
+			const env = { ...process.env, ELECTROBUN_APP_VERSION: version, ELECTROBUN_BUILD_ENV: channel, ELECTROBUN_BUILD_DIR: dir, ELECTROBUN_APP_NAME: "fennec studio" };
+			for (const [one, more] of [
+				[app, {}],
+				[wrapper, { ELECTROBUN_WRAPPER_BUNDLE_PATH: wrapper }],
+			] as const) {
+				const r = spawnSync(process.execPath, [script], { env: { ...env, ...more }, encoding: "utf8" });
+				assert.equal(r.status, 0, r.stderr);
+				assert.deepEqual(said(one), { CFBundleName: "fennec studio", CFBundleShortVersionString: version, CFBundleVersion: numbers });
+			}
+		});
+	}
 }

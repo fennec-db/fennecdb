@@ -15,8 +15,11 @@
 // in both (integrations/swift/build-xcframework.sh).
 import { execFileSync } from "node:child_process";
 
-const { ELECTROBUN_APP_VERSION: version, ELECTROBUN_BUILD_DIR: dir, ELECTROBUN_APP_NAME: name, ELECTROBUN_WRAPPER_BUNDLE_PATH: wrapper } = process.env;
-const plist = `${wrapper || `${dir}/${name}.app`}/Contents/Info.plist`;
+const { ELECTROBUN_APP_VERSION: version, ELECTROBUN_BUILD_DIR: dir, ELECTROBUN_APP_NAME: name, ELECTROBUN_BUILD_ENV: channel, ELECTROBUN_WRAPPER_BUNDLE_PATH: wrapper } = process.env;
+// The app's name says its channel but in the stable one: `npm run dev` makes
+// `fennec studio-dev.app`, while ELECTROBUN_APP_NAME stays the config's.
+const app = `${dir}/${name}${channel === "stable" ? "" : `-${channel}`}.app`;
+const plist = `${wrapper || app}/Contents/Info.plist`;
 for (const [key, value] of [
 	["CFBundleShortVersionString", version],
 	["CFBundleVersion", version.split("-")[0]],
