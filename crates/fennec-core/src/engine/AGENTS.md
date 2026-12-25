@@ -77,7 +77,9 @@ who reads may ask it, what a read makes of its rows is asked too: once the
 reserve was given up it is refused at its next row, group or value
 (`room::holds_more`), and its lists are asked before they are made
 (`room::holding`, `ordering`, `counts`; [what still stops
-it](../../../../docs/design/js-client.md#an-objects-own-module)). `web/fennec.sync.test.js` holds a
+it](../../../../docs/design/js-client.md#an-objects-own-module)), and a block
+that adds is refused where what is held leaves no room to open the database
+again in that memory (`opens_again`). `web/fennec.sync.test.js` holds a
 seed and a write past a capped memory, `web/fennec.test.js` a statement
 read past it, a module at 4 GiB, and an answer, a compact, a table and a
 graph a `put` or a `set` grows, a graph's compact, a snapshot's graph

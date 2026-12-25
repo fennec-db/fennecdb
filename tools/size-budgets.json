@@ -300,8 +300,8 @@
         "measured": 3457
       },
       "fennecdb-cloudflare-*.tgz": {
-        "of": "@fennecdb/cloudflare, a Durable Object's module inside; `npm pack` at 287e1a432",
-        "measured": 580672
+        "of": "@fennecdb/cloudflare, a Durable Object's module inside; `npm pack` at 5fd0dd2b2",
+        "measured": 614332
       },
       "fennecdb-langchain-*.tgz": {
         "of": "@fennecdb/langchain; `npm pack` at 7477c513",
