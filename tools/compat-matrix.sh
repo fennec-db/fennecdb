@@ -723,20 +723,26 @@ first_image() {
     find "$1" -name 'image-*' | awk 'NR == 1'
 }
 
-# verified_to ARCHIVE SEQ [KEY_FILE]: waits, bounded, for the new `fennec
-# verify` of ARCHIVE to say it reaches change SEQ. The output is kept whole
+# reaches ARCHIVE SEQ [KEY_FILE]: waits, bounded, for the new `fennec
+# verify` of ARCHIVE to say it reaches change SEQ; 1, what it last said in
+# REACHED, where it does not in 30 s. The output is kept whole
 # before it is looked at: under pipefail, `verify | grep -q` took the SIGPIPE
 # of a grep that had found its line for a failure, and its `break` was missed.
-verified_to() {
-    local out=
+reaches() {
     for _ in $(seq 1 600); do
-        out=$("$NEW/fennec" verify "$1" ${3:+--key-file "$3"} 2>&1 || true)
-        case $out in
+        REACHED=$("$NEW/fennec" verify "$1" ${3:+--key-file "$3"} 2>&1 || true)
+        case $REACHED in
         *"to $2,"*) return 0 ;;
         esac
         sleep 0.05
     done
-    fail "the archive $(basename "$1") did not reach change $2 in 30 s: $(echo "$out" | tail -2 | tr '\n' ' ' | bare)"
+    REACHED=$(echo "$REACHED" | tail -2 | tr '\n' ' ' | bare)
+    return 1
+}
+
+# verified_to ARCHIVE SEQ [KEY_FILE]: `reaches`, or the case's end.
+verified_to() {
+    reaches "$@" || fail "the archive $(basename "$1") did not reach change $2 in 30 s: $REACHED"
 }
 
 # history URL FROM TO [STATUS_URL]: HISTORY's writes FROM to TO
@@ -1337,17 +1343,22 @@ case_a4() { sided a4; }
 
 # --- b: archives ----------------------------------------------------------------
 
-# The words the old release refuses a sealed file of this tree in (version 3,
+# The words 0.2.x refuses a sealed file of this tree in (version 3,
 # whose magic 0.2.0 does not take, so they name no version): its `restore`
 # of a backup, its `verify`, `restore` and archiver of an archive, and its
 # `verify` of a backup, which takes the file for a database. b4, b5 and c3
 # hold its binaries to them, and the self-test holds RELEASING.md's and the
 # runbook's paragraphs on a sealed file bound to what it is to naming each
 # (`old_words_named`): a release's notes are written from them, and the
-# first review found the last missing there.
+# first review found the last missing there. A release from 1.0.0-rc.1 on
+# seals as version 3 itself, so b2, b4 to b6, c1 and c3 hold that each side
+# reads, and goes on with, what the other sealed.
 OLD_NOT_SEALED='not a sealed file'
 OLD_NOT_ARCHIVE='not sealed, where the archive is'
 OLD_NOT_DATABASE='invalid fennecdb signature'
+
+# The version the old release seals a file as.
+old_seals() { if old_is_02; then echo 1; else echo 3; fi; }
 
 # archived ARCHIVE BIN_DIR OUT [ARGS...]: BIN_DIR's `fennec restore` of
 # ARCHIVE into OUT, opened by BIN_DIR's server; its state in OPENED.
@@ -1366,6 +1377,29 @@ archived() {
 sealed_version() {
     [ -n "$1" ] && [ -f "$1" ] || return 0
     head -c 8 "$1" | od -An -c | tr -d ' \n' | sed -n 's/^FENECSL00\([0-9]\)$/\1/p'
+}
+
+# reads_archive BIN_DIR ARCHIVE NAME KEY_FILE: BIN_DIR's `fennec` verifies
+# ARCHIVE and restores it, as NAME, to its end and to case_b's moment `at`,
+# each restore opened by BIN_DIR's server and holding the primary's reads
+# then (`want`, `moment_state`). What differs is said in the caller's `why`,
+# and nothing is asked where that says something already.
+reads_archive() {
+    local bin=$1 archive=$2 out=$C/$3 key=$4 who
+    who="the $(release_of "$bin") \`fennec\` over $(basename "$archive")"
+    [ -z "$why" ] || return 0
+    if ! "$bin/fennec" verify "$archive" --key-file "$key" >"$out-verify.log" 2>&1; then
+        why="$who: verify refused it: $(tr '\n' ' ' <"$out-verify.log" | bare)"
+        return 0
+    fi
+    archived "$archive" "$bin" "$out-end.fennec" --key-file "$key"
+    if ! state_holds "$want" "$OPENED"; then
+        why="$who, restored to its end: $(first_difference "$want" "$OPENED")"
+        return 0
+    fi
+    archived "$archive" "$bin" "$out-at.fennec" --key-file "$key" --to "$at"
+    state_holds "$moment_state" "$OPENED" ||
+        why="$who, restored to $at: $(first_difference "$moment_state" "$OPENED")"
 }
 
 case_b() {
@@ -1427,11 +1461,13 @@ case_b() {
         differs b1 "the old archiver's archive, read by the new \`fennec\`: $why"
     fi
 
-    # b2: the old archiver's sealed archive (version 1), read by the new.
+    # b2: the old archiver's sealed archive (version 1 of 0.2.x's, 3 of a
+    # later one's), read by the new.
     why=
-    local v
+    local v seals
+    seals=$(old_seals)
     v=$(sealed_version "$(first_image "$C/old-sealed")")
-    [ "$v" = 1 ] || why="its image is no version 1 sealed file (version '$v')"
+    [ "$v" = "$seals" ] || why="its image is no version $seals sealed file (version '$v')"
     if [ -z "$why" ]; then
         "$NEW/fennec" verify "$C/old-sealed" --key-file "$C/old.key" >"$C/b2-verify.log" 2>&1 ||
             why="the new verify refused it: $(tr '\n' ' ' <"$C/b2-verify.log")"
@@ -1445,7 +1481,7 @@ case_b() {
         state_holds "$moment_state" "$OPENED" || why="restored to $at: $(first_difference "$moment_state" "$OPENED")"
     fi
     if [ -z "$why" ]; then
-        held b2 "the old archiver's sealed archive (version 1) verified and restored by the new \`fennec\`, to its end and to a moment"
+        held b2 "the old archiver's sealed archive (version $v) verified and restored by the new \`fennec\`, to its end and to a moment"
     else
         differs b2 "the old archiver's sealed archive, read by the new \`fennec\`: $why"
     fi
@@ -1469,15 +1505,22 @@ case_b() {
         differs b3 "the new archiver's plain archive, read by the old \`fennec\`: $why"
     fi
 
-    # b4: the new archiver's sealed archive is version 3, which the old
-    # `fennec` refuses as RELEASING.md says ("not a sealed file", "not sealed,
-    # where the archive is"), writing nothing and leaving every file of the
-    # archive as it was; the new reads it. Words that name no version: 0.2.0
-    # knew of no other.
-    why=
+    # b4 to b6: the new archiver's sealed archive in the old release's hands,
+    # each part leaving the archive as the next begins with it.
+    sided b4
+    sided b5
+    sided b6
+}
+
+# b4: the new archiver's sealed archive is version 3, which 0.2.x's
+# `fennec` refuses as RELEASING.md says ("not a sealed file", "not sealed,
+# where the archive is"), writing nothing and leaving every file of the
+# archive as it was; the new reads it. Words that name no version: 0.2.0
+# knew of no other.
+b4_02() {
+    local why= v verify_said= restore_said= kept left
     v=$(sealed_version "$(first_image "$C/new-sealed")")
     [ "$v" = 3 ] || why="its image is no version 3 sealed file (version '$v')"
-    local verify_said= restore_said= kept left
     kept=$(sums "$C/new-sealed")
     if [ -z "$why" ]; then
         if "$OLD/fennec" verify "$C/new-sealed" --key-file "$C/new.key" >"$C/b4-verify.log" 2>&1; then
@@ -1511,16 +1554,36 @@ case_b() {
     else
         differs b4 "the new archiver's sealed archive: $why"
     fi
+}
 
-    # b5: the old archiver started again on that archive, its key given -- an
-    # archiver rolled back after RELEASING.md's order had it upgraded --
-    # stops of itself in the words its verify says (`history: not sealed,
-    # where the archive is`: the first file it reads), exit other than 0,
-    # every file of the archive as it was; it neither follows the primary
-    # nor sweeps or cuts a file it cannot read.
-    why=
+# b4 of a release that seals as this tree does: it reads the archive as b3's.
+b4_1x() {
+    local why= v kept left
+    v=$(sealed_version "$(first_image "$C/new-sealed")")
+    [ "$v" = 3 ] || why="its image is no version 3 sealed file (version '$v')"
     kept=$(sums "$C/new-sealed")
-    local said_
+    reads_archive "$OLD" "$C/new-sealed" b4-old "$C/new.key"
+    if [ -z "$why" ]; then
+        left=$(changed_files "$kept" "$(sums "$C/new-sealed")")
+        [ -z "$left" ] || why="the old verify and restores left the archive other than it was: $left"
+    fi
+    reads_archive "$NEW" "$C/new-sealed" b4-new "$C/new.key"
+    if [ -z "$why" ]; then
+        held b4 "the new archiver's sealed archive (version 3) verified and restored by the old \`fennec\`, to its end and to a moment, every file of the archive as it was, and by the new"
+    else
+        differs b4 "the new archiver's sealed archive: $why"
+    fi
+}
+
+# b5: 0.2.x's archiver started again on that archive, its key given -- an
+# archiver rolled back after RELEASING.md's order had it upgraded --
+# stops of itself in the words its verify says (`history: not sealed,
+# where the archive is`: the first file it reads), exit other than 0,
+# every file of the archive as it was; it neither follows the primary
+# nor sweeps or cuts a file it cannot read.
+b5_02() {
+    local why= kept left said_
+    kept=$(sums "$C/new-sealed")
     exits "$C/b5-old-archiver.log" "$OLD/fennec" archive "$P" "$C/new-sealed" --token r --image-every 1s \
         --key-file "$C/new.key"
     said_=$(grep -m1 -F "$OLD_NOT_ARCHIVE" "$C/b5-old-archiver.log" | bare || true)
@@ -1538,18 +1601,62 @@ case_b() {
     else
         differs b5 "the old archiver started again on the new archiver's sealed archive: $why"
     fi
+}
 
-    # b6: the old `fennec backup` into that archive (`fennec backup <primary>
-    # <archive-dir>`, a base image), its key given, does not stop: knowing
-    # no version but its own it seals its image as version 1 beside the
-    # version 3 files. The new `fennec` then refuses the archive naming that
-    # image in RELEASING.md's words (`sealed before version 3, at or past
-    # ...: no archiver puts it there`), writing no file, and with the image
-    # moved out of the directory, as those words say, verifies and restores
-    # it. Every file the archive held before is as it was.
-    why=
+# b5 of a release that seals as this tree does: an archiver goes on with what
+# the other release's began, rolled back (the old one on the new one's
+# archive) and upgraded (the new one on the old one's), each under a write
+# more. Each archive reaches it, no file of it gone, and both `fennec`s read
+# both archives, to their end and to the moment before either changed hands.
+b5_1x() {
+    local why= A1 A2 before_new before_old who at_hand key left
+    before_new=$(sums "$C/new-sealed")
+    before_old=$(sums "$C/old-sealed")
+    spawn "$C/b5-old-archiver.log" "$OLD/fennec" archive "$P" "$C/new-sealed" --token r --image-every 1s \
+        --key-file "$C/new.key"
+    A1=$SPAWNED
+    spawn "$C/b5-new-archiver.log" "$NEW/fennec" archive "$P" "$C/old-sealed" --token r --image-every 1s \
+        --key-file "$C/old.key"
+    A2=$SPAWNED
+    w "$P" "put notes {title: 'the archivers changed hands', kind: 'open', n: 10}"
+    w "$P" "del notes where n = 5"
+    # case_b's, which b6 reads the archives by after this.
+    want=$(state "$P")
+    seq=$(seq_of "$P")
+    for who in old new; do
+        at_hand=$C/new-sealed key=$C/new.key left=$before_new
+        [ "$who" = old ] || at_hand=$C/old-sealed key=$C/old.key left=$before_old
+        if [ -z "$why" ] && ! reaches "$at_hand" "$seq" "$key"; then
+            why="the $who archiver started again on $(basename "$at_hand") did not take it to change $seq in 30 s: $REACHED; its log: $(tail -2 "$C/b5-$who-archiver.log" | tr '\n' ' ' | bare)"
+        fi
+        left=$(changed_files "$left" "$(sums "$at_hand")")
+        case " $left " in
+        *' gone '*) [ -n "$why" ] || why="the $who archiver started again on $(basename "$at_hand") let go of files of it: $left" ;;
+        esac
+    done
+    stop "$A1" "$A2"
+    reads_archive "$OLD" "$C/new-sealed" b5-old-new "$C/new.key"
+    reads_archive "$NEW" "$C/new-sealed" b5-new-new "$C/new.key"
+    reads_archive "$OLD" "$C/old-sealed" b5-old-old "$C/old.key"
+    reads_archive "$NEW" "$C/old-sealed" b5-new-old "$C/old.key"
+    if [ -z "$why" ]; then
+        held b5 "the old archiver started again on the new archiver's sealed archive, and the new one on the old one's, each its key given, went on with it to change $seq, no file of either gone; both archives verified and restored by the old \`fennec\` and by the new, to their end and to a moment before they changed hands"
+    else
+        differs b5 "an archiver going on with the other release's sealed archive: $why"
+    fi
+}
+
+# b6: 0.2.x's `fennec backup` into that archive (`fennec backup <primary>
+# <archive-dir>`, a base image), its key given, does not stop: knowing
+# no version but its own it seals its image as version 1 beside the
+# version 3 files. The new `fennec` then refuses the archive naming that
+# image in RELEASING.md's words (`sealed before version 3, at or past
+# ...: no archiver puts it there`), writing no file, and with the image
+# moved out of the directory, as those words say, verifies and restores
+# it. Every file the archive held before is as it was.
+b6_02() {
+    local why= v kept left added= image= nv_said=
     kept=$(sums "$C/new-sealed")
-    local added= image= nv_said=
     "$OLD/fennec" backup "$P" "$C/new-sealed" --token r --key-file "$C/new.key" >"$C/b6-backup.log" 2>&1 ||
         why="the old backup into the archive failed: $(tr '\n' ' ' <"$C/b6-backup.log" | bare)"
     if [ -z "$why" ]; then
@@ -1603,13 +1710,48 @@ case_b() {
     fi
 }
 
+# b6 of a release that seals as this tree does: `fennec backup` of either
+# into the other's sealed archive adds one image bound to it, sealed as
+# version 3, every other file as it was, and both read the archive with it.
+b6_1x() {
+    local why= bin who archive key kept left v
+    for bin in "$OLD" "$NEW"; do
+        who=$(release_of "$bin")
+        archive=$C/new-sealed key=$C/new.key
+        [ "$who" = old ] || archive=$C/old-sealed key=$C/old.key
+        [ -z "$why" ] || break
+        kept=$(sums "$archive")
+        if ! "$bin/fennec" backup "$P" "$archive" --token r --key-file "$key" >"$C/b6-$who-backup.log" 2>&1; then
+            why="the $who backup into $(basename "$archive") failed: $(tr '\n' ' ' <"$C/b6-$who-backup.log" | bare)"
+            break
+        fi
+        left=$(changed_files "$kept" "$(sums "$archive")")
+        case $left in
+        *" "*" "*) why="the $who backup changed more than one file of $(basename "$archive"): $left" ;;
+        "./image-"*" added")
+            v=$(sealed_version "$archive/${left% added}")
+            [ "$v" = 3 ] || why="the $who backup's image, ${left% added}, is no version 3 sealed file (version '$v')"
+            ;;
+        *) why="the $who backup changed $(basename "$archive") other than by one image added: ${left:-nothing}" ;;
+        esac
+        reads_archive "$OLD" "$archive" "b6-old-$(basename "$archive")" "$key"
+        reads_archive "$NEW" "$archive" "b6-new-$(basename "$archive")" "$key"
+    done
+    if [ -z "$why" ]; then
+        held b6 "the old \`fennec backup\` into the new archiver's sealed archive, and the new one into the old one's, each added one image sealed as version 3, every other file as it was; both archives verified and restored with it by the old \`fennec\` and by the new, to change $seq and to a moment"
+    else
+        differs b6 "a \`fennec backup\` into the other release's sealed archive: $why"
+    fi
+}
+
 # --- c: backups and files -------------------------------------------------------
 
 case_c() {
     server primary "$OLD" --file "$C/p.fennec" --http-token t --replication-token r
     local P=$ADDR PP=$PID
     history "$P" 0 "${#HISTORY[@]}"
-    local want=${SNAP[${#HISTORY[@]}]} why= v
+    local want=${SNAP[${#HISTORY[@]}]} why= v seals
+    seals=$(old_seals)
     answered "the old primary's reads of its own history" "$want"
     "$OLD/fennec" key "$C/old.key" >"$C/old-key.log" 2>&1 || fail "the old \`fennec key\` made no key"
 
@@ -1621,13 +1763,13 @@ case_c() {
     opened c1-open "$NEW" "$C/backup.fennec"
     state_holds "$want" "$OPENED" || why="its plain backup, opened by the new server: $(first_difference "$want" "$OPENED")"
     v=$(sealed_version "$C/backup.sealed")
-    [ -n "$why" ] || [ "$v" = 1 ] || why="its sealed backup is no version 1 file (version '$v')"
+    [ -n "$why" ] || [ "$v" = "$seals" ] || why="its sealed backup is no version $seals file (version '$v')"
     if [ -z "$why" ]; then
         archived "$C/backup.sealed" "$NEW" "$C/c1-sealed.fennec" --key-file "$C/old.key"
         state_holds "$want" "$OPENED" || why="its sealed backup, restored by the new \`fennec\`: $(first_difference "$want" "$OPENED")"
     fi
     if [ -z "$why" ]; then
-        held c1 "the old \`fennec backup\`, plain and sealed (version 1), opened by the new server and restored by the new \`fennec\`"
+        held c1 "the old \`fennec backup\`, plain and sealed (version $v), opened by the new server and restored by the new \`fennec\`"
     else
         differs c1 "the old \`fennec backup\`: $why"
     fi
@@ -1671,10 +1813,10 @@ case_c() {
     fi
 
     # c3: the new `fennec backup`, plain, opened by the old server; sealed
-    # (version 3), refused by the old `fennec restore` in RELEASING.md's words
-    # and by the old `fennec verify`, which takes a file that is no version 1
-    # sealed file for a database and refuses its signature; neither writes a
-    # file, and the backup is as it was.
+    # (version 3), refused by 0.2.x's `fennec restore` in RELEASING.md's words
+    # and by its `fennec verify`, which takes a sealed backup
+    # for a database and refuses its signature; neither writes a
+    # file, and the backup is as it was. A later release's restores it.
     why=
     server new-primary "$NEW" --file "$C/n.fennec" --http-token t --replication-token r
     local NN=$ADDR
@@ -1691,6 +1833,11 @@ case_c() {
     state_holds "$OPENED" "$want" || why="its plain backup, opened by the old server: $(first_difference "$want" "$OPENED")"
     v=$(sealed_version "$C/new-backup.sealed")
     [ -n "$why" ] || [ "$v" = 3 ] || why="its sealed backup is no version 3 file (version '$v')"
+    sided c3
+}
+
+# c3's sealed half, `why` what its plain one differed by.
+c3_02() {
     local said_= verify_said= kept left
     kept=$(sums "$C/new-backup.sealed")
     if [ -z "$why" ]; then
@@ -1718,6 +1865,25 @@ case_c() {
     fi
     if [ -z "$why" ]; then
         held c3 "the new \`fennec backup\` opened by the old server; sealed (version 3), refused by the old restore as promised, in words naming no version: \"$said_\", no file written, and by the old verify, which reads it as a database: \"$verify_said\"; the backup as it was"
+    else
+        differs c3 "the new \`fennec backup\`: $why"
+    fi
+}
+
+c3_1x() {
+    local kept left
+    kept=$(sums "$C/new-backup.sealed")
+    if [ -z "$why" ]; then
+        archived "$C/new-backup.sealed" "$OLD" "$C/c3-old.fennec" --key-file "$C/new.key"
+        state_holds "$OPENED" "$want" ||
+            why="its sealed backup, restored by the old \`fennec\`: $(first_difference "$want" "$OPENED")"
+    fi
+    if [ -z "$why" ]; then
+        left=$(changed_files "$kept" "$(sums "$C/new-backup.sealed")")
+        [ -z "$left" ] || why="the old restore left its sealed backup other than it was: $left"
+    fi
+    if [ -z "$why" ]; then
+        held c3 "the new \`fennec backup\`, plain opened by the old server and sealed (version 3) restored by the old \`fennec\`, the primary's reads; the backup as it was"
     else
         differs c3 "the new \`fennec backup\`: $why"
     fi
