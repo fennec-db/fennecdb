@@ -2931,6 +2931,10 @@ case_h4() { new_primary_dropped h4; }
 # it was, and this tree's primary opened on the file again sends its
 # replica, behind the old server's write, an image -- never that write as a
 # record, with a time nobody gave it -- the replica ending with its rows.
+# A release from 1.0.0-rc.1 on reads the times and goes on with them, as this
+# tree does with that release's: the old server hands over every write of the
+# new primary's at the time it was made at, and the new primary again the old
+# server's, which its replica behind takes as a record, with its time.
 case_i() {
     server primary "$NEW" --file "$C/p.fennec" --http-token t --replication-token r --sync always
     local P=$ADDR PP=$PID n=${#HISTORY[@]} seq why=
@@ -2995,8 +2999,9 @@ case_i() {
     R=$ADDR RP=$PID
     w "$P" "create collection times (x int)"
     w "$P" "put times [{x: 1}, {x: 2}]"
-    local before after images kept left
+    local before after images kept left made more
     before=$(q "$P" "get times order id")
+    old_is_02 || made=$(write_times "$P")
     for _ in $(seq 1 300); do
         [ "$(q "$R" "get times order id")" = "$before" ] && break
         sleep 0.1
@@ -3010,9 +3015,16 @@ case_i() {
     local O=$ADDR OP=$PID
     [ "$(q "$O" "get times order id")" = "$before" ] ||
         why="the old server's reads of the new primary's file: $(q "$O" "get times order id")"
+    if ! old_is_02 && [ -z "$why" ] && [ "$(write_times "$O")" != "$made" ]; then
+        why="the old server does not hand over the new primary's writes at the times it made them at: $(first_difference "$made" "$(write_times "$O")")"
+    fi
     w "$O" "put times {x: 3}"
+    old_is_02 || more=$(write_times "$O")
     stop "$OP"
-    if [ -z "$why" ]; then
+    if [ -z "$why" ] && ! old_is_02; then
+        [ "${more#"$made"}" != "$more" ] && [ "$(echo "$more" | wc -l)" -eq $(($(echo "$made" | wc -l) + 1)) ] ||
+            why="the old server hands over its own write otherwise than after the new primary's, at a time of its own: $(echo "$more" | tr '\n' ' '), after $(echo "$made" | tr '\n' ' ')"
+    elif [ -z "$why" ]; then
         left=$(changed_files "$kept" "$(sums "$C/t.fennec.times")")
         [ -z "$left" ] || why="the old server left <file>.times other than it was: $left"
     fi
@@ -3022,6 +3034,9 @@ case_i() {
     if [ -z "$why" ]; then
         jq -e 'map(.x) == [1, 2, 3]' <<<"$after" >/dev/null ||
             why="the new primary opened again does not answer the old server's write: $after"
+    fi
+    if ! old_is_02 && [ -z "$why" ] && [ "$(write_times "$P")" != "$more" ]; then
+        why="the new primary opened again does not hand over the old server's write at the time it made it at: $(first_difference "$more" "$(write_times "$P")")"
     fi
     server times-replica-again "$NEW" --file "$C/tr.fennec" --http-token t --replication-token r --replica-of "$P"
     R=$ADDR
@@ -3035,10 +3050,18 @@ case_i() {
     fi
     if [ -z "$why" ]; then
         images=$(status "$R" | jq -r .images)
-        [ "$images" = 1 ] ||
-            why="the replica behind the old server's write says it took $images images, not the 1 a write with no time costs: $(status "$R")"
+        if old_is_02; then
+            [ "$images" = 1 ] ||
+                why="the replica behind the old server's write says it took $images images, not the 1 a write with no time costs: $(status "$R")"
+        elif [ "$images" != 0 ]; then
+            why="the replica behind the old server's write says it took $images images, not the write as a record with its time: $(status "$R")"
+        elif [ "$(write_times "$R")" != "$more" ]; then
+            why="the replica behind the old server's write does not hold it at the time the old server made it at: $(first_difference "$more" "$(write_times "$R")")"
+        fi
     fi
-    if [ -z "$why" ]; then
+    if [ -z "$why" ] && ! old_is_02; then
+        held i2 "the old server opened a new primary's file, handed over each write of it at the time <file>.times keeps of it (\`/_changes\`), and wrote one more; the new primary opened again handed that one over at the old server's time and sent it to its replica, behind it, as a record (\`images\` 0), which holds every write at the time it was made at, by whichever server"
+    elif [ -z "$why" ]; then
         held i2 "the old server opened a new primary's file and wrote to it, leaving <file>.times as it was; the new primary opened again answered that write, and sent its replica, behind it, an image (\`images\` 1), never the write as a record, the replica ending with its rows"
     else
         differs i2 "<file>.times met by the old server: $why"
@@ -3180,29 +3203,122 @@ case_j() {
 # --- k: a freeze kept, over a rollback -------------------------------------------
 
 # RELEASING.md's roll back of a node holding a move's source: this tree's node
-# keeps the freeze of a move beside the tenant's file, 0.2.0 keeps none and
-# passes over a file it does not know. So the old node over that directory
+# keeps the freeze of a move beside the tenant's file, 0.2.0 and 1.0.0-rc.1
+# keep none and pass over a file they do not know (`old_forgets_freezes`). So
+# the old node over that directory
 # lists the two tenants and no third, reads both, writes the one asked to,
 # and leaves each note byte for byte as it was; this tree's node started again
 # lets go the tenant whose file went on without it, its note gone, and holds
 # the other until a hand's thaw, no later start holding it again.
+#
+# From 1.0.0 on the old node keeps freezes too, so each release holds what the
+# other left frozen, by the other's note, and lets it go at a thaw.
 case_k() {
-    local t code out kept left N
+    local N
     server k-new "$NEW" --dir "$C/k" --admin-token a --http-token t --sync always
     N=$ADDR
+    if old_forgets_freezes; then k_02; else k_1x; fi
+}
+
+# frozen_as TENANT MOVE: TENANT of the node at the caller's N frozen by the
+# move MOVE, whose note is beside its file.
+frozen_as() {
+    local code
+    code=$(curl -sS --max-time 60 -o "$C/admin.out" -w '%{http_code}' -X POST -H 'Authorization: Bearer a' \
+        -H "Fennec-Instance: $2" "$N/_admin/tenants/$1/freeze")
+    [ "$code" = 200 ] || fail "the freeze of $1 was answered $code: $(cat "$C/admin.out")"
+    [ -s "$C/k/$1.frozen" ] || fail "the node kept no $1.frozen beside its file"
+}
+
+# freezes: every `<tenant>.frozen` of the node's directory, as `sums` names it.
+freezes() {
+    local f
+    for f in "$C"/k/*.frozen; do
+        if [ -e "$f" ]; then sums "$f"; fi
+    done
+}
+
+# held_frozen WHO TENANT...: WHO, the node at the caller's N, lists each TENANT
+# frozen and no other, answers its read and refuses it a write.
+held_frozen() {
+    local who=$1 t out want
+    shift
+    want=$(printf '%s\n' "$@" | jq -R . | jq -s -c sort)
+    admin "$N" GET /_admin/open "" a >/dev/null
+    out=$(jq -c '[.[] | select(.frozen) | .name] | sort' "$C/admin.out" 2>/dev/null || true)
+    [ "$out" = "$want" ] || fail "$who lists ${out:-no list} frozen, not $want: $(cat "$C/admin.out")"
+    for t in "$@"; do
+        out=$(q "$N/t/$t" "get notes count")
+        jq -e '. == [{"count": 1}]' <<<"$out" >/dev/null 2>&1 || fail "$who's read of the frozen tenant $t: $out"
+        out=$(q "$N/t/$t" "put notes {title: 'late'}")
+        grep -q 'the tenant is being moved' <<<"$out" || fail "$who does not hold the tenant $t from a write: $out"
+    done
+}
+
+# thawed WHO TENANT TITLE: WHO, the node at the caller's N, lets TENANT go: its
+# note gone, a write of TITLE taken.
+thawed() {
+    [ "$(admin "$N" POST "/_admin/tenants/$2/thaw" "" a)" = 200 ] || fail "$1's thaw of $2 was refused: $(cat "$C/admin.out")"
+    [ ! -e "$C/k/$2.frozen" ] || fail "$1's thaw of $2 left its $2.frozen"
+    w "$N/t/$2" "put notes {title: '$3'}"
+}
+
+# The new node freezes two tenants, the old one over its directory holds both,
+# their notes as they were, thaws one of them and freezes a third; the new one
+# started again holds the first by its own note and the third by the old
+# one's, and takes the thawed one's writes. Thawed there, no start holds
+# either again.
+k_1x() {
+    local t code out kept left
+    for t in kept freed theirs; do
+        code=$(admin "$N" PUT "/_admin/tenants/$t" "" a)
+        [ "$code" = 201 ] || fail "the create of $t was answered $code: $(cat "$C/admin.out")"
+        w "$N/t/$t" "create collection notes (title text)"
+        w "$N/t/$t" "put notes {title: 'one'}"
+    done
+    frozen_as kept 00000000000000a1
+    frozen_as freed 00000000000000a1
+    stop "$PID"
+    kept=$(freezes)
+
+    server k-old "$OLD" --dir "$C/k" --admin-token a --http-token t --sync always
+    N=$ADDR
+    [ "$(admin "$N" GET /_admin/tenants "" a)" = 200 ] || fail "the old node lists no tenants: $(cat "$C/admin.out")"
+    jq -e 'sort == ["freed", "kept", "theirs"]' "$C/admin.out" >/dev/null ||
+        fail "the old node lists other tenants than the three: $(cat "$C/admin.out")"
+    held_frozen "the old node" kept freed
+    left=$(changed_files "$kept" "$(freezes)")
+    [ -z "$left" ] || fail "the old node left the new one's notes other than they were: $left"
+    thawed "the old node" freed two
+    frozen_as theirs 00000000000000b2
+    stop "$PID"
+
+    server k-again "$NEW" --dir "$C/k" --admin-token a --http-token t --sync always
+    N=$ADDR
+    held_frozen "the new node started again" kept theirs
+    out=$(q "$N/t/freed" "get notes order id select title")
+    jq -e 'map(.title) == ["one", "two"]' <<<"$out" >/dev/null 2>&1 ||
+        fail "the new node started again does not answer the write the old one took after its thaw: $out"
+    w "$N/t/freed" "put notes {title: 'three'}"
+    thawed "the new node" kept two
+    thawed "the new node" theirs two
+    stop "$PID"
+    server k-last "$NEW" --dir "$C/k" --admin-token a --http-token t --sync always
+    for t in kept freed theirs; do w "$ADDR/t/$t" "put notes {title: 'last'}"; done
+    held k "a node's moves' freezes, rolled back and upgraded again: the old node, $OLD_SAYS, held both tenants the new one had frozen, reading each and refusing it a write, their \`<tenant>.frozen\` as they were, let one go at a thaw, its note gone, and froze a third; the new node started again held the one and the third by its note, took the thawed one's writes, and let both go at a thaw, which the next start keeps to"
+}
+
+k_02() {
+    local t code out kept left
     for t in idle written; do
         code=$(admin "$N" PUT "/_admin/tenants/$t" "" a)
         [ "$code" = 201 ] || fail "the create of $t was answered $code: $(cat "$C/admin.out")"
         w "$N/t/$t" "create collection notes (title text)"
         w "$N/t/$t" "put notes {title: 'one'}"
-        code=$(curl -sS --max-time 60 -o "$C/admin.out" -w '%{http_code}' -X POST -H 'Authorization: Bearer a' \
-            -H 'Fennec-Instance: 00000000000000a1' "$N/_admin/tenants/$t/freeze")
-        [ "$code" = 200 ] || fail "the freeze of $t was answered $code: $(cat "$C/admin.out")"
-        [ -s "$C/k/$t.frozen" ] || fail "the new node kept no $t.frozen beside its file"
+        frozen_as "$t" 00000000000000a1
     done
     stop "$PID"
-    kept="$(sums "$C/k/idle.frozen")
-$(sums "$C/k/written.frozen")"
+    kept=$(freezes)
 
     server k-old "$OLD" --dir "$C/k" --admin-token a --http-token t --sync always
     N=$ADDR
@@ -3213,8 +3329,7 @@ $(sums "$C/k/written.frozen")"
     jq -e '. == [{"count": 1}]' <<<"$out" >/dev/null 2>&1 || fail "the old node's read of the idle tenant: $out"
     w "$N/t/written" "put notes {title: 'two'}"
     stop "$PID"
-    left=$(changed_files "$kept" "$(sums "$C/k/idle.frozen")
-$(sums "$C/k/written.frozen")")
+    left=$(changed_files "$kept" "$(freezes)")
     [ -z "$left" ] || fail "the old node left the freezes' notes other than they were: $left"
 
     server k-again "$NEW" --dir "$C/k" --admin-token a --http-token t --sync always
