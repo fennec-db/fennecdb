@@ -1708,16 +1708,19 @@ Kubernetes secret made with `echo`, the line's end in it -- is one no request
 carries, an `Authorization` line's value ending before it: the start said
 `[token]`, and the right token was 401 with every other. Both are refused at
 the start (2), the second as a flag too (`given::carried`), as is one holding
-a control character, whose request is 400. A JWT secret and the entry's token
-are keys, whose signer may hold the same bytes: they are held to being text
-alone, and a secret in a file (`--jwt-secret-file`, a hook's, an archive's
-key) to beginning with no byte order mark, which an editor saves and shows no
-one (`given::unmarked`,
-[conventions.md](conventions.md#what-a-binary-is-given)): taken with it, the
-right token was 401, `the token's signature does not match`. The variables are
-read after the arguments, each where no flag was given for it
-([conventions.md](conventions.md#what-a-binary-is-given)). `tests/tokens.rs`
-in fennec-server, fennec-shard and fennec-cli fail without it.
+a control character, whose request is 400. The shell is held to the same for
+the token it sends, though a server holding `T` took `--token 'T '`, its space
+passed over: `FENNEC_REPLICATION_TOKEN` names one token to a node and to its
+archiver, and is read one way by both. A JWT secret and the entry's token are
+keys, whose signer may hold the same bytes: they are held to being text alone,
+and a secret in a file (`--jwt-secret-file`, a hook's, an archive's key) to
+beginning with no byte order mark, which an editor saves and shows no one
+(`given::unmarked`, [conventions.md](conventions.md#what-a-binary-is-given)):
+taken with it, the right token was 401, `the token's signature does not
+match`. The variables are read after the arguments, each where no flag was
+given for it ([conventions.md](conventions.md#what-a-binary-is-given)).
+`tests/tokens.rs` in fennec-server, fennec-shard and fennec-cli fail without
+it.
 
 ## Short tokens
 
