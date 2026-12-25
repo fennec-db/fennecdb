@@ -2280,11 +2280,10 @@ fn after(
             }
         },
     };
-    let wait = req
-        .header("fennec-wait")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map_or(AFTER_WAIT, Duration::from_millis)
-        .min(AFTER_LONGEST);
+    let wait = match waits::named(req) {
+        Ok(wait) => wait.unwrap_or(AFTER_WAIT).min(AFTER_LONGEST),
+        Err(why) => return Some(Response::error(400, why)),
+    };
     // Whether this copy holds the write, and whether it ever can: a
     // primary's history grows by its own writes alone, so one that holds
     // the write's history but not as its last -- or not at all -- never
@@ -3224,20 +3223,32 @@ fn handle_for(
     // Raw FennecQL input: its shape is only known after parsing, so it makes
     // its own locking decision.
     if req.method == Method::Post && req.segments() == ["query"] {
-        return handle_query(db, cfg, req, &who);
+        let why = "`/query` takes no query string: what it runs is its body";
+        return match api::no_parameters(req, why) {
+            Ok(()) => handle_query(db, cfg, req, &who),
+            Err(e) => error_response(&e),
+        };
     }
 
     // Batch: several statements, one lock, one round trip.
     if req.method == Method::Post && req.segments() == ["batch"] {
-        return handle_batch(db, cfg, req, &who);
+        let why = "`/batch` takes no query string: what it runs is its body";
+        return match api::no_parameters(req, why) {
+            Ok(()) => handle_batch(db, cfg, req, &who),
+            Err(e) => error_response(&e),
+        };
     }
 
     // A named statement called by its path, the `call <name> $1` it stands
     // for: a POST alone, a path of its own so that a proxy or the router
     // tells one call from another without reading a body.
     if let Some(name) = called(req) {
+        let why = "`/_call/<name>` takes no query string: its arguments are its body's `params`";
         return match (req.method, name) {
-            (Method::Post, Some(name)) => handle_call(db, cfg, req, &who, name),
+            (Method::Post, Some(name)) => match api::no_parameters(req, why) {
+                Ok(()) => handle_call(db, cfg, req, &who, name),
+                Err(e) => error_response(&e),
+            },
             (_, Some(_)) => {
                 Response::error(405, "a call is a POST: POST /_call/<name>").header("Allow", "POST")
             }
@@ -3271,12 +3282,10 @@ fn handle_for(
     if wants_write(req) {
         // `If-Match` and `If-None-Match` hold a write to the row
         // `/<name>/<id>` names, and nothing else: a write a client sent
-        // as conditional is never made as one that is not.
-        if conditional::asked(req) && api::row_name(req).is_none() {
-            return Response::error(
-                400,
-                "If-Match and If-None-Match hold a write to one row: PATCH, PUT or DELETE /<name>/<id>",
-            );
+        // as conditional is never made as one that is not. Nor is one sent
+        // with `Fennec-Wait` made as one that waits for nothing.
+        if let Some(refused) = conditional::off_write(req) {
+            return refused;
         }
         metrics::wrote();
         // A tenant's write rates (`quota::within`), asked before the lock.
@@ -3974,8 +3983,28 @@ fn early_put(
 /// scoped one. The plan and the apply are made under the write lock, so
 /// nothing changes the schema between them.
 fn handle_schema(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &Who) -> Response {
+    // What each route reads of its query string, the one word it takes:
+    // `POST /_schema/apply?dry_run=1` changed the schema, and a plan with
+    // `mode` misspelt told a client whose schema was not there of nothing
+    // refused.
+    let asked = match (req.method, req.segments().as_slice()) {
+        (Method::Get | Method::Head, ["_schema"]) => {
+            api::one_word(req, "/_schema", "as", "fennecql")
+        }
+        (Method::Post, ["_schema", "plan"]) => {
+            api::one_word(req, "/_schema/plan", "mode", "follow")
+        }
+        (Method::Post, ["_schema", "apply"]) => {
+            let why = "`/_schema/apply` takes no query string: what it applies is its body";
+            api::no_parameters(req, why).map(|()| false)
+        }
+        _ => Ok(false),
+    };
+    let asked = match asked {
+        Ok(asked) => asked,
+        Err(e) => return error_response(&e),
+    };
     let body = std::str::from_utf8(&req.body).unwrap_or("");
-    let follow = req.query.iter().any(|(k, v)| k == "mode" && v == "follow");
     let full = matches!(who, Who::Full);
     // A scoped token's: the collections it may read, each without the
     // fields no read rule grants it.
@@ -3994,7 +4023,7 @@ fn handle_schema(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &
         (Method::Get | Method::Head, ["_schema"]) => {
             let guard = held::read(db);
             let schemas = visible(&guard);
-            let fennecql = req.query.iter().any(|(k, v)| k == "as" && v == "fennecql");
+            let fennecql = asked;
             // The statements bound to each collection's writes, to the
             // server's token alone: a binding's name, its text and the
             // collections it writes are the schema's, which a scoped token
@@ -4074,7 +4103,7 @@ fn handle_schema(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &
             }
             return Response::json(200, described);
         }
-        (Method::Post, ["_schema", "plan"]) if follow => {
+        (Method::Post, ["_schema", "plan"]) if asked => {
             // A scoped token compares what it may read: a collection it may
             // not is one the server does not have, for it.
             let schemas = visible(&held::read(db));
@@ -4580,7 +4609,7 @@ fn run_query(
     // `Fennec-Wait`: a `set` or a `del` that writes nothing is held until it
     // can ([`waits`]). Asked of the statement as the token runs it.
     let wait = match waits::asked(req) {
-        Err(why) => return Response::error(400, &why),
+        Err(why) => return Response::error(400, why),
         Ok(w) => w.is_some() && !stmt.is_read_only(),
     };
     if wait {
@@ -5221,7 +5250,7 @@ fn read_call(
         // call kept is answered as it was -- made once, as ever.
         if pin {
             if let Err(why) = waits::asked(req) {
-                return Some(Response::error(400, &why));
+                return Some(Response::error(400, why));
             }
             let ttl = cfg.idempotency_ttl.as_millis() as i64;
             if let Some(replay) =
@@ -5443,7 +5472,7 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     // `Fennec-Wait`: a batch whose writes are `set`s and `del`s, held while
     // it writes nothing ([`waits`]).
     let wait = match waits::asked(req) {
-        Err(why) => return Response::error(400, &why),
+        Err(why) => return Response::error(400, why),
         Ok(w) => w.is_some(),
     };
     if wait {

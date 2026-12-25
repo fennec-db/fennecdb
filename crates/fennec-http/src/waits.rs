@@ -425,23 +425,27 @@ static ENDING: AtomicBool = AtomicBool::new(false);
 /// The hubs that held a request, for a shutdown to wake.
 static HUBS: Mutex<Vec<Weak<Hub>>> = Mutex::new(Vec::new());
 
+/// The wait `Fennec-Wait` names, if `req` sends one; `Err` the refusal of
+/// what is no number of milliseconds, wherever the header is read: beside
+/// `Fennec-After` it was the default wait, without a word.
+pub fn named(req: &crate::http::Request) -> std::result::Result<Option<Duration>, &'static str> {
+    match req.header("fennec-wait").map(|v| v.trim().parse::<u64>()) {
+        None => Ok(None),
+        Some(Ok(ms)) => Ok(Some(Duration::from_millis(ms))),
+        Some(Err(_)) => Err("Fennec-Wait is milliseconds"),
+    }
+}
+
 /// How long `req` asks to be held, if it does: `Fennec-Wait` on a write
 /// sent to `/query` or `/batch` without `Fennec-After` -- whose wait the
 /// header is, there -- at most [`LONGEST`]. `Err` is the refusal.
-pub fn asked(req: &crate::http::Request) -> std::result::Result<Option<Duration>, String> {
-    let Some(v) = req.header("fennec-wait") else {
+pub fn asked(req: &crate::http::Request) -> std::result::Result<Option<Duration>, &'static str> {
+    let Some(wait) = named(req)? else {
         return Ok(None);
     };
-    if req.header("fennec-after").is_some() {
-        return Ok(None);
-    }
-    let Ok(ms) = v.trim().parse::<u64>() else {
-        return Err("Fennec-Wait is milliseconds".into());
-    };
-    if ms == 0 || ENDING.load(Ordering::Relaxed) {
-        return Ok(None);
-    }
-    Ok(Some(Duration::from_millis(ms).min(LONGEST)))
+    let held =
+        !wait.is_zero() && req.header("fennec-after").is_none() && !ENDING.load(Ordering::Relaxed);
+    Ok(held.then_some(wait.min(LONGEST)))
 }
 
 /// Whether a held request may hold `stmt`: a `set` or a `del`, whose

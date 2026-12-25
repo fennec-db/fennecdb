@@ -319,6 +319,63 @@ fn admin_is_off_without_its_token() {
     assert!(n.tenants.names().is_empty());
 }
 
+/// A write under `/_admin/` holds by no tag, as none of its routes answers
+/// one: a tenant deleted under an `If-Match` was gone whatever it named.
+/// Nor is a schema asked for a plan applied, as `/_schema/apply`'s is not.
+#[test]
+fn an_admin_write_is_never_made_as_one_it_was_not_asked_as() {
+    let n = start("admin-asked", admin_cfg());
+    create(n.port, "acme");
+    let words = "{\"error\":\"If-Match and If-None-Match hold a write to one row: PATCH, PUT or \
+                 DELETE /<name>/<id>, never /_admin\"}";
+    for (method, route, held, body) in [
+        ("DELETE", "acme", "If-Match: \"x\"", ""),
+        ("PUT", "beta", "If-None-Match: *", ""),
+        ("PUT", "beta/file", "If-None-Match: *", "no image"),
+        ("PUT", "acme/quota", "if-match: *", "{\"rows\":5}"),
+        ("POST", "acme/freeze", "If-Match: *", ""),
+    ] {
+        let auth = format!("{ADMIN}\r\n{held}");
+        let target = format!("/_admin/tenants/{route}");
+        let r = call(n.port, method, &target, body.as_bytes(), Some(&auth));
+        assert_eq!(
+            (r.status, r.text().as_str()),
+            (400, words),
+            "{method} {route}"
+        );
+    }
+    let schema = "/_admin/tenants/acme/schema";
+    let notes = br#"{"format":1,"fennecql":"create collection notes (title text)"}"#;
+    for query in ["mode=plan", "dry_run=1"] {
+        let r = call(
+            n.port,
+            "POST",
+            &format!("{schema}?{query}"),
+            notes,
+            Some(ADMIN),
+        );
+        let words = format!(
+            "{{\"error\":\"`{schema}` takes no query string: what it applies is its body\"}}"
+        );
+        assert_eq!((r.status, r.text()), (400, words), "{query}");
+    }
+    // Nothing was done, and a read is answered whatever it is sent.
+    assert_eq!(n.tenants.names(), ["acme"]);
+    assert_eq!(query(n.port, "acme", "collections").text(), "[]");
+    let auth = format!("{ADMIN}\r\nIf-None-Match: \"x\"");
+    let r = call(
+        n.port,
+        "GET",
+        "/_admin/tenants/acme/quota",
+        b"",
+        Some(&auth),
+    );
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert!(!r.text().contains("\"rows\":5"), "{}", r.text());
+    let r = call(n.port, "POST", schema, notes, Some(ADMIN));
+    assert_eq!(r.status, 200, "{}", r.text());
+}
+
 #[test]
 fn a_frozen_tenant_refuses_writes_with_retry_after_and_keeps_reading() {
     let n = start("freeze", admin_cfg());

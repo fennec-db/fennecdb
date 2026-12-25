@@ -3721,8 +3721,8 @@ fn a_marked_read_whose_body_the_replica_does_not_read_goes_home_by_the_replica_t
     w.tenant("a");
     w.us_link.hang();
     // 24 MB, past loopback's buffers on both ends; the node takes 64.
-    let pad = "x".repeat(24 << 20);
-    let body = format!(r#"{{"query":"get notes select body","pad":"{pad}"}}"#);
+    let pad = " ".repeat(24 << 20);
+    let body = format!(r#"{{"query":"get notes select body{pad}"}}"#);
     // A client of its own: `request`'s refusal would print the body.
     let mut s = TcpStream::connect(("127.0.0.1", w.port)).unwrap();
     s.set_read_timeout(Some(UPSTREAM)).unwrap();

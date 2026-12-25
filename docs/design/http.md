@@ -867,6 +867,12 @@ A write without a key is rendered after the lock as before; with one, 16
 200 single puts a second over HTTP against 18 300 -- with its statements
 parsed each time and the collection made if missing every time, 14 600.
 
+A request has one key: a write with two `Idempotency-Key` fields is 400
+(`two Idempotency-Key fields`), as one with two `Authorization`s is. The
+first was kept and the second passed over, so where a proxy put its own
+before the client's, the client's retry, which came without the proxy's or
+under another, made the write twice.
+
 **A key is stamped, judged and swept by its database's clock**
 (`idempotent::now_ms`, `sweep::pass_held`). `keep` stamps a key's `at`,
 and `answered` judges its age, by `Database::now_ms` -- the time
@@ -1879,6 +1885,176 @@ consumer's, goes into the path and into `?consumer=` alike and is read the
 same in both; the entry Worker decodes so (`entry.js`), and a client sends a
 literal `+` as `%2B`.
 
+## What a route takes
+
+**A route reads what it is sent, or refuses it** (400), before anything is
+written: a parameter of the query string or a member of the body it does not
+know, one given twice, and a value it cannot take. HTTP asks for nothing of
+the kind, and up to 1.0.0-rc.1 what no route read was passed over, a filter,
+a limit or a guard its caller believed was held. Each of these answered 200:
+`DELETE /t?status=eq.old&limit=1` deleted every old row, and `DELETE
+/t?where=owner = 1 require 1` every row of the owner; `{"query": "del ..",
+"dry_run": true}` deleted, and so did `POST /query?dry_run=true`; `"params":
+{"owner": 1}`, read as the one parameter, made `owner != $1` true of every
+row; a `/near` whose body said `filter`, other vector databases' name for
+it, showed every owner's rows; `limit=1&limit=3` answered three;
+`/_changes?sinse=0` began at the last write, and its reader took every write
+before it as read. 1.0 freezes what a request is taken for, so what it takes
+in silence today it could never refuse again; what it refuses, a 1.x may
+still come to read.
+
+*The rule, and what it leaves.* A route that writes refuses all of it but a
+`DELETE`'s body, which HTTP gives no meaning and some libraries send with
+every request (`{}`, `null`): its rows are its path's or its query string's,
+and without either it is refused, whatever the body says. `DELETE
+/_stats/statements` passes over a query string as well, counts alone being
+lost. A route that reads refuses what would drop a filter or a limit of
+rows. A status read -- `/_stats/statements`, `/_digest`, `/collections`,
+`/_metrics`, `/_whoami`, a node's lists -- answers whole and shows it, and
+passes over a query string, as a load balancer's probe may carry one. So is
+a header no route knows passed over:
+proxies add theirs, and HTTP has a server ignore them. `If-Unmodified-Since`
+holds nothing here and `Prefer` asks for nothing, which the reference says
+beside `If-Match`. An unknown `Fennec-` header is passed over too, though
+the name is ours: refused, a client from after 1.0 could not talk to a
+server from before it. What a router and its nodes send each other passes
+over a member it does not know for the same reason ([OpenAPI](#openapi)).
+
+*What asks for nothing is not refused.* A client that writes its defaults
+out sends `"sql": null` or `""` beside a `query`, any member of a near
+`null`, `"match_fuzzy": false` with no `match`, and `"params": {}`, or `[]`
+to `/_call`, where its language has one empty table for a list and an object
+(Lua's, R's, PHP's): each is none given (`one_text`, `given`,
+`listed_params`, `call_params`), as a bare `?` is no query string. A `$1`
+under empty `params` is an unbound parameter, refused, so nothing runs by
+it.
+
+*One rule, a line a route.* A route whose query string is a short list names
+it: `api::parameters(req, "/_changes", &PAGE)`; one that takes none says
+where its options go (`api::no_parameters`); one whose parameter is one word
+reads it by `api::one_word`. `GET /<name>` tells its filters from its clauses
+in the walk that reads them (`conditions`), and refuses there a clause given
+twice; the filters and `where=` may come again, each an `and`. A write by a
+filter takes no clause (`clause_of_a_write`): FennecQL's own `set` and `del`
+pick their rows with `order` and `limit`, and REST may gain them, but the
+words were dropped while the write ran. `where=` is a condition alone: what
+was parsed is compared whole with a `get` of nothing else (`lone_condition`),
+so a clause FennecQL gains later is refused with no line here, where each was
+named before, and `require` was not. A `/query` body, and a `/batch` line,
+is its text and its `params`: the members it read are counted against those
+it holds (`parse_query`), a member given twice being the JSON reader's
+refusal already, so nothing is walked again and the names are looked at only
+to word the refusal (`one_text`). Each refusal names what was read and
+what to write, a `lookup` level's filter as it was sent
+(`reviews.stars=not.eq.old`), and one a request earns by its names alone
+waits for no other write's fsync (`refusal_read`).
+
+*An operator reads its field's kind* (`test`). `has` looks into a list,
+`like`, `ilike` and `contains` into a text, a `json` field holding either.
+Over a field of another kind each was true of no row and so, behind a
+`not.`, of every one: `DELETE /t?n=not.like.1` over an `int`, or
+`tags=not.in.(a)` over a list, deleted the collection. FennecQL leaves the
+same test in place where it is documented as false (`has` over a text), its
+operator meeting no schema as it is parsed; here the type is in hand.
+
+*`like` is SQL's* (`text_test`). Up to 1.0.0-rc.1 `like.` was FennecQL's
+`~`, contains, one word with two meanings once FennecQL had taken SQL's:
+`name=like.old%25` found no row and `not.like.old%25` was every one. It is
+`name like 'old%'` now, `ilike.` with it, and `contains.` is what `like.`
+was, one compare a request each. It was changed rather than kept and
+documented because after 1.0 neither word could move, and rather than
+refused because a pattern is what the word means to whoever writes it. The
+pattern goes in a URL, which FennecQL's `escape` has no room in, so a `\`
+makes the `%`, `_`, `*` or `\` after it itself, PostgREST's escape and
+PostgreSQL's; before anything else it is refused, those two reading it as
+the character and FennecQL as a backslash. A `*` alone is refused: PostgREST
+reads it as `%`, to spare the `%25`, and looked for as a star it would be a
+pattern of no row. A sync client escapes what its shape's `like`, which is
+FennecQL's and has no escape, holds of the two. Any of the three with
+nothing after it, what an unset variable leaves, is refused as an empty list
+is: every text holds the empty one, so `DELETE /t?title=like.` was every
+row, and the empty text is written `eq.`.
+
+*The shorthand gives up the words kept for operators* (`bare`). `?name=v1.2`
+is an equality, no operator standing before the dot, and so was
+`?title=fts.red`, with the text `fts.red`: no row, and a word no 1.x could
+have come to read. The operators PostgREST has and this server has not, and
+FennecQL's `between`, are one list (`KEPT`), each refused over a field that
+may hold such a text -- any other refuses the value by its own kind, a list
+saying `has` -- and so is one of ours before a bracket, `eq(any)`; the text
+itself goes after `eq.`. An operator a 1.x adds takes its word from that
+list, or it changes what a text of 1.0's was looked for as.
+
+*A field goes before the paths into it* (`check_fields`). An object's
+members are in no order (RFC 8259), and the engine writes a document's in
+turn: `{"j.a": 1, "j": {"b": 2}}` stored `{"b": 2}`, and the same object
+turned round both. The names go by their dots, those of one depth as they
+came (`by_depth`), looked at only where a path was met, so a body with none
+pays a flag. A list a depth moves them, not the standard library's stable
+sort: made for this one list, its code was 42 KB of the server.
+
+*A list is written as PostgREST's* (`listed`): `in.(a,"b,c")`, a comma, a
+bracket or a blank in double quotes the value's own, `\"` a quote and `\\` a
+backslash. Split at every comma, `not.in.("old","new")` named the two texts
+with their quotes on, which no row holds, and a `DELETE` took every row; and
+a shape's `in` of `Doe, Jane` followed the rows of `Doe` and of `Jane`, so
+both sync clients quote such a text now ([Sync
+scenarios](native-and-sync.md#sync-scenarios)). A backslash before any other
+character is refused, since PostgREST reads it as that character and JSON as
+an escape. An empty item beside others, `in.(a,,b)`, is the empty text still,
+which is how every sync client sends one; alone it is refused, being a list
+of nothing as often.
+
+*A bracket in a bare value is the value's, where that can be told*
+(`two_ways`). The list's own are its first and its last. The replicas of
+0.2.0 and 1.0.0-rc.1 quote nothing: they send `Smith (Jr)` and `a) first` as
+they are, their servers split at the commas and cut whatever brackets the
+list began or ended with, and a list refused here ends such a replica's
+whole subscription, every other name's rows with it. So what those servers
+read rightly is read so still, and `Smith (Jr)` at the list's end, which
+they cut, as itself. Refused is what reads two ways, by the brackets that do
+not pair in their value: one value opens what a later one closes,
+`in.(f(a,b),c)`, two texts or three; one is closed and another opened with
+nothing between them, `in.(old),(new)`, a list and the next; and at an end
+of the list one may be the list's own, written twice, `in.(old,new))`. So is
+a list of one value that begins with one: a template that brackets a list
+twice, `not.in.((old))`, was read as the list within, and read as the one
+text it would be every row.
+
+Held by fennec-http's `tests/api.rs` (`a_write_by_a_filter_takes_no_clause`,
+`a_where_holds_no_clause_past_its_condition`,
+`a_clause_of_the_query_string_is_given_once`,
+`a_statement_s_body_holds_its_text_and_its_parameters_alone`,
+`a_list_of_the_query_string_is_read_as_it_is_quoted`,
+`an_operator_is_refused_over_a_field_of_another_kind`,
+`like_is_a_pattern_and_contains_a_part`,
+`a_word_kept_for_an_operator_is_no_text`,
+`a_field_goes_before_the_paths_into_it`,
+`a_near_s_body_is_read_whole_or_refused` and those beside them),
+`tests/cdc.rs`, `tests/changes.rs` and `tests/schema.rs`, each naming what
+stays taken beside what is refused; by `api.rs`'s
+`a_shapes_list_goes_between_the_releases`, which reads every list of up to
+three of 23 texts as an older replica sends it and as this one does; and by
+`tests/openapi.rs`, which sends each body the document closes a member it
+does not know.
+
+*What it costs.* A compare where a name was read already, and no second
+walk. One call of `handle_for` stepped in both builds
+(`tools/instr/trace.py`), in instructions of the program's own code: a read
+by id through `/query` 14 203 -> 14 227, a `put` of five fields 17 801 ->
+17 820, `GET /t/<id>` 12 638 -> 12 634, `GET /t?id=eq.<id>` 14 872 ->
+14 925, a `PATCH` by the same filter 17 355 -> 17 415, one naming a path
+18 889 -> 19 063, a `PUT` of a row 26 409 -> 26 448, a `POST` of one 14 673
+-> 14 718, a list of five texts 13 473 -> 13 567. Whole, from the request's
+bytes to the answer, 16 processes of each build in turns, each of those
+moved by +0.05 to +0.22%, the path's by +0.57% -- its names put in order --
+and within two standard errors a page of 20 rows asked with five clauses
+(+0.06%), a list of 100 ids (-0.14%) and a `/batch` of 100 reads or 100
+`put`s (+0.09%). `fennec-server`'s release binary grew 7 971 056 ->
+8 004 160 bytes on aarch64 macOS: 17 152 of code, 8 192 of the document's
+and the refusals' text, for refusals the API could not add once it is
+frozen.
+
 ## JSON from stored rows
 
 **A plain `get` is written as JSON from the stored documents**
@@ -2056,8 +2232,10 @@ serves -- a `PATCH` naming every field is the same write.
 *Nowhere else.* `If-Match` and `If-None-Match` hold a write to the row
 `/<name>/<id>` names; a write that names none is never made as though it
 were held. On a write by a filter, `/all` or `POST /<name>`, either is
-400, read before the lock in one pass over the headers (`asked`); a
-`/_schema` plan or apply too. `/query`, `/batch` and `/_call` returned
+400, read before the lock in one pass over the headers (`off_write`); a
+`/_schema` plan or apply too, a consumer of `/_changes` and every write
+under a node's `/_admin/` or a router's `/_shard/` (`asked`), where a tenant
+deleted under an `If-Match` was gone whatever the header named. `/query`, `/batch` and `/_call` returned
 before that check, so `POST /query` with a `set` under `If-Match: "nope"`
 wrote: they refuse `If-Match` whatever they run, and `If-None-Match`
 where they write -- on a read it is the poll's (`content_tag`, `etag`),
@@ -2073,6 +2251,18 @@ then `If-Match: "x"` was 412 over the very row it named, and
 `If-None-Match` naming the row on its first line let a write over it.
 `Preconditions` keeps which of the two were sent and reads every line of
 one where it judges it (`every_line_of_a_precondition_counts`).
+
+*A list that does not read.* It names no row, which is safe for `If-Match`
+-- 412, nothing written -- and the opposite for `If-None-Match`, whose write
+goes through where no tag matches: `If-None-Match: "*"`, a create that never
+writes over as a client quoting every tag spells it, wrote over the row, and
+so did `true`, `%2A` and a tag without its quotes. A write's
+`If-None-Match` is `*` alone or tags in double quotes, each line read whole
+(`reads`), or 400
+(`an_if_none_match_that_is_no_list_is_refused_on_a_write`). `"*"` is a tag by
+the standard's letter, and refused all the same: no row's tag is one, each
+being 32 hex digits. A `GET`'s reads as before: a list that names nothing is
+answered with the row.
 
 *`Cache-Control: no-transform` beside a row's tag.* A proxy compressing an
 answer changes its bytes, and Cloudflare's edge weakens a strong `ETag` it
@@ -5091,8 +5281,8 @@ either, so a client written from a node's document calls a router); the
 components -- schemes, parameters, headers, schemas, the refusals -- are one
 JSON string written by hand. No serde: the crate's own escaping, as every
 answer is written. A document is built the first time it is asked, once a
-process (`OnceLock`): 52 KB for a file's server, 73 KB for a node, 55 KB
-for a router.
+process (`OnceLock`): 73 KB for a file's server, 95 KB for a node, 75 KB
+for a router at its version 4.
 
 *No token, the admin routes marked.* The document is the binary's, the same
 for every server of its kind whatever its flags or its data, so it reveals
@@ -5176,10 +5366,13 @@ never paid. Instead:
 - `tests/openapi.rs` (fennec-server) starts a file's server and a tenant
   node under every flag a route is served with, fetches the document each
   serves, makes the fixtures its paths name, and sends every operation --
-  its status line alone, so a stream's head is enough -- each answered
-  neither 404 nor 405; with no token, each operation whose `security` asks
-  one is 401 and one asking none is not (a hook's lists its own 401, its
-  signature's, and is); a GET listing no HEAD answers HEAD 404 or 405; a
+  its answer's head, and its body where that is JSON of a length, so a
+  stream's head is enough -- each answered neither 404 nor 405, by a status
+  the document lists and a JSON that fits its schema there (`unsaid`: the
+  keywords the document writes), a body the document closes sent once more
+  with a member it does not list; with no token, each operation whose
+  `security` asks one is 401 and one asking none is not (a hook's lists its
+  own 401, its signature's, and is); a GET listing no HEAD answers HEAD 404 or 405; a
   page's preflight for the document is 204 with the CORS headers.
   fennec-shard's `tests/openapi.rs` holds a router in front of a node to
   the router's document the same way, a 502 or a 503 refused too (a
@@ -5307,7 +5500,18 @@ refused, so `additionalProperties: false`), a set of them whole
 required), a promotion, a follow and a reclaim (`Instances`, `Lineage`),
 the node's stream (`text/plain`, a line a tenant: `<tenant> <since>
 <history> <image>`; it was written as a JSON object, which no client ever
-sent) and an update's fields (`Fields`, one at least). Seven of a node's
+sent) and an update's fields (`Fields`, one at least). A body whose route
+refuses a member it does not know ([What a route takes](#what-a-route-takes))
+is closed in the document too (`additionalProperties: false`: `Query`,
+`Call`, `Near`, `Description`, `Quota`, a consumer's), `Query` as two whole
+objects, one for each name of its text, so that a body holding both fits
+neither; fennec-server's `tests/openapi.rs` sends each closed body with a
+member `nosuch` and holds the 400 to name it, and each answer's status and
+JSON to what the document says of them. The bodies a router and a node send
+each other (`Promote`, `Follow`, `LeaseGrant`, `Reclaim`) are open on
+purpose, and say so: a router is upgraded before its nodes, and what a
+newer one adds an older one passes over. So is every answer: a client reads
+past a member it does not know. Seven of a node's
 26 bodies were a bare `{"type": "object"}` before, and a hook's event `{}`,
 in which a field made required or removed showed nothing. A body taking any field -- a
 document (`Document`, `Fields`) or a hook's event (`Event`) -- stays open

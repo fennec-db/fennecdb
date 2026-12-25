@@ -262,8 +262,10 @@ fennec-server --jwt-secret-file jwt.secret --mint-token '{"sub":"alice","exp":18
     <code>write</code> is the three writes. An insert is a put of new
     documents, held to the filters of the rules granting
     <code>insert</code>; an update is a <code>set</code> and a delete a
-    <code>del</code>, of rows the token may read and the filters of the
-    rules granting them, a <code>set</code>'s rows checked again after.
+    <code>del</code>, of the rows the filters of the rules granting them
+    admit, whether a read rule shows the token those rows or not — so a rule
+    that must reach no further than the token reads says so in its own
+    <code>where</code> — a <code>set</code>'s rows checked again after.
     <code>update(balance, held, status)</code> names the fields an update
     may change: a write over a row — a <code>set</code>, a REST
     <code>PATCH</code> or <code>PUT</code>, a line of a <code>/batch</code> —

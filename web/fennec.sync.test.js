@@ -630,6 +630,69 @@ test('a row that leaves the shape is deleted locally', opts, async () => {
   }
 });
 
+// A list's texts are the shape's whatever they hold: joined by commas alone,
+// `Doe, Jane` was two names, and the replica followed the rows of each.
+test("a shape's in follows the texts it lists, whatever they hold", opts, async () => {
+  const listed = [
+    'Doe, Jane', '(one)', ' padded', 'padded\u0085', '\ufeffmark', '', '"said"', 'C:\\a,b',
+    'plain', 'two words', '5" pipe', 'C:\\d', 'Smith (Jr)', 'two)', '(three', 'b) (a', 'f(a,b)',
+  ];
+  const others = ['Doe', 'Jane', 'one', 'padded', 'mark', 'said', 'C:\\\\a,b', 'other', 'Smith', 'two'];
+  const s = await server();
+  const docs = [...listed, ...others].map((title) => ({ title, status: 'named' }));
+  await s.run('put tasks $1', [docs]);
+  // A text is quoted by its place in the list, and by the brackets of the others.
+  const alone = listed.filter((title) => !['(three', 'b) (a'].includes(title));
+  const lists = [
+    listed, alone, ['(one)'], ['Smith (Jr)'], ['two)', 'plain', '(three', 'two words'], ['plain', '(three'], [''],
+  ];
+  try {
+    for (const list of lists) {
+      assert.deepEqual(await followed(s.url, { in: list }), [...list].sort(), JSON.stringify(list));
+    }
+    assert.deepEqual(await followed(s.url, { not: { in: listed } }), [...others].sort());
+  } finally {
+    s.close();
+  }
+});
+
+/** The titles a shape of the `named` tasks by `title` seeds; the error its stream is refused by, thrown. */
+async function followed(url, title) {
+  let refused;
+  const stopped = new Promise((_, fail) => (refused = fail));
+  const db = await open(url, {
+    shapes: [{ collection: 'tasks', where: { status: 'named', title } }],
+    onError: refused,
+  });
+  try {
+    // A stream refused is told by `onError` alone, `ready()` waiting on.
+    await Promise.race([db.ready(), stopped]);
+    return (await db.from('tasks').rows()).map((r) => r.title).sort();
+  } finally {
+    db.close();
+  }
+}
+
+// `like` is SQL's pattern, as FennecQL's is, which has no escape: a star and
+// a backslash in it are its own. `contains` is `~`.
+test("a shape's like is a pattern and its contains a part of a text", opts, async () => {
+  const s = await server();
+  const titles = ['old', 'older', 'OLD', 'bold', '5*', '55', 'C:\\x', 'C:x'];
+  await s.run('put tasks $1', [titles.map((title) => ({ title, status: 'named' }))]);
+  try {
+    for (const [title, want] of [
+      [{ like: 'old%' }, ['old', 'older']],
+      [{ like: '5*' }, ['5*']],
+      [{ like: 'C:\\%' }, ['C:\\x']],
+      [{ contains: 'LD' }, ['OLD', 'bold', 'old', 'older']],
+      [{ '~': '*' }, ['5*']],
+      [{ not: { like: '%l%' } }, ['5*', '55', 'C:\\x', 'C:x', 'OLD']],
+    ]) assert.deepEqual(await followed(s.url, title), want, JSON.stringify(title));
+  } finally {
+    s.close();
+  }
+});
+
 test('an optimistic insert shows up at once, then reconciles with the server id', opts, async () => {
   const s = await server();
   const db = await open(s.url);

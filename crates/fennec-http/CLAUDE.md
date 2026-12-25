@@ -82,8 +82,8 @@ which a client sends again whole.
 **[An `Idempotency-Key` makes a write
 once.](../../docs/design/http.md#idempotency-keys)** The write and its key's
 `_idempotency` row are one block, the key its caller's for a scoped
-token (`Scope::authority`) and the key with another request 422; a failed
-write or a `compact` keeps none. Every path asks `idempotent::replay` under
+token (`Scope::authority`), the key with another request 422 and two keys
+400; a failed write or a `compact` keeps none. Every path asks `idempotent::replay` under
 the write lock it then keeps the key in: `keep` deletes no row where that
 look found none (`Key::absent`) under the expiry it keeps (`ensure` moving
 none). A replay answers only once the first try's record is as durable and
@@ -241,11 +241,14 @@ every line of each one list (`Preconditions`), on `PATCH`, `PUT` or
 `DELETE /<name>/<id>` are judged in `rest_run` (`looked`) under the write
 lock that then writes, before its block opens -- never on a read lock
 before it -- a refusal 412, nothing written, waiting as one read from
-others' writes does. Elsewhere they are refused (400), never passed over:
-on a write by a filter, `/all`, `POST /<name>` or `/_schema`; at `/query`,
-`/batch` and `/_call`, `If-Match` whatever they run, `If-None-Match` where
-they write (a read's is its poll). A scoped token's conditional write is a
-`PATCH` or `DELETE`: its `PUT` names the id, 403 whatever it asks
+others' writes does. A write's `If-None-Match` that is no list is 400
+(`reads`): naming nothing, it let the write through. Elsewhere they are
+refused (400), never passed over: on a write by a filter, `/all`, `POST
+/<name>`, `/_schema`, a `/_changes` consumer, a node's `/_admin/` or a
+router's `/_shard/`; at `/query`, `/batch` and `/_call`, `If-Match`
+whatever they run, `If-None-Match` where they write (a read's is its poll).
+A scoped token's conditional write is a `PATCH` or `DELETE`: its `PUT`
+names the id, 403 whatever it asks
 (`put_row_refused`), the server token's alone. A conditional write's
 `ETag` is worked out under the lock (`tag_after`); an answer carrying a
 row's tag says `Cache-Control: no-transform` (`Response::no_transform`),
@@ -288,8 +291,15 @@ a path parameter renamed, a flag added, a field made required or answered
 no longer always, a request type narrowed, a token or scope asked where
 none was -- is named in its `BREAKS`, a literal, with its reason and moves
 `DOCUMENT_VERSION`, a whole number, forward, never let through by writing
-the baseline alone. A body is described from its handler's parse, one
-taking any field open on purpose and saying so; the documents state no
+the baseline alone. [What a route takes](../../docs/design/http.md#what-a-route-takes)
+it reads or refuses (400), before anything is written: a parameter or a
+member it does not know, or one given twice, a line a route
+(`api::parameters`, `no_parameters`; a body's members in its parse), an
+unknown header, a `DELETE`'s body and a status read's query string alone
+passed over. A body is described from its handler's
+parse, closed where that is, `tests/openapi.rs` sending each closed one a
+member it does not know; one taking any field, or sent between a router
+and its nodes, is open on purpose and says so; the documents state no
 default. A route leaving is deprecated first: its row's `deprecated` is a
 `pub const` `Deprecated` its handler marks every answer with
 (`Deprecated::mark`: `Deprecation`, `Sunset`, `Link`, exposed to CORS), no
@@ -313,7 +323,7 @@ before routing but for `/_health` and an allowed preflight, a `Host` or
 can](../../docs/design/waits.md#fennec-wait)** (`fennec_http::waits`, 30 s at
 most), each run `handle` whole, token and all; a `put`, or the time read
 but as a field against `now()` plus or minus integers or parameters, is
-refused (`holdable`). A call is held by its body, an `insert` refused, and
+refused (`holdable`), and a REST write (`off_write`). A call is held by its body, an `insert` refused, and
 whether it wrote is asked of the database (`waits::Mark`), never its last
 statement's answer; a binding's unmet `require` (`Database::woken`) is
 answered at once, never held. At its wait's end it runs once more where

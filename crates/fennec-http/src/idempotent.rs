@@ -68,6 +68,14 @@ pub fn key(req: &Request, who: &Who) -> std::result::Result<Option<Key>, Respons
     let Some(given) = req.header("idempotency-key") else {
         return Ok(None);
     };
+    // One key, as one `Authorization`: a proxy adding its own beside the
+    // client's had the first kept, and the client's retry under its own
+    // alone was the write made twice. Asked where there is one, so a write
+    // with none pays nothing.
+    let sent = |(k, _): &&(String, String)| k.eq_ignore_ascii_case("idempotency-key");
+    if req.headers.iter().filter(sent).nth(1).is_some() {
+        return Err(Response::error(400, "two Idempotency-Key fields"));
+    }
     if given.is_empty() || given.len() > 255 {
         return Err(Response::error(400, "an Idempotency-Key is 1 to 255 bytes"));
     }

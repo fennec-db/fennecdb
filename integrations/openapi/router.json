@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "fennecdb: fennec-shard",
-  "version": "3",
+  "version": "4",
   "description": "fennec-shard's REST API: each tenant's routes below /t/{tenant}, forwarded to its node, and the router's own at the root. Its /_shard/ routes are its admin's, in the sharding reference. A request takes `Authorization: Bearer` with the server's token (--http-token) or a scoped JSON Web Token (--jwt-secret, --jwt-keys), held to the --policy rules; a server started with neither takes requests with no token. Every answer carries X-Request-Id; a refusal is {\"error\": \"...\"} under a status that says what to do about it, and a 429 or a 503 says when to come back in Retry-After and its body's retry_after: a scoped token's caller past --request-rate is answered 429 on every route, before anything of the request runs. A request whose body reads into more than 4194304 values -- each value of its JSON, each token and expression of its statements one -- is refused 413 naming the bound, nothing of it run. A route marked x-fennec-flag is served under those flags. A GET answering HEAD lists a head operation beside it, and every path answers a CORS preflight under --http-cors.",
   "license": {
    "name": "Apache-2.0",
@@ -205,7 +205,7 @@
     "tags": [
      "Replication"
     ],
-    "summary": "Promote this replica: it takes writes from now on",
+    "summary": "Promote this replica: it takes writes from now on. The request takes no body and no query string",
     "x-fennec-flag": "--replication-token",
     "security": [
      {
@@ -1705,12 +1705,6 @@
       "$ref": "#/components/parameters/Select"
      },
      {
-      "$ref": "#/components/parameters/Order"
-     },
-     {
-      "$ref": "#/components/parameters/Limit"
-     },
-     {
       "$ref": "#/components/parameters/StreamSince"
      },
      {
@@ -2077,7 +2071,7 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/Description"
+         "$ref": "#/components/schemas/Described"
         }
        }
       }
@@ -2222,6 +2216,12 @@
       "headers": {
        "X-Request-Id": {
         "$ref": "#/components/headers/RequestId"
+       },
+       "Fennec-Seq": {
+        "$ref": "#/components/headers/FennecSeq"
+       },
+       "Fennec-History": {
+        "$ref": "#/components/headers/FennecHistory"
        }
       },
       "content": {
@@ -2231,6 +2231,9 @@
         }
        }
       }
+     },
+     "409": {
+      "$ref": "#/components/responses/SchemaRefused"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -2255,7 +2258,7 @@
     "tags": [
      "Change data capture"
     ],
-    "summary": "Every write on disk after `since` (or a consumer's place), a JSON line each",
+    "summary": "Every write on disk after `since`, or after a consumer's place, a JSON line each; since beside a consumer is read from once, its place left where it stands",
     "x-fennec-flag": "--replication-token",
     "security": [
      {
@@ -2353,7 +2356,7 @@
         "schema": {
          "type": "array",
          "items": {
-          "type": "object"
+          "$ref": "#/components/schemas/Consumer"
          }
         }
        }
@@ -2385,7 +2388,7 @@
     "tags": [
      "Change data capture"
     ],
-    "summary": "Make a consumer at `since` or the last write (201); one already there stays put (200)",
+    "summary": "Make a consumer at `since` or the last write (201); one already there stays put (200). If-Match or If-None-Match is refused (400): a consumer is no row",
     "x-fennec-flag": "--replication-token",
     "security": [
      {
@@ -2408,15 +2411,24 @@
       "headers": {
        "X-Request-Id": {
         "$ref": "#/components/headers/RequestId"
+       },
+       "Fennec-Seq": {
+        "$ref": "#/components/headers/FennecSeq"
+       },
+       "Fennec-History": {
+        "$ref": "#/components/headers/FennecHistory"
        }
       },
       "content": {
        "application/json": {
         "schema": {
-         "type": "object"
+         "$ref": "#/components/schemas/Consumer"
         }
        }
       }
+     },
+     "200": {
+      "$ref": "#/components/responses/ConsumerThere"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -2434,7 +2446,7 @@
     "tags": [
      "Change data capture"
     ],
-    "summary": "Move a consumer: commit what it read, or go back",
+    "summary": "Move a consumer: commit what it read, or go back. If-Match or If-None-Match is refused (400): a consumer is no row",
     "x-fennec-flag": "--replication-token",
     "security": [
      {
@@ -2446,7 +2458,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/Since"
+        "$ref": "#/components/schemas/Commit"
        }
       }
      }
@@ -2457,12 +2469,18 @@
       "headers": {
        "X-Request-Id": {
         "$ref": "#/components/headers/RequestId"
+       },
+       "Fennec-Seq": {
+        "$ref": "#/components/headers/FennecSeq"
+       },
+       "Fennec-History": {
+        "$ref": "#/components/headers/FennecHistory"
        }
       },
       "content": {
        "application/json": {
         "schema": {
-         "type": "object"
+         "$ref": "#/components/schemas/Consumer"
         }
        }
       }
@@ -2483,7 +2501,7 @@
     "tags": [
      "Change data capture"
     ],
-    "summary": "Forget a consumer",
+    "summary": "Forget a consumer. If-Match or If-None-Match is refused (400): a consumer is no row",
     "x-fennec-flag": "--replication-token",
     "security": [
      {
@@ -2491,18 +2509,11 @@
      }
     ],
     "responses": {
-     "200": {
+     "204": {
       "description": "Forgotten",
       "headers": {
        "X-Request-Id": {
         "$ref": "#/components/headers/RequestId"
-       }
-      },
-      "content": {
-       "application/json": {
-        "schema": {
-         "type": "object"
-        }
        }
       }
      },
@@ -3001,7 +3012,7 @@
     "in": "query",
     "style": "form",
     "explode": true,
-    "description": "field=operator.value, each an AND: eq neq lt lte gt gte like has in is, not. before one; a value alone is an equality (?year=2024).",
+    "description": "field=operator.value, each an AND: eq neq lt lte gt gte like ilike contains has in is, not. before one; a value alone is an equality (?year=2024), but one that begins with a word kept for an operator -- fts, match, between and their kin -- is refused, and goes after eq. contains finds a text anywhere in the field, whatever its case. like is SQL's pattern, % any run of characters (%25 in a URL) and _ one, ilike the same whatever the case: a \\ makes the %, _, * or \\ after it itself, and a * alone is refused, and so is any of the three with nothing after it. A list is in.(a,\"b,c\"): a value holding a comma, a bracket or a blank at an end goes in double quotes, \\\" and \\\\ in them.",
     "schema": {
      "type": "object",
      "additionalProperties": {
@@ -3053,7 +3064,7 @@
     "name": "count",
     "in": "query",
     "allowEmptyValue": true,
-    "description": "Present: the number of matching rows, not the rows.",
+    "description": "The number of matching rows, not the rows: ?count, or true, 1, yes or exact; false, 0 or no answers the rows, and any other word is refused.",
     "schema": {
      "type": "string"
     }
@@ -3161,7 +3172,7 @@
    "FennecWait": {
     "name": "Fennec-Wait",
     "in": "header",
-    "description": "Milliseconds to hold a set or a del that writes nothing, or a call whose body does, until it writes (30000 at most).",
+    "description": "Milliseconds to hold a set or a del that writes nothing, or a call whose body does, until it writes (30000 at most); a write by a REST route is refused with it (400).",
     "schema": {
      "type": "integer",
      "minimum": 0,
@@ -3207,7 +3218,7 @@
    "IfMatch": {
     "name": "If-Match",
     "in": "header",
-    "description": "The row's ETag (a list of them), or *: answered or written only where the row is one tagged (* any row there), compared strongly, under the write lock that writes it; else 412 and nothing written.",
+    "description": "The row's ETag (a list of them), or *: answered or written only where the row is one tagged (* any row there), compared strongly, under the write lock that writes it; else 412 and nothing written. On a write to anything but one row it is refused (400), and so is If-None-Match.",
     "schema": {
      "type": "string"
     }
@@ -3368,6 +3379,17 @@
      },
      "history": {
       "type": "string"
+     },
+     "since": {
+      "type": "integer",
+      "description": "Of /_changes: the first since whose writes are still kept (410), or where the consumer stands (409)."
+     },
+     "instance": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Of a reclaim or a follow of another file (409): the instance the file there carries."
      }
     }
    },
@@ -3417,6 +3439,7 @@
     "required": [
      "instances"
     ],
+    "description": "Open on purpose: a member the node does not know, a newer router's, is passed over.",
     "properties": {
      "instances": {
       "$ref": "#/components/schemas/Instances"
@@ -3435,7 +3458,7 @@
    },
    "Promote": {
     "type": "object",
-    "description": "What the router knows of the tenant, which the copy is held to (409 where it differs); left out, nothing is said.",
+    "description": "What the router knows of the tenant, which the copy is held to (409 where it differs); left out, nothing is said. Open on purpose: a member the node does not know, a newer router's, is passed over; one it knows of another type is refused (400).",
     "properties": {
      "lineage": {
       "$ref": "#/components/schemas/Lineage"
@@ -3486,7 +3509,7 @@
    },
    "Follow": {
     "type": "object",
-    "description": "Whom the tenant follows; left out, this node's upstream.",
+    "description": "Whom the tenant follows; left out, this node's upstream. Open on purpose: a member the node does not know, a newer router's, is passed over; one it knows of another type is refused (400).",
     "properties": {
      "from": {
       "type": "string",
@@ -3510,6 +3533,7 @@
      "ms",
      "epoch"
     ],
+    "description": "Open on purpose: a member the node does not know, a newer router's, is passed over.",
     "properties": {
      "ms": {
       "type": "integer",
@@ -3795,35 +3819,60 @@
      }
     ]
    },
-   "Query": {
-    "type": "object",
-    "required": [
-     "query"
+   "Params": {
+    "type": [
+     "array",
+     "null"
     ],
-    "properties": {
-     "query": {
-      "type": "string",
-      "description": "A FennecQL statement, or SQL's spelling of one."
-     },
-     "params": {
-      "description": "$1, $2 by position, or $name by name.",
-      "oneOf": [
-       {
-        "type": "array"
+    "description": "$1, $2 and on by their places, each a JSON value -- a vector a list of numbers; null is none, as is an empty object, which some libraries write for an empty list."
+   },
+   "Query": {
+    "description": "One statement and its parameters. Its text goes by one of two names, and any other member is refused (400).",
+    "oneOf": [
+     {
+      "type": "object",
+      "required": [
+       "query"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "query": {
+        "type": "string",
+        "description": "A FennecQL statement, or SQL's spelling of one."
        },
-       {
-        "type": "object"
+       "params": {
+        "$ref": "#/components/schemas/Params"
        }
-      ]
+      }
+     },
+     {
+      "type": "object",
+      "required": [
+       "sql"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "sql": {
+        "type": "string",
+        "description": "The statement, in query's place."
+       },
+       "params": {
+        "$ref": "#/components/schemas/Params"
+       }
+      }
      }
-    }
+    ]
    },
    "Call": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
      "params": {
-      "type": "object",
-      "description": "The statement's arguments by name."
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "The statement's arguments by name; null is none, as is an empty list, which some libraries write for an empty object."
      }
     }
    },
@@ -3832,6 +3881,8 @@
     "required": [
      "vector"
     ],
+    "additionalProperties": false,
+    "description": "A search by a vector, whole: another member is refused (400), and null is none given. match_field, match_fuzzy, match_prefix, fuse_k and candidates go with a match.",
     "properties": {
      "vector": {
       "description": "What to rank by: a vector field's numbers, a point's [longitude, latitude], or a sparse field's text form {index:value,...}/dimension, as pgvector's sparsevec writes it.",
@@ -3862,7 +3913,8 @@
      },
      "ef": {
       "type": "integer",
-      "minimum": 0,
+      "minimum": 1,
+      "maximum": 4294967295,
       "description": "The graph search's beam: how many candidates it keeps."
      },
      "exact": {
@@ -3959,45 +4011,203 @@
    },
    "Description": {
     "type": "object",
-    "description": "A schema description, as Schema in code sends it.",
+    "required": [
+     "format"
+    ],
+    "additionalProperties": false,
+    "description": "A schema description, as Schema in code sends it and GET /_schema answers it: its collections once, as collections or as fennecql.",
+    "properties": {
+     "format": {
+      "type": "integer",
+      "enum": [
+       1
+      ]
+     },
+     "collections": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      },
+      "description": "Each collection's name and fields, their types and indexes, and the statements bound to its writes."
+     },
+     "fennecql": {
+      "type": "string",
+      "description": "The collections as the statements that make them, the named statements after them."
+     },
+     "migrations": {
+      "type": "array",
+      "items": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "object"
+        }
+       ]
+      },
+      "description": "Each run once, in order, and recorded: FennecQL text, or {\"rebuild\": {collection, field}}."
+     },
+     "schedules": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      },
+      "description": "The scheduled statements, as GET /_schema lists them."
+     },
+     "hooks": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      },
+      "description": "The webhook statements, as GET /_schema lists them."
+     }
+    }
+   },
+   "Described": {
+    "type": "object",
+    "required": [
+     "format"
+    ],
+    "description": "The schema as a description, which /_schema/plan takes back as it is: collections, or fennecql with ?as=fennecql.",
     "properties": {
      "format": {
       "type": "integer"
      },
+     "collections": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     },
      "fennecql": {
       "type": "string"
      },
-     "migrations": {
-      "type": "array"
+     "schedules": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     },
+     "hooks": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
      }
     }
    },
    "Plan": {
     "type": "object",
+    "required": [
+     "kind",
+     "applied",
+     "ran",
+     "migrations",
+     "statements",
+     "refusals"
+    ],
     "properties": {
+     "kind": {
+      "type": "string",
+      "description": "schema."
+     },
      "applied": {
-      "type": "boolean"
+      "type": "boolean",
+      "description": "Whether anything was written."
      },
      "ran": {
-      "type": "array"
+      "type": "boolean",
+      "description": "Whether the migrations ran, or would: a database made from the description records them without running them."
      },
      "migrations": {
-      "type": "array"
+      "type": "array",
+      "items": {
+       "type": "integer"
+      },
+      "description": "The migrations recorded, or to be, by number from 1."
      },
      "statements": {
-      "type": "array"
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The FennecQL that adds what is missing, in order."
      },
      "refusals": {
-      "type": "array"
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string"
+        },
+        "collection": {
+         "type": "string"
+        },
+        "field": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "message": {
+         "type": "string"
+        },
+        "fix": {
+         "type": "string"
+        }
+       }
+      },
+      "description": "What is not applied as it stands, each with how to resolve it."
      }
     }
    },
    "Since": {
     "type": "object",
+    "additionalProperties": false,
+    "description": "Where a consumer starts: after this write, or left out, or null, after the last on disk.",
+    "properties": {
+     "since": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "minimum": 0
+     }
+    }
+   },
+   "Commit": {
+    "type": "object",
+    "required": [
+     "since"
+    ],
+    "additionalProperties": false,
+    "description": "The last write the consumer is done with, or one before it, to read from there again.",
     "properties": {
      "since": {
       "type": "integer",
       "minimum": 0
+     }
+    }
+   },
+   "Consumer": {
+    "type": "object",
+    "required": [
+     "name",
+     "since"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "since": {
+      "type": "integer",
+      "description": "The last write it is done with."
+     },
+     "behind": {
+      "type": "integer",
+      "description": "In the list: the writes on disk after it."
      }
     }
    },
@@ -4023,42 +4233,57 @@
    },
    "Quota": {
     "type": "object",
+    "additionalProperties": false,
+    "description": "What is set for the tenant over the node's: 0 for none, null, or left out, for the node's.",
     "properties": {
      "bytes": {
       "type": [
        "integer",
        "null"
-      ]
+      ],
+      "minimum": 0
      },
      "rows": {
       "type": [
        "integer",
        "null"
-      ]
+      ],
+      "minimum": 0
      },
      "streams": {
       "type": [
        "integer",
        "null"
-      ]
+      ],
+      "minimum": 0
+     },
+     "held": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "minimum": 0
      },
      "requests": {
       "type": [
        "integer",
        "null"
-      ]
+      ],
+      "minimum": 0
      },
      "writes": {
       "type": [
        "integer",
        "null"
-      ]
+      ],
+      "minimum": 0
      },
      "write_bytes": {
       "type": [
        "integer",
        "null"
-      ]
+      ],
+      "minimum": 0
      }
     }
    },
@@ -4247,6 +4472,49 @@
      "application/json": {
       "schema": {
        "$ref": "#/components/schemas/Outcome"
+      }
+     }
+    }
+   },
+   "SchemaRefused": {
+    "description": "Nothing applied: the plan, its refusals naming each difference and how to resolve it, or a refusal as any other's.",
+    "headers": {
+     "X-Request-Id": {
+      "$ref": "#/components/headers/RequestId"
+     }
+    },
+    "content": {
+     "application/json": {
+      "schema": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/Plan"
+        },
+        {
+         "$ref": "#/components/schemas/Error"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "ConsumerThere": {
+    "description": "There already, and left where it stands.",
+    "headers": {
+     "X-Request-Id": {
+      "$ref": "#/components/headers/RequestId"
+     },
+     "Fennec-Seq": {
+      "$ref": "#/components/headers/FennecSeq"
+     },
+     "Fennec-History": {
+      "$ref": "#/components/headers/FennecHistory"
+     }
+    },
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Consumer"
       }
      }
     }

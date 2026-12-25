@@ -56,6 +56,22 @@
       ]
     },
     {
+      "name": "a listed text goes in quotes where a server would read it as another",
+      "covers": "sync.html#shapes: in, a comma, a quote before or a blank at an end of what it lists, a bracket at an end of the list, one a later text closes, and a list that seems to end and another to begin",
+      "shapes": [{"collection": "tasks", "where": {"key": {"in": [""], "not": {"in": ["(one)", "two", "Smith(Jr)"]}}, "status": {"in": ["open", "Doe,Jane", "(one)", "Smith(Jr)", "one)two", "b(y", "f(a,b)", "", "\"said\"", "C:\\a,b", "\tx", "\ufeffy", "C:\\d"]}, "title": {"in": ["x(a", "b)y", "w"], "not": {"in": ["a)", "(b", "w"]}}}}],
+      "steps": [
+        {"do": "start", "expect": {"streams": [{"path": "/tasks/changes?key=in.%28%22%22%29&key=not.in.%28%22%28one%29%22%2Ctwo%2C%22Smith%28Jr%29%22%29&status=in.%28open%2C%22Doe%2CJane%22%2C%28one%29%2CSmith%28Jr%29%2Cone%29two%2Cb%28y%2C%22f%28a%2Cb%29%22%2C%2C%22%5C%22said%5C%22%22%2C%22C%3A%5C%5Ca%2Cb%22%2C%22%09x%22%2C%EF%BB%BFy%2CC%3A%5Cd%29&title=in.%28%22x%28a%22%2C%22b%29y%22%2Cw%29&title=not.in.%28%22a%29%22%2C%22%28b%22%2Cw%29"}]}}
+      ]
+    },
+    {
+      "name": "a shape's like is a pattern, and its contains a part of a text",
+      "covers": "sync.html#shapes: like, contains and ~, a backslash the pattern's own, which has no escape",
+      "shapes": [{"collection": "tasks", "where": {"key": {"not": {"like": "C:\\_%"}}, "status": {"contains": "C:\\50%"}, "title": {"like": "old%", "~": "er"}}}],
+      "steps": [
+        {"do": "start", "expect": {"streams": [{"path": "/tasks/changes?key=not.like.C%3A%5C%5C_%25&status=contains.C%3A%5C50%25&title=like.old%25&title=contains.er"}]}}
+      ]
+    },
+    {
       "name": "two shapes over one collection are refused",
       "covers": "sync.html#shapes: one collection per shape",
       "shapes": [{"collection": "tasks", "where": {"status": "open"}}, {"collection": "tasks", "where": {"status": "closed"}}],

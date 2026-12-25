@@ -737,7 +737,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 134 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 136 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the
@@ -791,6 +791,43 @@ without which a page on another origin could not send the one or read the
 other. `fennec.js` grew 113.3 -> 132.5 KB, 31.1 -> 35.8 KB brotli -- 3.1 KB
 of it code, the rest the comments -- and the browser module did not change
 by a byte.
+
+*A shape's list quotes a text a server would read as another*
+(`sync::shape::listed`, `web/fennec.js`'s `listed`). A shape's `in` goes as
+`in.(open,new)`, which the server split at every comma: `in: ['Doe, Jane']`
+followed the rows of `Doe` and of `Jane` and none of its own, in both
+runners alike. Such a text goes in double quotes, `\` before each quote and
+backslash in it, which the server reads as PostgREST does
+([http.md](http.md#what-a-route-takes)). A server from before the quotes
+looks for a text with them on, and an app's clients meet it until it is
+upgraded, so a text is quoted only where that server read another of it
+anyway: one that holds a comma, one with a blank at an end, and the list's
+first where it begins with a bracket or its last where it ends with one,
+which that server cut off. This server reads another of three more, which
+are quoted for it: a text that begins with a quote; the empty text where it
+is all the list holds, `in.()` being a list of nothing; and the texts whose
+brackets do not pair in them where they read two ways, which it refuses --
+`f(a` before `b)`, one text or two, and `a)` before `(b`, a list and the
+next. Every other goes bare, as `Smith (Jr)` does before another text and
+`a) first` after one. fennec-http's
+`a_shapes_list_goes_between_the_releases` holds each release's lists to each
+release's reading, one scenario both runners to the same quotes, and
+`web/fennec.sync.test.js` a replica of a live server.
+
+*A shape's `like` is SQL's pattern, its `contains` and `~` a text anywhere*,
+as the query string's are, where all three were contains. The pattern is
+FennecQL's, with no escape, so both runners write a `\` before each `\` and
+`*` of it, which the query string would read as its own.
+
+*A text compared with a whole `json` field is the value JSON reads in it.* A
+shape of `{rank: '5'}` over `rank json` follows the rows of the number 5:
+the query string has no type to read `rank=eq.5` by, and a shape is written
+into one before the client has read the server's schema. Written `"5"` it
+would be the text there and, over a `text` field, a text with quotes. Left
+so and said on the page: quoting it takes the schema at every stream's
+opening in both runners, and a replica kept under the old filter would go on
+from its cursor with the other rows in it; such a field nearly always holds
+an object, and a path into one is no shape's filter.
 
 ## Seeds in parts
 

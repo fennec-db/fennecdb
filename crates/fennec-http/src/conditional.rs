@@ -112,11 +112,64 @@ fn rounds(v: &mut [u64; 4], n: usize) {
     }
 }
 
-/// Whether `req` sends `If-Match` or `If-None-Match`: what every REST
-/// write asks, to refuse one on a path that names no row. A look at each
-/// header's first byte, a name compared only where it is an `i`.
+/// Whether `req` sends `If-Match` or `If-None-Match`: what a write to a
+/// path that names no row asks, to refuse it. A look at each header's first
+/// byte, a name compared only where it is an `i`.
 pub fn asked(req: &Request) -> bool {
     (req.headers.iter()).any(|(k, _)| starts_if(k) && which(k) != NEITHER)
+}
+
+/// What a REST write is refused for by its headers alone, before a lock is
+/// taken: a precondition on a path that names no row, an `If-None-Match`
+/// that is no list ([`reads`]), or a `Fennec-Wait` that would hold nothing.
+/// [`asked`]'s one look at each header, `f` beside `i`.
+pub fn off_write(req: &Request) -> Option<Response> {
+    let mut sent = NEITHER;
+    for (k, _) in &req.headers {
+        if starts_if(k) || matches!(k.as_bytes().first(), Some(b'f' | b'F')) {
+            sent |= which(k);
+        }
+    }
+    match sent {
+        NEITHER => None,
+        _ => refused_write(req, sent),
+    }
+}
+
+/// [`off_write`] of a request that sent one of the three. Out of line, as
+/// few writes do.
+#[cold]
+#[inline(never)]
+fn refused_write(req: &Request, sent: u8) -> Option<Response> {
+    if sent & (IF_MATCH | IF_NONE_MATCH) != 0 && crate::api::row_name(req).is_none() {
+        return Some(off_row(
+            "If-Match and If-None-Match hold a write to one row: PATCH, PUT or DELETE /<name>/<id>",
+        ));
+    }
+    // A list that does not read names nothing, which holds an `If-Match`'s
+    // write back and lets an `If-None-Match`'s through: `"*"`, a create
+    // that never writes over as a client quoting every tag spells it, wrote
+    // over the row.
+    let pre = Preconditions::of(req);
+    if pre.if_none_match() && !pre.lines(IF_NONE_MATCH).all(reads) {
+        return Some(off_row(
+            "If-None-Match is `*` alone, or tags in double quotes",
+        ));
+    }
+    // `Fennec-Wait` is `Fennec-After`'s beside it (`crate::after`); alone,
+    // and not 0, it asks for a hold this route has not.
+    if sent & WAIT == 0 || req.header("fennec-after").is_some() {
+        return None;
+    }
+    match crate::waits::named(req) {
+        Ok(wait) if wait.is_none_or(|w| w.is_zero()) => None,
+        Ok(_) => Some(off_row(&format!(
+            "Fennec-Wait holds a `set` or a `del` sent to /query, /batch or /_call, never a {} \
+             of rows",
+            req.method.name()
+        ))),
+        Err(why) => Some(off_row(why)),
+    }
 }
 
 /// Whether a header's name starts as both do, `i`: the one look every
@@ -129,15 +182,18 @@ fn starts_if(name: &str) -> bool {
 const NEITHER: u8 = 0;
 const IF_MATCH: u8 = 1;
 const IF_NONE_MATCH: u8 = 2;
+/// `Fennec-Wait`, which [`off_write`] alone looks for.
+const WAIT: u8 = 4;
 
-/// Which of the two a header's name is, or neither, its length asked
-/// before its letters. Out of line, one copy for [`asked`] and
-/// [`Preconditions::of`]: the case-blind compares written into each took
-/// 700 bytes of fennec-server a copy.
+/// Which of the two a header's name is, or `Fennec-Wait`, or neither, its
+/// length asked before its letters. Out of line, one copy for [`asked`],
+/// [`off_write`] and [`Preconditions::of`]: the case-blind compares written
+/// into each took 700 bytes of fennec-server a copy.
 #[inline(never)]
 fn which(name: &str) -> u8 {
     match name.len() {
         8 if name.eq_ignore_ascii_case("if-match") => IF_MATCH,
+        11 if name.eq_ignore_ascii_case("fennec-wait") => WAIT,
         13 if name.eq_ignore_ascii_case("if-none-match") => IF_NONE_MATCH,
         _ => NEITHER,
     }
@@ -271,25 +327,45 @@ fn listed(header: &str, now: Option<&str>, weak: bool) -> bool {
     if rest == "*" {
         return true;
     }
-    while !rest.is_empty() {
-        rest = rest.trim_start_matches([' ', '\t', ',']);
-        let (is_weak, after) = match rest.strip_prefix("W/") {
-            Some(after) => (true, after),
-            None => (false, rest),
-        };
-        let Some(inner) = after.strip_prefix('"') else {
-            return false;
-        };
-        let Some(end) = inner.find('"') else {
-            return false;
-        };
-        let quoted = &after[..end + 2];
+    while let Some((is_weak, quoted, after)) = next_tag(rest) {
         if quoted == now && (weak || !is_weak) {
             return true;
         }
-        rest = &after[end + 2..];
+        rest = after;
     }
     false
+}
+
+/// The next tag of a list: whether it is weak, the tag, quotes and all,
+/// and what follows it. `None` at the list's end, and where no tag stands.
+fn next_tag(list: &str) -> Option<(bool, &str, &str)> {
+    let list = list.trim_start_matches([' ', '\t', ',']);
+    let (weak, tag) = match list.strip_prefix("W/") {
+        Some(tag) => (true, tag),
+        None => (false, list),
+    };
+    let end = tag.strip_prefix('"')?.find('"')? + 2;
+    Some((weak, &tag[..end], &tag[end..]))
+}
+
+/// Whether a line of `If-None-Match` is `*` alone or tags apart by commas,
+/// one at the least and nothing beside them. `"*"`, a tag as the standard
+/// writes one, is none of a row's, 32 hex digits, and is what a client that
+/// quotes every tag makes of `*`.
+fn reads(header: &str) -> bool {
+    let mut rest = header.trim();
+    if rest == "*" {
+        return true;
+    }
+    let mut tags = false;
+    while let Some((_, tag, after)) = next_tag(rest) {
+        rest = after.trim_start_matches([' ', '\t']);
+        if tag == "\"*\"" || !(rest.is_empty() || rest.starts_with(',')) {
+            return false;
+        }
+        tags = true;
+    }
+    tags && rest.trim_start_matches([' ', '\t', ',']).is_empty()
 }
 
 #[cfg(test)]
@@ -467,5 +543,44 @@ mod tests {
         assert!(!listed("\"abc", now, true));
         assert!(!listed("", now, true));
         assert!(!listed("\"abc\"", None, true));
+    }
+
+    /// A line that names nothing lets an `If-None-Match`'s write through,
+    /// so it is told from a list: every spelling of a create that never
+    /// writes over but `*` alone.
+    #[test]
+    fn a_line_that_is_no_list_does_not_read() {
+        for line in [
+            "*",
+            " * ",
+            "\"x\"",
+            "W/\"x\"",
+            "\"x\", \"y\"",
+            "\"x\",W/\"y\" ,",
+            ", \"x\"",
+            "\"\"",
+        ] {
+            assert!(reads(line), "{line}");
+        }
+        for line in [
+            "",
+            " ",
+            ",",
+            "\"*\"",
+            "W/\"*\"",
+            "\"x\", \"*\"",
+            "*, \"x\"",
+            "\"x\", *",
+            "%2A",
+            "true",
+            "null",
+            "abc",
+            "\"x",
+            "\"x\" \"y\"",
+            "\"x\"y",
+            "\"x\", y",
+        ] {
+            assert!(!reads(line), "{line}");
+        }
     }
 }

@@ -2120,7 +2120,7 @@ const REST_OPS = {
   '<=': 'lte', lte: 'lte', le: 'lte',
   '>': 'gt', gt: 'gt',
   '>=': 'gte', gte: 'gte', ge: 'gte',
-  '~': 'like', like: 'like', contains: 'like',
+  '~': 'contains', like: 'like', contains: 'contains',
   has: 'has',
   in: 'in',
 };
@@ -2181,9 +2181,11 @@ function shapeParams(where) {
       if (!Array.isArray(v) || v.length === 0) {
         throw new FennecError(`\`in\` expects a non-empty array (field: ${field})`);
       }
-      return `in.(${v.map((x) => restValue(x, field)).join(',')})`;
+      return `in.(${listed(v.map((x) => restValue(x, field)))})`;
     }
-    return `${op}.${restValue(v, field)}`;
+    // FennecQL's pattern, which has no escape: shape.rs says why.
+    const text = restValue(v, field);
+    return `${op}.${op === 'like' ? text.replace(/[\\*]/g, '\\$&') : text}`;
   }
 }
 
@@ -2196,6 +2198,22 @@ function restValue(v, field) {
     throw new FennecError(`a shape value must be a scalar (field: ${field})`);
   }
   return String(v);
+}
+
+/** The texts of a shape's `in`, each quoted where a server would read another: fennec-abi's sync/shape.rs says which. */
+function listed(texts) {
+  const last = texts.length - 1;
+  const quoted = (v, i) => /,|^["\p{space}]|\p{space}$/u.test(v) || (!i && v[0] === '(')
+    || (i === last && v.endsWith(')')) || (!last && !v);
+  // Each without the pairs of brackets in it, a quoted one a quote.
+  const left = texts.map((v, i) => {
+    if (quoted(v, i)) return '"';
+    for (let was; was !== v; v = v.replace(/\([^()]*\)/g, '')) was = v;
+    return v;
+  });
+  const two = /\([^()]*\)|\)[\p{space},]*\(/u.test(left.join());
+  return texts.map((v, i) => (left[i] === '"' || (two && /[()]/.test(left[i]))
+    ? `"${v.replace(/["\\]/g, '\\$&')}"` : v)).join();
 }
 
 /**

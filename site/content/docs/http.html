@@ -124,6 +124,12 @@ Parameters stay parameters.</p>
 </pre>
 
 <ul>
+  <li><b>The body is <code>query</code> and <code>params</code></b>, and
+    nothing beside them: a <code>"require": 1</code> or a
+    <code>"dry_run": true</code> there is refused (400), never passed over,
+    as a <code>params</code> that is no list is
+    (<a href="http-reference.html#whole">A request is read whole</a>).
+    <code>sql</code> is taken for <code>query</code>.</li>
   <li><b>A text is parsed once.</b> <code>/query</code> keeps what it
     parsed by the text, so the values go as parameters — a page's
     <code>limit</code> and <code>offset</code> too (<a
@@ -184,6 +190,11 @@ answer says so.</p>
 
 <pre data-lang="json">{"error":"collection `tasks` has no field `nofield`","completed":0,"at":1}
 </pre>
+
+<p>Each line brings its own <code>params</code>, and <code>$1</code> is its
+line's. A line may bring more than its text names, so every line of a
+transfer can carry the one list they all draw on (<a
+href="/docs/fennecql-writing#transfers">Transfers</a>).</p>
 
 <p>A statement that matches no row is no error, and the batch goes on. To
 make a count a condition, end the write with <code>require N</code>: unless
@@ -270,7 +281,8 @@ after a timeout cannot write it twice: a repeat gets the first answer back.</p>
 
 <ul>
   <li><b>One key per write.</b> The same key with a different request is
-    refused (422).</li>
+    refused (422), and so are two <code>Idempotency-Key</code> fields on one
+    request (400).</li>
   <li><b>A failed write keeps no key</b>, so a retry runs it again.</li>
   <li><b>The JavaScript, Python, Go, .NET, Swift, Kotlin and Dart clients
     retry for you, by one rule:</b>
