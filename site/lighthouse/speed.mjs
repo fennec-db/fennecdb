@@ -47,7 +47,16 @@ import { fileURLToPath } from 'node:url';
 // the index is only printed. Not read off any run's log or report, which
 // hold none; set it from the index this job prints in its next green runs
 // on `ubuntu-latest` (their median), `LHCI_REFERENCE_INDEX` overriding it
-// to try one.
+// to try one. Write the runner image and the Chrome they ran on beside it:
+// the loops time V8 as much as the machine, and the image updates Chrome by
+// itself.
+//
+// It is part of the timed budgets. Raised, it lowers the multiplier of
+// every runner under it, loosening all three without one being edited:
+// from 2 000 to 3 000, a runner at 2 000 is judged at 2.67 instead of 4. So
+// it stays where GitHub's runners get faster, a faster one being judged at
+// 4 as it is, and is raised only together with tighter timed budgets, in
+// the same pull request.
 export const REFERENCE_INDEX = 0;
 export const DEFAULT_MULTIPLIER = 4;
 // Under it no timing is judged.

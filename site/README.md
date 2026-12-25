@@ -698,9 +698,13 @@ prints says which kind of run it was. On a runner more than twice as slow
 no timing is judged, too much of it being the runner's own at any
 multiplier: the job says so in a warning in the pull request's checks and
 judges the rest (accessibility, best practices, SEO, bytes, CLS).
-The budgets themselves do not move, and the index is in the summary's
-table. `REFERENCE_INDEX` is 0 (no scaling) until it is set from the median
-index of the job's own green runs on `ubuntu-latest`.
+
+`REFERENCE_INDEX` is 0 (no scaling) until it is set from the median index
+of the job's own green runs on `ubuntu-latest` (the summary prints it), the
+runner image and the Chrome they ran on written beside it. It is part of
+the timed budgets: raising it loosens all of them, so it is raised only
+together with tighter ones, in the same pull request, and stays where
+GitHub's runners get faster, a faster one being judged at 4 as it is.
 
 Each page also has a byte budget: `total-byte-weight` and the script and
 stylesheet transfer sizes, 10% above what Lighthouse measured, as the
