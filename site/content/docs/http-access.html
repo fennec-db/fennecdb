@@ -130,6 +130,10 @@ paid_ledger    wake                                               for customer
 </pre>
 
 <ul>
+  <li><b>A line</b> names one collection, <code>*</code> every one, or the
+    statements a token may call or wake. The server does not start on a line
+    it would read as less than it says, and names it
+    (<a href="#policy-lines">below</a>).</li>
   <li><b>Reads</b> only see the rows the rule allows.</li>
   <li><b>Fields.</b> <code>read(pickup, run_at)</code> shows the rows it
     admits with those fields alone, and <code>id</code>: a row shows the
@@ -257,6 +261,16 @@ fennec-server --jwt-secret-file jwt.secret --mint-token '{"sub":"alice","exp":18
     <code>set</code> writes are asked of the row it leaves, and the claim
     answers the order, claimed. Without <code>returning</code> a write's
     rows are those its own rules reach, read rules or not.</li>
+  <li id="policy-lines"><b>One thing a line.</b> The server does not start
+    on a line it would read as less than it says, and names it: a claim
+    inside a text (<code>owner = "$jwt.sub"</code> holds every caller to one
+    text; write <code>owner = $jwt.sub</code>), a whole grant beside some of
+    its fields (<code>read,read(title)</code>), more than one collection, or
+    one in quotes or with a colon after it (<code>ledger,docs
+    append-only</code>), and a file saved with a byte order mark, which
+    hides its first line. Two lines on one collection still widen each
+    other, <code>read(title)</code> on one and <code>read</code> on the
+    other among them.</li>
   <li><b>Grants</b> are <code>read</code>, <code>insert</code>,
     <code>update</code> and <code>delete</code>, joined by commas, and
     <code>write</code> is the three writes. An insert is a put of new
@@ -289,7 +303,9 @@ fennec-server --jwt-secret-file jwt.secret --mint-token '{"sub":"alice","exp":18
     is the reaper's, not a user's to see again.</li>
   <li id="field-grants"><b>Fields a read shows.</b> <code>read(pickup,
     run_at)</code> grants the rows its filter admits with those fields and
-    <code>id</code>; <code>read</code> grants every field. A row shows the
+    <code>id</code>; <code>read</code> grants every field, and one line says
+    one of the two, as it says <code>update(amount)</code> or
+    <code>write</code>. A row shows the
     fields of every read rule admitting it, and the rest answer
     <code>null</code> — in <code>/query</code>, <code>/batch</code>, REST,
     each <code>lookup</code> level by its own collection's rules, a write's
@@ -323,6 +339,8 @@ get orders where courier = $1 order dropoff   -- $1 their sub: every order reach
     or when one rule granting it has no filter or one whose
     <code>and</code> terms are each a term of the statement's own
     <code>where</code>, parameters bound — as the last line above. A
+    <code>disjunctive</code> facet reaches the rows it counts, the
+    <code>where</code>'s without its conditions on the facet's field. A
     computed column over such a field is <code>null</code> where the row
     does not show it and never worked out there, and an inner
     <code>get</code>'s column of one is listed from the rows showing it. A
@@ -383,7 +401,9 @@ orders  update(status, delivered_at, run_at, claim)  where courier = $jwt.sub an
     REST, <code>/batch</code> — whatever its rules grant: <code>write</code>
     and <code>*</code> mean <code>insert</code> there, and a rule naming
     <code>update</code> or <code>delete</code> for the collection stops the
-    server at startup. It binds JSON Web Tokens and not the server's own
+    server at startup. A line naming no collection of the database holds
+    nothing until there is one, and the log says so as the server starts and
+    as a tenant opens. It binds JSON Web Tokens and not the server's own
     token: corrections, erasure and <code>@ttl</code>'s sweep stay with
     whoever holds that, and an app server that should only append is given
     a scoped token of its own, a role for instance.</li>
@@ -761,7 +781,8 @@ messages   read,insert  where room in (get members select room where user = $jwt
     The algorithm is the key's, not the token's, so <code>alg: none</code> is
     refused, and so is a token whose header names <code>crit</code>: the
     server understands no header extension. Every token is checked against <code>exp</code> and <code>nbf</code>,
-    and one with no <code>exp</code> is refused (401): it would be good for
+    numbers both, one holding either as a text or anything else refused
+    (401), and one with no <code>exp</code> is refused (401): it would be good for
     ever, and a token that leaked could only be outlived by rotating every
     key. <code>--jwt-require-exp off</code> takes such tokens again, and
     <code>--jwt-max-age &lt;s&gt;</code> also refuses one whose
@@ -787,7 +808,12 @@ messages   read,insert  where room in (get members select room where user = $jwt
     number and a bool are values like any other. A claim a rule compares
     by order (<code>level &lt;= $jwt.clearance</code>) admits only values
     of its own kind, under a <code>not</code> too: given
-    <code>"top"</code>, no number is below it. A float's <code>NaN</code>
+    <code>"top"</code>, no number is below it. Nor is one below a text the
+    rule writes itself: over an int, <code>level &lt;= '3'</code> gives no
+    row, over a timestamp neither does <code>at &lt; '2021'</code>, which is
+    no time (<code>'2021-01-01'</code> is), and the log names the line, the
+    field and the two kinds as the server starts and as a tenant opens. A
+    float's <code>NaN</code>
     is above every number, as PostgreSQL orders it
     (<a href="fennecql-schema.html">Collections and types</a>):
     <code>level &lt;= $jwt.clearance</code> admits no row holding one, and
@@ -812,7 +838,9 @@ messages   read,insert  where room in (get members select room where user = $jwt
     anything after a rule's <code>where</code> but its role — a
     <code>limit</code>, an <code>order</code>, a <code>match</code>, a
     <code>select</code> list, a <code>group</code> — since a rule is its
-    filter and applies none of them. A
+    filter and applies none of them. A write is held to a rule naming a
+    field its collection does not hold as a read is, refused with 404 naming
+    the field. A
     subscription is checked when it opens, and
     ended at its token's <code>exp</code> with
     <code>event: error</code> and

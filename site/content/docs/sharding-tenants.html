@@ -81,7 +81,8 @@ curl -X PUT localhost:8090/_shard/tenants/acme -H 'Authorization: Bearer root' \
      -d '{"schema":"create collection notes (title text)","quota":{"bytes":104857600,"rows":50000}}'
 
 # ... or changed later: the whole set, 0 for none, left out for the node's
-# (refused, 409, while the tenant moves)
+# ({} for every one of them; no body at all is refused, 400, and while the
+# tenant moves any is, 409)
 curl -X PUT localhost:8090/_shard/tenants/acme/quota -H 'Authorization: Bearer root' \
      -d '{"bytes":1073741824,"rows":0,"writes":100}'
 
