@@ -138,8 +138,8 @@ func (f digits) MarshalJSON() ([]byte, error) { return strconv.AppendInt(nil, in
 
 // byteList is a []byte as the list of its numbers, what a bytes field holds
 // and every other client sends. encoding/json writes one as base64, which
-// the field takes as the text it is: it held the base64's letters, and read
-// back right from Go alone.
+// the field takes as the text it is: it held the base64's letters, and a
+// []byte read those back.
 type byteList []byte
 
 func (b byteList) MarshalJSON() ([]byte, error) {

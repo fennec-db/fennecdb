@@ -220,8 +220,7 @@ func TestParamsOfEveryType(t *testing.T) {
 }
 
 // A []byte is a bytes field's own bytes, however it goes in, and reads back
-// into one: base64 was stored as the text it is, and found again by the same
-// []byte, so Go alone never saw it.
+// into one: base64 was stored as the text it is, and its letters read back.
 func TestBytesAreAFieldsOwnAndComeBack(t *testing.T) {
 	ctx := context.Background()
 	db := root()
