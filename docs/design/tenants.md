@@ -1225,6 +1225,7 @@ the target's file, with what it took after the flip, goes as the image.
 `a_look_at_the_moves_waits_for_no_read_replicas_node`,
 `a_source_left_frozen_and_failed_over_is_its_tenants_replica_again`,
 `a_pairs_source_left_frozen_and_failed_over_is_its_standbys_copy_again`,
+`a_copy_an_older_router_misnamed_follows_as_its_pair_is_recorded`,
 `a_move_its_router_stopped_in_is_undone_by_the_router_started_after`,
 `a_freeze_landing_after_its_moves_thaw_freezes_nothing`,
 `a_router_promoted_behind_a_moves_flip_opens_no_second_primary`,
