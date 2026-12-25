@@ -119,7 +119,7 @@ schema check, search -- `match`, `highlight` and `snippet`, facets,
 `near` with its graph, `fuse` -- and the standard query features. A
 plugin is an extra one kind of app needs: geo, sparse vectors, a
 language's collation, `bucket` and the HLL sketches. Held to that rule
-the core is about 286 KB brotli and the extras about 20 together (`geo`
+the core is about 287 KB brotli and the extras about 20 together (`geo`
 5.6, `collate` 8.0, `sparse` 1.0, `bucket` and the sketches 4.9), 6% of
 the full module's 306: too little to pay for modules built ahead
 for sets of features and a choice of one per page, let alone a module a
