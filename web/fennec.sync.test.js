@@ -630,6 +630,35 @@ test('a row that leaves the shape is deleted locally', opts, async () => {
   }
 });
 
+// A list's texts are the shape's whatever they hold: joined by commas alone,
+// `Doe, Jane` was two names, and the replica followed the rows of each.
+test("a shape's in follows the texts it lists, whatever they hold", opts, async () => {
+  const listed = [
+    'Doe, Jane', '(one)', ' padded', 'padded\u0085', '\ufeffmark', '', '"said"', 'C:\\a,b',
+    'plain', 'two words', '5" pipe', 'C:\\d',
+  ];
+  const others = ['Doe', 'Jane', 'one', 'padded', 'mark', 'said', 'C:\\\\a,b', 'other'];
+  const s = await server();
+  const docs = [...listed, ...others].map((title) => ({ title, status: 'named' }));
+  await s.run('put tasks $1', [docs]);
+  const follow = (title) =>
+    open(s.url, { shapes: [{ collection: 'tasks', where: { status: 'named', title } }] });
+  const within = await follow({ in: listed });
+  const without = await follow({ not: { in: listed } });
+  const titles = async (db) => {
+    await db.ready();
+    return (await db.from('tasks').rows()).map((r) => r.title).sort();
+  };
+  try {
+    assert.deepEqual(await titles(within), [...listed].sort());
+    assert.deepEqual(await titles(without), [...others].sort());
+  } finally {
+    within.close();
+    without.close();
+    s.close();
+  }
+});
+
 test('an optimistic insert shows up at once, then reconciles with the server id', opts, async () => {
   const s = await server();
   const db = await open(s.url);

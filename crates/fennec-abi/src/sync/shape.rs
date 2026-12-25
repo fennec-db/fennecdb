@@ -150,8 +150,30 @@ fn op(k: &str, v: &Value, field: &str) -> Result<String> {
             "`in` expects a non-empty array (field: {field})"
         )));
     }
-    let parts: Result<Vec<String>> = items.iter().map(|x| scalar(x, field)).collect();
+    let parts: Result<Vec<String>> = (items.iter())
+        .map(|x| scalar(x, field).map(listed))
+        .collect();
     Ok(format!("in.({})", parts?.join(",")))
+}
+
+/// A value as the list of `in.(..)` holds it: as it is, or, where the
+/// server would read it as something else -- a comma or a bracket in it, a
+/// quote before it, a blank at an end, nothing at all -- in double quotes,
+/// a `\` before each quote and backslash (fennec-http's `api::listed`).
+/// Bare, `Doe, Jane` was the two values `Doe` and `Jane`: a replica followed
+/// the wrong rows, and said nothing. Quoted only there, so that a server
+/// from before the quotes reads every other list as it did. As
+/// `web/fennec.js` quotes it: a blank is what either's `trim` takes.
+fn listed(v: String) -> String {
+    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+    let bare = !v.is_empty()
+        && !v.contains([',', '(', ')'])
+        && !v.starts_with(|c| c == '"' || blank(c))
+        && !v.ends_with(blank);
+    match bare {
+        true => v,
+        false => format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"")),
+    }
 }
 
 fn scalar(v: &Value, field: &str) -> Result<String> {
@@ -274,6 +296,42 @@ mod tests {
             r#"{"where":{}}"#,
         ] {
             assert!(spec(&json::parse_json(bad).unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    /// A listed text the server would read as something else goes in
+    /// quotes, and no other: a server from before the quotes reads the
+    /// rest as it did.
+    #[test]
+    fn a_listed_text_is_quoted_where_it_needs_it() {
+        for (text, listed) in [
+            ("Doe, Jane", r#""Doe, Jane""#),
+            ("(one)", r#""(one)""#),
+            ("one)", r#""one)""#),
+            (" padded", r#"" padded""#),
+            ("padded\u{85}", "\"padded\u{85}\""),
+            ("\u{feff}x", "\"\u{feff}x\""),
+            ("", r#""""#),
+            (r#""quoted""#, r#""\"quoted\"""#),
+            (r"C:\a,b", r#""C:\\a,b""#),
+            ("plain", "plain"),
+            ("two words", "two words"),
+            (r#"5" pipe"#, r#"5" pipe"#),
+            (r"C:\a", r"C:\a"),
+            ("a.b", "a.b"),
+        ] {
+            let shape = format!(
+                r#"{{"collection":"t","where":{{"s":{{"in":[{},"x"]}},"n":{{"not":{{"in":[{0}]}}}}}}}}"#,
+                json::to_string(&Value::Text(text.into())),
+            );
+            assert_eq!(
+                params(&shape),
+                [
+                    ("n".to_string(), format!("not.in.({listed})")),
+                    ("s".to_string(), format!("in.({listed},x)")),
+                ],
+                "{text:?}"
+            );
         }
     }
 

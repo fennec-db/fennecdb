@@ -2181,7 +2181,7 @@ function shapeParams(where) {
       if (!Array.isArray(v) || v.length === 0) {
         throw new FennecError(`\`in\` expects a non-empty array (field: ${field})`);
       }
-      return `in.(${v.map((x) => restValue(x, field)).join(',')})`;
+      return `in.(${v.map((x) => listedValue(restValue(x, field))).join(',')})`;
     }
     return `${op}.${restValue(v, field)}`;
   }
@@ -2196,6 +2196,21 @@ function restValue(v, field) {
     throw new FennecError(`a shape value must be a scalar (field: ${field})`);
   }
   return String(v);
+}
+
+/**
+ * A value as the list of `in.(..)` holds it: as it is, or, where the server
+ * would read it as something else -- a comma or a bracket in it, a quote
+ * before it, a blank at an end, nothing at all -- in double quotes, a `\`
+ * before each quote and backslash (fennec-http's `api::listed`). Bare, `Doe,
+ * Jane` was the two values `Doe` and `Jane`: a replica followed the wrong
+ * rows, and said nothing. Quoted only there, so that a server from before
+ * the quotes reads every other list as it did. As the native core quotes it
+ * (`fennec_abi::sync::shape`): a blank is what either's `trim` takes.
+ */
+function listedValue(v) {
+  const bare = v !== '' && !/[,()]|^["\s\u0085]|[\s\u0085]$/.test(v);
+  return bare ? v : `"${v.replace(/["\\]/g, '\\$&')}"`;
 }
 
 /**
