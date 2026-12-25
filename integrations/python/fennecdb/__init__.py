@@ -711,7 +711,7 @@ class Client:
         what only adds, all one block. Raises `SchemaError` naming every
         difference that would lose data or could mean two things."""
         body = {"format": 1, "fennecql": fennecql, "migrations": list(migrations or [])}
-        path = "/_schema/apply" if migrate else "/_schema/plan?mode=follow"
+        path = "/_schema/apply" if _flag(migrate, "migrate") else "/_schema/plan?mode=follow"
         out = self._post(path, json.dumps(body).encode(), "application/json", accept=409)
         if out["refusals"]:
             raise SchemaError(out["refusals"], 409)
@@ -1562,6 +1562,7 @@ from .builder import (  # noqa: E402
     Query,
     Rows,
     _BUILT,
+    _flag,
     _rows,
     and_,
     bucket,

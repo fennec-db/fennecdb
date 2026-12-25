@@ -328,6 +328,12 @@ def test_a_schema_is_compared_and_applied_only_when_asked(schema_client):
         with pytest.raises(SchemaError) as e:
             client.schema(v2)
         assert [(r["kind"], r["field"]) for r in e.value.refusals] == [("field_missing", "at")]
+        # `"false"`, as an environment gives it, applied it.
+        for given in ("false", 1):
+            with pytest.raises(FennecError, match=f"^migrate is true or false: {json.dumps(given)}$"):
+                client.schema(v2, migrate=given)
+        with pytest.raises(SchemaError):
+            client.schema(v2, migrate=None)
         # Asked, it is added: the code owns the schema.
         out = client.schema(v2, migrate=True)
         assert out["statements"] == [f"alter collection {name} add field at timestamp"]

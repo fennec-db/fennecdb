@@ -240,6 +240,16 @@ def _text(v: Any, what: str) -> str:
     return v
 
 
+def _flag(v: Any, what: str) -> bool:
+    """An option that is true or false; None is one not given. `"false"`, as
+    an environment gives it, is true to Python, and `np.True_`, a numpy
+    comparison's answer, is not its `True`: an insert's `if_absent` given one
+    was dropped, and the row that held the lock written over."""
+    if v is not None and not isinstance(v, bool):
+        raise _err(f"{what} is true or false: {_quote(v)}")
+    return v is True
+
+
 def _tags(pre: Any, post: Any, what: str) -> dict:
     """A mark's tags: both or neither, each text."""
     if pre is None and post is None:
@@ -910,7 +920,7 @@ class _Builder:
         """`near field $n [ef N] [exact]`."""
         return self._with(
             match_first=False if self._s["match"] is None else self._s["match_first"],
-            near=(_ident(field), vector, None if ef is None else _whole(ef, "ef"), bool(exact)),
+            near=(_ident(field), vector, None if ef is None else _whole(ef, "ef"), _flag(exact, "exact")),
         )
 
     def match(
@@ -931,11 +941,9 @@ class _Builder:
             edits = fuzzy
         else:
             raise _err(f"fuzzy is true, false or 0 to 2 edits: {fuzzy}")
-        if not isinstance(prefix, bool):
-            raise _err(f"prefix is true or false: {prefix}")
         return self._with(
             match_first=True if self._s["near"] is None else self._s["match_first"],
-            match=(_ident(field), query, edits, prefix),
+            match=(_ident(field), query, edits, _flag(prefix, "prefix")),
         )
 
     def fuse(self: Q, *, k: int | None = None, candidates: int | None = None) -> Q:
@@ -1016,7 +1024,7 @@ class _Builder:
             "project": None if listed is None else [c for c, _ in listed],
             "group": keys,
             "cond": [] if where is None else [_cond_of((where,))],
-            "required": bool(required),
+            "required": _flag(required, "required"),
             "order": _order_keys(order),
             "limit": None if limit is None else _whole(limit, "limit"),
             "offset": 0 if offset is None else _whole(offset, "offset"),
@@ -1304,7 +1312,7 @@ class _Builder:
             raise _err("cannot write an empty document list")
         bind = _Binder()
         body = ", ".join(_render_doc(d, bind, "insert") for d in items)
-        absent = " if absent" if if_absent is True else ""
+        absent = " if absent" if _flag(if_absent, "if_absent") else ""
         tail = _returning_clause(returning) + _require_clause(require, reason)
         many = body if len(items) == 1 else f"[{body}]"
         return f"{verb} {self.collection} {many}{absent}{tail}", bind.params

@@ -8,6 +8,7 @@ import asyncio
 import inspect
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -356,6 +357,38 @@ def test_a_param_is_one_parameter_by_its_identity():
         amount.value = 1
 
 
+class NumpyTrue:
+    """As numpy's `np.True_` is, what a comparison there answers: true to
+    Python, and not its `True`."""
+
+    def __bool__(self):
+        return True
+
+    def __repr__(self):
+        return "np.True_"
+
+
+def test_a_flag_is_true_or_false():
+    """An insert's `if_absent` given `np.True_`, or 1, was dropped, and
+    `required="false"`, as an environment gives it, was true."""
+    t = collection("t")
+    flags = {
+        "if_absent": lambda v: t.to_insert({"id": 1}, if_absent=v),
+        "required": lambda v: t.lookup("u", on="t_id", required=v).to_fennecql(),
+        "exact": lambda v: t.near("v", [1], exact=v).to_fennecql(),
+        "prefix": lambda v: t.match("body", "x", prefix=v).to_fennecql(),
+    }
+    for what, made in flags.items():
+        for given, said in [(1, "1"), (0, "0"), ("true", '"true"'), ("false", '"false"'), ("", '""'), (NumpyTrue(), "np.True_")]:
+            with pytest.raises(FennecError, match=re.escape(f"{what} is true or false: {said}") + "$") as e:
+                made(given)
+            assert e.value.status == 0
+        assert what.replace("_", " ") in made(True)[0]
+        # None is one not given, as False is.
+        assert made(None) == made(False)
+        assert what.replace("_", " ") not in made(False)[0]
+
+
 def test_insert_new_sends_insert_and_takes_no_if_absent():
     rec = Recorder()
     q = Query("docs", rec)
@@ -491,6 +524,25 @@ def test_builder_writes_are_the_texts_writes(client, shelf):
     assert docs.count() == 2
     assert docs.delete(all=True) == 2
     assert docs.count() == 0
+
+
+def test_an_insert_if_absent_writes_over_no_row(client):
+    """The lock its owner holds, asked for by another with an `if_absent`
+    that is true and not `True`, was theirs."""
+    name = fresh("locks")
+    client.query(f"create collection {name} (k text @unique, owner text)")
+    locks = client.collection(name)
+    try:
+        assert locks.insert({"id": 1, "k": "job", "owner": "w1"}, if_absent=True) == 1
+        assert locks.insert({"id": 1, "k": "job", "owner": "w2"}, if_absent=True) == 0
+        for given in (1, "true", NumpyTrue()):
+            with pytest.raises(FennecError, match="^if_absent is true or false: "):
+                locks.insert({"id": 1, "k": "job", "owner": "w2"}, if_absent=given)
+            with pytest.raises(FennecError, match="^if_absent is true or false: "):
+                asyncio.run(AsyncQuery(name, client).insert({"id": 1, "k": "job", "owner": "w2"}, if_absent=given))
+        assert locks.rows() == [{"id": 1, "k": "job", "owner": "w1"}]
+    finally:
+        client.query(f"drop collection if exists {name}")
 
 
 def test_the_async_builder_awaits_the_same_answers(client, shelf):
