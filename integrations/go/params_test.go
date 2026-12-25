@@ -143,6 +143,29 @@ type outer struct {
 	*outer
 }
 
+// named holds structs embedded under names of their own, by types a caller
+// does not export: encoding/json writes them, and reflect hands them to no
+// one whole.
+type named struct {
+	wrap  `json:"wrap"`
+	*far  `json:"far,omitempty"`
+	*none `json:"none"`
+	Title string
+	Quote []byte `json:"a\"b"` // no name to encoding/json, which writes the field's
+}
+
+type wrap struct {
+	inner `json:"inner"`
+	Big   int64   `json:"big"`
+	In    []inner `json:"in"`
+}
+
+type far struct {
+	Any any `json:"any"`
+}
+
+type none struct{ Data []byte }
+
 // A []byte is the list of its bytes wherever a value goes, as a bytes field
 // holds it: encoding/json writes base64, whose letters the field held. What
 // writes itself -- a json.RawMessage, a net.IP -- stays as it writes.
@@ -173,6 +196,9 @@ func TestBytesGoAsTheirNumbers(t *testing.T) {
 		{"in a map by a type that writes itself", map[netip.Addr][]byte{netip.IPv6Loopback(): hello}, `{"::1":` + list + "}"},
 		{"in a struct", whole, "{" + member + "}"},
 		{"in a struct pointed to", []*file{&whole}, "[{" + member + "}]"},
+		{"in structs embedded under names", named{wrap: wrap{inner{hello, 1}, 1<<60 + 1, []inner{{hello, 2}}}, far: &far{[]any{hello}}, Title: "a", Quote: hello},
+			`{"wrap":{"inner":{"data":` + list + `,"Kept":1},"big":1152921504606846977,"in":[{"data":` + list + `,"Kept":2}]},` +
+				`"far":{"any":[` + list + `]},"none":null,"Title":"a","Quote":` + list + "}"},
 		{"as JSON", json.RawMessage("[1]"), "[1]"},
 		{"as an address", net.IPv4(10, 0, 0, 1), `"10.0.0.1"`},
 	} {
@@ -194,6 +220,13 @@ func TestBytesGoAsTheirNumbers(t *testing.T) {
 	if err := writeBody(&buf, "q", params); err != nil || !strings.HasPrefix(buf.String(), `{"query":"q","params":["a",`+list+`,null,`+list+`,[`+list+`,null]`) {
 		t.Fatalf("%s %v", buf.String(), err)
 	}
+	text, params, err = From("files").ToInsert(named{wrap: wrap{inner: inner{Data: hello}, Big: 1<<60 + 1}})
+	buf.Reset()
+	if err2 := writeBody(&buf, "q", params[:1]); err != nil || err2 != nil || text != "put files {wrap: $1, none: $2, Title: $3, Quote: $4}" ||
+		buf.String() != `{"query":"q","params":[{"big":1152921504606846977,"in":null,"inner":{"Kept":0,"data":`+list+`}}]}` {
+		t.Fatalf("%q %s %v %v", text, buf.String(), err, err2)
+	}
+	buf.Reset()
 	_, params, err = NewCall("keep", &inner{hello, 1}).ToCall()
 	buf.Reset()
 	if err2 := writeBody(&buf, "q", params); err != nil || err2 != nil || buf.String() != `{"query":"q","params":[{"Kept":1,"data":`+list+`}]}` {
@@ -241,6 +274,15 @@ func TestAValueOfNoBytesGoesAsItIs(t *testing.T) {
 		if err := writeBody(&buf, "q", []any{v}); err != nil || buf.String() != `{"query":"q","params":[`+string(want)+"]}" {
 			t.Fatalf("%s %v; want %s", buf.String(), err, want)
 		}
+	}
+	// A struct's json field is asked without reflect, which copies each
+	// value a map holds: three allocations a document.
+	docs := make([]open, 100)
+	for i := range docs {
+		docs[i].M = map[string]any{"lang": "tr", "rank": i, "tags": []any{"a", "b"}}
+	}
+	if n := testing.AllocsPerRun(10, func() { exactly(docs) }); n > 10 {
+		t.Fatalf("%v allocations to look through 100 documents of no []byte", n)
 	}
 }
 

@@ -2369,7 +2369,15 @@ func docOfStruct(raw []byte, v any) (Doc, error) {
 	if s := shapeOf(rv.Type()); s.may && !s.itself && !(s.target && rv.CanAddr()) {
 		held := new(unpacker).members(rv, s)
 		for i, f := range d {
-			if x, ok := held[f.Name]; ok {
+			x, ok := held[f.Name]
+			if u, is := x.(under); is {
+				// Read back as it was written, its numbers' digits kept.
+				if raw, err = json.Marshal(f.Value); err != nil {
+					return nil, err
+				}
+				x, ok = laid(raw, u)
+			}
+			if ok {
 				d[i].Value = x
 			}
 		}

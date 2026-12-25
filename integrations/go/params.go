@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // writeBody writes {"query": ..., "params": [...]}, one line: a batch's
@@ -249,17 +250,18 @@ func fieldsOf(t reflect.Type) map[string]field {
 		for i := range t.NumField() {
 			f := t.Field(i)
 			tag := f.Tag.Get("json")
-			name, _, _ := strings.Cut(tag, ",")
+			name := nameOf(tag)
 			m := field{name, append(slices.Clip(at), i), name != "", looksForBytes(f.Type, map[reflect.Type]bool{})}
 			inner := f.Type
 			if inner.Kind() == reflect.Pointer {
 				inner = inner.Elem()
 			}
+			embedded := f.Anonymous && inner.Kind() == reflect.Struct
 			switch {
 			case tag == "-":
-			case f.Anonymous && !m.tagged && inner.Kind() == reflect.Struct:
+			case embedded && !m.tagged:
 				read(inner, m.index)
-			case f.IsExported():
+			case embedded || f.IsExported(): // named, one of a type not exported is a member too
 				if !m.tagged {
 					m.name = f.Name
 				}
@@ -272,6 +274,18 @@ func fieldsOf(t reflect.Type) map[string]field {
 	}
 	read(t, nil)
 	return members
+}
+
+// nameOf is the name a json tag gives, by encoding/json's rule: none where
+// it holds a rune that takes no part in one, a quote among them.
+func nameOf(tag string) string {
+	name, _, _ := strings.Cut(tag, ",")
+	if strings.ContainsFunc(name, func(c rune) bool {
+		return !unicode.IsLetter(c) && !unicode.IsDigit(c) && !strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c)
+	}) {
+		return ""
+	}
+	return name
 }
 
 // unpacker walks a value for the []byte in it. One deeper than the server
@@ -294,6 +308,13 @@ func (w *unpacker) unpacked(v reflect.Value) (any, bool) {
 	s := shapeOf(v.Type())
 	if !s.may || s.itself || (s.target && v.CanAddr()) || w.depth >= deepest {
 		return nil, false
+	}
+	// A struct's json field, most often, and most often of no []byte: asked
+	// without reflect, which makes a copy of each value a map holds.
+	if v.Kind() == reflect.Map && v.CanInterface() {
+		if m, ok := v.Interface().(map[string]any); ok && !holdsOwn(m) {
+			return nil, false
+		}
 	}
 	w.depth++
 	out, held := w.inside(v, s)
@@ -319,7 +340,11 @@ func (w *unpacker) inside(v reflect.Value, s *shape) (any, bool) {
 		}
 		return rewritten(v, held)
 	case reflect.Struct:
-		return rewritten(v, w.members(v, s))
+		held := w.members(v, s)
+		if len(held) > 0 && !v.CanInterface() {
+			return under(held), true
+		}
+		return rewritten(v, held)
 	}
 	if s.bytes {
 		return byteList(v.Bytes()), !v.IsNil()
@@ -362,6 +387,11 @@ func with(m map[string]any, name string, v any) map[string]any {
 	return m
 }
 
+// under are the members of a struct embedded under a name whose type is not
+// exported: encoding/json writes it, and reflect hands it over to no one,
+// so they are laid over what it was written as in the struct around it.
+type under map[string]any
+
 // rewritten is a map's or a struct's object as encoding/json writes it, the
 // members named written instead as they are given.
 func rewritten(v reflect.Value, held map[string]any) (any, bool) {
@@ -376,6 +406,12 @@ func rewritten(v reflect.Value, held map[string]any) (any, bool) {
 	if err != nil {
 		return nil, false
 	}
+	return laid(raw, held)
+}
+
+// laid is an object encoding/json wrote with those of its members in held
+// written as they are there.
+func laid(raw []byte, held map[string]any) (any, bool) {
 	var out map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, false
@@ -383,7 +419,11 @@ func rewritten(v reflect.Value, held map[string]any) (any, bool) {
 	obj := make(map[string]any, len(out))
 	for k, x := range out {
 		obj[k] = x
-		if y, ok := held[k]; ok {
+		y, ok := held[k]
+		if u, is := y.(under); is {
+			y, ok = laid(x, u)
+		}
+		if ok {
 			obj[k] = y
 		}
 	}
