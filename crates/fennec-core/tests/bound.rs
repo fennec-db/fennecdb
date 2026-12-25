@@ -255,6 +255,35 @@ fn a_condition_over_a_nocase_field_wakes_where_a_get_finds() {
     assert_eq!(rows(&mut db, "get log select n"), [[int(1)]]);
 }
 
+/// A binding's condition and its body are held to the kinds of the fields
+/// they compare by order as it is defined, `new.f` and `old.f` by the
+/// field's own type: `new.total < '100'` woke it for each row, or for none.
+#[test]
+fn a_binding_compares_a_field_with_its_own_kind() {
+    let mut db = database();
+    let every = "is text: `<` between them holds for every row or for none";
+    for (text, why) in [
+        (
+            "after set orders where old.total < '100' as insert log {n: new.id}",
+            format!("statement `s`: `old.total` is int, and '100' {every}"),
+        ),
+        (
+            "after insert orders where new.status = 'paid' as set items {n: 1} where n < new.status",
+            format!("statement `s`, statement 1 of its body: `n` is int, and new.status {every}"),
+        ),
+    ] {
+        let e = run(&mut db, &format!("create statement s {text}")).unwrap_err();
+        assert_eq!(e, Error::Query(why), "{text}");
+    }
+    run(
+        &mut db,
+        "create statement s after set orders where new.total < old.total and new.total > 5 \
+         and old.status < 'x' as del ledger where id = new.id and at < now() \
+         and amount < old.total",
+    )
+    .unwrap();
+}
+
 #[test]
 fn a_write_past_max_woken_rows_is_refused_whole() {
     let mut db = database();

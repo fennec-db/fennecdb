@@ -1028,6 +1028,68 @@ or more neither after a `.` or a digit nor before a `.`, `e` or a digit
 looking at every character. The export is 23 bytes of the
 module, 19 gzip, 44 brotli; the client 452 bytes, 139 gzip, 101 brotli.
 
+### Between kinds
+
+**A typed field is ordered beside its own kind alone**
+(`Database::kinds_held`, `engine/kinds.rs`). Under `<`, `<=`, `>`, `>=`
+and `between`'s two, a literal or a parameter that is never of its field's
+kind is refused (400) before a row is read: ``` `a` is int, and $1 is text:
+`<` between them holds for every row or for none ```. Until 1.0 it was
+answered by the order between kinds, every number below every text, so
+`del docs where a < $1` handed `"5"`, as a form or a URL sends a number,
+deleted every row of an int `a`, `at < 'yesterday'` each row holding a
+time, and a dashboard's panel drew every row or none. A policy's own
+comparison had been closed against it already, `level <= $jwt.clearance`
+given a text having read every row
+([access.md](access.md)); REST's `?a=lt.abc` and a named statement's typed
+argument refused the same value.
+
+What is asked is one side whose type is known -- a declared field, `id`, a
+column a `having` or an `order` names, `new.f` in an upsert's pairs, and a
+function whose answer is a number or a time whatever it is given (`len`,
+`distance`, the counts, `now()`: `Asked::typed`'s small table) -- beside a
+value written or handed over. The numbers and a time are one kind, a text
+and bytes one, every list one; a text beside a time must name one. What
+stays, each since it answers something: `=`, `!=` and `in`, which find a
+value of another kind equal to none (`a = $1 or b = $1` is written so); a
+json field and a path into one, which hold any kind and need an order
+between them; a text field beside a time, read row by row; two fields, and
+an expression worked out of a row; a `null`, ordered beside nothing.
+
+It is asked once a statement, over its trees, by each way one comes in --
+`/query`, a line of `/batch`, REST, a stream's shape, MCP's tools, the
+shell, the module, the native library, a declared schema's migrations,
+`fennec import --where` (`kinds_held_over`, with the plan, so `--dry-run`
+says it) -- under the lock it then runs under, and never by
+`Database::execute` or `query` themselves. A token's rules are joined to a
+statement as literals that hold a claim to its kind by this very order
+(`access::kind_held`), so what is asked is the statement as its writer sent
+it, kept beside the scoped one where it compares anything
+(`compares_kinds`), and asked once the rules let it through: before them, a
+refusal would tell a token the type of a field they withhold. The scan and
+every index go on answering alike between kinds, which `tests/kinds.rs`
+holds through those entries, below the check. A new way in owes its line.
+
+A definition is asked as it is made, of a value of each parameter's,
+claim's or row's place's type (`body_checked`, `call.rs`'s `sample`), a
+binding's condition with it, and again at each call, scheduled run and
+webhook event with the values handed (`body_kinds`): a text argument names
+a time or none by what it holds. So a definition stored before opens as it
+was, and its call, its run or its event is refused in the words its
+definition now is, nothing of it run -- a purge that took every row had
+better say so than go on. One bound to writes, stored before, runs as it
+did, nothing being asked a row; defined again, it is refused.
+
+Rejected: reading a text as the number it writes, as SQL types a literal
+of no type by what it meets -- a value would then be a number under `<` and
+a text under `=`, in a key and in a write, which refuses it; being refused,
+it can still be given that meaning in any 1.x. Refusing in `Filter::bind`,
+which every filter passes: it meets a rule's literals, and says so of a row
+the first one read. Refusing the parameter alone, the first cut: `?where=at
+< '2021'`, `--where "n < '5'"` and a scheduled `del ... where at < '2021'`
+take no parameter, and a literal a stricter reader of times comes to refuse
+would have gone from no row to every row.
+
 ## Composite indexes
 
 **An index over several fields is its parts' bytes laid end to end**

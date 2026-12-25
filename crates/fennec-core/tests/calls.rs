@@ -235,6 +235,30 @@ fn a_definition_is_held_to_its_fields_and_its_plan() {
     )
     .unwrap_err();
     assert!(e.to_string().contains("holds no field `balanse`"), "{e}");
+    // An insert's fields too: a misspelt one was the call's 404, or, bound
+    // to another collection's writes, theirs.
+    for (body, at, field) in [
+        ("insert entries {src: 1, dts: 2}", 1, "dts"),
+        (
+            "begin insert entries {src: 1}; insert entries [{src: 1}, {dts: 2}] end",
+            2,
+            "dts",
+        ),
+    ] {
+        for head in ["() public", " after set accounts"] {
+            let e = run(&mut db, &format!("create statement s{head} as {body}")).unwrap_err();
+            let want = format!(
+                "statement `s`, statement {at} of its body: `entries` holds no field `{field}`"
+            );
+            assert_eq!(e, Error::Query(want), "{head} {body}");
+        }
+    }
+    run(
+        &mut db,
+        "create statement s0() public as insert entries {id: 1, src: 2, dst: 3, amount: 4}",
+    )
+    .unwrap();
+    run(&mut db, "drop statement s0").unwrap();
     let e = run(
         &mut db,
         "create statement s($b int) public as del accounts where balance = $b",
@@ -268,6 +292,132 @@ fn a_definition_is_held_to_its_fields_and_its_plan() {
         Value::Text("($from int, $to int, $amount int) claims (sub text)".into())
     );
     assert_eq!(row[at("broken")], Value::Null);
+}
+
+/// A body's comparisons by order are held to the kinds of their fields as
+/// it is defined, an argument and a claim by the type each declares: one of
+/// an int with a text reached every row at each call, or none. A text beside
+/// a time is asked at the call, by what it holds, before anything of the
+/// body runs.
+#[test]
+fn a_definition_compares_a_field_with_its_own_kind() {
+    let mut db = ledger();
+    run(
+        &mut db,
+        "create collection events (at timestamp @sorted, n int, data json)",
+    )
+    .unwrap();
+    let int = "`balance` is int, and";
+    let every = "is text: `<` between them holds for every row or for none";
+    let time = "names no time: `at` is compared with an ISO time, `2026-12-25T07:00:00Z`, or \
+                epoch milliseconds";
+    for (body, at, why) in [
+        (
+            "($b text) public scans as del accounts where balance < $b",
+            1,
+            format!("{int} $b {every}"),
+        ),
+        (
+            "() claims (sub text) as get accounts select id where balance < $jwt.sub",
+            1,
+            format!("{int} $jwt.sub {every}"),
+        ),
+        (
+            "() public scans as begin insert events {n: 1}; del events where at < 'yesterday' end",
+            2,
+            format!("`yesterday` {time}"),
+        ),
+        (
+            "($n int) public as set events {n: case when n < 'x' then 1 else 2 end} \
+             where id = $n",
+            1,
+            format!("`n` is int, and 'x' {every}"),
+        ),
+    ] {
+        let e = run(&mut db, &format!("create statement s{body}")).unwrap_err();
+        let want = format!("statement `s`, statement {at} of its body: {why}");
+        assert_eq!(e, Error::Query(want), "{body}");
+    }
+    run(
+        &mut db,
+        "create statement kept($n int, $f float, $t text, $at timestamp, $d json) public scans
+         as begin
+           del events where n < $f and n >= $n and at < $t and data.x < $t and data < $d;
+           insert events {n: $n};
+           get events select id where at < $at or at between $t and $n
+         end",
+    )
+    .unwrap();
+    let count = |db: &mut Database| match run(db, "get events count").unwrap() {
+        Response::Rows(rs) => rs.rows[0].values[0].clone(),
+        r => panic!("{r:?}"),
+    };
+    let e = run(&mut db, "call kept(1, 2.5, 'yesterday', now(), 1)").unwrap_err();
+    let want = format!("statement `kept`, statement 1 of its body: `yesterday` {time}");
+    assert_eq!(e, Error::Query(want));
+    assert_eq!(count(&mut db), Value::Int(0));
+    run(&mut db, "call kept(1, 2.5, '2026-01-01', now(), 1)").unwrap();
+    run(
+        &mut db,
+        "call kept(1, 2.5, '2026-01-01T00:00:00Z', 0, {k: 1})",
+    )
+    .unwrap();
+    assert_eq!(count(&mut db), Value::Int(2));
+}
+
+/// A definition stored before its comparisons were asked opens as it was,
+/// and is refused at its call in the words its definition now is, nothing of
+/// it run: the rows a purge of it took were never the ones it names.
+#[test]
+fn a_statement_stored_before_is_held_to_its_kinds_at_its_call() {
+    use fennec_core::codec::{encode_str, put_uvarint};
+    let db = ledger();
+    let mut file = db.snapshot();
+    for (i, (name, text)) in [
+        (
+            "purge",
+            "create statement purge() public scans as begin insert entries {src: 1}; \
+             del accounts where balance < 'x' end",
+        ),
+        (
+            "low",
+            "create statement low() as get accounts select id where balance < 'x'",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let digest = fennec_ql::definition(text).unwrap().digest().unwrap();
+        let mut body = vec![1u8];
+        put_uvarint(&mut body, 0);
+        put_uvarint(&mut body, db.change_seq() + 1 + i as u64);
+        put_uvarint(&mut body, fennec_core::named::GRAMMAR_EPOCH as u64);
+        body.extend_from_slice(&digest.to_le_bytes());
+        encode_str(&mut body, name);
+        let depends: &[&str] = match name {
+            "purge" => &["accounts", "entries"],
+            _ => &["accounts"],
+        };
+        put_uvarint(&mut body, depends.len() as u64);
+        for c in depends {
+            encode_str(&mut body, c);
+        }
+        encode_str(&mut body, text);
+        file.extend_from_slice(&fennec_core::engine::record(13, 0, &body));
+    }
+    let mut db = Database::new();
+    db.load(&file).unwrap();
+    for (name, at) in [("purge", 2), ("low", 1)] {
+        let s = db.statements().get(name).expect("kept");
+        assert_eq!(s.broken, None, "{name}");
+        let e = run(&mut db, &format!("call {name}()")).unwrap_err();
+        let want = format!(
+            "statement `{name}`, statement {at} of its body: `balance` is int, and 'x' is text: \
+             `<` between them holds for every row or for none"
+        );
+        assert_eq!(e, Error::Query(want));
+    }
+    assert_eq!((balances(&db).len(), entries(&db)), (2, 0));
 }
 
 /// `near`, `match` and a `lookup`'s children are charged to a call's rows

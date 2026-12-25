@@ -493,6 +493,7 @@ pub(super) fn read_served(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Check
     // A token whose rules read other collections is held to them as they
     // answer under each lock taken (`crate::scoped_under`).
     let unscoped = ctx.who.reaches_out().then(|| stmt.clone());
+    let sent = crate::as_sent(ctx.who, &stmt, params);
     let mut mask = None;
     let stmt = crate::scoped(ctx.who, stmt, params, &mut mask).map_err(|e| refusal(&e))?;
     let mut pin = true;
@@ -513,6 +514,8 @@ pub(super) fn read_served(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Check
                 )
             }
         };
+        crate::kinds_held(ctx.who, &guard, (sent.as_ref(), stmt), params)
+            .map_err(|e| refusal(&e))?;
         let running = crate::trace::span("execute");
         let pinned = match pin {
             true => guard.pin(&[(stmt, params)]),
@@ -633,9 +636,11 @@ fn params_into(out: &mut String, params: &[Value]) {
 /// Nothing writes beside it, so nothing is pinned.
 pub(super) fn read_local(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Checked<Response2> {
     let mut mask = None;
+    let sent = crate::as_sent(ctx.who, &stmt, params);
     let g = crate::held::read(ctx.db);
     let (stmt, bound) =
         crate::scoped_under(ctx.who, &g, stmt, params, &mut mask).map_err(|e| refusal(&e))?;
+    crate::kinds_held(ctx.who, &g, (sent.as_ref(), &stmt), params).map_err(|e| refusal(&e))?;
     let r = g.query(&stmt, params).map_err(|e| refusal(&e))?;
     let who = bound.as_ref().unwrap_or(ctx.who);
     Ok(crate::shown(who, mask.as_ref(), &g, r))
@@ -654,6 +659,7 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
         Err(e) => return crate::error_response(&e),
     };
     let unscoped = ctx.who.reaches_out().then(|| Arc::clone(&stmt));
+    let sent = crate::as_sent(ctx.who, &stmt, &params);
     let mut mask = None;
     let stmt = match crate::scoped(ctx.who, Arc::unwrap_or_clone(stmt), &params, &mut mask) {
         Ok(s) => s,
@@ -681,6 +687,7 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
     // outside the token's scope, as `/query` runs it (`access::run_as`).
     let r = match &unscoped {
         None => crate::access::judge_call(ctx.who, &g, &stmt, &params)
+            .and_then(|_| crate::kinds_held(ctx.who, &g, (sent.as_deref(), &stmt), &params))
             .and_then(|_| crate::access::run_as(ctx.who, &stmt, || g.execute_with(&stmt, &params)))
             .map(|r| crate::shown(ctx.who, mask.as_ref(), &g, r)),
         Some(sent) => {

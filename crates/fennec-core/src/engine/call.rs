@@ -30,7 +30,7 @@ use crate::error::{Error, Result};
 use crate::named::{Args, Call, Definition, MAX_CLAIM_VALUES};
 use crate::query::{eval, CmpOp, EvalCtx, Expr, Response, ResultSet, Row, Select, Sort, Statement};
 use crate::schema::{IndexKind, Schema};
-use crate::value::{DocId, Value};
+use crate::value::{DataType, DocId, Value};
 
 /// What a call is judged to run: the definition the table holds, and the
 /// values its body is handed by place -- the arguments in the signature's
@@ -167,6 +167,7 @@ impl Database {
     /// a call's, or a scheduled run's ([`Self::run_slot`]): the one write
     /// loop both run, a scheduled body's out of line where it reads a slot.
     pub(super) fn run_callee(&mut self, callee: &Callee) -> Result<Response> {
+        self.body_kinds(&callee.def, &callee.values)?;
         match callee.slot {
             None => self.run_body(&callee.def.body, &callee.values, None),
             Some(slot) => self.run_slotted(&callee.def.body, &callee.values, slot),
@@ -254,6 +255,7 @@ impl Database {
                 callee.def.name
             )));
         }
+        self.body_kinds(&callee.def, &callee.values)?;
         let _bound = Bound::new(self);
         let mut last = Ok(Response::Affected(0));
         for s in &callee.def.body {
@@ -292,6 +294,7 @@ impl Database {
         if callee.def.writes() {
             return self.read_call(callee).map(CallRead::Answer);
         }
+        self.body_kinds(&callee.def, &callee.values)?;
         let _bound = Bound::new(self);
         for s in guards {
             self.query(s, &callee.values)?;
@@ -333,9 +336,9 @@ impl Database {
         // vector's `f32`s made `[int]`, 16777217 the 16777216 of another
         // row in `id in $ids`. A list of numbers takes a vector of whole
         // `f32`s as the integers written (`Some(true)`, `given_list`).
-        let kept = |t: &crate::value::DataType| match t {
+        let kept = |t: &DataType| match t {
             t if t.holds_numbers() => Some(true),
-            t if t.keeps_numbers() || matches!(t, crate::value::DataType::List(_)) => Some(false),
+            t if t.keeps_numbers() || matches!(t, DataType::List(_)) => Some(false),
             _ => None,
         };
         let params: Vec<(&str, Option<bool>)> =
@@ -394,9 +397,24 @@ impl Database {
         }
     }
 
+    /// Each statement of `def`'s body held to the kinds of the fields it
+    /// compares by order ([`Database::kinds_held`]), `values` its
+    /// arguments, its claims and what a binding reads of a row: asked as it
+    /// is defined, of a value of each one's type, and before a call or a run
+    /// of it runs anything, since a definition stored before was not asked
+    /// and a text names a time or none by what it holds.
+    fn body_kinds(&self, def: &Definition, values: &[Value]) -> Result<()> {
+        for (i, st) in def.body.iter().enumerate() {
+            self.kinds_named(st, values, &|i| argument(def, i))
+                .map_err(|e| in_body(def, i, e))?;
+        }
+        Ok(())
+    }
+
     /// What a definition's body is held to against the schema, beside its
     /// dependencies ([`Definition::depends`]): each field a statement of it
-    /// writes or filters on held by its collection, and -- where the body
+    /// writes or filters on held by its collection, and compared by order
+    /// with its own kind alone, and -- where the body
     /// writes, so that every call runs under the write lock -- each
     /// statement's rows narrowed by an index or an ordered walk, unless the
     /// definition says `scans`: a body that walks a collection would walk
@@ -406,17 +424,32 @@ impl Database {
     pub(super) fn body_checked(&self, def: &Definition) -> Result<()> {
         let schema_of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
         // A binding's places stand where a callable one's parameters do.
-        let places = def.after.as_ref().map_or(0, |b| b.places.len());
-        let holes = vec![Value::Null; def.params.len() + def.claims.len() + places];
+        let typed: Vec<Value> = match &def.after {
+            None => (def.params.iter().map(|p| &p.ty))
+                .chain(def.claims.iter().map(|c| &c.ty))
+                .map(sample)
+                .collect(),
+            Some(b) => {
+                let schema = schema_of(&b.collection);
+                let ty = |f: &str| schema?.field(f).map(|f| &f.ty);
+                (b.places.iter())
+                    .map(|p| match &*p.field {
+                        "id" => Value::Int(0),
+                        f => ty(f).map_or(Value::Null, sample),
+                    })
+                    .collect()
+            }
+        };
+        self.body_kinds(def, &typed)?;
+        let holes = vec![Value::Null; typed.len()];
         for (i, st) in def.body.iter().enumerate() {
-            let at = |why: String| {
-                Error::Query(format!(
-                    "statement `{}`, statement {} of its body: {why}",
-                    def.name,
-                    i + 1
-                ))
-            };
+            let at = |why: String| in_body(def, i, Error::Query(why));
             let Some((c, filter, pick)) = shape(st) else {
+                if let Statement::Put { collection: c, .. } = st {
+                    if let Some(name) = schema_of(c).and_then(|s| unheld(s, st)) {
+                        return Err(at(format!("`{c}` holds no field `{name}`")));
+                    }
+                }
                 continue;
             };
             // `slot()` is a constant of a run, handed to the plan as a value
@@ -1587,6 +1620,53 @@ fn holds(schema: &Schema, name: &str) -> bool {
         || crate::schema::split_path(name).is_some_and(|(root, _)| schema.field(root).is_some())
 }
 
+/// A refusal of `def`'s body, saying which of its statements it is of.
+#[cold]
+#[inline(never)]
+fn in_body(def: &Definition, i: usize, e: Error) -> Error {
+    match e {
+        Error::Query(why) => Error::Query(format!(
+            "statement `{}`, statement {} of its body: {why}",
+            def.name,
+            i + 1
+        )),
+        e => e,
+    }
+}
+
+/// What the text of `def` calls the `i`th value its body is handed.
+#[cold]
+fn argument(def: &Definition, i: usize) -> String {
+    let places = def.after.iter().flat_map(|b| &b.places).map(|p| {
+        let row = if p.old { "old" } else { "new" };
+        format!("{row}.{}", p.field)
+    });
+    (def.params.iter().map(|p| format!("${}", p.name)))
+        .chain(def.claims.iter().map(|c| format!("$jwt.{}", c.name)))
+        .chain(places)
+        .nth(i)
+        .unwrap_or_default()
+}
+
+/// A value of the type `ty`, which a call's are read by ([`arguments`]):
+/// what a definition's comparisons are asked of. The text is one naming a
+/// time, since only a call's own says whether it does, and a json one's
+/// `null`, as it may hold any kind.
+fn sample(ty: &DataType) -> Value {
+    match ty {
+        DataType::Json => Value::Null,
+        DataType::Bool => Value::Bool(false),
+        DataType::Int => Value::Int(0),
+        DataType::Float => Value::Float(0.0),
+        DataType::Timestamp => Value::Timestamp(0),
+        DataType::Text => Value::Text("1970-01-01".into()),
+        DataType::Bytes => Value::Bytes(Vec::new()),
+        DataType::Vector(..) | DataType::Sparse(_) | DataType::List(_) | DataType::Geo => {
+            Value::List(Vec::new())
+        }
+    }
+}
+
 /// The first name `st` writes or filters on that its collection does not
 /// hold. A `get`'s select list, order and the levels of a join or a
 /// `lookup` may name an alias, which only running it tells from a field:
@@ -1594,6 +1674,10 @@ fn holds(schema: &Schema, name: &str) -> bool {
 fn unheld(schema: &Schema, st: &Statement) -> Option<String> {
     let mut names = Vec::new();
     match st {
+        // An `insert`, the one a body holds (`named::body_refused`).
+        Statement::Put { docs, .. } => {
+            names.extend(docs.iter().flatten().map(|(k, _)| k.clone()));
+        }
         Statement::Update { set, filter, .. } => {
             for (k, e) in set {
                 names.push(k.clone());

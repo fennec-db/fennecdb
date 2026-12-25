@@ -9,7 +9,10 @@
 //! parameter, a json field's ISO text, a text field's -- through the scan
 //! and every index alike. And a group, a distinct count, a facet and a
 //! sketch tell apart only what `cmp_value` does: a json field's `3` and
-//! `3.0` were two groups.
+//! `3.0` were two groups. The order between kinds is a json field's: a
+//! typed one is ordered beside its own kind alone (`Database::kinds_held`),
+//! which each way a statement comes in asks, and these tests' own runs,
+//! below it, do not.
 
 use fennec_core::prelude::*;
 use fennec_core::time::format_iso;
@@ -394,7 +397,7 @@ fn what_equals_is_one_group() {
 /// parser folds to a time, a parameter, a time field -- is the time it
 /// names, through the scan, a `@sorted` and a `@hash` on the path alike, an
 /// ISO text a time was written into the field as among them. Ordered by
-/// kind alone, every text was above every time: `j.at > now() - 1d` found
+/// kind alone, every text was above every time: `j.at > now() - 86400000` found
 /// the rows of a week ago, and `t = j.at` none.
 #[test]
 fn a_json_time_compares_as_the_time_through_every_index() {
@@ -708,4 +711,191 @@ fn greatest_and_least_read_a_text_beside_a_time() {
         answer(&db, texts, &[]).rows[0].values,
         [Value::Text("b".into()), Value::Text("a".into())]
     );
+}
+
+/// `text`, asked its comparisons as a way in asks them, before it runs.
+fn held(db: &Database, text: &str, params: &[Value]) -> Result<()> {
+    let s = fennec_ql::parse_one(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+    db.kinds_held(&s, params)
+}
+
+/// Every type a field has, and what may stand beside it under `<`, `<=`,
+/// `>` and `>=`: a value of its own kind. One of another is refused, naming
+/// both, a literal and a parameter alike, on either side: `del w where n <
+/// $1` handed the text `"5"`, as a form sends it, took every row. Below the
+/// check the engine still answers, and what the refusal says of the answer
+/// holds: every row that is not null, or none.
+#[test]
+fn a_typed_field_is_ordered_beside_its_kind_alone() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    let rows = "create collection w (b bool, n int, f float, t text, y bytes, at timestamp, \
+                v vector<2>, xs [int], s sparse<8>, p geo, j json);
+                put w {b: false, n: -9223372036854775807, f: -1.5, t: '', y: '', \
+                at: '0001-01-01', v: [-9, 0], xs: [-9], s: '{1:-9}/8', p: [-9, 0], j: null};
+                put w {b: true, n: 9223372036854775807, f: 1e300, t: '~~~', y: '~~~', \
+                at: '9999-01-01', v: [9, 0], xs: [9, 9], s: '{1:9}/8', p: [9, 0], j: {k: 1}};
+                put w {b: null}";
+    // Its lists of numbers as written, for the fields that keep them so.
+    for s in fennec_ql::parse_exact(rows).unwrap() {
+        db.execute(&s).unwrap();
+    }
+    // Each kind of value: as a parameter, as a literal where the language
+    // writes one, and what the refusal calls it.
+    let text = |t: &str| Value::Text(t.into());
+    let ints = |of: &[i64]| Value::List(of.iter().map(|n| Value::Int(*n)).collect());
+    let object = Value::Object(vec![("k".into(), Value::Int(1))]);
+    let values = [
+        (Value::Bool(true), "true", "bool"),
+        (Value::Int(5), "5", "int"),
+        (Value::Float(5.5), "5.5", "float"),
+        (Value::Timestamp(MS), "", "timestamp"),
+        (text("5"), "'5'", "text"),
+        (text("2026-01-01"), "'2026-01-01'", "text"),
+        (Value::Bytes(vec![1]), "", "bytes"),
+        (ints(&[1, 2]), "", "list"),
+        (ints(&[1, 256]), "", "list"),
+        (Value::Vector(vec![1.0, 2.0]), "[1, 2]", "vector"),
+        (object, "", "object"),
+    ];
+    // The places above of what each type takes.
+    let lists = &[7, 8, 9][..];
+    let types = [
+        ("b", "bool", &[0][..]),
+        ("n", "int", &[1, 2, 3]),
+        ("f", "float", &[1, 2, 3]),
+        ("t", "text", &[3, 4, 5, 6]),
+        ("y", "bytes", &[4, 5, 6, 7, 9]),
+        ("at", "timestamp", &[1, 2, 3, 5]),
+        ("v", "vector<2>", lists),
+        ("xs", "[int]", lists),
+        ("s", "sparse<8>", lists),
+        ("p", "geo", lists),
+        ("j", "json", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+    ];
+    for (field, ty, takes) in types {
+        for (i, (v, written, kind)) in values.iter().enumerate() {
+            let param = [v.clone()];
+            for (op, _) in OPS {
+                let mut texts = vec![
+                    (format!("{field} {op} $1"), "$1", op),
+                    (format!("$1 {op} {field}"), "$1", op),
+                ];
+                if !written.is_empty() {
+                    texts.push((format!("{field} {op} {written}"), written, op));
+                }
+                for (cond, given, op) in texts {
+                    let sql = format!("get w where {cond}");
+                    let answer = held(&db, &sql, &param);
+                    if matches!(op, "=" | "!=") || takes.contains(&i) {
+                        assert_eq!(answer, Ok(()), "{sql} {v:?}");
+                        continue;
+                    }
+                    let given = match *written {
+                        "[1, 2]" if given != "$1" => "the value beside it",
+                        _ => given,
+                    };
+                    let why = match (ty, v) {
+                        ("timestamp", Value::Text(t)) => format!(
+                            "`{t}` names no time: `at` is compared with an ISO time, \
+                             `2026-12-25T07:00:00Z`, or epoch milliseconds"
+                        ),
+                        _ => format!(
+                            "`{field}` is {ty}, and {given} is {kind}: `{op}` between them \
+                             holds for every row or for none"
+                        ),
+                    };
+                    assert_eq!(answer, Err(Error::Query(why)), "{sql} {v:?}");
+                    let n = ids(&db, &sql, &param).len();
+                    assert!(n == 0 || n == 2, "{sql} {v:?}: {n} rows");
+                }
+            }
+        }
+        // A null orders beside nothing, and refuses nothing.
+        let sql = format!("get w where {field} < $1");
+        assert_eq!(held(&db, &sql, &[Value::Null]), Ok(()), "{sql}");
+        // An `in` is an equality with each of its values.
+        let sql = format!("get w where {field} in [true, 5, 'x']");
+        assert_eq!(held(&db, &sql, &[]), Ok(()), "{sql}");
+    }
+}
+
+/// Each place a statement compares in is asked by the fields of the
+/// collection it stands over, a function whose answer is a number or a time
+/// whatever it is given as a field of that type is, and a column by what it
+/// is worked out of; a json path, two fields and what is worked out of a row
+/// are left to order as they do. A statement over a collection that is not
+/// there is refused for that, as it runs.
+#[test]
+fn every_place_a_statement_compares_in_is_asked() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection w (n int, t text, at timestamp, p geo, j json);
+         create collection c (w int @hash, n text)",
+    );
+    let number = "is a number, and 'x' is text: `<` between them holds for every row or for none";
+    let int = "`n` is int, and 'x' is text: `<` between them holds for every row or for none";
+    let child = "`n` is text, and 5 is int: `<` between them holds for every row or for none";
+    let time = "names no time: `at` is compared with an ISO time, `2026-12-25T07:00:00Z`, or \
+                epoch milliseconds";
+    for (text, why) in [
+        // A filter's, at any depth.
+        ("get w where n < 'x'", int.to_string()),
+        ("get w where t = 'a' and not (t = 'b' or n < 'x')", int.into()),
+        ("get w where (case when n < 'x' then 1 else 0 end) = 1", int.into()),
+        ("explain get w where n < 'x'", int.into()),
+        ("get w where n < 'x' count", int.into()),
+        ("get w where at between 'yesterday' and now()", format!("`yesterday` {time}")),
+        ("get w where at between '2026-01-01' and ''", format!("`` {time}")),
+        // A list's, a group's, a having's, an order's.
+        ("get w select case when n < 'x' then 1 else 0 end as low", int.into()),
+        ("get w select sum(case when n < 'x' then 1 else 0 end) as low", int.into()),
+        ("get w select count(*) as k group case when n < 'x' then 1 else 0 end", int.into()),
+        ("get w select n, count(*) as k group n having n < 'x'", int.into()),
+        ("get w select t, max(n) as m group t having m < 'x'", int.replace("`n`", "`m`")),
+        ("get w select t, count(*) as k group t having k < 'x'", int.replace("`n`", "`k`")),
+        ("get w select t, count(*) as k group t having count(*) < 'x'", format!("`count(...)` {number}")),
+        ("get w order case when n < 'x' then 0 else 1 end", int.into()),
+        // Another collection's, by its own fields.
+        ("get w lookup c on w where n < 5", child.into()),
+        ("get w where id in (get c select w where n < 5)", child.into()),
+        ("get w select id where n < 5 lookup c on w select n, count(*) as k group n having n < 5", child.into()),
+        // A write's.
+        ("set w {n: 1} where n < 'x'", int.into()),
+        ("set w {t: case when n < 'x' then 'a' else 'b' end}", int.into()),
+        ("set w {n: 1} order case when n < 'x' then 0 else 1 end limit 1", int.into()),
+        ("del w where n < 'x'", int.into()),
+        ("del w where at < 'yesterday'", format!("`yesterday` {time}")),
+        ("put w {id: 1, n: 2} if absent else set {n: case when n < 'x' then 1 else n end}", int.into()),
+        ("put w {id: 1, n: 2} if absent else set {n: case when new.n < 'x' then 1 else n end}", int.replace("`n`", "`new.n`")),
+        ("insert into w (id, n) values (1, 2) on conflict (id) do update set n = case when excluded.n < 'x' then 1 else w.n end", int.replace("`n`", "`new.n`")),
+        // A function's whose answer is of one kind.
+        ("del w where distance(p, [13, 38]) < 'x'", format!("`distance(...)` {number}")),
+        ("get w where len(t) < 'x'", format!("`len(...)` {number}")),
+        ("get w select t group t having avg(n) < 'x'", format!("`avg(...)` {number}")),
+        ("get w select t group t having max(at) < 'yesterday'", format!("`yesterday` {time}").replace("`at`", "`max(...)`")),
+        ("get w where timestamp(j.at) < 'yesterday'", format!("`yesterday` {time}").replace("`at`", "`timestamp(...)`")),
+    ] {
+        assert_eq!(held(&db, text, &[]), Err(Error::Query(why)), "{text}");
+    }
+    for text in [
+        "get w where n < 5 and t < 'x' and at < '2026-01-01' and at < now() and t < now()",
+        "get w where j.n < 'x' and j.n < 5 and j < 'x' and j.at < 'yesterday'",
+        "get w where n < t and n + 1 < 'x' and coalesce(n, 0) < 'x' and greatest(at, 'x') < 'y'",
+        "get w select t, max(n) as m group t having m < 5 and t < 'x' and max(n) < 5",
+        // `n` is a key of the group and a column of its own: left to it.
+        "get w select n as k, max(t) as n group k having n < 'x' and n < 5",
+        "get w lookup c on w where n < 'x'",
+        "get w where id in (get c select w where n < 'x')",
+        "put w {id: 1, n: 2} if absent else set {t: case when j.n < 'x' then 'a' else 'b' end}",
+        "del nowhere where n < 'x'",
+    ] {
+        assert_eq!(held(&db, text, &[]), Ok(()), "{text}");
+    }
+    // A long text is named by its first characters, cut between two.
+    let long = Value::Text("ü".repeat(1000));
+    let e = held(&db, "get w where at < $1", &[long]).unwrap_err();
+    assert_eq!(e, Error::Query(format!("`{}...` {time}", "ü".repeat(40))));
 }

@@ -93,6 +93,7 @@ pub mod waits;
 pub mod warm;
 
 use access::Who;
+use fennec_core::engine::compares_kinds;
 use fennec_core::prelude::*;
 use http::{Method, Request, Response};
 use replication::Replication;
@@ -814,6 +815,35 @@ fn scoped(
     }
 }
 
+/// `stmt` as its writer sent it, kept for [`kinds_held`] once a token's
+/// rules are joined to it: `None` for the server's token, whose statement
+/// runs as sent, and where no field is compared by order.
+fn as_sent<S: Clone + std::borrow::Borrow<Statement>>(
+    who: &Who,
+    stmt: &S,
+    params: &[Value],
+) -> Option<S> {
+    (who.scope().is_some() && compares_kinds(stmt.borrow(), params)).then(|| stmt.clone())
+}
+
+/// `stmt`, which `who` runs, held to the kinds of the fields its writer
+/// compared by order (`Database::kinds_held`): a scoped token's as it was
+/// `sent` ([`as_sent`]), since its rules' literals hold a claim to its kind
+/// by the order between kinds, and once those rules let it through, since a
+/// refusal before them would tell the token of a field they withhold.
+fn kinds_held(
+    who: &Who,
+    db: &Database,
+    (sent, stmt): (Option<&Statement>, &Statement),
+    params: &[Value],
+) -> fennec_core::error::Result<()> {
+    match sent {
+        Some(sent) => db.kinds_held(sent, params),
+        None if who.scope().is_some() => Ok(()),
+        None => db.kinds_held(stmt, params),
+    }
+}
+
 /// The statement as `who` may run it over `db`, under the lock the caller
 /// holds on it, its mask in `mask` as [`scoped`] gives it, and the token
 /// its writes are checked and its rows shown as: where a rule of the token
@@ -855,6 +885,7 @@ fn run_bound(
     let (stmt, bound) = scoped_under(who, db, unscoped.clone(), params, &mut mask)?;
     let who = bound.as_ref().unwrap_or(who);
     access::judge_call(who, db, &stmt, params)?;
+    db.kinds_held(unscoped, params)?;
     access::run_as(who, &stmt, || db.execute_with(&stmt, params))
         .map(|r| masked(who, mask.as_ref(), db, r))
 }
@@ -3292,10 +3323,14 @@ fn handle_for(
             return row_read(req, &who, (name, id), found, body);
         }
         let mut mask = None;
+        let sent = as_sent(&who, &routed.statement, &[]);
         let (stmt, bound) = match scoped_under(&who, &guard, routed.statement, &[], &mut mask) {
             Ok(s) => s,
             Err(e) => return error_response(&path_refusal(&who, req).unwrap_or(e)),
         };
+        if let Err(e) = kinds_held(&who, &guard, (sent.as_ref(), &stmt), &[]) {
+            return error_response(&e);
+        }
         let shows = bound.as_ref().unwrap_or(&who);
         let running = trace::span("execute");
         let result = guard.query(&stmt, &[]);
@@ -3430,6 +3465,7 @@ fn rest_write(
         }
     };
     let mut mask = None;
+    let sent = as_sent(who, &routed.statement, &[]);
     let (stmt, bound) = match scoped_under(who, &guard, routed.statement, &[], &mut mask) {
         Ok(s) => s,
         // A token's own rules -- a field a rule withholds (403), a write
@@ -3447,6 +3483,9 @@ fn rest_write(
             return refused_under(db, cfg, guard, read, error_response(&e));
         }
     };
+    if let Err(e) = kinds_held(who, &guard, (sent.as_ref(), &stmt), &[]) {
+        return refused_under(db, cfg, guard, true, error_response(&e));
+    }
     let run = Run {
         shape: &routed.shape,
         stmt: &stmt,
@@ -4522,6 +4561,7 @@ fn run_query(
     // the statement as sent; held to them here, it is checked, planned if
     // held ([`waits`]), and its inner `get`s left for the engine.
     let unscoped = who.reaches_out().then(|| Arc::clone(&stmt));
+    let sent = as_sent(who, &stmt, &params);
     // The statement parsed is shared (`api::parse_query`): a scope is ANDed
     // into a copy of it.
     let mut mask = None;
@@ -4584,8 +4624,8 @@ fn run_query(
         }
     }
     if let Some(k) = &key {
-        let stmt = (&*stmt, mask, unscoped.as_deref());
-        return keyed_query(db, cfg, who, k, stmt, &params, wait);
+        let sent = (sent.as_deref(), unscoped.as_deref());
+        return keyed_query(db, cfg, who, k, (&stmt, mask, sent), &params, wait);
     }
     // The change a write left the database at, for `Fennec-Seq`.
     let mut seq = None;
@@ -4632,6 +4672,9 @@ fn run_query(
                     }
                 }
             };
+            if let Err(e) = kinds_held(who, &guard, (sent.as_deref(), stmt), &params) {
+                return error_response(&e);
+            }
             // `If-None-Match` with the tag of an answer whose collections
             // no write has touched since: 304, the query not run (`poll`).
             // Asked for only: a read that sends none is answered as it
@@ -4819,6 +4862,7 @@ fn run_query(
         let running = trace::span("execute");
         let r = match &unscoped {
             None => access::judge_call(who, &guard, &stmt, &params)
+                .and_then(|_| kinds_held(who, &guard, (sent.as_deref(), &stmt), &params))
                 .and_then(|_| {
                     access::run_as(who, &stmt, || {
                         guard.execute_ready(&stmt, &params, &mut ready, 0)
@@ -5015,7 +5059,11 @@ fn keyed_query(
     cfg: &Config,
     who: &Who,
     key: &idempotent::Key,
-    (stmt, mask, unscoped): (&Statement, Option<&access::Mask>, Option<&Statement>),
+    (stmt, mask, (sent, unscoped)): (
+        &Statement,
+        Option<&access::Mask>,
+        (Option<&Statement>, Option<&Statement>),
+    ),
     params: &[fennec_core::value::Value],
     wait: bool,
 ) -> Response {
@@ -5045,11 +5093,13 @@ fn keyed_query(
     // A token whose rules read other collections: its rows shown as
     // [`run_bound`] answers them.
     let result = match unscoped {
-        None => access::judge_call(who, &guard, stmt, params).and_then(|_| {
-            access::run_as(who, stmt, || {
-                guard.execute_ready(stmt, params, &mut ready, 0)
-            })
-        }),
+        None => access::judge_call(who, &guard, stmt, params)
+            .and_then(|_| kinds_held(who, &guard, (sent, stmt), params))
+            .and_then(|_| {
+                access::run_as(who, stmt, || {
+                    guard.execute_ready(stmt, params, &mut ready, 0)
+                })
+            }),
         Some(sent) => run_bound(who, &mut guard, sent, params),
     };
     drop(running);
@@ -5358,6 +5408,10 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     // may have changed what they read -- a claim, then the courier
     // followed.
     let unscoped = who.reaches_out().then(|| stmts.clone());
+    let sent: Vec<Option<Statement>> = match who.scope() {
+        None => Vec::new(),
+        Some(_) => stmts.iter().map(|(s, p)| as_sent(who, s, p)).collect(),
+    };
     // Every statement is checked before any runs: a refusal halfway would
     // leave the ones before it applied. What each answer must not show
     // the token, beside it.
@@ -5385,7 +5439,7 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
         if let Some(r) = read_batch(
             db,
             lines,
-            unscoped.as_deref(),
+            (&sent, unscoped.as_deref()),
             who,
             (true, cfg.come_back, most),
         ) {
@@ -5417,7 +5471,8 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     // A batch of reads makes nothing to make once: its key is not asked.
     if !writes {
         let lines = (&stmts[..], &masks[..]);
-        if let Some(r) = read_batch(db, lines, unscoped.as_deref(), who, (true, false, most)) {
+        let unscoped = (&sent[..], unscoped.as_deref());
+        if let Some(r) = read_batch(db, lines, unscoped, who, (true, false, most)) {
             return r;
         }
     }
@@ -5494,6 +5549,7 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
             Some(why) => Err(((507, why, None, None), false)),
             None => match &unscoped {
                 None => access::judge_call(who, &guard, stmt, params)
+                    .and_then(|_| kinds_held(who, &guard, (sent_line(&sent, at), stmt), params))
                     .and_then(|_| {
                         access::run_as(who, stmt, || {
                             guard.execute_ready(stmt, params, &mut ready, at)
@@ -5751,6 +5807,12 @@ fn batch_stop(stop: api::Stop, completed: usize, at: usize) -> Response {
 /// A `/batch`'s statements and the parameters of each.
 type Lines = [(Statement, Vec<Value>)];
 
+/// Line `at` of a `/batch` as it was sent, where it was kept so
+/// ([`as_sent`]).
+fn sent_line(sent: &[Option<Statement>], at: usize) -> Option<&Statement> {
+    sent.get(at)?.as_ref()
+}
+
 /// A `/batch` whose every statement only reads, as one snapshot: what a
 /// reconciliation takes -- every read at the one change `Fennec-Seq` names,
 /// no write landing between the first and the last. Under the write lock,
@@ -5769,7 +5831,7 @@ type Lines = [(Statement, Vec<Value>)];
 fn read_batch(
     db: &Arc<RwLock<Database>>,
     (stmts, masks): (&Lines, &[Option<access::Mask>]),
-    unscoped: Option<&Lines>,
+    (sent, unscoped): (&[Option<Statement>], Option<&Lines>),
     sent_as: &Who,
     (pin, come_back, most): (bool, bool, usize),
 ) -> Option<Response> {
@@ -5794,6 +5856,16 @@ fn read_batch(
     let pairs: Vec<(&Statement, &[Value])> = stmts.iter().map(|(s, p)| (s, &p[..])).collect();
     if !all_read(&guard, &pairs, come_back) {
         return None;
+    }
+    for (at, (s, ps)) in pairs.iter().enumerate() {
+        let sent = match unscoped {
+            None => sent_line(sent, at),
+            Some(sent) => Some(&sent[at].0),
+        };
+        if let Err(e) = kinds_held(who, &guard, (sent, s), ps) {
+            let stop = api::stop_of(&e);
+            return Some(api::render_batch_stop(stop, 0, at, fennec_core::VERSION));
+        }
     }
     if let Some(p) = pin.then(|| guard.pin(&pairs)).flatten() {
         // The pin's own change, of the history the database is on: a pin
@@ -5820,7 +5892,8 @@ fn read_batch(
         running.forget();
         if unscoped.is_some() {
             drop(pairs);
-            return read_batch(db, (&[], &[]), unscoped, sent_as, (false, come_back, most));
+            let sent = (sent, unscoped);
+            return read_batch(db, (&[], &[]), sent, sent_as, (false, come_back, most));
         }
         let guard = held::read(db);
         if !all_read(&guard, &pairs, come_back) {

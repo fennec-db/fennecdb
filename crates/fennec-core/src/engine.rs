@@ -65,6 +65,8 @@ pub use due::{Due, HeldSlot};
 mod hooked;
 #[cfg(feature = "statements")]
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
+mod kinds;
+pub use kinds::{compares_kinds, kinds_held_over};
 mod maintenance;
 mod room;
 #[cfg(target_arch = "wasm32")]

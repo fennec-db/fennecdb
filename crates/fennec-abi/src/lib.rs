@@ -351,7 +351,8 @@ fn run_text(
     let mut last = Response::Ok(String::from("empty"));
     for (ran, s) in p.stmts.iter().enumerate() {
         let at = several.then_some(ran);
-        match run(db, s, &p.params, ran) {
+        let held = db.kinds_held(s, &p.params);
+        match held.and_then(|()| run(db, s, &p.params, ran)) {
             Ok(r) => last = r,
             Err(e) if block => {
                 let refused = refusal(db, e, 0, at);
@@ -398,6 +399,22 @@ pub fn read_only(p: &Prepared) -> bool {
 /// answered by [`read_only`] with no lock.
 pub fn reads(db: &Database, p: &Prepared) -> bool {
     p.stmts.iter().all(|s| db.reads(s))
+}
+
+/// What [`execute`] holds a text to before it runs any of it, for a caller
+/// running it otherwise -- [`query`], a pin, a sync's write -- whose
+/// statements change no schema, so that all are asked first: no parameter
+/// the text does not name (`none_spare`), and each field it compares by
+/// order beside its own kind (`Database::kinds_held`).
+pub fn checked(db: &Database, p: &Prepared) -> std::result::Result<(), Refused> {
+    none_spare(&p.stmts, &p.params)?;
+    for (at, s) in p.stmts.iter().enumerate() {
+        if let Err(e) = db.kinds_held(s, &p.params) {
+            let at = (p.stmts.len() > 1).then_some(at);
+            return Err(Refused::Error(e, 0, at, UNBOUND));
+        }
+    }
+    Ok(())
 }
 
 /// [`execute`] over statements that only read ([`read_only`]), through
@@ -632,6 +649,7 @@ fn exec(db: &mut Database, text: &str, params: &[Value]) -> Result<()> {
                 "a migration cannot compact: a compact is not put back with the rest".into(),
             ));
         }
+        db.kinds_held(&s, params)?;
         db.execute_with(&s, params)?;
     }
     Ok(())
