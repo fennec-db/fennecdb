@@ -117,9 +117,7 @@ async function bounding(src, most) {
   // again (`TO_OPEN`, object.rs): with less than 24 it may hold none.
   if (!(Number.isInteger(most) && most >= 24 << 20 && most <= 2 ** 32)) throw new FennecError(`memory is a whole number of bytes from ${24 << 20} to ${2 ** 32}, not ${String(most)}`);
   // The 32 pages it begins at are the Makefile's `--initial-memory`.
-  const instance = await WebAssembly.instantiate(module, { env: { memory: new WebAssembly.Memory({ initial: 32, maximum: Math.floor(most / 65536) }) } });
-  instance.exports.fennec_bound?.(most);
-  return instance;
+  return WebAssembly.instantiate(module, { env: { memory: new WebAssembly.Memory({ initial: 32, maximum: Math.floor(most / 65536) }) } });
 }
 
 /**
@@ -385,6 +383,8 @@ export class Fennec {
     // alone, and from bytes the module and the instance: read as the
     // latter, a Worker's module had no exports and `open` threw.
     const wasm = guarded((mod instanceof WebAssembly.Instance ? mod : mod.instance).exports);
+    // How far the memory made for it may grow, which it cannot ask.
+    if (opts.memory !== undefined) wasm.fennec_bound(opts.memory);
     // With `schema`, what the code declares is checked and made: a load
     // (`restore`, `openFile`) checks the database it brings in again.
     const db = new Fennec(wasm, wasm.fennec_open(), opts.collation ?? beside(src));

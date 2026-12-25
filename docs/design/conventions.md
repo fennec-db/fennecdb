@@ -2290,8 +2290,8 @@ reviewer meets every new one; this takes that.
 - **The two C ABI crates allow it at their root.** fennec-ffi and
   fennec-wasm are their exports: every one `#[no_mangle]`, which the lint
   counts as unsafe code, most reading the pointers the caller hands them.
-  An allow on each of fennec-wasm's 23 exports and fennec-ffi's 25 would
-  say the same thing 48 times; their root says it once, and their rows
+  An allow on each of fennec-wasm's 24 exports and fennec-ffi's 25 would
+  say the same thing 49 times; their root says it once, and their rows
   count them (`exports`), so a new one is in the diff as a new block is.
 
 An allow is a file's own `#![allow(unsafe_code)]` where the file is about
