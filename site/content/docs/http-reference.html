@@ -246,20 +246,27 @@ set, in a release whose notes name it. Nothing is deprecated today.</p>
 
 <h2 id="whole">A request is read whole</h2>
 
-<p>What one of these routes does not read, it refuses (<code>400</code>, a
-field the collection has not <code>404</code>), before anything is written:
-a name it does not know, one given twice, a value it cannot take. A filter,
-a limit or a guard written wrong is an error to mend, never a request that
-ran without it.</p>
+<p>What one of these routes does not read of its query string or its body,
+it refuses (<code>400</code>, a field the collection has not
+<code>404</code>), before anything is written: a name it does not know, one
+given twice, a value it cannot take. A filter, a limit or a guard written
+wrong there is an error to mend, not a request that ran without it.</p>
+
+<p>Three things are passed over still: a header the server does not know, as
+HTTP has it; a body on a <code>GET</code> or a <code>DELETE</code>, which
+HTTP gives no meaning — a <code>DELETE</code>'s filter is its query string;
+and a query string on a read of the server's own that takes none, such as
+<code>/_stats/statements</code> or <code>/_digest</code>, whose answer is
+the whole.</p>
 
 <div class="tbl">
 <table>
 <thead><tr><th>Route</th><th>What it reads</th></tr></thead>
 <tbody>
-<tr><td><code>/query</code>, a line of <code>/batch</code></td><td>a body of <code>query</code> — or <code>sql</code>, another name for it — and <code>params</code>, a list or <code>null</code>; no query string</td></tr>
+<tr><td><code>/query</code>, a line of <code>/batch</code></td><td>a body of <code>query</code> — or <code>sql</code>, another name for it — and <code>params</code>, a list, or <code>null</code> or <code>{}</code> for none; no query string</td></tr>
 <tr><td><code>/_call/&lt;name&gt;</code></td><td>a body of <code>params</code>, an object; no query string</td></tr>
 <tr><td><code>GET /&lt;name&gt;</code></td><td>filters, and each clause once: <code>order=a,b</code>, not <code>order=a&amp;order=b</code>. Two filters on one field, or two <code>where=</code>, are an <code>and</code></td></tr>
-<tr><td><code>PATCH</code>, <code>PUT</code> or <code>DELETE</code> of <code>/&lt;name&gt;</code></td><td>filters and <code>where=</code> alone. A <code>limit</code> beside them would hold nothing back, so a read's clause is refused; a field named as one is, <code>order</code> or <code>count</code>, is filtered in <code>where=</code></td></tr>
+<tr><td><code>PATCH</code>, <code>PUT</code> or <code>DELETE</code> of <code>/&lt;name&gt;</code></td><td>filters and <code>where=</code> alone. A <code>limit</code> beside them would hold nothing back, so a read's clause is refused; a field named as one is, <code>order</code> or <code>count</code>, is filtered in <code>where=</code>. To write some of the rows a filter picks, send <code>/query</code> a <code>del t where … order … limit 1</code> or a <code>set</code> (<a href="/docs/fennecql-writing#pick">Writes that pick their rows</a>)</td></tr>
 <tr><td><code>POST /&lt;name&gt;</code></td><td><code>returning</code> alone. An upsert is FennecQL's <code>put … if absent else set</code> (<a href="/docs/fennecql-writing">Writing</a>), not an <code>on_conflict=</code></td></tr>
 <tr><td><code>POST /&lt;name&gt;/near</code></td><td>the members of <a href="#vector-search">Vector search</a>, and filters in its query string: <code>limit</code>, <code>offset</code> and <code>select</code> go in the body</td></tr>
 <tr><td><code>GET /&lt;name&gt;/changes</code></td><td>filters, <code>where</code>, <code>select</code> and <code>since</code>: a shape has no order, no window and no <code>lookup</code></td></tr>
@@ -285,11 +292,12 @@ are given with no value or as <code>true</code>, <code>1</code>,
 <div class="tbl">
 <table>
 <tbody>
-<tr><td><b>Operators</b></td><td><code>eq</code> <code>neq</code> <code>lt</code> <code>lte</code> <code>gt</code> <code>gte</code> <code>like</code> <code>has</code> <code>in</code> <code>is</code>. <code>like</code> finds its text anywhere in the field, whatever its case, and a <code>%</code> in it is itself: for a pattern write <code>?where=title like 'old%'</code></td></tr>
+<tr><td><b>Operators</b></td><td><code>eq</code> <code>neq</code> <code>lt</code> <code>lte</code> <code>gt</code> <code>gte</code> <code>contains</code> <code>like</code> <code>ilike</code> <code>has</code> <code>in</code> <code>is</code>, each over the kind of field it reads: a <code>like</code> over a number, or a <code>has</code> over a text, is refused</td></tr>
+<tr><td><b>Text</b></td><td><code>?title=contains.rust</code> finds its text anywhere in the field, whatever the case, each character itself: FennecQL's <code>~</code>. <code>?title=like.old%25</code> is SQL's pattern, <code>title like 'old%'</code> — <code>%</code>, written <code>%25</code> in a URL, for any run of characters and <code>_</code> for one — and <code>ilike</code> the same whatever the case (<a href="/docs/sql#like"><code>LIKE</code> and <code>ILIKE</code></a>). In either, <code>\%</code>, <code>\_</code>, <code>\*</code> and <code>\\</code> are the characters themselves. A <code>*</code> alone, which PostgREST reads as <code>%</code>, is refused, and so is a <code>contains.</code> of nothing</td></tr>
 <tr><td><b>Negation</b></td><td>the <code>not.</code> prefix, before an operator — <code>?summary=not.is.null</code>, <code>?year=not.eq.1999</code>; before anything else, <code>?year=not.1999</code>, it is refused. Each <code>not.</code> is a level of the expression the conditions make, and each condition an <code>and</code>: past <a href="limits.html">512 levels</a> the request is refused, "expression too deep: at most 512 levels"</td></tr>
-<tr><td><b>Shorthand</b></td><td>an unrecognised prefix makes the whole value an equality: <code>?year=2024</code></td></tr>
-<tr><td><b>List</b></td><td><code>?year=in.(1999,2023)</code>, as PostgREST writes one. A value holding a comma, a bracket or a blank at an end goes in double quotes — <code>?author=in.("Doe, Jane",Ada)</code> — with <code>\"</code> for a quote in it and <code>\\</code> for a backslash, and <code>""</code> is the empty text. A list with no brackets, a quote left open and an empty list are refused. A field that is itself a list takes <code>has</code></td></tr>
-<tr><td><b>Paths</b></td><td>a path into a <code>json</code> field where a field goes: <code>?meta.lang=tr</code>, <code>?meta.source.rank=gte.2</code>, <code>?select=title,meta.source.site</code>, <code>?order=meta.source.rank.desc</code>; the value is read as JSON reads it — a number, <code>true</code>, <code>null</code>, a quoted string — and as the text it is otherwise. A body's object is a <code>json</code> field's value, every number in it as written, and <code>PATCH</code> with <code>{"meta.lang": "en"}</code> sets one key inside the field (<a href="fennecql-schema.html#json">Objects and paths</a>)</td></tr>
+<tr><td><b>Shorthand</b></td><td>a value with no operator before its first dot is an equality with all of it: <code>?year=2024</code>, <code>?version=v1.2</code>. An operator PostgREST has and this server has not — <code>fts</code>, <code>match</code>, <code>cs</code>, <code>eq(any)</code> and their kin — is refused; a text that begins so goes after <code>eq.</code>, <code>?title=eq.match.point</code></td></tr>
+<tr><td><b>List</b></td><td><code>?year=in.(1999,2023)</code>, as PostgREST writes one. A value holding a comma, a bracket or a blank at an end goes in double quotes — <code>?author=in.("Doe, Jane",Ada)</code> — with <code>\"</code> for a quote in it and <code>\\</code> for a backslash, and <code>""</code> is the empty text. Brackets a value both opens and closes may go bare: <code>in.(Smith (Jr),Ada)</code>. A list with no brackets, a quote left open and an empty list are refused. A field that is itself a list takes <code>has</code></td></tr>
+<tr><td><b>Paths</b></td><td>a path into a <code>json</code> field where a field goes: <code>?meta.lang=tr</code>, <code>?meta.source.rank=gte.2</code>, <code>?select=title,meta.source.site</code>, <code>?order=meta.source.rank.desc</code>; the value is read as JSON reads it — a number, <code>true</code>, <code>null</code>, a quoted string — and as the text it is otherwise. A body's object is a <code>json</code> field's value, every number in it as written, and <code>PATCH</code> with <code>{"meta.lang": "en"}</code> sets one key inside the field; a body naming a field and a path into it writes the field first, wherever each stands (<a href="fennecql-schema.html#json">Objects and paths</a>)</td></tr>
 <tr><td><b>Clauses</b></td><td><code>select</code> <code>order</code> <code>limit</code> <code>offset</code> <code>count</code> <code>where</code> <code>lookup</code></td></tr>
 <tr><td><b>Ordering</b></td><td><code>?order=year.desc,title.asc</code>; a collation among the modifiers puts text in its order — <code>?order=name.und.desc</code> is <code>order name collate und desc</code>, <code>name.tr</code> Turkish (<a href="fennecql-schema.html#collation">Collation</a>)</td></tr>
 <tr><td><b>Free expression</b></td><td><code>?where=year >= 2024 and tags has "rust"</code> — full FennecQL</td></tr>
@@ -333,7 +341,9 @@ returns 404. <code>where=</code> exists for what the pattern cannot hold —
     <code>exact</code> that is not <code>true</code> or <code>false</code>,
     an <code>ef</code> of 0, a <code>where</code> that is not text, an empty
     <code>select</code>, and an option of <code>match</code> with no
-    <code>match</code>.</li>
+    <code>match</code>, unless it asks for nothing: <code>null</code>, or a
+    <code>match_fuzzy</code> or <code>match_prefix</code> of
+    <code>false</code>.</li>
 </ul>
 
 <details class="deep"><summary>Why near is a POST</summary>
@@ -660,6 +670,10 @@ href="/docs/queues#wait">Waiting for a job</a>).</p>
     with the header is refused (400) rather than made at once. A wait of 0
     asks for none, and one that is no whole number of milliseconds is
     refused wherever the header is read.</li>
+  <li><b>A read is not held</b>, over <code>/query</code>,
+    <code>/batch</code> or REST: a <code>get</code> is answered at once,
+    rows or none, whatever the header says. What waits for a read is <a
+    href="replication.html#read-your-writes"><code>Fennec-After</code></a>.</li>
 </ul>
 
 <p>A row's moment is a clock: a call held until <code>ends_at &lt;=

@@ -191,6 +191,11 @@ answer says so.</p>
 <pre data-lang="json">{"error":"collection `tasks` has no field `nofield`","completed":0,"at":1}
 </pre>
 
+<p>Each line brings its own <code>params</code>, and <code>$1</code> is its
+line's. A line may bring more than its text names, so every line of a
+transfer can carry the one list they all draw on (<a
+href="/docs/fennecql-writing#transfers">Transfers</a>).</p>
+
 <p>A statement that matches no row is no error, and the batch goes on. To
 make a count a condition, end the write with <code>require N</code>: unless
 it wrote exactly <code>N</code> rows the batch stops with

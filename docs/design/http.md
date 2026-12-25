@@ -1903,16 +1903,29 @@ before it as read. 1.0 freezes what a request is taken for, so what it takes
 in silence today it could never refuse again; what it refuses, a 1.x may
 still come to read.
 
-*The rule, and what it leaves.* A route that writes refuses all of it; one
-that reads refuses it where what would be dropped is a filter or a limit. So
-a read whose answer has neither -- `/_metrics`, `/_whoami`, a node's lists --
-passes over a query string, as it did, and so does a header no route knows:
+*The rule, and what it leaves.* A route that writes refuses all of it but a
+`DELETE`'s body, which HTTP gives no meaning and some libraries send with
+every request (`{}`, `null`): its rows are its path's or its query string's,
+and without either it is refused, whatever the body says. `DELETE
+/_stats/statements` passes over a query string as well, counts alone being
+lost. A route that reads refuses what would drop a filter or a limit of
+rows. A status read -- `/_stats/statements`, `/_digest`, `/collections`,
+`/_metrics`, `/_whoami`, a node's lists -- answers whole and shows it, and
+passes over a query string, as a load balancer's probe may carry one. So is
+a header no route knows passed over:
 proxies add theirs, and HTTP has a server ignore them. `If-Unmodified-Since`
 holds nothing here and `Prefer` asks for nothing, which the reference says
 beside `If-Match`. An unknown `Fennec-` header is passed over too, though
 the name is ours: refused, a client from after 1.0 could not talk to a
 server from before it. What a router and its nodes send each other passes
 over a member it does not know for the same reason ([OpenAPI](#openapi)).
+
+*What asks for nothing is not refused.* A client that writes its defaults
+out sends `"sql": null` beside a `query`, `"match_fuzzy": false` with no
+`match`, and `"params": {}` where its language has one empty table for a
+list and an object (Lua's, R's): each is none given, as `null` is
+(`one_text`, `listed_params`). A `$1` under empty `params` is an unbound
+parameter, refused, so nothing runs by it.
 
 *One rule, a line a route.* A route whose query string is a short list names
 it: `api::parameters(req, "/_changes", &PAGE)`; one that takes none says
@@ -1929,9 +1942,50 @@ named before, and `require` was not. A `/query` body, and a `/batch` line,
 is its text and its `params`: the members it read are counted against those
 it holds (`parse_query`), a member given twice being the JSON reader's
 refusal already, so nothing is walked again and the names are looked at only
-to word the refusal (`not_a_query`). Each refusal names what was read and
-what to write, and one a request earns by its names alone waits for no
-other write's fsync (`refusal_read`).
+to word the refusal (`one_text`). Each refusal names what was read and
+what to write, a `lookup` level's filter as it was sent
+(`reviews.stars=not.eq.old`), and one a request earns by its names alone
+waits for no other write's fsync (`refusal_read`).
+
+*An operator reads its field's kind* (`test`). `has` looks into a list,
+`like`, `ilike` and `contains` into a text, a `json` field holding either.
+Over a field of another kind each was true of no row and so, behind a
+`not.`, of every one: `DELETE /t?n=not.like.1` over an `int`, or
+`tags=not.in.(a)` over a list, deleted the collection. FennecQL leaves the
+same test in place where it is documented as false (`has` over a text), its
+operator meeting no schema as it is parsed; here the type is in hand.
+
+*`like` is SQL's* (`text_test`). Up to 1.0.0-rc.1 `like.` was FennecQL's
+`~`, contains, one word with two meanings once FennecQL had taken SQL's:
+`name=like.old%25` found no row and `not.like.old%25` was every one. It is
+`name like 'old%'` now, `ilike.` with it, and `contains.` is what `like.`
+was, one compare a request each. It was changed rather than kept and
+documented because after 1.0 neither word could move, and rather than
+refused because a pattern is what the word means to whoever writes it. The
+pattern goes in a URL, which FennecQL's `escape` has no room in, so a `\`
+makes the `%`, `_`, `*` or `\` after it itself, PostgREST's escape and
+PostgreSQL's; before anything else it is refused, those two reading it as
+the character and FennecQL as a backslash. A `*` alone is refused: PostgREST
+reads it as `%`, to spare the `%25`, and looked for as a star it would be a
+pattern of no row. A sync client escapes what its shape's `like`, which is
+FennecQL's and has no escape, holds of the two. An empty `contains.`, what
+an unset variable leaves of one, is in every text and is refused; an empty
+`like.` is the empty text's pattern.
+
+*The shorthand gives up PostgREST's words* (`bare`). `?name=v1.2` is an
+equality, no operator standing before the dot, and so was `?title=fts.red`,
+with the text `fts.red`: no row, and a word no 1.x could have come to read.
+The operators of PostgREST's that a text or a list could have here (`fts` and
+its three kin, `match`, `imatch`, `cs`, `cd`, `ov`, `isdistinct`) are
+refused, and one of ours with a bracket after it, `eq(any)`; the text itself
+goes after `eq.`. Its operators over ranges are not, there being no range to
+read by them.
+
+*A field goes before the paths into it* (`check_fields`). An object's
+members are in no order (RFC 8259), and the engine writes a document's in
+turn: `{"j.a": 1, "j": {"b": 2}}` stored `{"b": 2}`, and the same object
+turned round both. The names are sorted by their dots, stably, only where a
+path was met, so a body with none pays a flag.
 
 *A list is written as PostgREST's* (`listed`): `in.(a,"b,c")`, a comma, a
 bracket or a blank in double quotes the value's own, `\"` a quote and `\\` a
@@ -1943,16 +1997,23 @@ scenarios](native-and-sync.md#sync-scenarios)). A backslash before any other
 character is refused, since PostgREST reads it as that character and JSON as
 an escape. An empty item beside others, `in.(a,,b)`, is the empty text still,
 which is how every sync client sends one; alone it is refused, being a list
-of nothing as often. `like` keeps its meaning, the text anywhere in the
-field whatever its case: giving it SQL's would have changed every `like` of
-0.2.0 without a word, and refusing a `%` would refuse a search for `50%`, so
-the reference says it and names `where=title like 'old%'`.
+of nothing as often. Brackets a bare value both opens and closes are its
+own: the replicas of 0.2.0 and 1.0.0-rc.1 send `Smith (Jr)` bare, their
+servers read it but at the list's end, and refused here it ended their whole
+subscription, every other name's rows with it. A comma between two brackets
+is refused, and so is a list of one value that begins with one: a template
+that brackets a list twice, `not.in.((old,new))`, was read as the list
+within, and read as the one text it would be every row.
 
 Held by fennec-http's `tests/api.rs` (`a_write_by_a_filter_takes_no_clause`,
 `a_where_holds_no_clause_past_its_condition`,
 `a_clause_of_the_query_string_is_given_once`,
 `a_statement_s_body_holds_its_text_and_its_parameters_alone`,
 `a_list_of_the_query_string_is_read_as_it_is_quoted`,
+`an_operator_is_refused_over_a_field_of_another_kind`,
+`like_is_a_pattern_and_contains_a_part`,
+`an_operator_of_postgrest_s_is_no_text`,
+`a_field_goes_before_the_paths_into_it`,
 `a_near_s_body_is_read_whole_or_refused` and those beside them),
 `tests/cdc.rs`, `tests/changes.rs` and `tests/schema.rs`, each naming what
 stays taken beside what is refused; and by `tests/openapi.rs`, which sends

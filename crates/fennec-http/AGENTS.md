@@ -295,7 +295,8 @@ the baseline alone. [What a route takes](../../docs/design/http.md#what-a-route-
 it reads or refuses (400), before anything is written: a parameter or a
 member it does not know, or one given twice, a line a route
 (`api::parameters`, `no_parameters`; a body's members in its parse), an
-unknown header alone passed over. A body is described from its handler's
+unknown header, a `DELETE`'s body and a status read's query string alone
+passed over. A body is described from its handler's
 parse, closed where that is, `tests/openapi.rs` sending each closed one a
 member it does not know; one taking any field, or sent between a router
 and its nodes, is open on purpose and says so; the documents state no

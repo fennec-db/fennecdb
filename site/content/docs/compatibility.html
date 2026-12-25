@@ -105,9 +105,20 @@ as a break:</p>
     write was made, or the rows answered, without it. Each is
     <code>400</code> now, before anything is written, naming what was not
     read and what to write instead (<a href="http-reference.html#whole">A
-    request is read whole</a>). And in a list of the query string a value in
-    double quotes is the text between them, <code>in.("Doe, Jane",Ada)</code>,
-    where v0.2.0 looked for it quotes and all.</li>
+    request is read whole</a>). So is a filter that could hold of no row, a
+    <code>has</code> over a text or a <code>like</code> over a number, whose
+    <code>not.</code> was every row. And in a list of the query string a
+    value in double quotes is the text between them,
+    <code>in.("Doe, Jane",Ada)</code>, where v0.2.0 looked for it quotes and
+    all.</li>
+  <li><b><code>like</code> over REST, and in a sync shape, is SQL's.</b>
+    v0.2.0 read <code>?title=like.red</code> as <i>contains</i>, whatever
+    the case, where FennecQL's <code>like</code> is a pattern. Now it is the
+    pattern there too: <code>like.red</code> finds the rows equal to
+    <code>red</code>, <code>like.red%25</code> those beginning with it, and
+    <code>contains.red</code> what <code>like.red</code> found.
+    <code>ilike.</code> is new, the pattern whatever the case
+    (<a href="http-reference.html#filters">Filters</a>).</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a
