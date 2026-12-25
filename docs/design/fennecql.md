@@ -309,16 +309,16 @@ statement's reading, does not move; `tests/meant.rs` holds both readings,
 afresh and stored, and fennec-core's
 `a_record_is_read_back_by_the_reading_its_digest_is_of` a record of each.
 
-*What it costs.* `ql-parse` counts 0.27% more instructions than before the
-change (150 694 198 to 151 104 309 for 200 rounds of its texts, callgrind,
-aarch64 musl), the question asked of each condition, each side of an `and`
-and each key. A time read from a text takes 55% fewer, 1 478 where it took
-3 267: an offset's digits are read where they stand, where a text was made of
-them. The browser module is 5.6 KB more, 2.4 KB of it by brotli -- the parser
-3.4 KB, the lexer 1.1, the refusals' words 1.0 -- of which JSON's escapes are
-0.3. A refusal's own `trim_end_matches` of a text had been 10 KB, its searcher
-and what panics and prints behind it, and a `char` another printed 0.3: a
-refusal borrows what the module holds already.
+*What it costs.* `ql-parse` counts 0.32% more instructions than before the
+change (150 694 198 to 151 169 184 for 200 rounds of its texts, callgrind,
+aarch64 musl), the question asked of each condition, each side of an `and` and
+each key. A time read from a text takes 53% fewer, 1 532 where it took 3 267:
+an offset's digits are read where they stand, where a text was made of them.
+The browser module is 7.5 KB more, 3.2 KB of it by brotli -- the parser 4.2
+KB, the lexer 1.3, the refusals' words 1.3, a time's reading 0.4 -- of which
+JSON's escapes are 0.3. A refusal's own `trim_end_matches` of a text had been
+10 KB, its searcher and what panics and prints behind it, and a `char` another
+printed 0.3: a refusal borrows what the module holds already.
 
 *Rejected.* Reading `create table t (email text nocase)`'s word as FennecQL
 does: `required` and `nocase` in SQL's statement are two spellings of one
