@@ -364,6 +364,7 @@ fn run(
         let mut db = fennec_core::fs::open(target)?;
         said_beside(&db, target);
         let existed = there_before(&db, existed);
+        let had = db.collection(&opts.into).is_ok();
         let mut tick = |n: u64| {
             if interactive {
                 print!("\r{n} records...");
@@ -373,17 +374,21 @@ fn run(
         match load::run_with_progress(&mut *src, &mut db, opts, &mut tick) {
             Ok(s) => s,
             Err(e) => {
+                // Made by this load, it is in the way of the next one: one
+                // there before was refused with nothing of it written.
+                let left = !had && db.collection(&opts.into).is_ok();
                 drop(db);
                 if interactive {
                     println!();
                 }
-                if existed {
+                if !existed {
+                    let _ = std::fs::remove_file(target);
+                } else if left {
                     eprintln!(
-                        "note: the `{}` collection in `{target}` may be half written",
+                        "note: `{target}` holds the `{}` collection as far as it was copied: \
+                         drop it before another import",
                         opts.into
                     );
-                } else {
-                    let _ = std::fs::remove_file(target);
                 }
                 return Err(e);
             }

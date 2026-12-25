@@ -599,7 +599,7 @@ fn a_script_that_failed_anywhere_exits_1_at_its_end() {
     // Words that begin no statement hold back the one before them, which
     // they may go on with.
     let f = d.notes();
-    let out = piped(&f, &format!("{put}\nnonsense, this\n{put}\n"));
+    let out = piped(&f, format!("{put}\nnonsense, this\n{put}\n"));
     let err = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("not run either, since `nonsense,`"), "{err}");

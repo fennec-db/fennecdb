@@ -51,8 +51,10 @@ impl Drop for Dir {
 /// A table whose `id` repeats -- a key of `(tenant, id)`, a common shape --
 /// is refused naming the id, never copied with the later row over the
 /// earlier while the count says that every row came; the file the import
-/// made goes with it. So is one where a row with no `id` was given the id
-/// a later row holds. Under ids of fennecdb's own every row comes.
+/// made goes with it, and in one there before the collection it began is
+/// said to be in the next import's way. So is one where a row with no `id`
+/// was given the id a later row holds. Under ids of fennecdb's own every
+/// row comes.
 #[test]
 fn a_table_whose_ids_repeat_is_refused_and_leaves_no_file() {
     let dir = Dir::with("ids", "repeated.sqlite");
@@ -99,6 +101,29 @@ fn a_table_whose_ids_repeat_is_refused_and_leaves_no_file() {
     let get = "get t select tenant, id, who order who";
     let (_, rows, _) = dir.fennec(&["o.fennec", "-c", get]);
     assert!(rows.contains("(3 rows"), "{rows}");
+    // Into a file there already, which stays: what was copied stands in the
+    // way of the next import, and is said to -- of no collection this one
+    // did not make, whose rows are the user's.
+    let note = "note: `o.fennec` holds the `gaps` collection as far as it was copied: drop it \
+                before another import";
+    let (code, stdout, stderr) = import("gaps", &["--batch", "2"]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains(note), "{stderr}");
+    let (code, stdout, stderr) = import("gaps", &["--id", "none"]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("already exists: collection `gaps`"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("note: "), "{stderr}");
+    let (code, _, stderr) = dir.fennec(&["o.fennec", "-c", "drop collection gaps"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stdout, stderr) = import("gaps", &["--id", "none"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    for get in [get, "get gaps"] {
+        let (_, rows, _) = dir.fennec(&["o.fennec", "-c", get]);
+        assert!(rows.contains("(3 rows"), "{get}: {rows}");
+    }
 }
 
 /// A flag that says what to copy is refused where it would be passed over:
