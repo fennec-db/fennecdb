@@ -1894,13 +1894,15 @@ c3_1x() {
 # The address node N said it listens on.
 node_at() { cat "$C/$1.addr"; }
 
-# insecure_under ROUTER_BIN NODE_BIN: `--insecure` where the router is the
-# old release's and the nodes this tree's. They ask no data token, and such
-# a node refuses what a router from before forwards it, from loopback too
+# insecure_under ROUTER_BIN NODE_BIN: `--insecure` where the router is 0.2.x's
+# and the nodes this tree's. They ask no data token, and such
+# a node refuses what a 0.2.x router forwards it, from loopback too
 # -- its one mark is the one a router listening past loopback sends -- unless
-# it runs `--insecure`: what the upgrade order, routers first, never meets.
+# it runs `--insecure`: what the upgrade order, routers first, never meets. A
+# later release's router marks what it forwards from loopback alone, so the
+# nodes under one run as they are (d1, d4, g1).
 insecure_under() {
-    if [ "$1" = "$OLD" ] && [ "$2" = "$NEW" ]; then echo --insecure; fi
+    if [ "$1" = "$OLD" ] && [ "$2" = "$NEW" ] && old_is_02; then echo --insecure; fi
 }
 
 # router_case NAME ROUTER_BIN NODE_BIN: a tenant created by ROUTER_BIN's
@@ -2270,7 +2272,7 @@ case_e() {
     held e "the router, the standby's node and the primary's node upgraded in turn under one writer, $STEP_ACKS writes acknowledged after each and the standby caught up (its status connected, \`behind\` 0; the primary's \`sent\` its \`durable\`) before each node: $sent writes sent, $ok acknowledged (every one on the primary and the standby), $unsent not sent (none landed), $unknown unknown ($landed_unknown landed), no seq twice. Each restart a graceful TERM: durability under a kill is the power-cut and chaos rigs', not this case's$note"
 }
 
-# --- f: a GitHub hook kept with `key delivery` ---------------------------------------
+# --- f: a GitHub hook, and what its events are keyed by ------------------------------
 
 # RELEASING.md: a single server whose hooks file has a `github` line saying
 # `key delivery` refuses to start on the release, exit 2, naming the line;
@@ -2280,7 +2282,11 @@ case_e() {
 # musl, its sidecar naming the tenant's file with no birth time, and the new
 # a glibc build reading one: f2 holds the set as the tenant's across the two
 # (docs/design/tenants.md, a birth time held where both sides name one),
-# which the first run on main found put away, every event of it 401.
+# which the first run on main found put away, every event of it 401. No
+# release from 1.0.0-rc.1 on takes `key delivery`, so none keeps a set with it:
+# its refusal is this tree's, in a hooks file and of a tenant, and what the
+# two hold of each other's is `key body`, an event the one took known to the
+# other as taken.
 GH_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef
 
 # event URL BODY DELIVERY: a push GitHub signed; "<body> <status>".
@@ -2292,11 +2298,36 @@ event() {
         -H "X-Hub-Signature-256: sha256=$sig" -d "$2" "$1"
 }
 
+# The statement a push runs, on a file and on a tenant.
+PUSHED="create statement pushed(\$sha text from event.after) on hook gh where hook.event = 'push' as insert pushes {sha: \$sha}"
+
+# pushed_as URL WANT WHAT: the rows the pushes wrote at URL are WANT, a list
+# of their `after`s, or the caller's `why` says WHAT.
+pushed_as() {
+    local rows
+    rows=$(q "$1" "get pushes select sha order id" | jq -c 'map(.sha)' 2>/dev/null || true)
+    [ -n "$why" ] || [ "$rows" = "$2" ] || why="$3: the rows its events wrote are ${rows:-not read}, not $2"
+}
+
+# taken_event URL BODY DELIVERY WHAT: a verified event is answered 200, or the
+# caller's `why` says WHAT.
+taken_event() {
+    local out
+    [ -z "$why" ] || return 0
+    out=$(event "$1" "$2" "$3" || true)
+    case $out in *' 200') ;; *) why="$4 was answered $out" ;; esac
+}
+
 case_f() {
     # f1: the single server's hooks file.
     printf '%s' "$GH_SECRET" >"$C/gh.secret"
     chmod 600 "$C/gh.secret"
     echo "gh github $C/gh.secret key delivery" >"$C/hooks"
+    sided f1
+    sided f2
+}
+
+f1_02() {
     server old-single "$OLD" --file "$C/s.fennec" --http-token t --hooks "$C/hooks"
     stop "$PID"
     local rc said_
@@ -2309,36 +2340,100 @@ case_f() {
     else
         differs f1 "a hooks file's \`github\` line saying \`key delivery\`: the new server exited $rc, saying $(tr '\n' ' ' <"$C/new-single.log" | bare | cut -c1-300)"
     fi
+}
 
-    # f2: a tenant's hook, set on the old node; the router and then the node
-    # upgraded in turn, each on a port of its own, the router told the
-    # node's new address.
+# Neither server starts on `key delivery`; both do on `key body`, over one
+# file: an event the old one took, GitHub sending it again to the new one, is
+# known by its body and runs nothing again, and one the new took is known to
+# the old one put back.
+f1_1x() {
+    local why= side bin said_=
+    for side in old new; do
+        bin=$OLD
+        [ "$side" = old ] || bin=$NEW
+        refused_start "$C/$side-refused.log" "$bin/fennec-server" --file "$C/s.fennec" --http 127.0.0.1:0 \
+            --http-token t --hooks "$C/hooks"
+        said_=$(grep -m1 'hooks file line 1: `key delivery` is refused' "$C/$side-refused.log" | bare | cut -c1-120 || true)
+        [ -n "$why" ] || { [ "$REFUSED_RC" = 2 ] && [ -n "$said_" ]; } ||
+            why="the $side server exited $REFUSED_RC on \`key delivery\`, saying $(tr '\n' ' ' <"$C/$side-refused.log" | bare | cut -c1-300)"
+    done
+    echo "gh github $C/gh.secret key body" >"$C/hooks"
+    server old-body "$OLD" --file "$C/s.fennec" --http-token t --hooks "$C/hooks"
+    w "$ADDR" "create collection pushes (sha text)"
+    w "$ADDR" "$PUSHED"
+    taken_event "$ADDR/_hooks/gh" '{"after":"aaa"}' f1-1 "an event of the old server's"
+    stop "$PID"
+    server new-body "$NEW" --file "$C/s.fennec" --http-token t --hooks "$C/hooks"
+    taken_event "$ADDR/_hooks/gh" '{"after":"aaa"}' f1-2 "the old server's event sent again to the new one"
+    taken_event "$ADDR/_hooks/gh" '{"after":"bbb"}' f1-3 "an event of the new server's"
+    pushed_as "$ADDR" '["aaa","bbb"]' "over the old server's file, its event sent again"
+    stop "$PID"
+    server old-again "$OLD" --file "$C/s.fennec" --http-token t --hooks "$C/hooks"
+    taken_event "$ADDR/_hooks/gh" '{"after":"bbb"}' f1-4 "the new server's event sent again to the old one"
+    taken_event "$ADDR/_hooks/gh" '{"after":"ccc"}' f1-5 "an event of the old server's, put back"
+    pushed_as "$ADDR" '["aaa","bbb","ccc"]' "the old server put back over the file, the new one's event sent again"
+    stop "$PID"
+    if [ -z "$why" ]; then
+        held f1 "a hooks file's \`github\` line saying \`key delivery\` is refused by $OLD_SAYS as by the new server, each exit 2: \"$said_...\"; one saying \`key body\` starts both over one file, and an event either took, sent again to the other, is known to it as taken, its statement not run again"
+    else
+        differs f1 "a hooks file's \`github\` line: $why"
+    fi
+}
+
+# hook_kept KEY: a tenant's `github` hook, its events keyed by KEY, set
+# through an old router on an old node, which takes an event of it (`aaa`);
+# `rt`, `rtp`, `n1` and `n1p`, the router's and the node's addresses and pids,
+# are the caller's, as is `code`.
+hook_kept() {
+    local out
     server n1 "$OLD" --dir "$C/n1" --admin-token a1
-    local n1=$ADDR n1p=$PID
+    n1=$ADDR n1p=$PID
     router router "$OLD" --directory "$C/router.fennec" --token root
-    local rt=$ADDR rtp=$PID code out
+    rt=$ADDR rtp=$PID
     code=$(admin "$rt" PUT /_shard/nodes/n1 "{\"addr\":\"${n1#http://}\",\"token\":\"a1\"}")
     case $code in 2??) ;; *) fail "the router took no node ($code): $(cat "$C/admin.out")" ;; esac
     code=$(admin "$rt" PUT /_shard/tenants/acme '{"node":"n1"}')
     case $code in 2??) ;; *) fail "the create was refused ($code): $(cat "$C/admin.out")" ;; esac
     code=$(admin "$rt" PUT /_shard/tenants/acme/hooks/gh \
-        "{\"scheme\":\"github\",\"secrets\":[\"$GH_SECRET\"],\"key\":\"delivery\"}")
+        "{\"scheme\":\"github\",\"secrets\":[\"$GH_SECRET\"],\"key\":\"$1\"}")
     case $code in 2??) ;; *) fail "the old router refused the hook ($code): $(cat "$C/admin.out")" ;; esac
     w "$rt/t/acme" "create collection pushes (sha text)"
-    w "$rt/t/acme" "create statement pushed(\$sha text from event.after) on hook gh where hook.event = 'push' as insert pushes {sha: \$sha}"
+    w "$rt/t/acme" "$PUSHED"
     out=$(event "$rt/t/acme/_hooks/gh" '{"after":"aaa","ref":"refs/heads/main"}' d1)
     case $out in *' 200') ;; *) fail "the old node took no event: $out" ;; esac
+}
 
-    stop "$rtp"
-    router router-new "$NEW" --directory "$C/router.fennec" --token root
-    rtp=$PID rt=$ADDR
+# hook_node BIN_DIR LOG: the node of `hook_kept` stopped and BIN_DIR's started
+# over its directory, on a port of its own, the router told its address.
+hook_node() {
     stop "$n1p"
-    server n1-new "$NEW" --dir "$C/n1" --admin-token a1
+    server "$2" "$1" --dir "$C/n1" --admin-token a1
     n1p=$PID n1=$ADDR
     code=$(admin "$rt" PUT /_shard/nodes/n1 "{\"addr\":\"${n1#http://}\",\"token\":\"a1\"}")
     case $code in 2??) ;; *) fail "the new router took no new address for n1 ($code): $(cat "$C/admin.out")" ;; esac
+}
 
-    local why= refused listing armed
+# hook_upgraded: `hook_kept`'s router and then its node upgraded in turn.
+hook_upgraded() {
+    stop "$rtp"
+    router router-new "$NEW" --directory "$C/router.fennec" --token root
+    rtp=$PID rt=$ADDR
+    hook_node "$NEW" n1-new
+}
+
+# hook_set: `hook_kept`'s tenant's hooks as the router lists them.
+hook_set() {
+    curl -sS --max-time 30 -H 'Authorization: Bearer root' "$rt/_shard/tenants/acme/hooks" | jq -S -c .hooks 2>/dev/null || true
+}
+
+# f2: a tenant's hook, set on the old node; the router and then the node
+# upgraded in turn, each on a port of its own, the router told the
+# node's new address.
+f2_02() {
+    local n1 n1p rt rtp code out why= refused listing armed
+    hook_kept delivery
+    hook_upgraded
+
     refused=$(event "$rt/t/acme/_hooks/gh" '{"after":"bbb","ref":"refs/heads/main"}' d2 || true)
     case $refused in
     *'set again with `key body`'*' 409') ;;
@@ -2368,6 +2463,43 @@ case_f() {
         held f2 "a tenant's \`github\` hook the old node kept with \`key delivery\`: after the router and the node were upgraded its verified event was refused as promised (409, \"$(echo "${refused% *}" | jq -r .error 2>/dev/null | cut -c1-60)...\"), nothing written, the node's log naming it, its listing \"key\":\"delivery\" and its statement not armed; set again with \`key body\`, the redelivery was taken"
     else
         differs f2 "a tenant's \`github\` hook kept with \`key delivery\`: $why"
+    fi
+}
+
+# f2 of a release from 1.0.0-rc.1 on: its router refuses the set 0.2.x kept,
+# the one there kept as it was, and a set with `key body` is one node's as the
+# other's: the old one's over the upgrade, and the new one's, its secret
+# another, over the node put back.
+f2_1x() {
+    local n1 n1p rt rtp code why= kept listed said_ second=fedcba9876543210fedcba9876543210fedcba9876543210
+    hook_kept body
+    code=$(admin "$rt" PUT /_shard/tenants/acme/hooks/gh \
+        "{\"scheme\":\"github\",\"secrets\":[\"$GH_SECRET\"],\"key\":\"delivery\"}")
+    said_=$(jq -r .error "$C/admin.out" 2>/dev/null | grep -o 'hook `gh`: `key delivery` is refused' || true)
+    [ "$code" = 400 ] && [ -n "$said_" ] ||
+        why="the old router answered a set with \`key delivery\` $code: $(head -c 300 "$C/admin.out")"
+    kept=$(hook_set)
+    [ -n "$why" ] || jq -e 'map(.key) == ["body"]' <<<"$kept" >/dev/null 2>&1 ||
+        why="the refused set left another than was there: $kept"
+
+    hook_upgraded
+    listed=$(hook_set)
+    [ -n "$why" ] || [ "$listed" = "$kept" ] || why="the upgraded node lists $listed where the old one kept $kept"
+    [ -n "$why" ] || q "$rt/t/acme" statements | jq -e '[.[] | select(.name == "pushed") | .armed] == [true]' >/dev/null 2>&1 ||
+        why="its statement is not armed on the upgraded node: $(q "$rt/t/acme" statements | cut -c1-300)"
+    taken_event "$rt/t/acme/_hooks/gh" '{"after":"aaa","ref":"refs/heads/main"}' d2 "the old node's event sent again to the upgraded one"
+    taken_event "$rt/t/acme/_hooks/gh" '{"after":"bbb","ref":"refs/heads/main"}' d3 "an event under the set the old node kept"
+    pushed_as "$rt/t/acme" '["aaa","bbb"]' "the node upgraded, its event from before sent again"
+
+    code=$(admin "$rt" PUT /_shard/tenants/acme/hooks/gh "{\"scheme\":\"github\",\"secrets\":[\"$second\"],\"key\":\"body\"}")
+    case $code in 2??) ;; *) [ -n "$why" ] || why="the upgraded router refused the hook a second secret ($code): $(cat "$C/admin.out")" ;; esac
+    hook_node "$OLD" n1-back
+    GH_SECRET=$second taken_event "$rt/t/acme/_hooks/gh" '{"after":"ccc","ref":"refs/heads/main"}' d4 "an event under the set the new node kept, the old one put back"
+    pushed_as "$rt/t/acme" '["aaa","bbb","ccc"]' "the old node put back over the new one's set"
+    if [ -z "$why" ]; then
+        held f2 "a tenant's \`github\` hook: $OLD_SAYS's router refuses it \`key delivery\` (400, \"$said_\"), the set there as it was; one with \`key body\` the old node kept is the upgraded node's, listed alike, its statement armed, an event from before the upgrade known as taken and a new one run; and one the new node kept, its secret another, is the old node's put back over its directory, an event under it taken and run"
+    else
+        differs f2 "a tenant's \`github\` hook with \`key body\`: $why"
     fi
 }
 
