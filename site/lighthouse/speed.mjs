@@ -15,13 +15,23 @@
 //
 //   multiplier = min(4, 4 * index / reference)
 //
-// never above 4 (a faster runner is not held to a harder test than the
-// budgets' own) and never below 1: under 1 the simulation cannot make up
-// for the host, and the timed budgets (performance, LCP, TBT) are not
-// judged, which run.mjs says in a warning, while everything that does not
-// depend on speed (accessibility, best practices, SEO, bytes, CLS) still
-// is. A page that really blocks fails at any multiplier: its TBT is its
-// own, scaled.
+// never above 4: a faster runner is not held to a harder test than the
+// budgets' own. A page that really blocks fails at any multiplier: its TBT
+// is its own, scaled.
+//
+// Where the multiplier would be under 2, a runner more than twice as slow
+// (GitHub's ordinary ones are less than that apart, 2 350 to 4 410 in
+// examples/shop/lighthouserc.cjs), the timed budgets (performance, LCP,
+// TBT) are not judged, which run.mjs says in a warning, while everything
+// that does not depend on speed (accessibility, best practices, SEO, bytes,
+// CLS) still is. The simulation would take any multiplier, but much of such
+// a host stays in: the Speed Index in the performance score is mostly read
+// off its own frames, which none scales, and it holds some tasks up far
+// longer than others, all scaled alike. On an M1's efficiency cores, a
+// third of its index, this job at the multiplier that asks for, 1.28,
+// failed the playground as it is and passed it on the next run: one load
+// read TBT 451 ms and performance 76, its own index 246 where the others'
+// were 771 to 1 020.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,18 +46,20 @@ import { fileURLToPath } from 'node:url';
 // to try one.
 export const REFERENCE_INDEX = 0;
 export const DEFAULT_MULTIPLIER = 4;
+// Under it no timing is judged.
+export const MIN_MULTIPLIER = 2;
 
 export function plan(index, reference = Number(process.env.LHCI_REFERENCE_INDEX || REFERENCE_INDEX)) {
   if (!(index > 0)) return { index, reference, multiplier: DEFAULT_MULTIPLIER, judgeTime: true, note: 'no index measured: not scaled' };
   if (!(reference > 0)) return { index, reference: 0, multiplier: DEFAULT_MULTIPLIER, judgeTime: true, note: 'no reference index set: not scaled' };
   const raw = (DEFAULT_MULTIPLIER * index) / reference;
-  if (raw < 1) {
+  if (raw < MIN_MULTIPLIER) {
     return {
       index,
       reference,
-      multiplier: 1,
+      multiplier: 1, // the summary's figures as recorded: none is judged
       judgeTime: false,
-      note: `this runner is too slow (benchmarkIndex ${index} against ${reference}: ${(reference / index).toFixed(1)}x slower, more than a multiplier of 1 makes up for): performance, LCP and TBT are not judged, the rest is`,
+      note: `too slow a runner to judge timings on (benchmarkIndex ${index} against ${reference}, ${(reference / index).toFixed(1)}x slower; ${DEFAULT_MULTIPLIER / MIN_MULTIPLIER}x is the most): performance, LCP and TBT are not judged, the rest is. Run the job again to have them judged`,
     };
   }
   const multiplier = Math.min(DEFAULT_MULTIPLIER, Math.round(raw * 100) / 100);

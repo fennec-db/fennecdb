@@ -28,8 +28,8 @@ const site = (process.env.SITE_URL || 'http://localhost:8788').replace(/\/$/, ''
 // directory, the bytes from .lighthouseci/lhr-*.json) and raise it in the
 // same pull request, saying why the page grew; never raise one blind.
 const kib = (n) => n * 1024;
-// A runner too slow for any CPU slowdown to make up for (speed.mjs) judges
-// what does not depend on speed alone: the timed budgets are left out.
+// The timed budgets are left out on a runner more than twice as slow as the
+// one they were measured on: they would judge the runner (speed.mjs).
 const timed = process.env.LHCI_JUDGE_TIME !== '0';
 // [URL pattern, total KiB, script KiB, stylesheet KiB]; the port varies, so
 // a pattern anchors on the path.

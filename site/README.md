@@ -692,10 +692,10 @@ runner, a little under. A floor is raised, never lowered to pass.
 The runner is judged by its own speed first (`speed.mjs`): Lighthouse's
 `benchmarkIndex` is measured before the audit and `cpuSlowdownMultiplier`
 (4) scaled by it against `REFERENCE_INDEX`, the index the budgets were
-measured at, never above 4 nor below 1; where the runner is slower than a
-multiplier of 1 makes up for, the job says so in a warning in the pull
-request's checks and judges only what does not depend on speed
-(accessibility, best practices, SEO, bytes, CLS).
+measured at, never above 4. On a runner more than twice as slow no timing
+is judged, too much of it being the runner's own at any multiplier: the
+job says so in a warning in the pull request's checks and judges only what
+does not depend on speed (accessibility, best practices, SEO, bytes, CLS).
 The budgets themselves do not move, and the index is in the summary's
 table. `REFERENCE_INDEX` is 0 (no scaling) until it is set from the median
 index of the job's own green runs on `ubuntu-latest`.
