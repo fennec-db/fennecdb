@@ -581,21 +581,18 @@ internal object Values {
         is Array<*> -> v.map { normalize(it, what, member) }
         is CharSequence -> v.toString()
         // A param is bound where a whole value stands, never from inside a
-        // list or a json value; a query is a value only as an `in`'s list.
-        // Either would otherwise be refused as an object of unknown type.
-        is Param -> throw FennecException(
-            FennecException.Code.BUILDER,
-            "this object cannot be used as a fennecdb value (a param() inside a value)",
-        )
-        is Query -> throw FennecException(
-            FennecException.Code.BUILDER,
-            "this object cannot be used as a fennecdb value (a query is one only as an `in`'s list)",
-        )
-        else -> instant(v) ?: throw FennecException(
-            FennecException.Code.BUILDER,
-            "this object cannot be used as a fennecdb value: ${v.javaClass.name}",
-        )
+        // list or a json value, a query is a value only as an `in`'s list,
+        // and the others are the statement's text: refused in every
+        // builder's words (builder-golden.json).
+        is Param -> throw noValue(" (a param() inside a value)")
+        is Query -> throw noValue(" (a query is one only as an `in`'s list)")
+        is Computed -> throw noValue(" (an ${if (v.sql == null) "inc" else "expr"}() where a plain value goes)")
+        is Cond -> throw noValue(" (a condition where a plain value goes)")
+        else -> instant(v) ?: throw noValue(": ${v.javaClass.name}")
     }
+
+    private fun noValue(what: String) =
+        FennecException(FennecException.Code.BUILDER, "this object cannot be used as a fennecdb value$what")
 
     /**
      * Whether a vector holds finite numbers alone: one past the greatest

@@ -353,6 +353,44 @@ class GoldenTest {
         assertEquals("this object cannot be used as a fennecdb value (a query is one only as an `in`'s list)", e.message)
     }
 
+    /**
+     * Inside a value there is no text for it to be, nor as a filter's: each
+     * is refused by the word a caller wrote, by the builder and by a run's
+     * parameters, and nothing is written.
+     */
+    @Test
+    fun whatIsTheStatementsTextIsNoValue() = runBlocking {
+        val db = Fennec.memory()
+        db.execute("create collection docs (n int, at timestamp, meta json)")
+        val docs = db.from("docs")
+        assertEquals(1, docs.insert(mapOf("id" to 1, "n" to 1)))
+        val kept = db.query("get docs")
+        for ((v, what) in listOf(
+            Computed.expr("now()") to "an expr() where a plain value goes",
+            Computed.countDistinct("n").alias("c") to "an expr() where a plain value goes",
+            Computed.inc(1) to "an inc() where a plain value goes",
+            Cond.raw("n = 1") to "a condition where a plain value goes",
+            param(1) to "a param() inside a value",
+            Query.from("docs") to "a query is one only as an `in`'s list",
+        )) {
+            val made = listOf<suspend () -> Any?>(
+                { docs.toInsert(mapOf("meta" to listOf(v))) },
+                { docs.where("id", 1).toUpdate(mapOf("meta" to mapOf("at" to v))) },
+                { docs.where("at", "=", listOf(v)).toDelete() },
+                { Call.of("stamp", mapOf("at" to listOf(v))) },
+                { db.run("put docs {id: 1, meta: \$1}", v) },
+                { db.run("put docs \$1", listOf(mapOf("id" to 1, "meta" to v))) },
+            )
+            for ((i, make) in made.withIndex()) {
+                val e = kotlin.test.assertFailsWith<FennecException>("$what $i") { make() }
+                assertEquals("this object cannot be used as a fennecdb value ($what)", e.message)
+            }
+        }
+        assertEquals(kept, db.query("get docs"))
+        assertEquals(1, docs.where("id", 1).update(mapOf("n" to Computed.inc(1), "at" to Computed.expr("now()"))))
+        db.close()
+    }
+
     @Test
     fun aParamIsOneParameterByIdentity() {
         val p = param(300)

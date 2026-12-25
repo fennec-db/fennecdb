@@ -339,8 +339,15 @@ internal object Builder {
             out.append(pieces[i]).append(bind.bind(v.params[i], what))
         }
         if (pieces.size - 1 != v.params.size) throw refuse("expr(): too many parameters given")
-        return out.append(pieces.last()).toString()
+        return ended(out.append(pieces.last()).toString())
     }
+
+    /**
+     * A raw's or an expr's text, a comment at its end closed with its line:
+     * over what the builder writes after it, it took an update's `require`,
+     * and the parenthesis a raw stands in.
+     */
+    private fun ended(text: String) = if ("--" in text || '#' in text) text + "\n" else text
 
     fun direction(dir: String): Boolean = when (dir.lowercase()) {
         "asc" -> true
@@ -529,12 +536,12 @@ internal object Builder {
                 out.append(pieces[i]).append(bind.bind(c.params[i]))
             }
             if (pieces.size - 1 != c.params.size) throw refuse("raw(): too many parameters given")
-            out.append(pieces.last())
+            val text = ended(out.append(pieces.last()).toString())
             // Beside another condition it is one of its own: an `or` in it,
             // bare, took the rows the other had left out -- `del docs where
             // owner = $1 and x = $2 or x = $3` was every owner's -- and a
-            // clause or a comment in it ends at the parenthesis.
-            if (parent == null) out.toString() else "($out)"
+            // clause in it is refused where the parenthesis closes.
+            if (parent == null) text else "($text)"
         }
     }
 
