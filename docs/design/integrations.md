@@ -2374,6 +2374,35 @@ trust. GitHub cannot write an asset in place, so `--clobber` deletes and
 uploads, and for that moment the release has no `SHA256SUMS` and an install
 fails saying it could not download it; RELEASING.md runs the dispatch after
 `packages.yml`.
+
+The app's version is its release's: the bundled server's, which
+`scripts/electrobun.mjs` asks of it (`--version`) and hands to
+`electrobun.config.ts`. It was `package.json`'s 0.1.0, which no release moved,
+so 0.2.0's About panel said "Version 0.1.0"; `make version` writing it there
+would have been wrong for a patch, whose app is built from `main` with
+`release/X.Y`'s server. It is whole in `version.json` and, as the server's own
+line, at the foot of the main window's side. In macOS's Info.plist a
+candidate's is two things. Launch Services reads numbers out of
+`CFBundleVersion`: of `1.0.0-rc.2` it made `CFBundleNumericVersion` 0, of
+`1.0.0` 16809984. `CFBundleShortVersionString` it keeps as a string
+(`displayVersion: 1.0.0-rc.2`), which the About panel ("Version 1.0.0-rc.2
+(1.0.0)") and System Events show as it is (macOS 26.7.3, a bundle of each form
+registered with `lsregister -f`). So the first has the three numbers and the
+second the version whole. Apple's page asks numbers of both, which App Store
+Connect alone holds an app to, and this one never goes there (the XCFramework's
+bundles do, inside others' apps, and have the numbers in both). Not taken: the
+numbers in both and the candidate named in a `Credits.rtf`, an About panel
+saying "Version 1.0.0 (1.0.0)" above a line that it is not; or in an
+`InfoPlist.strings`, which the About panel read and Launch Services did not.
+Hutch's hooks write it (`scripts/bundle-version.mjs`, after it makes the app
+and after it wraps it), not `dist.sh`: where there is a Developer ID Hutch
+signs both bundles after them, and no later step may touch what is signed.
+Nothing else names a version of the app's: on Windows `launcher.exe` has no
+version resource and `bun.exe` Bun's own, a Linux menu entry's `Version=1.0` is
+the Desktop Entry Specification's, and the app asks no one for a newer one
+(Electrobun's updater is not used), so a candidate is offered nothing and hides
+no release.
+
 Not verified: the Finder double-click of a quarantined copy and Open Anyway.
 A terminal here is a developer tool Gatekeeper exempts, so `open` started a
 quarantined copy without asking; it needs a person at a Mac, once a release

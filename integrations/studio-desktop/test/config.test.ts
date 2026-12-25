@@ -19,6 +19,7 @@ const SECRETS = [
 	"ELECTROBUN_APPLEIDPASS",
 	"ELECTROBUN_TEAMID",
 	"FENNEC_DESKTOP_TEST_BUILD",
+	"FENNEC_DESKTOP_VERSION",
 ];
 
 function config(env: Record<string, string> = {}) {
@@ -81,6 +82,14 @@ test("the server and the shell are copied into the app by the names this system 
 	const copy = config().build.copy as Record<string, string>;
 	for (const name of [`bin/fennec-server${EXE}`, `bin/fennec${EXE}`]) assert.equal(copy[name], name);
 	assert.equal(Object.keys(copy).filter((k) => k.startsWith("bin/")).length, 2, "and nothing else of bin/");
+});
+
+test("the app's version is the one it is handed, a candidate's whole; on macOS alone the bundles are told it", () => {
+	// scripts/electrobun.mjs hands it the bundled server's.
+	assert.equal(config({ FENNEC_DESKTOP_VERSION: "1.0.0-rc.2" }).app.version, "1.0.0-rc.2");
+	// With no server in bin/ yet it is handed none, and `npm run typecheck` still reads this.
+	assert.equal(config({ FENNEC_DESKTOP_VERSION: "" }).app.version, "0.0.0");
+	assert.deepEqual(config().scripts, process.platform === "darwin" ? { postBuild: "scripts/bundle-version.mjs", postWrap: "scripts/bundle-version.mjs" } : {});
 });
 
 const pick = (c: any) => ({ codesign: c.build.mac.codesign, notarize: c.build.mac.notarize });

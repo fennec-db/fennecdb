@@ -13,7 +13,8 @@
 //   - the app's signature holds (`codesign --verify --deep --strict`), ad hoc,
 //     for the app's identifier, with its resources sealed, and so does every
 //     Mach-O file in it; it is unpacked (no payload, the launcher is not the
-//     extractor) and holds none of the test hooks (release.mjs);
+//     extractor) and holds none of the test hooks (release.mjs); its version
+//     is its server's (scripts/bundle-version.mjs);
 //   - it launches from the image's own read-only mount, as a quarantined copy
 //     opened where Finder did not move it runs (translocated, read-only): a
 //     self-extractor could not, since it writes into its bundle. Launched means
@@ -217,6 +218,11 @@ assert.ok(existsSync(`${app}/Contents/Resources/app/bun/index.js`), "the app's m
 assert.ok(!readFileSync(`${app}/Contents/MacOS/launcher`).includes('Self-extractor'), 'the launcher is the app\'s, not the extractor');
 const hooks = spawnSync(process.execPath, [`${HERE}scripts/checks/release.mjs`, app], { stdio: 'inherit' });
 assert.equal(hooks.status, 0, 'the app in the image holds none of the test hooks');
+const version = run(`${app}/Contents/Resources/app/bin/fennec-server`, ['--version']).trim().replace(/^fennec-server /, '');
+const plist = (key) => run('plutil', ['-extract', key, 'raw', `${app}/Contents/Info.plist`]).trim();
+assert.equal(plist('CFBundleShortVersionString'), version, "the About panel and Finder say the bundled server's version, whole");
+assert.equal(plist('CFBundleVersion'), version.split('-')[0], 'Launch Services reads its three numbers');
+log(`version ${version}, its server's`);
 
 step('launched from the image, read-only, as a translocated copy runs');
 await launchAndQuit(app, 'image');

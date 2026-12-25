@@ -182,6 +182,13 @@ and the first with both is 0.1.12, and every release before them (up to
 backups use, is refused the same way (0.2.0, the first release whose files and
 programs are named fennec, has both).
 
+The app's version is that server's (`fennec-server --version`, which
+`scripts/electrobun.mjs` asks as it builds), so an app says the release it
+comes with, a candidate's whole, and nothing here is moved at a release. On
+macOS `scripts/bundle-version.mjs` writes it before the app is signed: whole
+in `CFBundleShortVersionString`, which the About panel and Finder show, and its
+three numbers in `CFBundleVersion`, out of which Launch Services reads numbers.
+
 By hand, from this directory:
 
 ```bash

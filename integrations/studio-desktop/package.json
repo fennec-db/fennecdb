@@ -1,6 +1,5 @@
 {
 	"name": "fennec-studio-desktop",
-	"version": "0.1.0",
 	"private": true,
 	"description": "fennec studio as a desktop app (beta): open a .fennec file through a bundled fennec-server, or connect to a server.",
 	"type": "module",
