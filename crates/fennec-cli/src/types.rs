@@ -76,7 +76,8 @@ pub fn main(args: &[String]) -> Code {
                 i += 1;
                 match args.get(i).map(|l| (l, crate::langs::Lang::named(l))) {
                     Some((_, Some(l))) => lang = Some(l),
-                    Some((l, None)) if l == "ts" || l == "typescript" => {}
+                    // The last `--lang` stands, as every flag's last does.
+                    Some((l, None)) if l == "ts" || l == "typescript" => lang = None,
                     _ => {
                         return fail("--lang expects ts, python, go, csharp, swift, kotlin or dart")
                     }
@@ -126,6 +127,13 @@ pub fn main(args: &[String]) -> Code {
     {
         return fail("one of --schema, --fennecql and --lang");
     }
+    // Written over, a database was gone for the types of it, exit 0:
+    // `-o app.fennec` is `-o app.fennecql` two letters short.
+    if let Some(p) = out.filter(|p| is_database(p)) {
+        return fail(&format!(
+            "{p} is a database: -o writes the types into a file of their own"
+        ));
+    }
 
     // A file that cannot be read or parsed, and an `-o` that cannot be
     // written, are the work failing (1), as the shell's file that cannot
@@ -167,6 +175,18 @@ pub fn main(args: &[String]) -> Code {
         None => print!("{src}"),
     }
     Code::Ok
+}
+
+/// Whether a file begins as a database does, of any version's: a regular
+/// file alone, so a pipe or a device named for the output is not opened.
+fn is_database(path: &str) -> bool {
+    use std::io::Read;
+    let mut first = [0u8; fennec_core::engine::MAGIC.len()];
+    let name = &fennec_core::engine::MAGIC[..first.len() - 1];
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+        && std::fs::File::open(path)
+            .and_then(|mut f| f.read_exact(&mut first))
+            .is_ok_and(|()| first.starts_with(name))
 }
 
 /// What `fennec types` reads of a file: its collections, and its named
@@ -1376,5 +1396,61 @@ mod tests {
         let out = at("schema.d.ts");
         assert_eq!(types(&[&at("good.fennecql"), "-o", &out]), Code::Ok);
         assert!(std::fs::read_to_string(&out).unwrap().contains("notes"));
+    }
+
+    /// `-o` over a database is refused with the line (2) -- the file read,
+    /// another, one of a format this build does not read -- and leaves it as
+    /// it was: `-o app.fennec` for `app.fennecql` put the types in the
+    /// database's place, exit 0. A file that is none, types written before
+    /// among them, is written over.
+    #[test]
+    fn types_are_never_written_over_a_database() {
+        let scratch = Scratch::new("over");
+        let at = |name: &str| scratch.0.join(name).to_string_lossy().into_owned();
+        let types = |args: &[&str]| main(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        let (app, other, newer) = (at("app.fennec"), at("other.fennec"), at("newer.fennec"));
+        for path in [&app, &other] {
+            let mut db = fennec_core::fs::open(path).unwrap();
+            let made = fennec_ql::parse_one("create collection notes (body text)").unwrap();
+            db.execute(&made).unwrap();
+            db.sync().unwrap();
+        }
+        std::fs::write(&newer, b"FENECDB\x63 of a format to come").unwrap();
+        for out in [&app, &other, &newer] {
+            let was = std::fs::read(out).unwrap();
+            for form in [&["--fennecql"][..], &["--lang", "go"], &[]] {
+                let mut args = vec![app.as_str(), "-o", out];
+                args.extend(form);
+                assert_eq!(types(&args), Code::Refused, "{args:?}");
+                assert!(std::fs::read(out).unwrap() == was, "{args:?}");
+            }
+        }
+        let out = at("app.fennecql");
+        for _ in 0..2 {
+            assert_eq!(types(&["--fennecql", &app, "-o", &out]), Code::Ok);
+        }
+        assert!(std::fs::read_to_string(&out).unwrap().contains("notes"));
+    }
+
+    /// The last `--lang` stands, `ts` as any other: after `--lang python` it
+    /// left Python written.
+    #[test]
+    fn the_last_lang_stands() {
+        let scratch = Scratch::new("last-lang");
+        let at = |name: &str| scratch.0.join(name).to_string_lossy().into_owned();
+        let schema = at("s.fennecql");
+        std::fs::write(&schema, "create collection notes (body text)\n").unwrap();
+        for (langs, writes) in [
+            (["python", "ts"], "export type FennecSchema"),
+            (["go", "typescript"], "export type FennecSchema"),
+            (["ts", "python"], "TypedDict"),
+        ] {
+            let out = at("out");
+            let args = [&schema, "--lang", langs[0], "--lang", langs[1], "-o", &out];
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            assert_eq!(main(&args), Code::Ok, "{langs:?}");
+            let src = std::fs::read_to_string(&out).unwrap();
+            assert!(src.contains(writes), "{langs:?}: {src}");
+        }
     }
 }
