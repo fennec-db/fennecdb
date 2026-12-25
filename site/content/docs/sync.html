@@ -202,8 +202,8 @@ await p;                                               // the server has it
   <li><b>Updates and deletes need no key:</b> they work by the filter, by
     id or anything else -- a row an insert made before the server answered
     included. Named by the id it is shown under until then, such a row is
-    reached on the server by its key, and a <code>require</code> beside that
-    id is refused.</li>
+    reached on the server by its key. A <code>require</code> that reaches one
+    is refused until the server's copy has come.</li>
   <li><b>Writes go one at a time, in order,</b> each under an
     <code>Idempotency-Key</code> it keeps until it is answered. The key is
     the replica's own, so a write given an <code>idempotencyKey</code> or a

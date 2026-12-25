@@ -3126,19 +3126,20 @@ export class FennecSync {
     // `select()` drops the projection: writing back needs every field.
     const [read, held] = base.select().toFennecQL();
     const before = this.#local.run(read, held).rows ?? [];
-    let keys = [];
-    if (key && byTemporary(read, held)) {
-      const ids = new Set(before.map((r) => r.id));
-      // Those of the batch being gathered are not in `#temps` yet.
-      const made = (this.#batch ?? []).flatMap((a) => a.temps).map(([collection, k, temp]) => ({ collection, key: k, temp }));
-      keys = [...this.#temps, ...made].filter((t) => t.collection === c && ids.has(t.temp)).map((t) => t.key);
-    }
-    // `require` counts the rows the server's copy finds, and a row named by
-    // a temporary id is reached there by a second line, its key: the count
-    // would be split between two statements, the first of which finds none.
-    if (keys.length && opts?.require != null) {
+    const ids = new Set(before.map((r) => r.id));
+    const waiting = key ? this.#temps.filter((t) => t.collection === c && ids.has(t.temp)) : [];
+    // Those of the batch being gathered are not in `#temps` yet: one block
+    // with their insert, reached as every write of it is but by such an id.
+    const named = key && byTemporary(read, held);
+    const own = named ? (this.#batch ?? []).flatMap((a) => a.temps).filter(([of, , temp]) => of === c && ids.has(temp)) : [];
+    // `require` counts the rows the server's copy finds. The insert of one
+    // it has not answered may yet be refused, and the guard behind it then
+    // for a reason of its own, `edited by another` where no one edited; and
+    // named by its temporary id the count is split between two lines.
+    if (waiting.length + own.length && opts?.require != null) {
       throw new FennecError('a write with `require` cannot reach a row whose insert the server has not answered yet');
     }
+    const keys = named ? [...waiting.map((t) => t.key), ...own.map(([, k]) => k)] : [];
     const count = this.#local.run(...stmt).count ?? 0;
     const lines = [stmt];
     if (keys.length) {

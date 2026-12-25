@@ -419,9 +419,12 @@ written alone, the insert before it landed by then. Sent by the key beside
 every write that reached such a row, as both runners did up to 1.0.0-rc.1,
 the page's increment by another field landed twice -- its replica at 2, the
 server at 3 -- and behind an insert the server refused, or passed over, for a
-key another row holds, a write of either's reached that row. So a `require`
-is one count and is taken there too, and refused beside a temporary id alone.
-A patch that reads its row, `n + 1`, goes by the key in the text it came in,
+key another row holds, a write of either's reached that row. A `require` that
+reaches such a row is refused whatever names it, though one line would count
+it: tried lifted, a guarded edit behind an insert the server refused came back
+refused for its own reason, and the example board of `examples/collab` told a
+writer that someone else had edited the card nobody had seen. A patch that
+reads its row, `n + 1`, goes by the key in the text it came in,
 up to its filter (`unfiltered`), its parameters in their places; the core
 sent the first line alone, which finds nothing by such an id, and an app's
 increment was lost. A range over ids, `id > 5`, names none and finds the

@@ -1453,7 +1453,10 @@ test('a write behind an unanswered insert reaches its row once, by the id it was
       await t.from('hits').insert({ page: 'batch', n: 1 });
       const row = await t.from('hits').where('page', 'batch').first();
       await t.from('hits').where('id', row.id).update({ n: inc(1) });
-      await t.from('hits').where('page', 'batch').update({ n: inc(1) });
+      // One block with its insert, the row is there for a `require` to
+      // count, but by the id the page alone knows it by.
+      await assert.rejects(t.from('hits').where('id', row.id).update({ n: inc(1) }, { require: 1 }), /cannot reach a row whose insert the server has not answered yet/);
+      await t.from('hits').where('page', 'batch').update({ n: inc(1) }, { require: 1 });
     });
     assert.equal(sent.at(-1), 4);
     assert.deepEqual(await s.run('get hits where page = "batch" select n'), [{ n: 3 }]);
@@ -1651,21 +1654,18 @@ test("a write behind a lock not taken leaves alone the row of whoever holds it",
         assert.deepEqual(await locks.rows(), [w2]);
       }
     }
-    // Its release may ask to be there, since one statement counts it: refused
-    // where the lock was not taken, and done where it was.
-    let taking = locks.insert(nightly, { ifAbsent: true });
-    await assert.rejects(locks.where(nightly).delete({ require: 1, reason: 'not held' }), (e) => e.status === 412 && e.reason === 'not held');
-    assert.equal(await taking, 0);
-    taking = locks.insert({ name: 'daily', owner: 'w2' }, { ifAbsent: true });
-    assert.equal(await locks.where({ name: 'daily', owner: 'w2' }).delete({ require: 1 }), 1);
-    assert.equal(await taking, 1);
-    assert.deepEqual(await held(), [w1, w2]);
-    // Named by the id it is shown under, it is reached by its key, which a
-    // count cannot be split over: refused here, before the server's answer.
-    taking = locks.insert({ name: 'daily', owner: 'w2' }, { ifAbsent: true });
+    // One that requires the row is told at once that the server has not said
+    // whether it holds it, whatever names it: queued, it came back refused
+    // for a reason of its own.
+    const taking = locks.insert({ name: 'daily', owner: 'w2' }, { ifAbsent: true });
     const { id } = await locks.where('name', 'daily').first();
-    await assert.rejects(locks.where('id', id).delete({ require: 1 }), { message: 'a write with `require` cannot reach a row whose insert the server has not answered yet' });
+    for (const by of [{ id }, { name: 'daily' }, { owner: 'w2', name: { ne: 'hourly' } }]) {
+      await assert.rejects(locks.where(by).delete({ require: 1, reason: 'not held' }), { message: 'a write with `require` cannot reach a row whose insert the server has not answered yet' });
+    }
     assert.equal(await taking, 1);
+    await until(async () => (await locks.where('name', 'daily').first())?.id < 2 ** 52, "the server's copy in its place");
+    assert.equal(await locks.where({ name: 'daily', owner: 'w2' }).delete({ require: 1 }), 1);
+    assert.deepEqual(await held(), [w1, w2]);
   } finally {
     db.close();
     s.close();
