@@ -1155,7 +1155,16 @@ under way, whose `before_shutdown` was waiting for it, the sync among what
 was cut -- the scheduler's thread ending, a file's or a node's, on a panic
 outside any run (1, `stop_failed`: fennec-http hands it a failure, the
 server the code; `a_scheduler_s_failure_ends_the_server_with_1`) and a
-thread the start cannot make (2, as it exited before).
+thread the start cannot make (2, as it exited before). So does a final sync
+that fails (1), a file's or a tenant's of a node, which
+`Tenants::shutdown_with` counts: up to 1.0.0-rc.1 both exited 0 under their own
+`sync error`, the node's last line saying `1 open tenant(s) synced`, and a
+supervisor read a clean stop over writes no disk held. A storage error met
+before the stop counts as one, whether or not a write waits: what the syncer or
+an archive's last flush handed the system and could not fsync leaves nothing
+dirty, and was `no pending writes`
+(`a_stop_after_a_storage_error_is_no_clean_one`,
+`a_node_whose_tenant_s_last_sync_fails_exits_with_a_failure`).
 The mirror stores its code (`exit_with`), then tells that wait it has
 stopped, so the wait is not its `STOP_WAIT` and the exit cannot come before
 the code, and only then asks for the shutdown. Nothing waits before the

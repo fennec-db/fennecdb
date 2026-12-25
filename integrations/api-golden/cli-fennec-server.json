@@ -107,7 +107,7 @@
  },
  "exit codes": {
   "0": "stopped as asked (a signal, or stdin's end under --exit-on-stdin-close) after the final sync; --help, --version or --mint-token printed; --ping: a server answered",
-  "1": "a failure: the file could not be opened or its history settled, a file's server could not have its HTTP port, or what runs beside the database stopped it (the listener, --follow's mirror, the scheduler); --ping: no server answered",
+  "1": "a failure: the file could not be opened or its history settled, a file's server could not have its HTTP port, what runs beside the database stopped it (the listener, --follow's mirror, the scheduler), or the final sync failed, a file's or a tenant's of a node; --ping: no server answered",
   "2": "refused at the start: a flag, its value or what they configure, a --user it could not become, a node's directory or port, or a start that failed before it served"
  }
 }

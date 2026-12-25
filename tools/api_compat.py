@@ -154,6 +154,9 @@ BREAKS = [
     {"surface": "fennec.d.ts", "symbol": "CallAnswer", "change": "declaration changed",
      "before": "e622e1112792", "after": "1c86f85ea8bf", "release": "1.0",
      "reason": "examples-small-gaps (wickfen's F12): a call's answer names the history its seq is a change of, history (a string, or null where the server names none), as run's and batch's do, so another client reads after it with { after: { seq, history } }. A member added to each half of the answer: a caller's code type-checks and runs as before, and changes nothing"},
+    {"surface": "cli", "symbol": "fennec-server exit 1", "change": "exit code meaning changed",
+     "before": "c45050a54e1e", "after": "9212dadcbac6", "release": "1.0",
+     "reason": "freeze-nodes: a file's server, or a node, whose final sync fails as it stops exits 1, where both exited 0 under their own `sync error` and a supervisor read a clean stop over writes no disk holds. What exited 1 still does"},
 ]
 
 

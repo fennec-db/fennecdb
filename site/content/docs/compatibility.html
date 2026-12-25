@@ -166,6 +166,11 @@ as a break:</p>
     node's <code>promote?lineage=</code> and <code>reclaim?dry_run=1</code>
     among them, whose query strings no change reads. So is a body or a
     query string on a replica's <code>/_replication/promote</code>.</li>
+  <li><b>A stop whose last writes are not on disk exits 1.</b>
+    <code>fennec-server</code> exited 0 where its final sync failed, a file's
+    or a node's, its log saying the writes were synced. Now the last line says
+    they are not on disk, and the code is a failure's
+    (<a href="server.html#exit-codes">Exit codes</a>).</li>
   <li><b>A policy holds what it says, or stops the start.</b> A claim
     inside a text (<code>owner = "$jwt.sub"</code>),
     <code>read,read(title)</code>, <code>ledger,docs append-only</code>,
