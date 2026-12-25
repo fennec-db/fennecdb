@@ -94,6 +94,11 @@ fn node_of(tag: &str, follows: Option<u16>) -> Node {
 /// followers halted and its router pointed at the new one by the caller.
 /// Nothing of a close's runs, as nothing does at a `kill -9`.
 fn killed(n: &Node, tag: &str) -> Node {
+    killed_to_follow(n, tag, None)
+}
+
+/// [`killed`], started again as the standby of the node at `follows`.
+fn killed_to_follow(n: &Node, tag: &str, follows: Option<u16>) -> Node {
     for (_, follower) in n.tenants.followers() {
         follower.halt();
     }
@@ -106,7 +111,7 @@ fn killed(n: &Node, tag: &str) -> Node {
             std::fs::hard_link(e.path(), dir.join(e.file_name())).unwrap();
         }
     }
-    serving(tag, dir, None)
+    serving(tag, dir, follows)
 }
 
 /// A node over `dir`, its admin token `tag`'s.
@@ -2640,6 +2645,57 @@ fn a_source_left_frozen_and_failed_over_is_its_tenants_replica_again() {
     );
     reads(n1.port, "acme", "get notes select title", "\"two\"");
     assert_eq!(p1.seen("/acme/thaw "), 1, "thawed where it is not placed");
+}
+
+/// `name`, at `addr`, recorded with the standby `with`: the answer.
+fn pair(port: u16, name: &str, addr: &str, tag: &str, with: &str) -> String {
+    let body =
+        format!(r#"{{"addr":"{addr}","token":"adm-{tag}","region":"eu","standby":"{with}"}}"#);
+    let (status, body) = call(port, "PUT", &format!("/_shard/nodes/{name}"), &body);
+    assert!(status == 200 || status == 201, "{body}");
+    body
+}
+
+/// So in a node pair: the source, failed over to its node's standby and back
+/// as the standby of that one, follows its tenant's new primary, and does
+/// again as the pair is recorded again, the follow having given its file
+/// another identity. Named by none, its node refused the follow as frozen,
+/// the pair said the tenant had no replica, and the next failover had
+/// nothing to promote: the tenant was down with both its files there.
+#[test]
+fn a_pairs_source_left_frozen_and_failed_over_is_its_standbys_copy_again() {
+    let n1 = node("pf1");
+    let (n2, n3) = (node_of("pf2", Some(n1.port)), node("pf3"));
+    let p1 = Proxy::to(n1.port);
+    let at = |n: &Node| format!("127.0.0.1:{}", n.port);
+    let (port, _) = router_over(Directory::in_memory(), false);
+    put_node(port, "n1", &p1.addr, "pf1", "");
+    put_node(port, "n2", &at(&n2), "pf2", "");
+    put_node(port, "n3", &at(&n3), "pf3", "");
+    pair(port, "n1", &p1.addr, "pf1", "n2");
+    create_acme(port);
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+    // The target holds a file of it, and the source never hears its thaw.
+    n3.tenants.create("acme").unwrap();
+    p1.arm("/acme/thaw ", Act::Cut, usize::MAX);
+    let (status, body) = move_acme(port, "n3");
+    assert_eq!(status, 409, "{body}");
+    assert!(frozen(&n1));
+    let (status, body) = call(port, "POST", "/_shard/nodes/n1/failover", "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(write_acme(port, "two").0, 200);
+
+    let back = killed_to_follow(&n1, "pf1", Some(n2.port));
+    put_node(port, "n1", &at(&back), "pf1", "");
+    for time in ["as it is back", "recorded again"] {
+        let said = pair(port, "n2", &at(&n2), "pf2", "n1");
+        assert!(said.contains(r#""unreplicated":[]"#), "{time}: {said}");
+        reads(back.port, "acme", "get notes select title", "\"two\"");
+    }
+    let (status, body) = call(port, "POST", "/_shard/nodes/n2/failover", "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(write_acme(port, "three").0, 200);
+    reads(back.port, "acme", "get notes select title", "\"three\"");
 }
 
 /// A router stopped in the middle of a move inside its directory -- its

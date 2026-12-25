@@ -4634,12 +4634,7 @@ impl Router {
     /// a standby that is down does not stop the operation, it only leaves
     /// the tenant without a replica until someone repairs it.
     fn on_standby(&self, node: &str, method: &str, target: &str) -> Option<String> {
-        let (name, n) = {
-            let dir = self.read_dir();
-            let s = dir.standby(node)?.to_string();
-            let n = dir.node(&s).cloned()?;
-            (s, n)
-        };
+        let (name, n) = self.standby_of(node)?;
         // "Already as asked": a create finding the tenant there (409), a
         // delete finding it gone (404). A delete answered 409 is a tenant
         // still in use, which stays -- not one deleted.
@@ -4648,21 +4643,55 @@ impl Router {
                 || (method == "PUT" && status == 409)
                 || (method == "DELETE" && status == 404)
         };
-        // Named, so a node a newer term leases refuses to follow at the word
-        // of a router it superseded.
-        let holder = self.holder_header();
-        let named = [(fennec_http::lease::HOLDER_HEADER, holder.as_str())];
-        match self
-            .pool
-            .call_with(&n.addr, method, target, &n.token, &named, b"")
-        {
+        match self.as_holder(&n, method, target, None, b"") {
             Ok((status, _)) if done(status) => None,
-            Ok((status, body)) => Some(format!(
-                "standby `{name}` answered {status}: {}",
-                words(&body)
-            )),
-            Err(e) => Some(format!("standby `{name}` did not answer: {e}")),
+            other => Some(format!("standby {}", said(&name, &other))),
         }
+    }
+
+    /// `node`'s standby, by its name, where it has one recorded.
+    fn standby_of(&self, node: &str) -> Option<(String, Node)> {
+        let dir = self.read_dir();
+        let name = dir.standby(node)?.to_string();
+        let n = dir.node(&name).cloned()?;
+        Some((name, n))
+    }
+
+    /// Has the file of `tenant` on `node`'s standby follow, what went wrong,
+    /// if anything: the one this directory names there by its identity, as an
+    /// attach has an old primary's follow ([`Self::attach`]), since a move's
+    /// source failed over since is frozen still and follows by no other
+    /// means (`Tenants::follow_as`). Refused, it was no copy of the tenant's,
+    /// and the pair's next failover had nothing to promote. The identity the
+    /// follow gives it is recorded, for the pair recorded again.
+    ///
+    /// Where the file there carries another -- a router from before recorded
+    /// none as it had it follow -- it is asked to as it is found, as such a
+    /// router asks: its node refuses that of a frozen one.
+    fn follow_copy_on_standby(&self, node: &str, tenant: &str) -> Option<String> {
+        let (name, n) = self.standby_of(node)?;
+        let target = format!("/_admin/tenants/{tenant}/follow");
+        let follow = |body: &str| self.as_holder(&n, "POST", &target, None, body.as_bytes());
+        let placed = self.read_dir().placed_instance(tenant, &name);
+        let named = placed.map(|id| {
+            let id = quote(&fennec_http::instance::text(id));
+            follow(&format!("{{\"instances\":[{id}]}}"))
+        });
+        let answer = match named {
+            // Another file.
+            Some(Ok((409, b))) if fields_of(&b).iter().any(|(k, _)| k == "instance") => follow(""),
+            Some(answer) => answer,
+            None => follow(""),
+        };
+        let Ok((200, body)) = &answer else {
+            return Some(format!("standby {}", said(&name, &answer)));
+        };
+        if let Some(&id) = instances_at(&fields_of(body)).first() {
+            if let Err(e) = self.write_dir().note_placed(tenant, &name, Some(id), None) {
+                fennec_http::log!("tenant `{tenant}`'s copy on `{name}` went unnoted: {e}");
+            }
+        }
+        None
     }
 
     /// Sends `node`'s standby a following copy of `tenant` under the
@@ -4681,7 +4710,7 @@ impl Router {
         let base = format!("/_admin/tenants/{tenant}");
         Some(
             self.on_standby(node, "PUT", &base)
-                .or_else(|| self.on_standby(node, "POST", &format!("{base}/follow")))
+                .or_else(|| self.follow_copy_on_standby(node, tenant))
                 .or_else(|| self.sidecars_on_standby(tenant, node)),
         )
     }
@@ -6904,16 +6933,18 @@ impl Router {
         left.extend(moving.and_then(|m| Some(self.image_left(tenant, &m.to?, Some(m.id)))));
         let base = format!("/_admin/tenants/{tenant}");
         let standby = self.read_dir().standby(&placement.node).map(str::to_string);
-        if let (Some(w), Some(s)) = (
-            self.on_standby(&placement.node, "DELETE", &base),
-            standby.as_ref(),
-        ) {
-            fennec_http::log!("tenant `{tenant}`'s replica was not removed: {w}");
-            left.push(FileLeft {
-                node: s.clone(),
-                why: format!("a deleted tenant's standby copy that stayed: {w}"),
-                instances: Vec::new(),
-            });
+        if let Some(s) = &standby {
+            match self.on_standby(&placement.node, "DELETE", &base) {
+                None => gone.push(s),
+                Some(w) => {
+                    fennec_http::log!("tenant `{tenant}`'s replica was not removed: {w}");
+                    left.push(FileLeft {
+                        node: s.clone(),
+                        why: format!("a deleted tenant's standby copy that stayed: {w}"),
+                        instances: Vec::new(),
+                    });
+                }
+            }
         }
         if let Some(on) = &replica {
             if let Ok(r) = self.node(on) {
