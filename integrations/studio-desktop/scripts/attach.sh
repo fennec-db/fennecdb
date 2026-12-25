@@ -7,8 +7,8 @@
 #
 #   scripts/attach.sh vX.Y.Z FILE...
 #
-# FILE is a download as a build job names it, each attached under the
-# release's version:
+# or vX.Y.Z-rc.N, a candidate's. FILE is a download as a build job names it,
+# each attached under the release's version:
 #
 #   fennec-studio-macos-arm64.dmg     -> fennec-studio-vX.Y.Z-macos-arm64.dmg
 #   fennec-studio-windows-x64.zip     -> fennec-studio-vX.Y.Z-windows-x64.zip
@@ -37,14 +37,15 @@ die() {
 
 release=${1:-}
 [ "$#" -gt 0 ] && shift
-# grep matches line by line, so a release of two lines, one of them a
-# version, is refused by hand.
+# A release's tag as release.yml takes it, and as desktop.yml's jobs do
+# (tools/test_release_verify.py holds this one to theirs). grep matches line
+# by line, so a tag of two lines, one of them a release's, is refused by hand.
 nl='
 '
 case $release in
   *"$nl"*) false ;;
-  *) printf '%s\n' "$release" | grep -Eqx 'v?[0-9]+\.[0-9]+\.[0-9]+' ;;
-esac || die "release is a tag such as v0.2.0, not '$release'"
+  *) printf '%s\n' "$release" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?' ;;
+esac || die "$release is no release's tag: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"
 version=${release#v}
 tag=v$version
 [ "$#" -gt 0 ] || die "nothing to attach to $tag: the jobs that make the downloads failed or did not run"

@@ -264,8 +264,7 @@ class ReleaseVerify(unittest.TestCase):
         self.state.mkdir()
         version = tag[1:]
         candidate = "-" in version
-        app = not draft and not candidate
-        assets = [(kind, name) for kind, name in self.listed(tag) if app or kind != "desktop"]
+        assets = [(kind, name) for kind, name in self.listed(tag) if not draft or kind != "desktop"]
         files = self.state / "files"
         files.mkdir()
         sums = []
@@ -380,11 +379,20 @@ class ReleaseVerify(unittest.TestCase):
         # One line an asset, SHA256SUMS's its attestation's.
         self.assertEqual(sum(1 for line in out.splitlines() if re.match(r"ok   \S+: \S+\.yml at ", line)), 29)
 
-    def test_a_candidate_has_no_app_and_verifies(self):
+    def test_a_candidate_verifies_with_its_app(self):
+        self.given("v1.0.0-rc.2")
+        out = self.assertVerifies(self.run_it("v1.0.0-rc.2"), 29)
+        for line in ("ok   v1.0.0-rc.2 is a published pre-release\n",
+                     "ok   SHA256SUMS: release.yml at refs/tags/v1.0.0-rc.2, its 22 lines before the app's",
+                     "ok   fennec-studio-v1.0.0-rc.2-macos-arm64.dmg: desktop.yml at refs/heads/main",
+                     "ok   fennec-studio-v1.0.0-rc.2-linux-arm64.tar.xz: desktop.yml at refs/heads/main",
+                     "ok   PyPI fennecdb-1.0.0rc2-py3-none-any.whl"):
+            self.assertIn(line, out)
+
+    def test_the_candidate_from_before_the_app_verifies_without_it(self):
         self.given("v1.0.0-rc.1")
         out = self.assertVerifies(self.run_it("v1.0.0-rc.1"), 24)
-        self.assertIn("a candidate has no app files", out)
-        self.assertIn("ok   PyPI fennecdb-1.0.0rc1-py3-none-any.whl", out)
+        self.assertIn("ok   v1.0.0-rc.1 is a published pre-release, from before a candidate carried the app\n", out)
         self.assertNotIn("fennec-studio", out)
 
     def test_a_draft_verifies_as_far_as_a_draft_goes(self):
@@ -402,7 +410,7 @@ class ReleaseVerify(unittest.TestCase):
             ("v1.4.0", "refs/heads/release/1.4", False),
             ("v1.4.2", "refs/heads/release/1.4", True), ("v1.4.2", "refs/heads/main", False),
             ("v1.4.2", "refs/heads/release/1.3", False),
-            ("v1.0.0-rc.1", "refs/heads/main", True), ("v1.0.0-rc.1", "refs/heads/release/1.0", False),
+            ("v1.0.0-rc.2", "refs/heads/main", True), ("v1.0.0-rc.2", "refs/heads/release/1.0", False),
             ("v1.0.1-rc.2", "refs/heads/release/1.0", True), ("v1.0.1-rc.2", "refs/heads/main", False),
         )
         for tag, ref, passes in cases:
@@ -413,7 +421,7 @@ class ReleaseVerify(unittest.TestCase):
                 (self.state / "attested").write_text(lines)
                 got = self.run_it(tag)
                 if passes:
-                    out = self.assertVerifies(got, 24 if "-" in tag else 29)
+                    out = self.assertVerifies(got, 29)
                     self.assertIn(f"ok   FennecFFIDynamic.xcframework.zip: swift-binary.yml at {ref}", out)
                 else:
                     self.assertFails(got, "FennecFFI.xcframework.zip: no attestation by swift-binary.yml at"
@@ -482,6 +490,12 @@ class ReleaseVerify(unittest.TestCase):
                 self.release["assets"].remove({"name": name})
                 self.write_release()
                 self.assertFails(self.run_it("v1.0.0"), f"v1.0.0 lacks {name}")
+        # A candidate published and its app not attached yet.
+        self.given("v1.0.0-rc.2")
+        self.release["assets"] = [a for a in self.release["assets"] if not a["name"].startswith("fennec-studio-")]
+        self.write_release()
+        self.assertFails(self.run_it("v1.0.0-rc.2"), "v1.0.0-rc.2 lacks fennec-studio-v1.0.0-rc.2-linux-arm64.tar.xz,",
+                         "which release.yml and desktop.yml attach")
 
     def test_an_extra_asset(self):
         self.given("v1.0.0")
@@ -489,7 +503,7 @@ class ReleaseVerify(unittest.TestCase):
         self.write_release()
         self.assertFails(self.run_it("v1.0.0"), "holds fennec-v1.0.0-riscv64-unknown-linux-musl.tar.gz, which no"
                          " workflow attaches")
-        # The app's downloads on a candidate, which desktop.yml never makes.
+        # The app's downloads on the candidate from before one carried them.
         self.given("v1.0.0-rc.1")
         self.release["assets"].append({"name": "fennec-studio-v1.0.0-rc.1-macos-arm64.dmg"})
         self.write_release()
@@ -849,11 +863,10 @@ class Assets(unittest.TestCase):
         self.assertEqual(self.listed("v1.4.2"), want)
         self.assertEqual(len(want), 29)
 
-    def test_a_candidate_has_no_app(self):
-        # desktop.yml and attach.sh take X.Y.Z alone.
-        for path, form in ((".github/workflows/desktop.yml", "'^v?[0-9]+\\.[0-9]+\\.[0-9]+$'"),
-                           ("integrations/studio-desktop/scripts/attach.sh", "'v?[0-9]+\\.[0-9]+\\.[0-9]+'")):
-            self.assertIn(form, self.text(path))
+    def test_a_candidate_is_too_but_the_one_from_before_the_app(self):
+        for version in ("1.0.0-rc.2", "1.0.0-rc.10", "1.1.0-rc.1", "1.0.1-rc.1"):
+            self.assertEqual(self.listed(f"v{version}"), {**self.built(version), **self.app(version)})
+            self.assertEqual(len(self.listed(f"v{version}")), 29)
         self.assertEqual(self.listed("v1.0.0-rc.1"), self.built("1.0.0-rc.1"))
         self.assertEqual(len(self.listed("v1.0.0-rc.1")), 24)
 
@@ -1200,7 +1213,8 @@ class Audit(unittest.TestCase):
 # candidate, N from 1. release.yml's jobs, swift-binary.yml's (the
 # version, without its `v`) and perf-release.yml's (its `base`) hold it in
 # their first step, before any checkout, where no file of the tree can be
-# read: so each copy of it is held here to this one, and run.
+# read, and desktop.yml's before the tag reaches a make variable or an
+# asset's name: so each copy of it is held here to this one, and run.
 TAG_FORM = r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$"
 TAKEN = ("v0.2.0", "v1.0.0", "v1.4.2", "v1.0.0-rc.1", "v1.0.0-rc.10", "v12.34.56-rc.7")
 REFUSED = ("v01.0.0", "v1.00.0", "v1.0.00", "v1.0.0-1", "v1.0.0-rc.0", "v1.0.0-rc.01", "v1.0.0-beta.1", "v1.0.0-rc", "v1.0.0-rc.1.2", "v1.0.0-RC.1",
@@ -1485,10 +1499,12 @@ class TagForm(unittest.TestCase):
         return "\n".join(lines[:at] + ["echo PASSED"])
 
     def test_desktops_releases_are_judged_whole(self):
-        # An X.Y.Z with or without its `v`, as before; the dispatch's
-        # input is a make variable's value and a release's name.
-        # `empty_ok`: the two steps where an empty input means this
+        # The dispatch's input is a make variable's value, a release's name
+        # and a concurrency group's: one spelling a release, a candidate's
+        # too, whose app is attached as a release's is (RELEASING.md, step
+        # 5). `empty_ok`: the two steps where an empty input means this
         # checkout's server and shell.
+        self.assertEqual((ROOT / ".github" / "workflows" / "desktop.yml").read_text(encoding="utf-8").count(f"re='{TAG_FORM}'"), 4)
         copies = (
             ("app", "The server to bundle", "RELEASE", self.cut(
                 self.step("desktop.yml", "app", 'echo "version=${RELEASE#v}"'), 'if [ -n "$RELEASE" ]; then echo'), True),
@@ -1500,14 +1516,16 @@ class TagForm(unittest.TestCase):
                 self.step("desktop.yml", "attach", "mv \"$dmg\""), 'version="${RELEASE#v}"'), False),
         )
         for job, name, var, run, empty_ok in copies:
-            for ok in ("0.2.0", "v0.2.0", "10.20.30", "v1.4.2"):
+            self.assertIn(f"re='{TAG_FORM}'", run, name)
+            for ok in TAKEN:
                 with self.subTest(copy=name, value=ok):
                     out = tempfile.NamedTemporaryFile("r")
                     got = self.bash(run, **{var: ok, "GITHUB_OUTPUT": out.name})
                     self.assertEqual(got.returncode, 0, (got.stdout, got.stderr))
                     self.assertIn("PASSED", got.stdout)
-            bad = [v for ok in ("0.2.0", "v0.2.0") for v in self.holes(ok)[:-1]] + ["", "v", "1.0", "1.0.0-rc.1", "1.0.0;id"]
-            for value in bad:
+                    if job in ("app", "sign"):
+                        self.assertEqual(out.read(), f"version={ok[1:]}\n", "what `make` is handed, and get-server.sh asks for")
+            for value in list(REFUSED) + [v for ok in TAKEN[:4] for v in self.holes(ok)]:
                 with self.subTest(copy=name, value=value):
                     out = tempfile.NamedTemporaryFile("r")
                     got = self.bash(run, **{var: value, "GITHUB_OUTPUT": out.name})
@@ -1515,20 +1533,20 @@ class TagForm(unittest.TestCase):
                         self.assertEqual(got.returncode, 0, (got.stdout, got.stderr))
                         continue
                     self.assertEqual(got.returncode, 1, (value, got.stdout, got.stderr))
-                    self.assertNotIn("PASSED", got.stdout)
-                    self.assertIn("::error::release is a tag such as", got.stdout)
+                    self.assertEqual(got.stdout, f"::error::the tag asked for is no release's: {WORDS}\n")
                     self.assertEqual(out.read(), "", "nothing reached $GITHUB_OUTPUT")
 
     def test_attach_sh_judges_its_release_whole(self):
         script = HERE.parent / "integrations" / "studio-desktop" / "scripts" / "attach.sh"
-        for ok in ("0.2.0", "v0.2.0", "v10.20.30"):
+        self.assertIn(f"grep -Eqx '{TAG_FORM[1:-1]}'", script.read_text(encoding="utf-8"))
+        for ok in TAKEN:
             got = subprocess.run([DASH, str(script), ok], capture_output=True, text=True, timeout=60)
-            self.assertIn("nothing to attach", got.stderr, (ok, got.stderr))
-        for value in [v for ok in ("0.2.0", "v0.2.0") for v in self.holes(ok)] + ["v", "1.0", "1.0.0-rc.1"]:
+            self.assertIn(f"nothing to attach to {ok}:", got.stderr, (ok, got.stderr))
+        for value in list(REFUSED) + [v for ok in TAKEN[:4] for v in self.holes(ok)]:
             with self.subTest(value=value):
                 got = subprocess.run([DASH, str(script), value], capture_output=True, text=True, timeout=60)
                 self.assertEqual(got.returncode, 1)
-                self.assertIn("release is a tag such as", got.stderr)
+                self.assertIn(f" is no release's tag: {WORDS}\n", got.stderr)
 
     def test_packages_homebrew_judges_its_version_whole(self):
         run = self.cut(self.step("packages.yml", "homebrew", "is not a release version"), "The release says what it is")

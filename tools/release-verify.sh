@@ -12,9 +12,9 @@
 # prints them, the workflow that attested each first): `release.yml`'s 23 --
 # its own 20, six of them the binaries' symbols, and swift-binary.yml's
 # three XCFramework files -- and
-# SHA256SUMS, and for an X.Y.Z the app's 5, which desktop.yml attaches once
-# the release is published. A candidate has no app files: desktop.yml takes
-# X.Y.Z alone (`release is a tag such as v0.2.0`), so its 24 are all. A
+# SHA256SUMS, and the app's 5, which desktop.yml attaches once the release is
+# published, a candidate's as an X.Y.Z's: 29. v1.0.0-rc.1 alone, published
+# before desktop.yml took a candidate, has no app, so its 24 are all. A
 # candidate is a pre-release, which GitHub makes no Latest, and an X.Y.Z is
 # none; Latest is an X.Y.Z. SHA256SUMS is what binds a file to its name in
 # this release, which a file's attestation does not (it names the bytes):
@@ -133,6 +133,12 @@ case $version in
     *-*) candidate=yes ;;
     *) candidate=no ;;
 esac
+# Whether the app's downloads are among the release's: v1.0.0-rc.1's alone
+# are not, published before desktop.yml took a candidate.
+case $tag in
+    v1.0.0-rc.1) carries_app=no ;;
+    *) carries_app=yes ;;
+esac
 core=${version%%-*}
 # The one ref swift-binary.yml's run may be on: main for an X.Y.0 and its
 # candidates, release/X.Y for a patch and its.
@@ -179,9 +185,7 @@ assets() {
 }
 
 if [ -n "$list_only" ]; then
-    app=yes
-    [ "$candidate" = no ] || app=no
-    assets "$app"
+    assets "$carries_app"
     exit 0
 fi
 
@@ -213,11 +217,11 @@ fi
 app=no
 if [ "$draft" = true ]; then
     ok "$tag is a draft: release.yml's files and the image are verified; the app's downloads and the registries' packages follow its publish"
-elif [ "$candidate" = yes ]; then
-    ok "$tag is a published pre-release: a candidate has no app files (desktop.yml takes X.Y.Z alone)"
+elif [ "$carries_app" = no ]; then
+    ok "$tag is a published pre-release, from before a candidate carried the app"
 else
     app=yes
-    ok "$tag is a published release"
+    ok "$tag is a published $([ "$candidate" = yes ] && echo pre-release || echo release)"
 fi
 
 doing "GitHub's Latest"

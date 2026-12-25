@@ -74,11 +74,11 @@ const DOWNLOADS = ["fennec-studio-linux-arm64.tar.xz", "fennec-studio-linux-x64.
 const OLD_SUMS = `${"1".repeat(64)}  fennec-v0.9.0-x86_64-unknown-linux-musl.tar.gz\n${"2".repeat(64)}  fennec-v0.9.0-x86_64-pc-windows-msvc.zip\n`;
 
 let n = 0;
-/** A release v0.9.0 holding SHA256SUMS (`sums`) and `assets`, and the build jobs' downloads, each its own bytes. */
-function setup(sums: string | null = OLD_SUMS, assets: Record<string, string> = {}) {
+/** A release `tag` holding SHA256SUMS (`sums`) and `assets`, and the build jobs' downloads, each its own bytes. */
+function setup(sums: string | null = OLD_SUMS, assets: Record<string, string> = {}, tag = "v0.9.0") {
 	const at = join(work, `case-${++n}`);
 	const releases = join(at, "releases");
-	const rel = join(releases, "v0.9.0");
+	const rel = join(releases, tag);
 	const dist = join(at, "dist");
 	mkdirSync(rel, { recursive: true });
 	mkdirSync(dist);
@@ -95,7 +95,7 @@ function attach(releases: string, args: string[], env: Record<string, string> = 
 	});
 }
 const log = (releases: string) => (existsSync(join(releases, "gh.log")) ? readFileSync(join(releases, "gh.log"), "utf8") : "");
-const versioned = (d: string) => d.replace("fennec-studio-", "fennec-studio-v0.9.0-");
+const versioned = (d: string, tag = "v0.9.0") => d.replace("fennec-studio-", `fennec-studio-${tag}-`);
 
 test("each download is attached under the release's version, its line appended and every byte before kept", { skip }, () => {
 	const { releases, rel, files } = setup();
@@ -113,12 +113,25 @@ test("each download is attached under the release's version, its line appended a
 	assert.equal(log(releases).split("\n").filter((l) => /^upload .*SHA256SUMS --clobber/.test(l)).length, 1, "SHA256SUMS written once for all of them");
 });
 
+test("a candidate's are attached under its own version, whatever other names hold one of theirs", { skip }, () => {
+	const tag = "v1.0.0-rc.2";
+	const zip = versioned("fennec-studio-windows-x64.zip", tag);
+	// An asset and two lines whose names hold the zip's, or are it but for a dot.
+	const near = [`${zip}.old`, zip.replace("rc.2", "rc-2")];
+	const old = near.map((name) => `${"4".repeat(64)}  ${name}\n`).join("");
+	const { releases, rel, files } = setup(old, { [near[0]!]: "an asset named after the zip" }, tag);
+	const r = attach(releases, [tag, ...files]);
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	assert.equal(readFileSync(join(rel, "SHA256SUMS"), "utf8"), old + files.map((f, i) => `${sha(readFileSync(f))}  ${versioned(DOWNLOADS[i]!, tag)}\n`).join(""));
+	assert.deepEqual(readdirSync(rel).sort(), ["SHA256SUMS", near[0]!, ...DOWNLOADS.map((d) => versioned(d, tag))].sort());
+});
+
 test("a re-run attaches nothing and writes nothing", { skip }, () => {
 	const { releases, rel, files } = setup();
-	assert.equal(attach(releases, ["0.9.0", ...files]).status, 0);
+	assert.equal(attach(releases, ["v0.9.0", ...files]).status, 0);
 	const sums = readFileSync(join(rel, "SHA256SUMS"), "utf8");
 	writeFileSync(join(releases, "gh.log"), "");
-	const r = attach(releases, ["0.9.0", ...files]);
+	const r = attach(releases, ["v0.9.0", ...files]);
 	assert.equal(r.status, 0, r.stdout + r.stderr);
 	assert.match(r.stdout, /lists every one already/);
 	assert.doesNotMatch(log(releases), /^upload/m, "no upload");
@@ -175,8 +188,9 @@ test("what is not a release, a download or a file is refused, and nothing is upl
 	const other = join(dist, "fennec-studio-macos-x64.dmg");
 	writeFileSync(other, "an Intel Mac's app, which nothing builds");
 	for (const [args, said] of [
-		[["0.9", files[0]!], /release is a tag such as v0\.2\.0/],
-		[["v0.9.0;x", files[0]!], /release is a tag/],
+		[["v0.9", files[0]!], /v0\.9 is no release's tag: vX\.Y\.Z, or vX\.Y\.Z-rc\.N for a candidate/],
+		[["0.9.0", files[0]!], /0\.9\.0 is no release's tag/],
+		[["v0.9.0;x", files[0]!], /is no release's tag/],
 		[["v0.9.0"], /nothing to attach/],
 	] as const) {
 		const r = attach(releases, [...args]);
