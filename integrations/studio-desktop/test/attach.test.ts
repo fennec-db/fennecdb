@@ -29,7 +29,9 @@ const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).diges
 // gh release view|download|upload, against a folder per release; every call
 // logged, an upload that would replace an asset refused unless --clobber, as
 // gh refuses it. FAKE_GH_SKEW makes an uploaded SHA256SUMS differ from what
-// was sent, as a release changed under the job would.
+// was sent, as a release changed under the job would; FAKE_GH_LOST fails a
+// --clobber once the asset there is deleted ("If the upload fails, the original
+// assets will be lost", `gh release upload --help`).
 const bin = join(work, "bin");
 mkdirSync(bin);
 writeFileSync(
@@ -61,6 +63,7 @@ case $sub in
         for f in $files; do
             n=$(basename "$f")
             if [ -e "$dir/$n" ] && [ -z "$clobber" ]; then echo "asset $n already exists" >&2; exit 1; fi
+            if [ -n "$clobber" ] && [ -n "\${FAKE_GH_LOST:-}" ]; then rm -f "$dir/$n"; echo "HTTP 502" >&2; exit 1; fi
             cp "$f" "$dir/$n"
             if [ -n "\${FAKE_GH_SKEW:-}" ] && [ "$n" = SHA256SUMS ]; then printf 'x' >>"$dir/$n"; fi
         done
@@ -149,6 +152,32 @@ test("a run cut off after the uploads lists them the next time", { skip }, () =>
 	assert.doesNotMatch(log(releases), /^upload .*fennec-studio/m, "the downloads not uploaded again");
 });
 
+test("the half a first run could not attach is attached alone by the next, and all five again are refused", { skip }, () => {
+	const tag = "v1.0.0-rc.2";
+	const mac = (f: string) => f.endsWith(".dmg");
+	for (const first of [(f: string) => !mac(f), mac]) {
+		// The Mac's job got no runner, or a Windows or Linux job failed, and the other half was attached.
+		const { releases, rel, files } = setup(OLD_SUMS, {}, tag);
+		const kept = files.filter(first);
+		assert.equal(attach(releases, [tag, ...kept]).status, 0);
+		const sums = readFileSync(join(rel, "SHA256SUMS"), "utf8");
+		// Every download built again, on main as fixed, is another file.
+		const before = kept.map((f) => readFileSync(f, "utf8"));
+		for (const f of files) writeFileSync(f, `${readFileSync(f, "utf8")}, built again`);
+		const all = attach(releases, [tag, ...files]);
+		assert.notEqual(all.status, 0);
+		assert.match(all.stderr, /already, not this one: .*systems: macos or windows-linux/);
+		assert.equal(readFileSync(join(rel, "SHA256SUMS"), "utf8"), sums);
+		const lacking = files.filter((f) => !first(f));
+		const r = attach(releases, [tag, ...lacking]);
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		assert.deepEqual(readdirSync(rel).sort(), ["SHA256SUMS", ...DOWNLOADS.map((d) => versioned(d, tag))].sort());
+		const name = (f: string) => versioned(f.slice(f.lastIndexOf("/") + 1), tag);
+		assert.equal(readFileSync(join(rel, "SHA256SUMS"), "utf8"), sums + lacking.map((f) => `${sha(readFileSync(f))}  ${name(f)}\n`).join(""));
+		assert.deepEqual(kept.map((f) => readFileSync(join(rel, name(f)), "utf8")), before, "the half that was there, as it was");
+	}
+});
+
 test("an asset of a download's name that is another file fails the run before anything is written", { skip }, () => {
 	const taken = versioned("fennec-studio-windows-x64.zip");
 	const { releases, rel, files } = setup(OLD_SUMS, { [taken]: "another build's zip" });
@@ -183,6 +212,26 @@ test("a SHA256SUMS that does not read back as written fails the run", { skip }, 
 	assert.match(r.stderr, /does not read back as written/);
 });
 
+test("a SHA256SUMS whose upload fails once the old one is deleted is whole in the log, and put back from it", { skip }, () => {
+	const { releases, rel, files } = setup();
+	const cut = attach(releases, ["v0.9.0", ...files], { FAKE_GH_LOST: "1" });
+	assert.notEqual(cut.status, 0);
+	assert.match(cut.stderr, /SHA256SUMS of v0\.9\.0 was not uploaded, and the release may have none now.*put it back from the lines above/);
+	assert.ok(!existsSync(join(rel, "SHA256SUMS")), "the stand-in lost it");
+	const again = attach(releases, ["v0.9.0", ...files]);
+	assert.notEqual(again.status, 0);
+	assert.match(again.stderr, /v0\.9\.0 has no SHA256SUMS to list the app in: .*that run's log holds it whole/);
+	// As RELEASING.md's step 5 takes it out of the failed step's log (tools/test_release_verify.py holds the
+	// pattern there to this one), whose lines `gh run view` puts the job, the step and the time before.
+	const lines = (cut.stdout + cut.stderr).split("\n").map((l) => `attach what nothing signs to the release\tAttach, each line appended to SHA256SUMS\t2026-12-26T00:00:00.0000000Z ${l}`);
+	const held = spawnSync("grep", ["-oE", "[0-9a-f]{64} +[^ ]+$"], { input: `${lines.join("\n")}\n`, encoding: "utf8" }).stdout;
+	assert.equal(held, OLD_SUMS + files.map((f, i) => `${sha(readFileSync(f))}  ${versioned(DOWNLOADS[i]!)}\n`).join(""));
+	writeFileSync(join(rel, "SHA256SUMS"), held);
+	const r = attach(releases, ["v0.9.0", ...files]);
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	assert.equal(readFileSync(join(rel, "SHA256SUMS"), "utf8"), held);
+});
+
 test("what is not a release, a download or a file is refused, and nothing is uploaded", { skip }, () => {
 	const { releases, dist, files } = setup();
 	const other = join(dist, "fennec-studio-macos-x64.dmg");
@@ -195,6 +244,7 @@ test("what is not a release, a download or a file is refused, and nothing is upl
 	] as const) {
 		const r = attach(releases, [...args]);
 		assert.notEqual(r.status, 0, args.join(" "));
+		[["v1.0.0-rc.1", ...files], /v1\.0\.0-rc\.1 was published before a candidate carried the app/],
 		assert.match(r.stderr, said);
 	}
 	assert.equal(log(releases), "", "gh was never asked");

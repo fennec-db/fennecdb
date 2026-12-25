@@ -444,7 +444,7 @@ nothing reaches a registry before the notes have had a read.
    next version. The app's five downloads are held by
    `desktop.yml`'s build jobs before they are kept (step 5): a job that
    fails there attaches nothing, the ceiling or the app is fixed on `main`,
-   and the workflow is dispatched again.
+   and the half that is missing is dispatched again (step 5).
 
    To see the job stop a release without making one, once a tag has been
    built by its own run: a branch off `main` with one `"measured"` under
@@ -648,14 +648,34 @@ nothing reaches a registry before the notes have had a read.
    `-linux-x64.tar.xz` and `-linux-arm64.tar.xz`. It appends their lines to
    the release's `SHA256SUMS` in one write, every line before them kept byte
    for byte -- which is how `install.sh --app` and `install.ps1 -App` find and
-   check them. A download's name is never replaced (a re-run of the job finds
-   its own there and goes on, and a failed job's download is attached by
-   re-running it), and `SHA256SUMS` is missing for the moment `--clobber`
-   replaces it, so not while `packages.yml` is reading it. A DMG built again
-   is another file, so a release whose DMG is attached already and whose
-   Windows and Linux downloads are not (a release from before they shipped)
-   takes them with `-f systems=windows-linux`: the Mac's job does not run and
-   the release keeps its DMG. Then, once each:
+   check them. `SHA256SUMS` is missing for the moment `--clobber`
+   replaces it, so not while `packages.yml` is reading it.
+
+   **When a job of it fails**, the other half may be attached all the same --
+   the DMG, or the other four together -- and what is attached stays: a
+   download built again is another file, and a release's are never replaced.
+   So look at what is there (`gh release view vX.Y.Z --json assets -q
+   '.assets[].name'`), then:
+   - *No fault of the tree*, or no runner -- GitHub often has no Mac to give
+     the `app` job, which its annotation says (`The job was not acquired by
+     Runner of type hosted`): `gh run rerun <run-id> --failed`. The attach job
+     runs again after it, finds what it attached before and adds the rest.
+   - *The app, a check or a ceiling had to be fixed on `main`*: dispatch the
+     half that is missing alone, `-f systems=macos` or `-f
+     systems=windows-linux`. A dispatch of all five fails at the first that is
+     there and attaches nothing.
+   - *`SHA256SUMS of vX.Y.Z was not uploaded`*: the release may have none
+     now, and then no script installs from it. That step's log holds the new
+     file whole. Put it back, then run the job again; step 6 holds its first
+     lines to the ones `release.yml` attested:
+
+     ```
+     gh run view <run-id> --log-failed | grep -oE '[0-9a-f]{64} +[^ ]+$' > SHA256SUMS
+     gh release upload vX.Y.Z SHA256SUMS
+     gh run rerun <run-id> --failed
+     ```
+
+   Then, once each:
    `curl -fsSL https://fennecdb.com/install.sh | sh -s -- --app` on a Mac
    with Apple silicon and on a Linux desktop, and `& ([scriptblock]::Create((irm
    https://fennecdb.com/install.ps1))) -App` on Windows -- a candidate's named,

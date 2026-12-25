@@ -24,7 +24,9 @@
 # re-run's and is gone on with, any other fails the run -- before anything
 # is written, every file is held to what the release has. GitHub cannot
 # write an asset in place, so `--clobber` deletes SHA256SUMS and uploads it,
-# and for that moment the release has none: one write for all the files.
+# and for that moment the release has none: one write for all the files, and
+# the new file whole in the log before it, since an upload that fails there
+# leaves nothing else that holds it.
 #
 # GH_TOKEN and GITHUB_REPOSITORY as a workflow sets them; `gh` is the one
 # program that reaches GitHub, and nothing downloaded is run.
@@ -50,6 +52,8 @@ version=${release#v}
 tag=v$version
 [ "$#" -gt 0 ] || die "nothing to attach to $tag: the jobs that make the downloads failed or did not run"
 repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY names the repository}
+# The one release that went out without the app is verified without it.
+[ "$tag" != v1.0.0-rc.1 ] || die "$tag was published before a candidate carried the app, and tools/release-verify.sh holds it to the files it went out with: the app comes from v1.0.0-rc.2 on"
 
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
@@ -60,7 +64,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/release" "$work/readback" "$work/out"
 
 have=$(gh release view "$tag" -R "$repo" --json assets -q '.assets[].name')
-printf '%s\n' "$have" | grep -qxF SHA256SUMS || die "release $tag has no SHA256SUMS to list the app in"
+printf '%s\n' "$have" | grep -qxF SHA256SUMS || die "release $tag has no SHA256SUMS to list the app in: a run cut off as it wrote it leaves none, and that run's log holds it whole (RELEASING.md, step 5)"
 gh release download "$tag" -R "$repo" -p SHA256SUMS -D "$work/release"
 sums=$work/release/SHA256SUMS
 
@@ -83,7 +87,7 @@ for file in "$@"; do
   echo "$name: $(wc -c <"$work/out/$name" | tr -d ' ') bytes, SHA-256 $sum"
   if printf '%s\n' "$have" | grep -qxF "$name"; then
     gh release download "$tag" -R "$repo" -p "$name" -D "$work/release"
-    [ "$(sha256 "$work/release/$name")" = "$sum" ] || die "release $tag has a $name already, not this one: a release's assets are never replaced"
+    [ "$(sha256 "$work/release/$name")" = "$sum" ] || die "release $tag has a $name already, not this one: a release's assets are never replaced (the half it lacks is built and attached alone, desktop.yml's systems: macos or windows-linux)"
     echo "  on the release already, this one"
   else
     upload="$upload $name"
@@ -115,7 +119,10 @@ old=$(wc -c <"$sums" | tr -d ' ')
 head -c "$old" "$work/out/SHA256SUMS" | cmp -s - "$sums" || die "the new SHA256SUMS does not start with the old"
 added=$(printf '%s' "$lines" | grep -c .)
 [ "$(grep -c . "$work/out/SHA256SUMS")" -eq "$(($(grep -c . "$sums") + added))" ] || die "the new SHA256SUMS is not the old with $added lines more"
-gh release upload "$tag" "$work/out/SHA256SUMS" --clobber -R "$repo"
+echo "SHA256SUMS of $tag, whole, as it is about to be written:"
+cat "$work/out/SHA256SUMS"
+gh release upload "$tag" "$work/out/SHA256SUMS" --clobber -R "$repo" ||
+  die "SHA256SUMS of $tag was not uploaded, and the release may have none now, the old one deleted first: put it back from the lines above (RELEASING.md, step 5), then run this job again"
 gh release download "$tag" -R "$repo" -p SHA256SUMS -D "$work/readback"
 cmp "$work/out/SHA256SUMS" "$work/readback/SHA256SUMS" || die "SHA256SUMS of $tag does not read back as written"
 echo "SHA256SUMS of $tag now ends with:"

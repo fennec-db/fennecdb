@@ -29,7 +29,9 @@ name: desktop
 # where all four jobs passed, and the Mac's DMG where the signing job signed
 # nothing -- each line appended to the release's SHA256SUMS in one write
 # (scripts/attach.sh). A dispatch from another branch builds and checks them
-# all and attaches nothing.
+# all and attaches nothing. `systems` builds one half alone, the Mac's DMG or
+# the other four, for a release that has the other half: a download built again
+# is another file, and a release keeps the one it has.
 #
 # THE DOWNLOAD is unsigned until there is a Developer ID: the app unpacked
 # and signed ad hoc as a whole (scripts/dist.sh says why it cannot ship as
@@ -151,9 +153,9 @@ on:
         required: false
         default: ''
       systems:
-        description: 'all, or windows-linux: the Mac is left out, for a release whose DMG is attached already (a DMG built again is another file, and a release keeps the one it has), its Windows and Linux downloads attached alone.'
+        description: 'all, or the half a release still lacks, built and attached alone: macos, the DMG, or windows-linux, the other four. A download built again is another file, and a release keeps the one it has, so all is refused where either half is attached.'
         type: choice
-        options: [all, windows-linux]
+        options: [all, macos, windows-linux]
         default: all
 
 env:
@@ -319,6 +321,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+    # Left out only by a dispatch that asks for the Mac alone; `attach-unsigned`
+    # then attaches the DMG and nothing else.
+    if: github.event.inputs.systems != 'macos'
         include:
           - { name: Windows x64, os: windows-latest }
           - { name: Windows arm64, os: windows-11-arm }

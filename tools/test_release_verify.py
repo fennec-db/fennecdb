@@ -858,6 +858,48 @@ class Assets(unittest.TestCase):
         self.assertIn("sh integrations/studio-desktop/scripts/attach.sh", desktop)
         return {f"fennec-studio-v{version}-{b.removeprefix('fennec-studio-')}": "desktop" for b in bases}
 
+    def test_a_dispatch_builds_all_of_the_app_or_the_half_a_release_lacks(self):
+        # Of a run whose Mac job got no runner, or whose Windows job failed,
+        # one half is attached, and stays: each half is to be had alone, or
+        # the other's download can never be attached.
+        doc = self.workflow("desktop.yml")
+        asked = doc["on"]["workflow_dispatch"]["inputs"]["systems"]
+        jobs, app = doc["jobs"], self.app("1.4.2")
+        mac = {name for name in app if "-macos-" in name}
+        made = {"app": mac, "other-systems": set(app) - mac}
+        self.assertEqual({name: len(files) for name, files in made.items()}, {"app": 1, "other-systems": 4})
+        got = {}
+        for systems in asked["options"]:
+            ran = set()
+            for name in made:
+                if systems not in re.findall(r"github\.event\.inputs\.systems != '([\w-]+)'", str(jobs[name].get("if", ""))):
+                    ran |= made[name]
+            got[str(systems)] = ran
+        self.assertEqual(got, {"all": set(app), "macos": mac, "windows-linux": set(app) - mac})
+        self.assertEqual(str(asked["default"]), "all")
+        # And the job that attaches takes what the jobs that ran made.
+        wanted = [str(s["if"]) for s in wc.steps(jobs["attach-unsigned"]) if str(s.get("uses", "")).startswith("actions/download-artifact")]
+        self.assertEqual(wanted, ["needs.app.result == 'success' && needs.sign.result == 'success' && needs.sign.outputs.signed != 'true'",
+                                  "needs.other-systems.result == 'success'"])
+        self.assertTrue(str(jobs["attach-unsigned"]["if"]).startswith("${{ !cancelled() && "))
+
+    def test_a_lost_sha256sums_is_put_back_by_the_command_that_is_tried(self):
+        # attach.test.ts takes the file out of the log of a run cut off
+        # between the delete and the upload, by RELEASING.md's own pattern.
+        pattern = re.search(r"--log-failed \| grep -oE '([^']+)' > SHA256SUMS\n", self.text("RELEASING.md")).group(1)
+        self.assertIn(f'spawnSync("grep", ["-oE", "{pattern}"]', self.text("integrations/studio-desktop/test/attach.test.ts"))
+
+    def test_the_app_is_attached_to_no_release_verified_without_it(self):
+        # With no GITHUB_REPOSITORY, where any other release's run stops
+        # before it asks `gh` for anything.
+        script = ROOT / "integrations" / "studio-desktop" / "scripts" / "attach.sh"
+        for tag in TAKEN:
+            got = subprocess.run([DASH, str(script), tag, "fennec-studio-macos-arm64.dmg"], capture_output=True, text=True,
+                                 timeout=60, env={"PATH": os.environ["PATH"]})
+            self.assertNotEqual(got.returncode, 0)
+            self.assertEqual("published before a candidate carried the app" in got.stderr,
+                             "desktop" not in self.listed(tag).values(), (tag, got.stderr))
+
     def test_a_release_is_what_the_workflows_attach(self):
         want = {**self.built("1.4.2"), **self.app("1.4.2")}
         self.assertEqual(self.listed("v1.4.2"), want)

@@ -2363,18 +2363,39 @@ the job goes on to the line, another fails it -- and every file is held to the
 release before anything is written, so a failure uploads nothing.
 `test/attach.test.ts` runs the script against a stand-in `gh` that keeps each
 release in a folder: the five attached and listed in order, a re-run writing
-nothing, a run cut off after its uploads listed the next time, another file of
+nothing, a run cut off after its uploads listed the next time, either half
+attached after the other, another file of
 a download's name or a line with another sum failing before any upload, a
-`SHA256SUMS` with no last newline, one that does not read back, a candidate's
+`SHA256SUMS` with no last newline, one that does not read back, one lost between
+its delete and its upload put back from the log, a candidate's
 five beside names that hold one of theirs, and what is not
-a release, a download or a file. A dispatch from a branch builds and checks
+a release that takes the app, a download or a file. A dispatch from a branch builds and checks
 every download and attaches nothing (run 43069634009: `attach-unsigned`
 skipped). A separate sums file was considered and not taken: every installer
 and the formula read `SHA256SUMS`, and a second file would be a second place to
+
+So a run that failed in one half leaves the other half attached for good, and
+the missing one has to be had alone. Re-running the run's failed jobs does it
+where nothing in the tree has to change: the attach job runs after them, finds
+the files it attached before, and adds the rest. That is the likely case. Of the
+20 failed runs in `main`'s last 100 (25 November to 25 December), the Mac's job
+was never given a runner in 13 (`The job was not acquired by Runner of type
+hosted even after multiple attempts`), the other four jobs passing in ten of
+them. Where the app is fixed on `main` the new run's builds are other files (two
+Linux builds of one tree gave two payloads), and all five were refused at the
+first that was there: `systems` could leave the Mac out and nothing could build
+it alone, so a DMG that failed once could not have been attached to that
+release. It takes `macos` as well now (`tools/test_release_verify.py` holds the
+two halves to be the whole). Not taken: passing over a file that is there and
+differs, which would attest and drop a build without a word.
+
 trust. GitHub cannot write an asset in place, so `--clobber` deletes and
 uploads, and for that moment the release has no `SHA256SUMS` and an install
 fails saying it could not download it; RELEASING.md runs the dispatch after
-`packages.yml`.
+`packages.yml`. An upload that fails there leaves it with none ("If the upload
+fails, the original assets will be lost", `gh release upload --help`), and the
+file was then in no place but a folder the script removes: it prints the new one
+whole before it writes it, and RELEASING.md's step 5 puts it back from the log.
 
 A candidate's release carries the app as a release's does, from `v1.0.0-rc.2`
 on. `v1.0.0-rc.1` went out without one, `desktop.yml` taking X.Y.Z alone, and
@@ -2387,7 +2408,8 @@ the concurrency group that keeps two attaches from writing one `SHA256SUMS` at
 once is named by what was typed. What tells a release with the app from one
 without is that one tag, `v1.0.0-rc.1`, by name in `tools/release-verify.sh`,
 never that a candidate may lack it: one whose app did not get attached fails
-its check. `install.sh --app` and `install.ps1 -App` give a candidate's where
+its check. `attach.sh` refuses that tag, or a dispatch for it from `main` would
+leave a published release that no longer verifies. `install.sh --app` and `install.ps1 -App` give a candidate's where
 `FENNEC_VERSION` names it and Latest's otherwise, as they do the two programs.
 
 The app's version is its release's: the bundled server's, which
