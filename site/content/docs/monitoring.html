@@ -392,7 +392,8 @@ lacks the set.</p>
 
 <p><code>--audit &lt;path&gt;</code> appends a JSON line for every refused
 request, schema change and admin action. Ordinary reads and writes are
-not logged.</p>
+not logged. One file takes the log: a second <code>--audit</code> is
+refused.</p>
 
 <pre data-lang="bash">fennec-server --file data.fennec --http 0.0.0.0:8080 \
          --http-token "$TOKEN" --audit /var/log/fennec/audit.log</pre>
@@ -778,7 +779,10 @@ which <code>/v1/traces</code> goes. <code>--otlp-header k=v</code> (and
 <code>OTEL_EXPORTER_OTLP_HEADERS</code>) adds a header to every post, an
 API key a collector asks for; <code>OTEL_SERVICE_NAME</code> names the
 service (<code>fennec-server</code>, <code>fennec-shard</code>) and
-<code>OTEL_RESOURCE_ATTRIBUTES</code> adds to it. Spans go as OTLP over
+<code>OTEL_RESOURCE_ATTRIBUTES</code> adds to it. The share kept is
+<code>--trace-sample</code>'s alone (<code>OTEL_TRACES_SAMPLER</code> is not
+read), and <code>OTEL_SDK_DISABLED=true</code> turns tracing off, an
+<code>--otlp-endpoint</code> given or not. Spans go as OTLP over
 HTTP with JSON, <code>POST /v1/traces</code> with
 <code>application/json</code>, the collector's port 4318: an
 <code>OTEL_EXPORTER_OTLP_PROTOCOL</code> of <code>grpc</code> is refused

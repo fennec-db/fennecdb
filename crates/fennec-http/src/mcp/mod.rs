@@ -94,6 +94,41 @@ pub struct Options {
     pub calls_per_sec: u32,
 }
 
+/// The most rows a tool may be told to answer: a ranking's
+/// (`MAX_NEAR_ROWS`), which no `limit` past it is taken over.
+pub const MAX_ROWS: usize = fennec_core::engine::MAX_NEAR_ROWS;
+
+/// [`Options::max_rows`] as `flag` was given it, `--mcp-max-rows` or
+/// `fennec mcp`'s `--max-rows`: refused past [`MAX_ROWS`], where 50 000 read
+/// as 10 000 told its writer nothing until a call was refused.
+pub fn rows(flag: &str, v: &str) -> std::result::Result<usize, String> {
+    match v.parse::<usize>() {
+        Ok(n) if (1..=MAX_ROWS).contains(&n) => Ok(n),
+        _ => Err(format!("{flag} expects rows, 1 to {MAX_ROWS}, got `{v}`")),
+    }
+}
+
+/// Refuses `c` as the collection an agent's memories are kept in, `flag`'s:
+/// one that is no name, and one of the server's own, whose name starts with
+/// `_` and which no statement writes -- `remember` was offered, and refused
+/// at every call.
+pub fn memory_named(flag: &str, c: &str) -> std::result::Result<(), String> {
+    let begins = |ch: char| ch.is_alphabetic() || ch == '_';
+    let named = c.chars().next().is_some_and(begins)
+        && c.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    if !named {
+        return Err(format!(
+            "{flag} names a collection, and `{c}` is not a name"
+        ));
+    }
+    if fennec_core::declared::own(c) {
+        return Err(format!(
+            "{flag} names an app's collection, and `{c}`, starting with `_`, is the server's own"
+        ));
+    }
+    Ok(())
+}
+
 impl Default for Options {
     /// A hundred rows and 64 KB: about 16 000 tokens of JSON, inside the
     /// 25 000 tokens Claude Code takes from a tool before it warns, and a
