@@ -150,7 +150,8 @@ keeps it, so a second call can take it. The old node rejoins as the standby of
 the new one: point its <code>--replica-of</code> there and record the pair the
 other way round. The router then has each of its tenants follow
 (<code>POST /_admin/tenants/&lt;t&gt;/follow</code>) — its own files are a
-primary's, and follow only when told to — and the writes it took that were
+primary's, one a move it was cut off in left frozen among them, and follow
+only when told to — and the writes it took that were
 never sent are gone. A tenant another operation holds as the pair is
 recorded — a failover, a move, a quota or a hook secret being set — is named
 under <code>unreplicated</code> and told to follow once that is over, if it is

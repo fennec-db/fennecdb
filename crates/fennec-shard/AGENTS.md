@@ -37,8 +37,8 @@ its `DELETE` answers 204 or 404 -- the source deleted once the standbys
 were sent it (`standbys_sent`). A move left before its flip -- its router
 stopped, its source never hearing its thaw -- is undone by the router
 leading the directory, never left to an operator, as its nodes answer
-(`undo_moves`: at its start, every `CHECK_EVERY`, each repair), under the
-tenant's claim, so never one under way: the placement stays marked moving,
+(`undo_moves`: at its start, each look on a thread of its own, each repair),
+under the tenant's claim, so never one under way: the placement stays marked moving,
 `moving_to` naming the move and its target (`place_moving`, `OwnMove`),
 until the source says it is thawed (a 404 too, but where its target holds
 the image: the only copy, or the live primary), its image then taken back
@@ -63,13 +63,16 @@ route too, asks its fence, opening first one a freeze is kept for
 maybe behind the flip -- is undone only where the target holds none of the
 image or the source's very rows (`never_flipped`), an operator's otherwise:
 never two copies taking writes, nor the image, failed over off its source,
-noted by its identity, the live file's own. Its source is asked to freeze
-again at every look, a node of 0.2.0 keeping no freeze (`hold_source`): only
-the file the directory names, over no other's freeze (`hold_as`), never beside
-the thaw that ends the move, nor by a router superseded. A move is an
-operator's on its nodes' answers alone (`JUDGED`), by its id: a call
-unanswered is asked again at the next look. A directory change is one block:
-a placement with what goes beside it, its file's identity, lineage, quota and hook set -- a promotion's too
+noted by its identity, the live file's own. Its source, frozen in a 0.2.0 or
+1.0.0-rc.1 node's memory alone, is frozen again where a look finds it taking
+writes after one found it frozen, or the move is an operator's; frozen, it is
+asked for nothing (`hold_source`). Only the file the directory names, by the
+identity its freeze answered (`note_source`, before the image goes), over no
+other's freeze (`hold_as`), never beside the thaw that ends the move, nor by a
+router superseded. A move is an operator's on its nodes' answers alone
+(`JUDGED`), by its id: a call unanswered is asked again at the next look. A
+directory change is one block: a placement with what goes beside it, its
+file's identity, lineage, quota and hook set -- a promotion's too
 (`place_promoted`), a create dropping what its name kept -- and a tenant
 forgotten with all of them (`Directory::place_with`, `remove_tenant`),
 never a statement synced apart, after which a crash or a refusal leaves a
@@ -117,12 +120,13 @@ the router logs and counts (`fennec_router_promotions_total`), its line
 saying what the copy was not sent is lost unless it was connected, nothing
 behind and heard from within two keep-alives (`STALE_MS`). A pair recorded
 sends its standby each tenant's follow under the tenant's claim, which a
-failover promotes under (`set_node`): one another operation holds is named
-`unreplicated` and followed once let go (`follow_once_free`), and one placed
-elsewhere since is sent none, so no follow answered within
-`--upstream-timeout` lands after its copy's promotion; one not answered in
-time is named `unreplicated` and may, until a node refuses a follow older
-than its promotion. A node's words
+failover promotes under (`set_node`), by the identity recorded for the file
+there, a frozen one following by no other (`follow_copy_on_standby`): one
+another operation holds is named `unreplicated` and followed once let go
+(`follow_once_free`), and one placed elsewhere since is sent none, so no
+follow answered within `--upstream-timeout` lands after its copy's promotion;
+one not answered in time is named `unreplicated` and may where it named no
+file, until a node refuses a follow older than its promotion. A node's words
 reach the router's log and errors escaped, a refusal whole (`words`). A standby
 router's directory is compared with its primary's at one change
 (`--replica-compare`, `compare::start_one`; fennec-server's rule): its

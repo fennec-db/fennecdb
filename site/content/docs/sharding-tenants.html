@@ -176,10 +176,10 @@ router thaws the source once its node answers. A router that stops mid-move
 comes back with the tenant marked so too, and undoes the move at its start:
 the source takes writes again, and the copy the interrupted attempt left on
 the target, which the directory never pointed at, is taken back. It looks
-again every 10 seconds and at each repair
+again each second for a minute, every 10 seconds after that, and at each repair
 (<code>POST /_shard/replicas</code>), which names a move it cannot undo yet
 under <code>failed</code>. A source failed over meanwhile is its tenant's
-replica again as any old primary is. Each move has a name of its own, which its freeze and its
+replica again as any old primary is, or its standby's copy in a pair. Each move has a name of its own, which its freeze and its
 thaw carry (<code>Fennec-Instance</code>), so one a network delivers late ends or
 begins no other. A standby router promoted in the middle of a move asks the
 target first: where that holds rows the source does not, the router before it
@@ -187,10 +187,11 @@ had finished the move, and it opens no second copy to writes but says so,
 for an operator (<code>deploy/RUNBOOK.md</code>, <i>A move left in its
 middle</i>). So does any router whose source holds no file of the tenant
 any more, its disk lost, while the target holds the image: the router never
-deletes what may be the only copy. While a move waits for an operator its
-source stays frozen, its node restarted or not. A node of 0.2.0 keeps a
-freeze in memory only: the router asks it to freeze again every 10 seconds,
-and one restarted takes the tenant's writes until it does. A router that stops after the flip, before the
+deletes what may be the only copy. While such a move waits for its target to
+answer, or for an operator, its source stays frozen, its node restarted or
+not. A node of 0.2.0 or 1.0.0-rc.1 keeps a freeze in memory only: restarted,
+it takes the tenant's writes until the router's next look has it freeze
+again. A router that stops after the flip, before the
 source is deleted, comes back with the tenant on the target and the frozen
 source noted as a file left on its node:
 <code>fennec_router_files_left</code> counts it, and the next repair
