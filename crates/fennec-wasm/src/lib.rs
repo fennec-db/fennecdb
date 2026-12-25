@@ -27,15 +27,12 @@ thread_local! {
     static HANDLES: UnsafeCell<Vec<Option<Box<Slot>>>> = const { UnsafeCell::new(Vec::new()) };
 }
 
-/// The handles' table. The module runs on one thread and its exports never
-/// call one another, so no two of them hold it at once; native tests run
-/// each on a thread of its own, with a table of its own. Reached through a
-/// pointer rather than a closure handed to `LocalKey::with` and a
-/// `RefCell`'s borrow: generic over each export's closure, those were 15
-/// copies of the access and the borrow, 2.7 KB of the module and 0.7
-/// brotli, and handed
-/// the closure as `dyn` the work moved into each caller with the glue
-/// around it, 319 bytes more.
+/// The handles' table. The module runs on one thread and its exports never call one another, so
+/// no two of them hold it at once; native tests run each on a thread of its own, with a table of
+/// its own. Reached through a pointer rather than a closure handed to `LocalKey::with` and a
+/// `RefCell`'s borrow: generic over each export's closure, those were 15 copies of the access and
+/// the borrow, 2.7 KB of the module and 0.7 brotli, and handed the closure as `dyn` the work moved
+/// into each caller with the glue around it, 319 bytes more.
 fn table() -> &'static mut Vec<Option<Box<Slot>>> {
     // Every call reaching a database takes the reserve back first.
     #[cfg(target_arch = "wasm32")]
@@ -55,6 +52,9 @@ struct Slot {
     loaded: usize,
     /// An image `fennec_snapshot_chunks` began, its chunks yet to be taken.
     chunks: Chunks,
+    /// What `fennec_hold` holds the database to.
+    #[cfg(feature = "object")]
+    held: object::Held,
 }
 
 /// A snapshot's chunk: a mebibyte, written into and never grown.
@@ -571,13 +571,12 @@ fn no_handle(handle: u32) -> String {
 
 // --------------------------------------------------------- lifecycle
 
-/// Opens a new in-memory database and returns a handle: the next slot of the
-/// table, never one a closed database left. A `Fennec` closed keeps its
-/// handle, and handed out again, a call it made after its close reached the
-/// database that took its slot, a sibling in the same page (the native
-/// library never reuses one either). So a closed slot stays, boxed to cost
-/// a word: in line it kept the slot's whole size, a database's and its
-/// journal's, which a page calling `restore` in a loop never got back.
+/// Opens a new in-memory database and returns a handle: the next slot of the table, never one a
+/// closed database left. A `Fennec` closed keeps its handle, and handed out again, a call it made
+/// after its close reached the database that took its slot, a sibling in the same page (the native
+/// library never reuses one either). So a closed slot stays, boxed to cost a word: in line it kept
+/// the slot's whole size, a database's and its journal's, which a page calling `restore` in a loop
+/// never got back.
 #[no_mangle]
 pub extern "C" fn fennec_open() -> u32 {
     let h = table();
@@ -586,6 +585,8 @@ pub extern "C" fn fennec_open() -> u32 {
         journal: None,
         loaded: 0,
         chunks: Chunks::default(),
+        #[cfg(feature = "object")]
+        held: object::opened(),
     })));
     (h.len() - 1) as u32
 }
@@ -692,22 +693,19 @@ pub extern "C" fn fennec_wide() -> u32 {
 
 // -------------------------------------------------------------- schema
 
-/// Compares the database with a schema declared in code -- a description,
-/// `fennec_core::declared` -- and brings it there as `mode` says: 0 plans,
-/// 1 applies (the migrations not yet recorded, then what only adds, one
-/// block). `now` is when a migration is recorded. A replica's schema is
-/// its server's, which the server compares (`POST /_schema/plan`): the
-/// module carries no comparison it would not apply.
-/// Returns `{"kind":"schema", ...}` (`fennec_abi::Outcome`) or an error,
-/// naming the collation data a migration needs as `fennec_query`'s do.
-/// Modes 3 and 4 take no request and describe the database: 3 as a
-/// description, the native library's `FENNEC_SCHEMA_DESCRIBE` and a server's
-/// `GET /_schema`, 4 as the FennecQL that makes it, `?as=fennecql` -- what
-/// fennec studio shows of a database in the page.
+/// Compares the database with a schema declared in code -- a description, `fennec_core::declared` --
+/// and brings it there as `mode` says: 0 plans, 1 applies (the migrations not yet recorded, then
+/// what only adds, one block). `now` is when a migration is recorded. A replica's schema is its
+/// server's, which the server compares (`POST /_schema/plan`): the browser module carries no
+/// comparison it would not apply, and a Durable Object's answers a server's as mode 2, `follow`.
+/// Returns `{"kind":"schema", ...}` (`fennec_abi::Outcome`) or an error, naming the collation data
+/// a migration needs as `fennec_query`'s do. Modes 3 and 4 take no request and describe the
+/// database: 3 as a description, the native library's `FENNEC_SCHEMA_DESCRIBE` and a server's
+/// `GET /_schema`, 4 as the FennecQL that makes it, `?as=fennecql` -- what fennec studio shows of a
+/// database in the page.
 ///
 /// # Safety
-/// `ptr` must be valid and `len` bytes long under modes 0 and 1; the others
-/// read it not at all.
+/// `ptr` must be valid and `len` bytes long under modes 0, 1 and 2; the others read it not at all.
 #[cfg(feature = "schema")]
 #[no_mangle]
 pub unsafe extern "C" fn fennec_schema(
@@ -723,7 +721,7 @@ pub unsafe extern "C" fn fennec_schema(
     let request = match mode {
         // SAFETY: under these modes, as the contract says, `ptr` is valid
         // for `len` bytes, which the page wrote and keeps across the call.
-        0 | 1 => unsafe { str_from(ptr, len) },
+        0..=ASKED => unsafe { str_from(ptr, len) },
         _ => "".into(),
     };
     let now = now.is_finite().then_some(now as i64);
@@ -732,6 +730,8 @@ pub unsafe extern "C" fn fennec_schema(
         db.set_clock(now);
         match mode {
             0 | 1 => fennec_abi::schema(db, &request, mode == 1, now).map(|o| o.json()),
+            #[cfg(feature = "object")]
+            2 => object::followed(db, &request),
             3 | 4 => Ok(fennec_abi::describe(db, mode == 4)),
             _ => Err(Error::Query(
                 "the schema modes are 0, a plan, 1, an apply, 3 and 4, the database described"
@@ -1037,6 +1037,9 @@ fn took(s: &mut Slot, r: Result<usize>) -> Result<u32> {
     if missing != 0 || r.is_err() {
         emptied(s);
     }
+    // The database another now, held as the one it replaced was.
+    #[cfg(feature = "object")]
+    s.held.on(&mut s.db);
     r.map(|_| missing)
 }
 
@@ -1182,6 +1185,16 @@ fn as_double(v: &mut Value) {
         _ => {}
     }
 }
+
+/// The last mode of `fennec_schema` that reads a request: a comparison as a
+/// server's, `follow`, in a Durable Object's module alone.
+#[cfg(feature = "schema")]
+const ASKED: u32 = if cfg!(feature = "object") { 2 } else { 1 };
+
+/// A Durable Object's module: the server's answers, and what its database is
+/// held to.
+#[cfg(feature = "object")]
+mod object;
 
 // A release holds no simulation: under `--cfg fennec_sim` the clocks and
 // the index maps' hasher are a simulator's (`fennec_core::time::sim`,

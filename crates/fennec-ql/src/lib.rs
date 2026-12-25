@@ -221,7 +221,7 @@ pub fn schema_into(d: &mut fennec_core::declared::Declared, text: &str) -> Resul
 /// the schema lost among it, and its description plans nothing for it. A
 /// build without named statements refuses a description listing one, as
 /// it refuses one written in FennecQL.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub fn bound_into(d: &mut fennec_core::declared::Declared) -> Result<()> {
     use fennec_core::declared::bad;
     #[cfg(not(feature = "statements"))]
@@ -322,7 +322,7 @@ pub fn bound_into(d: &mut fennec_core::declared::Declared) -> Result<()> {
 }
 
 /// A listed text read as the one definition it must be.
-#[cfg(all(not(target_arch = "wasm32"), feature = "statements"))]
+#[cfg(feature = "statements")]
 fn declared_def(name: &str, text: &str) -> Result<fennec_core::named::Definition> {
     use fennec_core::declared::{bad, cat};
     // Its name goes with the reason: a description lists many, and one a
@@ -341,7 +341,7 @@ fn declared_def(name: &str, text: &str) -> Result<fennec_core::named::Definition
 
 /// `def` among `d`'s statements: declared once, naming only what `d`
 /// declares -- unless listed broken, which names what it lost.
-#[cfg(all(not(target_arch = "wasm32"), feature = "statements"))]
+#[cfg(feature = "statements")]
 fn held_to(
     d: &mut fennec_core::declared::Declared,
     def: fennec_core::named::Definition,

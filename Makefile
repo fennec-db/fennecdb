@@ -24,7 +24,7 @@ SCHEMA ?= 1
 STUDIO_SERVER ?=
 WASM_FEATURES = $(if $(FEATURES)$(filter 0,$(SCHEMA)),--no-default-features --features "$(if $(filter none,$(FEATURES)),,$(if $(FEATURES),$(FEATURES),full)) $(if $(filter 0,$(SCHEMA)),,schema)",)
 
-.PHONY: all test test-js sim sim-test upgrade-check compat-check openapi-lint openapi-check openapi-golden api-check api-golden bucket-layout-golden sync-scenarios-check float-test fennecql-corpus fuzz fuzz-smoke fuzz-toolchain fuzz-seeds sanitize miri miri-toolchain builder-golden docs-builder schema-golden types types-check docs-types ffi ffi-bench sync-bench swift-test kotlin-test dart-test wasm wasm-lite wasm-min wasm-sizes wasm-speed wasm-exact-speed size-report packages version agents-md studio-test browser-test studio-desktop studio-desktop-dist studio-desktop-test studio-highlight statements-bench gzip-bench replay-bench hook-bench perf-gate perf-gate-io instr-compare file-bench browser-speed web serve server node shard shard-bench schedule-bench quota-bench request-rate-bench fence-bench tls-bench tls-dial-bench policy-bench wake-bench jwt-bench replica-bench node-archive-bench node-sync-bench concurrency-bench requests-bench mcp-bench pages-bench recon-bench seed-bench roundtrip-bench load-bench maintenance-bench churn-bench compact-bench open-bench opens-bench reopen-bench quant-bench scale-bench ycsb mirror-bench counters-bench queue-bench nearest-bench geo-bench small bench sweep collate-bench subquery-bench composite-bench lookup-bench ttl-bench growth-bench search-bench fuzzy-bench text-memory nocase-bench analytics-bench lists-bench stress-test enospc-test
+.PHONY: all test test-js sim sim-test upgrade-check compat-check openapi-lint openapi-check openapi-golden api-check api-golden bucket-layout-golden sync-scenarios-check float-test fennecql-corpus fuzz fuzz-smoke fuzz-toolchain fuzz-seeds sanitize miri miri-toolchain builder-golden docs-builder schema-golden types types-check docs-types ffi ffi-bench sync-bench swift-test kotlin-test dart-test wasm wasm-lite wasm-min wasm-object wasm-sizes wasm-speed wasm-exact-speed size-report packages version agents-md studio-test browser-test studio-desktop studio-desktop-dist studio-desktop-test studio-highlight statements-bench gzip-bench replay-bench hook-bench perf-gate perf-gate-io instr-compare file-bench browser-speed web serve server node shard shard-bench schedule-bench quota-bench request-rate-bench fence-bench tls-bench tls-dial-bench policy-bench wake-bench jwt-bench replica-bench node-archive-bench node-sync-bench concurrency-bench requests-bench mcp-bench pages-bench recon-bench seed-bench roundtrip-bench load-bench maintenance-bench churn-bench compact-bench open-bench opens-bench reopen-bench quant-bench scale-bench ycsb mirror-bench counters-bench queue-bench nearest-bench geo-bench small bench sweep collate-bench subquery-bench composite-bench lookup-bench ttl-bench growth-bench search-bench fuzzy-bench text-memory nocase-bench analytics-bench lists-bench stress-test enospc-test
 	python-test go-test dotnet-test languages-test examples-test recipes-test react-test langchain-test ai-sdk-test mcp-test cloudflare-test cloudflare-bench entry-bench \
 	compare beir import-test follow-bench \
 	pgvector-up pgvector-down pgvector-tls docker docker-run docker-compact docker-down grafana-check slow-client-check deploy-check drill chaos memory clean \
@@ -350,6 +350,19 @@ wasm-min:
 	@$(CARGO) build -p fennec-wasm --target wasm32-unknown-unknown --profile wasm --no-default-features 2>&1 | tail -2
 	@cp $(WASM_OUT) web/fennec-min.wasm
 	@echo "web/fennec-min.wasm  $$(wc -c < web/fennec-min.wasm) bytes"
+
+## The module a Durable Object runs (integrations/cloudflare/fennec.wasm,
+## which its package ships and no page loads): the browser's with named
+## statements, a server's answer to a request's body and what a database is
+## held to (crates/fennec-wasm/src/object.rs), its memory the host's to make
+## and to bound. The flags past `--` are this link's alone, beside the
+## config's; `--initial-memory` is the 32 pages the module says of itself
+## (`PAGES`), and the linker refuses it once the module's data outgrows them.
+wasm-object:
+	@$(CARGO) rustc -p fennec-wasm --lib --crate-type cdylib --target wasm32-unknown-unknown --profile wasm --features object -- \
+		-C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=2097152 2>&1 | tail -2
+	@cp $(WASM_OUT) integrations/cloudflare/fennec.wasm
+	@echo "integrations/cloudflare/fennec.wasm  $$(wc -c < integrations/cloudflare/fennec.wasm) bytes"
 
 ## What counting a statement by its shape costs (/_stats/statements,
 ## pg_stat_statements): a million each, by one thread and by eight.

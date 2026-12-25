@@ -396,15 +396,15 @@ pub fn rows_array_within(out: &mut String, rs: &ResultSet, most: usize) -> bool 
         }
         let children = rs.nested.as_ref().map(|n| Children { level: n, group: i });
         row_object_into(out, &rs.columns, row, children, &mut cursors, 0);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         if out.len() > most {
             return false;
         }
     }
     out.push(']');
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
     return true;
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     return out.len() <= most;
 }
 
@@ -1878,6 +1878,19 @@ fn params(src: &str, exact: bool) -> Result<Vec<Value>> {
         return Err(Error::Query("trailing characters after JSON".into()));
     }
     Ok(items)
+}
+
+/// The room an object's module asks its memory for before a row
+/// [`Database::query_json_within`](crate::engine::Database::query_json_within)
+/// writes straight from its document, as [`rows_array_within`] asks it before
+/// one it writes from values: refused where there is none, never grown into a
+/// trap.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(crate) fn room_for_row(out: &mut String) -> Result<()> {
+    if out.capacity().saturating_sub(out.len()) < ROW_ROOM && room_for_rows(out).is_none() {
+        return Err(crate::engine::no_room_for_answer());
+    }
+    Ok(())
 }
 
 // The tests count their inputs freely: no bytes of theirs come from outside.
