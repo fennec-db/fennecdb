@@ -7136,9 +7136,14 @@ impl Router {
 
         let freeze = self.as_holder(&src, "POST", &format!("{base}/freeze"), Some(proposed), b"");
         // The source's identity, frozen: what its file is noted by where it
-        // will not go once the move is done.
+        // will not go once the move is done, and what a router promoted
+        // meanwhile knows it by.
         let frozen = expect(freeze, 200, &from).map_err(thaw)?;
         let source = instances_at(&fields_of(&frozen));
+        if let Some(&id) = source.first() {
+            let noted = self.write_dir().note_source(tenant, &from, id);
+            noted.map_err(internal).map_err(thaw)?;
+        }
         self.step("frozen")?;
 
         let file = format!("{base}/file");

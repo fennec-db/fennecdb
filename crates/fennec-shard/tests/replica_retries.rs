@@ -2862,12 +2862,18 @@ fn a_router_promoted_behind_a_moves_flip_opens_no_second_primary() {
 /// had the tenant's writes answered 200 by the source while the target held
 /// others it had acknowledged. A look between two of the runbook's steps
 /// leaves the file an operator put in the source's place as it is.
+///
+/// So of a source whose file carried no identity before the move, put there
+/// by a `fennec restore` or by hand: its freeze gives it one, which the
+/// router records before the image goes. Unrecorded, the file was never the
+/// one the directory named, and an old node's source took writes for good.
 #[test]
 fn a_judged_moves_source_takes_no_write_once_its_node_started_again() {
-    for (tag, old, silent) in [
-        ("js", false, false),
-        ("jz", true, false),
-        ("jt", true, true),
+    for (tag, old, silent, restored) in [
+        ("js", false, false, false),
+        ("jz", true, false, false),
+        ("jt", true, true, false),
+        ("jr", true, false, true),
     ] {
         let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
         let (n1, n2) = (node(&t1), node(&t2));
@@ -2882,6 +2888,9 @@ fn a_judged_moves_source_takes_no_write_once_its_node_started_again() {
         put_node(over.0, "n1", &p1.addr, &t1, "");
         put_node(over.0, "n2", &p2.addr, &t2, "");
         create_acme(over.0);
+        if restored {
+            std::fs::remove_file(n1.dir.join("acme.instance")).unwrap();
+        }
         let taken = taken_mid_move(&over, &p2, "flipped");
         assert_eq!(write_acme(over.0, "acknowledged").0, 200);
 
