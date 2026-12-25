@@ -371,10 +371,11 @@ const FROM_FORMS: &str = "`from` names what of the event a parameter reads: a pa
                           `event.metadata.\"order-id\"`, the whole body, `from event`, or the \
                           hook's `hook.id`, `hook.at` and `hook.event`";
 
-/// What PostgreSQL's `->>` is answered with, and `json_extract()` by the
-/// engine in its words.
-const JSON_PATH: &str = "a json field's member is read by a path: `meta.source`, not \
-                         `meta->>'source'`";
+/// What PostgreSQL's `->>` is answered with, its `#>>` by the lexer, and
+/// `json_extract()` by the engine in its words.
+pub(crate) const JSON_PATH: &str =
+    "a json field's member is read by a path: `meta.source`, not `meta->>'source'` or \
+     `meta#>>'{source}'`";
 
 /// What full text in a filter is answered with: SQL's `match(...)`,
 /// PostgreSQL's `@@`.

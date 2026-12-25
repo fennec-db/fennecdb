@@ -600,7 +600,9 @@ posts  write  where author = $jwt."https://example.com/user_id"
     (<code>app_metadata</code>), and a path into the wrong one would let a
     user write their own grant; have the provider put the claim a rule
     reads at the top of the token, where it was told to sign it. A
-    <code>#</code> outside quotes starts a comment.</li>
+    <code>#</code> outside quotes starts a comment, but PostgreSQL's
+    <code>#&gt;</code> and <code>#&gt;&gt;</code>, which a filter refuses: a
+    json field's member is <code>meta.owner</code>.</li>
   <li><b>Rules that read another collection.</b> A rule's filter takes
     <code>in (get …)</code>, its claims bound inside as anywhere else:
 <pre data-lang="text"># a customer follows the courier carrying their order

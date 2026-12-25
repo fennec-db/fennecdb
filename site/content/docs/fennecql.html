@@ -308,6 +308,17 @@ collections | describe &lt;name&gt; | compact [&lt;name&gt;]
     their list as they always did. How the shell runs statements written
     over lines is in <a href="shell.html#statements-over-lines">The
     shell</a>.</li>
+  <li id="escapes"><b>A text is in single or double quotes</b>, a single
+    one inside single quotes doubled as SQL doubles it, <code>'it''s'</code>.
+    A <code>\</code> escapes as in JSON — <code>\"</code>, <code>\\</code>,
+    <code>\/</code>, <code>\n</code>, <code>\t</code>, <code>\r</code>,
+    <code>\b</code>, <code>\f</code>, <code>\u00e9</code> — and <code>\0</code>
+    and <code>\'</code> are read too. A mark after one is the mark,
+    <code>\%</code>; any other letter or digit is refused, where
+    <code>'C:\Users'</code> would lose its <code>\</code>: a backslash is
+    written <code>\\</code>, or the text handed as a parameter.
+    <code>#</code> and <code>--</code> begin a comment, to the line's end,
+    but PostgreSQL's <code>#&gt;</code>, which is refused.</li>
   <li><b>Each thing is written once</b>: a clause, an option of one
     (<code>ef</code>, <code>fuzzy</code>), a word of a field
     (<code>collate</code>), an index's parameter (<code>m</code>) and a

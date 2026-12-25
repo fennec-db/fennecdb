@@ -359,9 +359,10 @@ taken as the text it is.</p>
 one character — of however many bytes. There is no escape character
 unless <code>ESCAPE</code> names one, as in standard SQL and SQLite;
 PostgreSQL's default is <code>\</code>, and a FennecQL string reads
-<code>\</code> as an escape of its own, so <code>'50\%'</code> is the text
-<code>50%</code>: write <code>LIKE '50!%' ESCAPE '!'</code>. A pattern
-that ends in its escape is refused.</p>
+<code>\</code> as an <a href="/docs/fennecql#escapes">escape of its
+own</a>, so <code>'50\%'</code> is the text <code>50%</code>: write
+<code>LIKE '50!%' ESCAPE '!'</code>. A pattern that ends in its escape is
+refused.</p>
 
 <p>A <code>nocase</code> field compares by its case fold wherever it is
 compared, <code>LIKE</code> too, as PostgreSQL's <code>citext</code> does.

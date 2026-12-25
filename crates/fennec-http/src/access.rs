@@ -1972,7 +1972,10 @@ fn claim_name(rest: &str) -> std::result::Result<(String, usize), String> {
 /// A policy line up to its comment: the first `#` outside double or single
 /// quotes. Cut at the first `#` anywhere, `$jwt."https://example.com/#user"` lost
 /// the rest of its line and its rule failed to parse, as did a filter's
-/// `'#general'`; a quoted role (`for "Team #1"`) is read whole too.
+/// `'#general'`; a quoted role (`for "Team #1"`) is read whole too. A `#>`
+/// past a line's first word is PostgreSQL's operator, left for the filter's
+/// parser to refuse: cut there, `notes read where meta #>> '{owner}' =
+/// $jwt.sub` granted every row with a `meta`.
 fn uncommented(line: &str) -> &str {
     let mut quote = None;
     let mut escaped = false;
@@ -1984,7 +1987,11 @@ fn uncommented(line: &str) -> &str {
             Some(_) if c == '\\' => escaped = true,
             Some(q) if c == q => quote = None,
             Some(_) => {}
-            None if c == '#' => return &line[..i],
+            None if c == '#' => {
+                if !line[i..].starts_with("#>") || line[..i].trim().is_empty() {
+                    return &line[..i];
+                }
+            }
             None if c == '"' || c == '\'' => quote = Some(c),
             None => {}
         }
