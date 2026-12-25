@@ -129,3 +129,27 @@ def test_the_relay_hands_writes_on_and_moves_the_cursor_after(client):
     finally:
         client.forget_consumer(consumer)
         client.query(f"drop collection if exists {name}")
+
+
+def test_the_relay_refuses_an_address_that_is_none_and_a_second_place(client):
+    """`--to ""`, a variable left unset, was a traceback once a batch was
+    read; `--to file:...` was opened, and the cursor moved past the batch;
+    of two `--consumer` the second was made on the server, the first left."""
+    relay = [sys.executable, "-m", "fennecdb.relay"]
+    env = dict(os.environ, FENNEC_TOKEN=TOKEN or "")
+    one, two = fresh("relay"), fresh("relay")
+    hook = "http://127.0.0.1:9/hook"
+    only = "a second time: a relay is one consumer's, and hands its writes to one place"
+    for line, words in [
+        ([URL, "--consumer", one, "--to", ""], "argument --to: not an http(s) URL: ''"),
+        ([URL, "--consumer", one, "--to", "file:///dev/null"], "argument --to: not an http(s) URL: 'file:///dev/null'"),
+        (["", "--consumer", one], "argument url: not an http(s) URL: ''"),
+        ([URL, "--consumer", ""], "argument --consumer: a consumer has a name, not an empty one"),
+        ([URL, "--consumer", one, "--consumer", two], f"--consumer {only}"),
+        ([URL, "--consumer", one, "--to", hook, "--to", hook], f"--to {only}"),
+    ]:
+        got = subprocess.run([*relay, *line, "--once"], env=env, capture_output=True, text=True, timeout=60)
+        assert got.returncode == 2 and got.stdout == "", got
+        assert got.stderr.rstrip().endswith(f"error: {words}"), got.stderr
+    # Refused before the server was asked for anything.
+    assert not {one, two} & {c["name"] for c in client.consumers()}

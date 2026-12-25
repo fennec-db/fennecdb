@@ -549,9 +549,7 @@ class Client:
         reads: str = "home",
         retry: Retry | bool = True,
     ):
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme not in ("http", "https"):
-            raise ValueError(f"not an http(s) URL: {url!r}")
+        parts = _address(url)
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
@@ -984,6 +982,14 @@ class _Unsent(Exception):
     stopped it, is what the caller meets once no try is left."""
 
 
+def _address(url: str) -> urllib.parse.SplitResult:
+    """A server's address, or a webhook's, held to being one."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError(f"not an http(s) URL: {url!r}")
+    return parts
+
+
 def _listed(v: Any, what: str) -> list:
     """The items of a list its caller gives, which `what` names. `list` takes
     a text apart into its letters, bytes into numbers and a dict into its
@@ -1153,9 +1159,7 @@ class AsyncClient:
         reads: str = "home",
         retry: Retry | bool = True,
     ):
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme not in ("http", "https"):
-            raise ValueError(f"not an http(s) URL: {url!r}")
+        parts = _address(url)
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
