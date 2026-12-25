@@ -1605,6 +1605,45 @@ fn a_line_is_refused_another_databases_primary_wherever_it_stands() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A writer given another key than its line's is refused before it claims a
+/// generation: a fence, which a server's home and a node's root start as an
+/// archiver does. Claimed first, the line had a generation no one read past,
+/// the archiver trying again without an end and the one with the right key
+/// waiting behind it. A store failing that look is no refusal: the protocol
+/// asks again. Mutations: no look; the look's every error a refusal.
+#[test]
+fn another_key_claims_nothing_of_a_line() {
+    let d = dir("another-key");
+    let p = crate::archive::primary(&d.join("p.fennec"), 1 << 20);
+    p.exec("create collection t (n int)");
+    let m = MemObjects::new();
+    let other = Key::from_hex(&"a5".repeat(32)).unwrap();
+    let settle = Duration::from_secs(3600);
+    let a = following(line_of(m.client(), Some(key())), &p.url, settle);
+    a.until("generation 1 held", || a.said("holding generation 1"));
+    a.finish().unwrap();
+    let before = m.keys();
+    let mis = line_of(m.client(), Some(other));
+    let fence = Fence::start(Arc::clone(&mis), T, opts("other"));
+    let archiver = following(mis, &p.url, settle).refused();
+    for e in [fence.err().expect("a fence of another key"), archiver] {
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+        assert_eq!(
+            e.to_string(),
+            "the line does not open with the key given, and nothing of it was claimed: \
+             gen/0000000001.start: frame 0 does not open: another key, or bytes changed"
+        );
+    }
+    assert_eq!(m.keys(), before, "a refused writer left a key");
+    let c = m.client();
+    let right = line_of(Arc::clone(&c), Some(key()));
+    c.fail_lists(1);
+    let f = Fence::start(right, T, opts("own")).unwrap();
+    assert!(matches!(holding(&f), Status::Holding { gen: 2, .. }));
+    drop(f);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A line's archiver sweeps the uploads in parts earlier generations left
 /// as it begins and again at its settle: one the begin's sweep missed --
 /// its store failing the listing, as a create landing after that sweep is
