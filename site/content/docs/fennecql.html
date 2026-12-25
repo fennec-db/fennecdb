@@ -318,7 +318,8 @@ collections | describe &lt;name&gt; | compact [&lt;name&gt;]
     <code>'C:\Users'</code> would lose its <code>\</code>: a backslash is
     written <code>\\</code>, or the text handed as a parameter.
     <code>#</code> and <code>--</code> begin a comment, to the line's end,
-    but PostgreSQL's <code>#&gt;</code>, which is refused.</li>
+    but PostgreSQL's <code>#&gt;</code>, and its <code>#-</code> before a
+    path, <code>#- '{k}'</code>, which are refused.</li>
   <li><b>Each thing is written once</b>: a clause, an option of one
     (<code>ef</code>, <code>fuzzy</code>), a word of a field
     (<code>collate</code>), an index's parameter (<code>m</code>) and a

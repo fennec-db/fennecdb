@@ -1645,11 +1645,17 @@ fn rule(line: &str) -> std::result::Result<Rule, String> {
         }
         out.push_str(s);
         let stmt = fennec_ql::parse_one(&format!("get _ where {out}")).map_err(|e| {
-            // A refusal names the claim the policy wrote, not the parameter
-            // the rewrite made of it; the last first, `$12` before `$1`.
+            // A refusal names the claim as the policy wrote it, in its quotes
+            // where a name bare is none, not the parameter the rewrite made of
+            // it; the last first, `$12` before `$1`.
             let mut why = format!("the filter: {e}");
             for (k, name) in claims.iter().enumerate().rev() {
-                why = why.replace(&format!("${}", k + 1), &format!("$jwt.{name}"));
+                let bare = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+                let claim = match bare {
+                    true => format!("$jwt.{name}"),
+                    false => format!("$jwt.\"{name}\""),
+                };
+                why = why.replace(&format!("${}", k + 1), &claim);
             }
             why
         })?;
@@ -1980,9 +1986,10 @@ fn claim_name(rest: &str) -> std::result::Result<(String, usize), String> {
 /// quotes. Cut at the first `#` anywhere, `$jwt."https://example.com/#user"` lost
 /// the rest of its line and its rule failed to parse, as did a filter's
 /// `'#general'`; a quoted role (`for "Team #1"`) is read whole too. A `#>`
-/// past a line's first word is PostgreSQL's operator, left for the filter's
-/// parser to refuse: cut there, `notes read where meta #>> '{owner}' =
-/// $jwt.sub` granted every row with a `meta`.
+/// or a `#-` past a line's first word is PostgreSQL's operator
+/// (`lexer::json_operator`), left for the filter's parser to refuse: cut
+/// there, `notes read where meta #>> '{owner}' = $jwt.sub` granted every row
+/// with a `meta`.
 fn uncommented(line: &str) -> &str {
     let mut quote = None;
     let mut escaped = false;
@@ -1995,7 +2002,8 @@ fn uncommented(line: &str) -> &str {
             Some(q) if c == q => quote = None,
             Some(_) => {}
             None if c == '#' => {
-                if !line[i..].starts_with("#>") || line[..i].trim().is_empty() {
+                let operator = fennec_ql::lexer::json_operator(&line[i..]);
+                if !operator || line[..i].trim().is_empty() {
                     return &line[..i];
                 }
             }
@@ -6562,7 +6570,19 @@ mod tests {
                 "notes read where meta #>> '{owner}' = $jwt.sub",
                 path.clone(),
             ),
-            ("notes read where meta#>'{owner}' = $jwt.sub", path),
+            ("notes read where meta#>'{owner}' = $jwt.sub", path.clone()),
+            ("notes read where meta #- '{owner}' = $jwt.sub", path),
+            // A claim in the quotes it is read whole by, as it was written.
+            (
+                r#"notes read where $jwt."https://example.com/admin" or a = 1"#,
+                claim(r#""https://example.com/admin""#),
+            ),
+            // The twelfth claim's parameter holds the first's, `$1`.
+            (
+                "notes read where a in [$jwt.a, $jwt.b, $jwt.c, $jwt.d, $jwt.e, $jwt.f, $jwt.g, \
+                 $jwt.h, $jwt.i, $jwt.j, $jwt.k] or $jwt.last",
+                claim("last"),
+            ),
         ] {
             let e = Access::new(SECRET, bad).err().unwrap_or_default();
             assert!(e.contains(&says), "{bad}: {e}");
@@ -6571,6 +6591,7 @@ mod tests {
             "notes read where owner = $jwt.sub or $jwt.admin = true",
             "notes read where public or owner = $jwt.sub # > a field alone",
             "#> a line's own comment\nnotes read where public",
+            "notes read where public #- a note\nnotes insert #------",
         ] {
             let e = Access::new(SECRET, good).err();
             assert_eq!(e, None, "{good}");

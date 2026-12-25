@@ -355,6 +355,24 @@ fn refused(src: &str, chars: usize, counted: usize, i: usize, why: &str) -> Erro
     Error::Query(format!("position {at}: {why}"))
 }
 
+/// Whether the `#` that `rest` starts with begins one of PostgreSQL's
+/// operators over json, and no comment: `#>`, `#>>`, and `#-`, which takes a
+/// member out, before the path that names it on its line -- a text, a
+/// parameter or an `array[..]`. `#-----` and `#- a note` stay comments.
+pub fn json_operator(rest: &str) -> bool {
+    match rest.as_bytes() {
+        [_, b'>', ..] => true,
+        [_, b'-', past @ ..] => {
+            let blank = past.iter().take_while(|b| matches!(b, b' ' | b'\t'));
+            match past.get(blank.count()..).unwrap_or_default() {
+                [b'\'' | b'"' | b'$', ..] => true,
+                path => (path.get(..6)).is_some_and(|w| w.eq_ignore_ascii_case(b"array[")),
+            }
+        }
+        _ => false,
+    }
+}
+
 /// The letter or the digit `e` after a `\` at byte `i`, none of `\n`, `\t`,
 /// `\r` and `\0`: the character it says, and how many bytes from it on it
 /// takes. JSON's `\b`, `\f` and `\u00e9` are JSON's, by the one reading of a
@@ -726,8 +744,9 @@ pub(crate) const UNTERMINATED: &str = "unterminated string";
 ///
 /// It is the lexer's reading but for two texts the lexer refuses anyway: a
 /// number whose exponent's sign is followed by a `-` (`1e--2`), where it
-/// sees a comment the lexer does not reach, and one holding `#>`, read on
-/// past where the lexer stops. `the_gate_reads_as_the_lexer` holds it to
+/// sees a comment the lexer does not reach, and one holding PostgreSQL's
+/// `#>` or `#-`, read on past where the lexer stops (`#- array[..]` as the
+/// comment it is but for its word). `the_gate_reads_as_the_lexer` holds it to
 /// the lexer over generated texts.
 #[derive(Clone, Debug, Default)]
 pub struct Unclosed {
@@ -742,10 +761,12 @@ pub struct Unclosed {
     /// Outside a string and a comment, the byte before was a `-`: one more
     /// starts a comment.
     dash: bool,
-    /// The byte before was a `#`: a `>` after it makes no comment of it --
-    /// pgvector's `<#>`, or PostgreSQL's `#>`, which the lexer refuses --
-    /// and anything else is the comment's.
-    hash: bool,
+    /// 1 where the byte before was a `#`: a `>` after it makes no comment of
+    /// it -- pgvector's `<#>`, or PostgreSQL's `#>`, which the lexer refuses
+    /// -- and anything else is the comment's but a `-`. 2 past that and the
+    /// blanks after it: a quote or a `$` is the path of PostgreSQL's `#-`
+    /// ([`json_operator`]), and anything else the comment's.
+    hash: u8,
     /// The byte before ends a name -- a letter, a digit, `_`, a byte of a
     /// character outside ASCII -- or a quoted key: a `.` after it may lead
     /// a path's quoted key.
@@ -784,11 +805,17 @@ impl Unclosed {
                 }
                 continue;
             }
-            if std::mem::take(&mut self.hash) {
-                if b != b'>' {
-                    self.comment = b != b'\n';
+            match (std::mem::take(&mut self.hash), b) {
+                (0, _) | (2, b'"' | b'\'' | b'$') => {}
+                (1, b'>') => continue,
+                (1, b'-') | (2, b' ' | b'\t') => {
+                    self.hash = 2;
+                    continue;
                 }
-                continue;
+                _ => {
+                    self.comment = b != b'\n';
+                    continue;
+                }
             }
             let dash = std::mem::take(&mut self.dash);
             let name = std::mem::replace(
@@ -799,7 +826,7 @@ impl Unclosed {
             match b {
                 b'"' if dot => self.quote = KEY,
                 b'"' | b'\'' => self.quote = b,
-                b'#' => self.hash = true,
+                b'#' => self.hash = 1,
                 b'-' => match dash {
                     true => self.comment = true,
                     false => self.dash = true,
@@ -1237,9 +1264,9 @@ fn lex_with(
         }
         // comment: -- to end of line, # is accepted too
         if c == '#' || (c == '-' && after_is(b, i, b'-')) {
-            // PostgreSQL's `j #> '{k}'` and `#>>`: a comment, they left `del
-            // docs where j`, every row.
-            if c == '#' && after_is(b, i, b'>') && !crate::stored() {
+            // PostgreSQL's `j #> '{k}'`, `#>>` and `#-`: a comment, they left
+            // `del docs where j`, every row.
+            if c == '#' && json_operator(src.get(i..).unwrap_or_default()) && !crate::stored() {
                 return Err(refused(src, chars, counted, i, crate::parser::JSON_PATH));
             }
             while i < b.len() && b[i] != b'\n' {
@@ -2049,9 +2076,16 @@ mod tests {
             }
             // comment: -- to end of line, # is accepted too
             if c == '#' || (c == '-' && i + 1 < b.len() && b[i + 1] == '-') {
-                // PostgreSQL's `#>` and `#>>`, refused since a comment lost
-                // what followed one.
-                if c == '#' && b.get(i + 1) == Some(&'>') {
+                // PostgreSQL's `#>`, `#>>` and `#-` before a path, refused
+                // since a comment lost what followed one.
+                let line: String = b[i..].iter().take_while(|c| **c != '\n').collect();
+                let path = line
+                    .strip_prefix("#-")
+                    .map(|p| p.trim_start_matches([' ', '\t']));
+                let deletes = path.is_some_and(|p| {
+                    p.starts_with(['\'', '"', '$']) || p.to_lowercase().starts_with("array[")
+                });
+                if deletes || line.starts_with("#>") {
                     let why = crate::parser::JSON_PATH;
                     return Err(Error::Query(format!("position {i}: {why}")));
                 }
@@ -2523,6 +2557,11 @@ mod tests {
             "'ü\\d'",
             "#>",
             "#>>",
+            "#-",
+            "#- 'a'",
+            "#-$1",
+            "#-\t Array[",
+            "#- a",
             "2026-01-01",
             "2026-1-1",
             "2026",
@@ -2628,6 +2667,9 @@ mod tests {
             "<#>",
             "<#",
             "#>",
+            "#-",
+            "#- \t",
+            "$",
             "<->",
             // A quoted key, after a name's dot, and a dot after anything.
             ".",

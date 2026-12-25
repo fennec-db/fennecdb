@@ -234,6 +234,23 @@ fn a_hash_arrow_is_no_comment() {
         }
     }
     assert_eq!(rows_after("del docs where a #>> '1' = 'x'"), 3);
+    assert_eq!(rows_after("del docs where a #- '{k}' = '{}'"), 3);
+    for path in [
+        "$1",
+        "\"{k}\"",
+        "  '{k}'",
+        "\t$path",
+        "array['k']",
+        "ARRAY['k', 'l']",
+    ] {
+        for text in [
+            format!("update t set j = j #-{path} where id = 1"),
+            format!("get t where (j #- {path}) = 1"),
+        ] {
+            let (at, words) = refused(&text);
+            assert_eq!(Some(at), text.find('#'), "{text}: {words}");
+        }
+    }
     // Any other `#` begins its comment, and pgvector's `<#>` is no `#`.
     alike("get docs where a = 1 # the first", "get docs where a = 1");
     alike(
@@ -241,6 +258,22 @@ fn a_hash_arrow_is_no_comment() {
         "get docs where a = 1",
     );
     alike("get docs where b = '#>'", "get docs where b = \"#>\"");
+    // A `#-` before anything but a path is the comment it looks like: a rule
+    // under a heading, a note of a list.
+    for note in [
+        "#-----",
+        "#- the first",
+        "#-",
+        "#- ",
+        "#-- 'x'",
+        "#- - $1",
+        "#-1",
+    ] {
+        alike(
+            &format!("get docs {note}\n where a = 1"),
+            "get docs where a = 1",
+        );
+    }
     read("select id from t order by v <#> '[1, 0]' limit 2");
     // The shell reads on to the end of the statement either way, and the
     // refusal stands.
@@ -249,6 +282,16 @@ fn a_hash_arrow_is_no_comment() {
     assert!(gate.is_open());
     gate.feed(" = 'x')\n");
     assert!(!gate.is_open());
+    for (text, open) in [
+        ("get docs where (j #- '{k}'", true),
+        ("get docs where (j #-  $1)", false),
+        ("get docs where a = 1 #- it's (a note", false),
+        ("get docs #- 'a text", true),
+    ] {
+        let mut gate = fennec_ql::lexer::Unclosed::default();
+        gate.feed(text);
+        assert_eq!(gate.is_open(), open, "{text}");
+    }
 }
 
 /// A column's type is the words before its rules, and only a type's: read

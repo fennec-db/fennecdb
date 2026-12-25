@@ -217,10 +217,14 @@ twenty least of every document that matched, a `near`'s refused for an
 aggregate nobody wrote.
 
 **What the lexer takes.** `#` begins a comment, and so began PostgreSQL's `#>`
-and `#>>`: `del docs where j #>> '{k}' = 'x'` was `del docs where j`. The
-operator is refused in `->>`'s words. The two other readers of a `#` leave it
-to the lexer: the shell's `Unclosed`, a `>` after one making no comment of it,
-pgvector's `<#>` among them, and a `--policy` file's (`access::uncommented`),
+and `#>>`: `del docs where j #>> '{k}' = 'x'` was `del docs where j`. So did
+`#-`, which takes a member out: `update t set j = j #- '{k}' where id = 1`
+wrote every row. They are refused in `->>`'s words (`lexer::json_operator`),
+`#-` where a quote, a `$` or an `array[` follows it on its line, a path, so
+that `#-----` and `#- a note` stay the comments they look like. The two other
+readers of a `#` leave them
+to the lexer: the shell's `Unclosed`, neither making a comment of it,
+nor pgvector's `<#>`, and a `--policy` file's (`access::uncommented`),
 where `notes read where meta #>> '{owner}' = $jwt.sub` granted every row with
 a `meta`. `2026-01-01` with no quotes was 2024, two seconds into 1970; the
 shape alone is refused, where a number ends at a `-`, and `2026 - 1 - 1` is
