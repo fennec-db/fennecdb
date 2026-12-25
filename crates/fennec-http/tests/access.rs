@@ -2695,6 +2695,64 @@ fn a_rule_over_a_path_checks_writes_by_the_path() {
     );
 }
 
+/// A rule reading a field its collection does not hold refuses a write as
+/// it refuses a read, 404 naming the field: read as `null`, `ownr != 'ann'`
+/// let in the row it was to keep out, and nothing ever said so of a rule
+/// granting `insert` alone. A field the row leaves out is `null`, as it was.
+#[test]
+fn a_write_under_a_rule_naming_no_field_is_refused_as_a_read_is() {
+    let n = start_with(
+        "notes read,write where ownr != 'ann'\n\
+         docs  insert     where lockd is null\n\
+         tags  insert     where not (ownr = 'ann')\n\
+         metas insert     where title.owner != 'ann'\n\
+         logs  read,write where owner != 'ann' and meta.team is null\n\
+         moves read\n\
+         moves update     where new.stat = 'done'\n",
+        &[
+            "create collection notes (owner text)",
+            "create collection docs (locked bool)",
+            "create collection tags (owner text)",
+            "create collection metas (title text)",
+            "create collection logs (owner text, meta json)",
+            "create collection moves (state text)",
+            "put notes {owner: \"bob\"}",
+            "put moves {state: \"new\"}",
+        ],
+    );
+    let bob = n.token(r#"{"sub":"bob"}"#);
+    let said = |sql: &str| n.query(&bob, sql);
+    let missing = |field: &str, c: &str| {
+        let error = format!(r#"{{"error":"field `{field}` in collection `{c}`"}}"#);
+        (404, error)
+    };
+    assert_eq!(
+        said("insert notes {owner: \"ann\"}"),
+        missing("ownr", "notes")
+    );
+    assert_eq!(said("get notes").0, 404);
+    assert_eq!(said("insert docs {locked: true}"), missing("lockd", "docs"));
+    assert_eq!(
+        said("insert tags {owner: \"ann\"}"),
+        missing("ownr", "tags")
+    );
+    assert_eq!(said("set moves {state: \"x\"}"), missing("stat", "moves"));
+    let (status, body) = said("insert metas {title: \"a\"}");
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("`title.owner` is a path"), "{body}");
+    for (c, held) in [("notes", 1), ("docs", 0), ("tags", 0), ("metas", 0)] {
+        let count = n.query(ROOT, &format!("get {c} count")).1;
+        assert_eq!(count, format!(r#"[{{"count":{held}}}]"#), "{c}");
+    }
+    let state = n.query(ROOT, "get moves select state").1;
+    assert_eq!(state, r#"[{"state":"new"}]"#);
+    // Left out of the row, a field and a path of a json one are `null`.
+    assert_eq!(said("insert logs {meta: {}}").0, 200);
+    assert_eq!(said("insert logs {owner: \"bob\"}").0, 200);
+    assert_eq!(said("insert logs {owner: \"ann\"}").0, 403);
+    assert_eq!(said("insert logs {meta: {team: 1}}").0, 403);
+}
+
 /// `--jwt-keys`' file read again as it changes, through a request: a
 /// rotation put in place by a rename is taken at a look, the key it took
 /// out refusing its tokens from then on; a file that does not parse leaves

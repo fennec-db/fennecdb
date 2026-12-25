@@ -4188,7 +4188,7 @@ impl RowAccess for Written<'_> {
         self.0.id
     }
     fn field(&mut self, name: &str) -> Result<Value> {
-        Ok(read(self.0, name))
+        read(self.0, self.1, name)
     }
     fn text_order(&self, name: &str) -> fennec_core::collate::TextOrder {
         order_of(self.1, name)
@@ -4197,12 +4197,25 @@ impl RowAccess for Written<'_> {
 
 /// A field of `doc`, or a path into a json one, as a filter reads it off a
 /// stored row: through [`Document::get`] alone, a rule's `meta.owner`
-/// read `null` of every document written, and refused each.
-fn read(doc: &Document, name: &str) -> Value {
+/// read `null` of every document written, and refused each. One `schema`
+/// has none of is refused as a read under the rule is (404): read as
+/// `null`, a rule denying by a field misspelt -- `ownr != 'ann'`, `lockd is
+/// null` -- let in every row it was to keep out. Asked of a document
+/// leaving the field out alone, so that one holding it costs what it did.
+fn read(doc: &Document, schema: &Schema, name: &str) -> Result<Value> {
     if name == "id" {
-        return Value::Int(doc.id as i64);
+        return Ok(Value::Int(doc.id as i64));
     }
-    doc.at(name).cloned().unwrap_or(Value::Null)
+    if let Some(v) = doc.at(name) {
+        return Ok(v.clone());
+    }
+    match schema.field(name).is_some() || schema.path_of(name)?.is_some() {
+        true => Ok(Value::Null),
+        false => Err(Error::NotFound(format!(
+            "field `{name}` in collection `{}`",
+            schema.name
+        ))),
+    }
 }
 
 fn order_of(schema: &Schema, name: &str) -> fennec_core::collate::TextOrder {
@@ -4222,10 +4235,10 @@ impl RowAccess for Pair<'_> {
         self.0.id
     }
     fn field(&mut self, name: &str) -> Result<Value> {
-        Ok(match name.strip_prefix(NEW) {
-            Some(after) => read(self.1, after),
-            None => read(self.0, name),
-        })
+        match name.strip_prefix(NEW) {
+            Some(after) => read(self.1, self.2, after),
+            None => read(self.0, self.2, name),
+        }
     }
     fn text_order(&self, name: &str) -> fennec_core::collate::TextOrder {
         order_of(self.2, name.strip_prefix(NEW).unwrap_or(name))
