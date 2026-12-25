@@ -1691,7 +1691,9 @@ public struct Query: Sendable {
     /// Puts a document, or a list of them: how many it wrote, which with
     /// `ifAbsent` leaves out those already held. None is no statement.
     /// `require`: refused (`.unmet`) unless it wrote exactly that many;
-    /// `reason` beside it, what the error's `reason` says.
+    /// `reason` beside it, what the error's `reason` says. In a synced
+    /// database the count is the device's: a row the server alone holds is
+    /// counted, and the server keeps its own.
     @discardableResult
     public func insert(_ docs: any FennecValue, ifAbsent: Bool = false, require: Int? = nil, reason: String? = nil) async throws -> Int {
         let v = try docs.fennecValue()

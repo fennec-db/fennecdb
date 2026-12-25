@@ -15,6 +15,33 @@ pub fn member<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
     }
 }
 
+/// Refuses a member of `v` that is none of those `what` takes, which
+/// [`member`] would pass over: a shape's `were`, read as no filter, put
+/// every row on the device.
+pub fn only(v: &Value, what: &str, takes: &[&str]) -> Result<()> {
+    let Value::Object(m) = v else {
+        return Ok(());
+    };
+    match m.iter().find(|(k, _)| !takes.contains(&k.as_str())) {
+        None => Ok(()),
+        Some((k, _)) => Err(Error::Query(format!(
+            "{what} takes {}, not `{k}`",
+            both(takes)
+        ))),
+    }
+}
+
+/// `` `a`, `b` and `c` ``.
+pub fn both(names: &[&str]) -> String {
+    let last = names.len().saturating_sub(1);
+    let one = |(i, n): (usize, &&str)| match i {
+        0 => format!("`{n}`"),
+        i if i == last => format!(" and `{n}`"),
+        _ => format!(", `{n}`"),
+    };
+    names.iter().enumerate().map(one).collect()
+}
+
 /// FennecQL's identifier rule, as the builders and the lexer read it.
 pub fn ident(name: &str, what: &str) -> Result<String> {
     let mut chars = name.chars();
@@ -40,6 +67,7 @@ pub struct Spec {
 
 /// `{collection, where?, select?, key?}`.
 pub fn spec(v: &Value) -> Result<Spec> {
+    only(v, "a shape", &["collection", "where", "select", "key"])?;
     let collection = match member(v, "collection") {
         Some(Value::Text(c)) => ident(c, "collection")?,
         _ => {
@@ -55,6 +83,12 @@ pub fn spec(v: &Value) -> Result<Spec> {
     };
     let select = match member(v, "select") {
         None | Some(Value::Null) => None,
+        // `[]` was the ids alone, every other field of a row null.
+        Some(Value::List(cols)) if cols.is_empty() => {
+            return Err(Error::Query(
+                "a shape's `select` is a list of the fields it takes, one at least".into(),
+            ))
+        }
         Some(Value::List(cols)) => {
             let mut out = vec!["id".to_string()];
             for c in cols {
@@ -111,6 +145,12 @@ fn where_params(w: &Value) -> Result<Vec<(String, String)>> {
         let field = ident(field, "field")?;
         match spec {
             Value::Null => out.push((field, "is.null".into())),
+            // As the builders refuse it: no condition, it was every row.
+            Value::Object(ops) if ops.is_empty() => {
+                return Err(Error::Query(format!(
+                    "empty condition object (field: {field})"
+                )))
+            }
             Value::Object(ops) => {
                 for (k, v) in ops {
                     if k == "not" {
@@ -275,6 +315,40 @@ mod tests {
         ] {
             assert!(spec(&json::parse_json(bad).unwrap()).is_err(), "{bad}");
         }
+    }
+
+    /// What a shape says is read whole or refused in the page's words: a
+    /// member or a condition passed over put every row on the device, and a
+    /// `select` of nothing rows of null.
+    #[test]
+    fn a_shape_is_read_whole() {
+        let why = |src: &str| match spec(&json::parse_json(src).unwrap()) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("{src}"),
+        };
+        for name in ["were", "Where", "filter", "fields"] {
+            assert_eq!(
+                why(&format!(r#"{{"collection":"t","{name}":{{"a":1}}}}"#)),
+                format!(
+                    "query error: a shape takes `collection`, `where`, `select` and `key`, not \
+                     `{name}`"
+                )
+            );
+        }
+        for (src, says) in [
+            (
+                r#"{"collection":"t","where":{"a":{}}}"#,
+                "empty condition object (field: a)",
+            ),
+            (
+                r#"{"collection":"t","select":[]}"#,
+                "a shape's `select` is a list of the fields it takes, one at least",
+            ),
+        ] {
+            assert_eq!(why(src), format!("query error: {says}"));
+        }
+        let whole = r#"{"collection":"t","where":{},"select":null,"key":null}"#;
+        assert!(params(whole).is_empty());
     }
 
     #[test]

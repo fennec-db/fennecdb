@@ -617,6 +617,104 @@ fn a_restart_keeps_its_pending_writes_and_its_cursor() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A start's configuration and a signal are read whole or refused, nothing
+/// made and nothing changed: a seed missing or cut short gave two devices
+/// one key for their writes, a `tokn` a replica signed in to nothing, and an
+/// `onlin` a sync that stayed online.
+#[test]
+fn a_start_and_a_signal_are_read_whole_or_refused() {
+    const SEED: &str = "0123456789ABCDEF0123456789abcdef";
+    let start = |body: &str| {
+        let mut db = Database::new();
+        let r = Sync::start(&mut db, body)
+            .map(drop)
+            .map_err(|e| e.to_string());
+        let made = db.query(&fennec_ql::parse_one("collections").unwrap(), &[]);
+        let none = matches!(made, Ok(Response::Schemas(s)) if s.is_empty());
+        assert_eq!(r.is_err(), none, "{body}");
+        r
+    };
+    let with = |rest: &str| format!(r#"{{"url":"{URL}","seed":"{SEED}","shapes":{SHAPES}{rest}}}"#);
+    assert_eq!(start(&with("")), Ok(()));
+    assert_eq!(start(&with(r#","token":null"#)), Ok(()));
+    assert_eq!(
+        start(&with(r#","tokn":"t0""#)).unwrap_err(),
+        "query error: sync: the configuration takes `url`, `token`, `seed` and `shapes`, not `tokn`"
+    );
+    assert_eq!(
+        start(&with(r#","token":5"#)).unwrap_err(),
+        "query error: sync: `token` is a text"
+    );
+    let needed = "query error: sync: `seed` is 32 hexadecimal digits, random and new at each \
+                  start: the keys the writes are sent under are made from it";
+    for seed in [
+        "",
+        r#""seed":"","#,
+        r#""seed":"ab","#,
+        r#""seed":"0123456789abcdef0123456789abcde","#,
+        r#""seed":"0123456789abcdef0123456789abcdef0","#,
+        r#""seed":"3dba27e7-3769-45d2-a0b3-fa91d131","#,
+        r#""seed":"0123456789abcdef0123456789abcd\u00e9","#,
+        r#""seed":12,"#,
+    ] {
+        let body = format!(r#"{{"url":"{URL}",{seed}"shapes":{SHAPES}}}"#);
+        assert_eq!(start(&body).unwrap_err(), needed, "{seed}");
+    }
+
+    let mut w = World::new();
+    for (signal, says) in [
+        (
+            r#"{"onlin":false}"#,
+            "a signal takes `online`, `token`, `token_failed` and `stop`, not `onlin`",
+        ),
+        (
+            r#"{"online":"false"}"#,
+            "a signal's `online` is true or false",
+        ),
+        (r#"{"stop":"true"}"#, "a signal's `stop` is true or false"),
+        (r#"{"token":5}"#, "a signal's `token` is a text"),
+        (
+            r#"{"online":false,"token_failed":null}"#,
+            "a signal's `token_failed` is a text",
+        ),
+        (
+            "{}",
+            "a signal says one of `online`, `token`, `token_failed` and `stop`",
+        ),
+        (
+            "false",
+            "a signal says one of `online`, `token`, `token_failed` and `stop`",
+        ),
+    ] {
+        let e = w.sync.signal(&mut w.client, signal).unwrap_err();
+        assert_eq!(e.to_string(), format!("query error: {says}"), "{signal}");
+        assert_eq!(w.state(), "online", "{signal}");
+    }
+    w.sync.signal(&mut w.client, r#"{"online":false}"#).unwrap();
+    assert_eq!(w.state(), "offline");
+}
+
+/// An `if absent` answers what the replica wrote, which passes over a row it
+/// holds: told 1, a lock another holds read as taken. A name the server
+/// alone holds is counted still, the server's answer keeping its row.
+#[test]
+fn an_insert_if_absent_answers_what_the_replica_wrote() {
+    let mut w = World::new();
+    let put = |w: &mut World, sql: &str| match w.write(sql, "") {
+        Ok(Response::Affected(n)) => n,
+        r => panic!("{sql}: {r:?}"),
+    };
+    assert_eq!(
+        put(&mut w, "put tasks {id: 7, title: 'a', status: 'open'}"),
+        1
+    );
+    let held = "put tasks {id: 7, title: 'b', status: 'open'} if absent";
+    assert_eq!(put(&mut w, held), 0);
+    let two = "put tasks [{id: 7, title: 'b', status: 'open'}, {id: 8, title: 'c', \
+               status: 'open'}] if absent";
+    assert_eq!(put(&mut w, two), 1);
+}
+
 #[test]
 fn what_a_replica_cannot_take_is_refused() {
     let mut w = World::new();

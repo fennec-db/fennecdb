@@ -428,7 +428,7 @@ fn what_a_sync_applies_is_written_behind_the_lock_too() {
         "",
         &[],
     );
-    let config = r#"{"url":"https://example.test","token":"tk","seed":"ab","shapes":[{"collection":"tasks","key":"key"}]}"#;
+    let config = r#"{"url":"https://example.test","token":"tk","seed":"0123456789abcdef0123456789abcdef","shapes":[{"collection":"tasks","key":"key"}]}"#;
     let mut out = std::ptr::null_mut();
     // SAFETY: pointers and lengths of live `&str`s and slices, or NULL as
     // fennec.h's *Pointers and lengths* allows; the out pointers locals' or

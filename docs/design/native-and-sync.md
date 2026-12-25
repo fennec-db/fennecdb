@@ -39,7 +39,14 @@ with it, whose change a later change's `seq` then passed over, the replica
 missing it until its next seed; a vector parameter left null for a `put`
 to store. No binding hands one over -- Swift a buffer's base and count,
 Dart at least a byte, JNI a `Vec`'s -- and `tests/bounds.rs` holds the
-refusal ([compatibility.md](compatibility.md#what-10-refuses-that-v020-took)). A panic leaves
+refusal ([compatibility.md](compatibility.md#what-10-refuses-that-v020-took)).
+So is a bit `fennec_open` does not know (`no fennec_open flag 0x8`), as an
+unknown schema mode and sync event already were: a 1.x will add a flag, and
+a library that took every bit would answer as if it kept the promise.
+`params` is a JSON array or refused (`json::PARAMS_LIST`), and no longer
+than the text names (`query::none_spare`,
+[fennecql.md](fennecql.md#parameters-counted)): an object was `$1`'s value,
+which no row's `a` equals, so `del docs where a != $1` took them all. A panic leaves
 the database as a failed write does, as a server's does
 ([engine.md](engine.md#blocks)): the lock it poisoned is taken as it
 stands, and the write side is `fennec_abi::held::Writing`, which puts back
@@ -369,8 +376,20 @@ management. So `fennec_abi::sync` does no I/O -- a binding feeds it events
 `URLSession`, `HttpURLConnection` (Android's and the JVM's, one loop for
 both) or `dart:io`'s `HttpClient`, every event handed to the core in turn on
 one serial queue so a stream's bytes stay in order and no action outruns
-its cancel. Porting `FennecSync` would have been three more copies of the
-optimistic writes, the key reconciliation and the cursors, tested apiece;
+its cancel. What it is handed
+at its start and in a signal is read whole or refused (`shape::only`): a
+member it does not take, a `token` or a flag of another type, a signal that
+says nothing, a shape's `select` of no field or a field's `{}`. A shape's
+`were` was no filter, so every row landed on the device, and `{"onlin":
+false}` left the sync online, each told nothing. The `seed` is 32
+hexadecimal digits or the start is refused (`SEED`): what was missing or not
+hexadecimal counted as 0, so two devices drew one `Idempotency-Key` for
+their first writes, the second told its own was used for another request,
+and one device started again was answered its earlier writes, its later ones
+lost with a status saying all was well. That a start needs a new one cannot
+be seen from here, so fennec.h says it; a seed of the library's own can come
+in a 1.x, a missing one being refused. Porting `FennecSync` would have been
+three more copies of the optimistic writes, the key reconciliation and the cursors, tested apiece;
 here the logic is once, held to the scenario file (below), and each
 binding's loop is a page. A write
 through `fennec_query` to a shape's collection is the sync's
@@ -411,7 +430,10 @@ back (below). A
 replica reopened sends its queue before opening its streams. An update of
 an unanswered insert reaches the server's copy by its key as well
 (`fennec_ql::spans` keeps each statement's own text for the `/batch` lines,
-an insert rendered as the builders render it, every value a parameter); an
+an insert rendered as the builders render it, every value a parameter), and
+answers how many documents the replica wrote, an `if absent` passing over a
+row it holds -- a lock held was told taken -- where a row the server alone
+holds is still counted, its answer the server's to give; an
 insert the shape does not hold loses its temporary row once a stream passes
 the write's `Fennec-Seq`; a seed writes over and deletes the rest, keeping
 unanswered writes' rows, rather than clearing first (a row that stayed
@@ -737,7 +759,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 134 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 136 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the

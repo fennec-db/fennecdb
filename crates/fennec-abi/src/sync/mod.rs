@@ -897,6 +897,10 @@ const NAMED: &str = "a synced database runs no named statement: `call`, `create 
                      `drop statement` go to the server through its HTTP client, and what a call \
                      writes comes back through the shapes' streams";
 
+/// A start's seed missing, short or not hexadecimal.
+const SEED: &str = "sync: `seed` is 32 hexadecimal digits, random and new at each start: the \
+                    keys the writes are sent under are made from it";
+
 /// What [`Sync::write`] made of one statement.
 struct Applied {
     /// The lines the server is sent: a text and its parameters.
@@ -909,28 +913,36 @@ struct Applied {
 
 impl Sync {
     /// Attaches a sync to `db`: `config` is
-    /// `{"url":..,"token":..,"seed":"<hex>","shapes":[{collection,where?,select?,key?}]}`.
-    /// Makes the sync's own collections and reads what they hold; asks
-    /// for nothing yet -- [`Sync::actions`] says what to do first.
+    /// `{"url":..,"token":..,"seed":"<32 hex>","shapes":[{collection,where?,select?,key?}]}`,
+    /// read whole: any other member, and a seed that is not 32 hexadecimal
+    /// digits, is refused -- read as the digits it had, two devices, or two
+    /// starts of one, gave their writes one key, and a server answered the
+    /// second's as the first's. Makes the sync's own collections and reads
+    /// what they hold; asks for nothing yet -- [`Sync::actions`] says what
+    /// to do first.
     pub fn start(db: &mut Database, config: &str) -> Result<Sync> {
         let cfg = json::parse_json(config)?;
+        let takes = ["url", "token", "seed", "shapes"];
+        shape::only(&cfg, "sync: the configuration", &takes)?;
         let url = match shape::member(&cfg, "url") {
             Some(Value::Text(u)) if !u.is_empty() => u.trim_end_matches('/').to_string(),
             _ => return Err(Error::Query("sync: `url` is required".into())),
         };
         let token = match shape::member(&cfg, "token") {
-            Some(Value::Text(t)) if !t.is_empty() => Some(t.clone()),
+            Some(Value::Text(t)) => Some(t.clone()).filter(|t| !t.is_empty()),
+            None | Some(Value::Null) => None,
+            Some(_) => return Err(Error::Query("sync: `token` is a text".into())),
+        };
+        let digits = |t: &&String| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit());
+        let seed = match shape::member(&cfg, "seed") {
+            Some(Value::Text(t)) => Some(t).filter(digits),
             _ => None,
         };
-        let seed = match shape::member(&cfg, "seed") {
-            Some(Value::Text(h)) => h.clone(),
-            _ => String::new(),
+        let Some((a, b)) = seed.and_then(|t| t.split_at_checked(16)) else {
+            return Err(Error::Query(SEED.into()));
         };
         let lane = |s: &str| u64::from_str_radix(s, 16).unwrap_or(0);
-        let rng = Rng(
-            lane(seed.get(..16).unwrap_or(&seed)),
-            lane(seed.get(16..32).unwrap_or("")) ^ 0x6a09_e667_f3bc_c908,
-        );
+        let rng = Rng(lane(a), lane(b) ^ 0x6a09_e667_f3bc_c908);
         let mut shapes: Vec<Shape> = Vec::new();
         if let Some(Value::List(list)) = shape::member(&cfg, "shapes") {
             for s in list {
@@ -2328,9 +2340,32 @@ impl Sync {
     }
 
     /// `{"online":bool}`, `{"token":".."}`, `{"token_failed":".."}` or
-    /// `{"stop":true}`.
+    /// `{"stop":true}`, read whole before any of it acts: `{"onlin":false}`
+    /// and `{"online":"false"}` changed nothing, and said nothing of it.
     pub fn signal(&mut self, db: &mut Database, json_text: &str) -> Result<()> {
         let v = json::parse_json(json_text)?;
+        let takes = ["online", "token", "token_failed", "stop"];
+        shape::only(&v, "a signal", &takes)?;
+        let mut said = false;
+        for name in takes {
+            let is = match (name, shape::member(&v, name)) {
+                (_, None) => continue,
+                ("online" | "stop", Some(Value::Bool(_))) => "",
+                ("online" | "stop", _) => "true or false",
+                (_, Some(Value::Text(_))) => "",
+                _ => "a text",
+            };
+            if !is.is_empty() {
+                return Err(Error::Query(format!("a signal's `{name}` is {is}")));
+            }
+            said = true;
+        }
+        if !said {
+            return Err(Error::Query(format!(
+                "a signal says one of {}",
+                shape::both(&takes)
+            )));
+        }
         if let Some(Value::Text(t)) = shape::member(&v, "token") {
             self.handed(db, Some(t.clone()).filter(|t| !t.is_empty()))?;
         }
@@ -3208,7 +3243,11 @@ impl Sync {
                     *absent = *if_absent;
                     *req = require.clone();
                 }
-                db.execute_with(&st, &[])?;
+                // What was written here: an `if absent` passes over a row the
+                // replica holds, and told it wrote each document given, a
+                // lock another holds read as taken. One the server alone
+                // holds is still counted, and its answer refuses or keeps it.
+                let response = db.execute_with(&st, &[])?;
                 undo.push_str(",\"del\":[");
                 undo.push_str(
                     &fresh
@@ -3223,7 +3262,7 @@ impl Sync {
                 Ok(Applied {
                     lines: vec![(line, line_params)],
                     undo,
-                    response: Response::Affected(count),
+                    response,
                     temps,
                 })
             }

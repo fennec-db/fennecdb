@@ -56,6 +56,22 @@
       ]
     },
     {
+      "name": "the core refuses a shape of a member it does not take",
+      "covers": "mobile.html#sync, fennec.h: what a shape leaves out lands on the device, so a misspelt where is an error and never every row",
+      "shapes": [{"collection": "tasks", "were": {"status": "open"}}],
+      "steps": [
+        {"do": "start", "only": "native", "expect": {"error": "a shape takes `collection`, `where`, `select` and `key`, not `were`", "requests": [], "streams": []}}
+      ]
+    },
+    {
+      "name": "the core refuses a shape's field of no condition",
+      "covers": "mobile.html#sync, fennec.h: {} beside a field was every row, as the builders refuse it",
+      "shapes": [{"collection": "tasks", "where": {"status": {}}}],
+      "steps": [
+        {"do": "start", "only": "native", "expect": {"error": "empty condition object (field: status)", "requests": [], "streams": []}}
+      ]
+    },
+    {
       "name": "two shapes over one collection are refused",
       "covers": "sync.html#shapes: one collection per shape",
       "shapes": [{"collection": "tasks", "where": {"status": "open"}}, {"collection": "tasks", "where": {"status": "closed"}}],

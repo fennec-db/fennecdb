@@ -1840,7 +1840,12 @@ fn parse_members(
     Ok(out)
 }
 
-/// Turns a JSON array into a parameter list.
+/// What parameters that are no list are refused with.
+pub const PARAMS_LIST: &str = "`params` is a list: [2024, \"rust\"]";
+
+/// Turns a JSON array into a parameter list, nothing into an empty one:
+/// anything else is refused, where `{"a": 1}` was `$1`'s value, and `del
+/// docs where a != $1` took every row.
 ///
 /// A top-level array is a parameter *list*, not a vector: here `parse`'s
 /// "all numbers means vector" shortcut would lose types (`[1999, 2023]` ->
@@ -1866,11 +1871,7 @@ fn params(src: &str, exact: bool) -> Result<Vec<Value>> {
     let mut i = 0;
     skip_ws(t, &mut i);
     if t.as_bytes().get(i) != Some(&b'[') {
-        // A single value is accepted too.
-        return Ok(vec![match exact {
-            true => parse_json(t)?,
-            false => parse(t)?,
-        }]);
+        return Err(Error::Query(PARAMS_LIST.into()));
     }
     let items = parse_array_at(t, &mut i, 0, exact)?;
     skip_ws(t, &mut i);

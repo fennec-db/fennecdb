@@ -424,7 +424,9 @@ pub extern "C" fn fennec_version() -> *const c_char {
 
 /// Opens the file at `path` (made when missing) and writes its handle.
 /// `flags`: `FENNEC_OPEN_NO_SYNC`, `FENNEC_OPEN_IN_MEMORY`,
-/// `FENNEC_OPEN_NO_AUTO_COMPACT`. A file open
+/// `FENNEC_OPEN_NO_AUTO_COMPACT`; any other bit is refused
+/// (`FENNEC_MISUSE`), since a flag a later version adds would be a promise
+/// this one does not keep. A file open
 /// already -- under another handle, or by another process, an app extension
 /// sharing the app's container -- is refused (`FENNEC_LOCKED`).
 ///
@@ -467,6 +469,13 @@ pub fn open_wrapped(
     flags: u32,
     wrap: Box<fennec_core::fs::Wrap<'_>>,
 ) -> Result<u64, (i32, String)> {
+    let known = FENNEC_OPEN_NO_SYNC | FENNEC_OPEN_IN_MEMORY | FENNEC_OPEN_NO_AUTO_COMPACT;
+    if flags & !known != 0 {
+        return Err(misuse(&format!(
+            "no fennec_open flag {:#x}",
+            flags & !known
+        )));
+    }
     // Before the open: each named statement the file holds is read back
     // into its tree, its digest checked.
     fennec_ql::install();
@@ -735,6 +744,7 @@ fn run(
     };
     if let Some(db) = reading {
         fennec_abi::exact(&db, p, sql, params, vectors)?;
+        fennec_abi::checked(&db, p)?;
         // One statement, the read every call of an app's makes, with
         // nothing allocated to ask: a short one is declined in 25 to 40 ns.
         let one;
@@ -768,6 +778,7 @@ fn run(
             if sync.claims(&p.stmts)? {
                 let mut db = n.write()?;
                 fennec_abi::exact(&db, p, sql, params, vectors)?;
+                fennec_abi::checked(&db, p)?;
                 let r = sync.write(&mut db, p, sql)?;
                 let then = n.after(&mut db, true)?;
                 drop(db);
@@ -1083,8 +1094,10 @@ pub const FENNEC_SYNC_SIGNAL: u32 = 6;
 
 /// Makes the database a replica that syncs with a server: `config` is
 /// `{"url":..,"token":..,"seed":"<32 hex digits>","shapes":[{collection,
-/// where?, select?, key?}]}`, `seed` from the platform's secure random
-/// source (the keys of optimistic rows come from it). The sync's own
+/// where?, select?, key?}]}`, no member beside them, and `seed` from the
+/// platform's secure random source, new at each start: the keys the writes
+/// are sent under come from it, and one used twice gives a new write an old
+/// one's key, which the server answers as made. The sync's own
 /// collections are made, and what they kept read. Writes the first
 /// actions to perform, a JSON array (`fennec_abi::sync`). From here on a
 /// write to a synced collection through `fennec_query` is applied at once
