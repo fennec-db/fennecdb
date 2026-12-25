@@ -25,6 +25,7 @@
 // without the engine, for a page whose queries run on a server.
 
 import {
+  BUILT,
   FennecError,
   Query,
   alike,
@@ -37,9 +38,11 @@ import {
   from,
   ident,
   isSpec,
+  itself,
   jsonOf,
   kindOf,
   nameOf,
+  namedIn,
   only,
   plain,
   rowsOf,
@@ -47,9 +50,10 @@ import {
   sent,
   servers,
   statementOf,
+  symbolOf,
   whole,
 } from './builder.js';
-import { ANSWER_MOST, ANSWER_PAST, FennecHttp, PROVED_MS, bounded, connect, heard, sseEvents, textOf } from './http.js';
+import { ANSWER_MOST, ANSWER_PAST, FennecHttp, PROVED_MS, RUN, SAID, bounded, connect, heard, sseEvents, textOf } from './http.js';
 
 export {
   FennecError, Query, Call, Param, from, call, or, and, not, raw, inc, expr, bucket, countDistinct, distance, first, last, param,
@@ -430,7 +434,7 @@ export class Fennec {
    * @returns {{kind:string, ...}} `{columns, rows}` for row results
    */
   run(sql, params = [], opts) {
-    servers(opts);
+    here(opts, 'run');
     return this.#run(sql, params, null, false, opts === PARSED);
   }
 
@@ -520,7 +524,7 @@ export class Fennec {
    * in the same text may have.
    */
   async query(sql, params = [], opts) {
-    servers(opts);
+    here(opts, 'query');
     return this.#fetching(sql, params, false, opts === PARSED);
   }
 
@@ -641,7 +645,7 @@ export class Fennec {
    * batch holding a `compact`, whose statements run on their own.
    */
   async batch(items, opts) {
-    servers(opts);
+    here(opts, 'batch');
     if (!Array.isArray(items) || items.length === 0) throw new FennecError('batch takes a list of statements');
     const list = items.map(statementOf);
     const whole = !list.some(([sql]) => COMPACT.test(sql));
@@ -717,7 +721,8 @@ export class Fennec {
    * `sync.remote.call(...)`. `{ wait }` and a key are a server's too (`servers`).
    */
   async call(name, args, opts) {
-    return this.query(...call(name, args, opts).toCall(), opts);
+    here(opts, 'call', [...RUN, 'claims']);
+    return this.query(...call(name, args, opts).toCall());
   }
 
   /**
@@ -1124,11 +1129,11 @@ function beside(src) {
  * it, so it copies nothing, and calls `odd` for no text, number or boolean
  * (docs/design/js-client.md#options weighs it).
  */
-function written(v, what) {
+function written(v, what, within) {
   if (Array.isArray(v)) {
     for (let i = 0; i < v.length; i++) {
       const x = v[i];
-      if (typeof x === 'number' ? x - x !== 0 : typeof x !== 'string' && typeof x !== 'boolean') odd(x, what);
+      if (typeof x === 'number' ? x - x !== 0 : typeof x !== 'string' && typeof x !== 'boolean') odd(x, what, within && i);
     }
     return;
   }
@@ -1138,9 +1143,10 @@ function written(v, what) {
   }
 }
 
-function odd(x, what) {
-  if (x === null || typeof x !== 'object') sent(x, what);
-  else if (Array.isArray(x)) written(x, what);
+/** One value `written` stops at; `at` its place in a list within a value (`sent`). */
+function odd(x, what, at) {
+  if (x === null || typeof x !== 'object') sent(x, what, at);
+  else if (Array.isArray(x)) written(x, what, true);
   else if (x instanceof Date) {
     if (Number.isNaN(x.getTime())) throw new FennecError(`${what} is an invalid Date -- did you mean 'null'?`);
   } else if (ArrayBuffer.isView(x)) {
@@ -1148,11 +1154,26 @@ function odd(x, what) {
   } else if (typeof x.toJSON !== 'function') {
     if (!plain(x)) fieldsOf(x, 'a value');
     written(x, what);
+  } else {
+    // What it wrote itself as in the JSON.
+    const y = itself(x, what);
+    if (typeof y === 'object') odd(y, what);
   }
 }
 
 /** The options of a run whose parameters `JSON.parse` made: a stream's rows, which hold nothing `written` looks for. */
 const PARSED = Object.freeze({});
+
+/**
+ * A page's `call`, held to the options a server's takes and refused those a
+ * server alone keeps (`servers`): one component runs over both, and a
+ * misspelt key passed over here was one passed over there. The builder's own
+ * reads are not asked.
+ */
+function here(opts, call, takes = RUN) {
+  if (opts === undefined || opts === PARSED || opts?.[BUILT]) return;
+  servers(only(opts, call, takes, SAID));
+}
 
 // Whether this machine's typed arrays are little-endian, as the module
 // reads the vectors `vectorsApart` hands it. Every browser's are.
@@ -1537,7 +1558,14 @@ function named(name, call) {
  */
 function sealing(call, key, opts) {
   named(key, `${call}(db, key, { cryptoKey })`);
-  return only(opts, call, ['cryptoKey']).cryptoKey ?? null;
+  return sealed(only(opts, call, ['cryptoKey']).cryptoKey);
+}
+
+/** `cryptoKey` as it is given, null for none: the `''` of an unset variable and a `false` sealed nothing, and said nothing. */
+function sealed(ck) {
+  if (ck === undefined || ck === null) return null;
+  if (typeof ck === 'object' && typeof ck.then !== 'function') return ck;
+  throw new FennecError(`cryptoKey is a CryptoKey, not ${kindOf(ck)}${typeof ck === 'object' ? ': await it first' : ''}`);
 }
 
 /**
@@ -1644,8 +1672,9 @@ async function persistNow(fennec, key, ck, owner = null) {
   return (image ?? chunk).length;
 }
 
-/** Free-form state (cursors): next to the image, under a separate key. */
-export async function putState(key, value) {
+/** Free-form state (cursors): next to the image, under a separate key, and never sealed. */
+export async function putState(key, value, opts) {
+  only(opts, 'putState', [], { cryptoKey: ': it seals nothing, persist does' });
   await inStore('readwrite', (os) => {
     os.put(value, key);
   });
@@ -2058,7 +2087,8 @@ function copyLoads(fennec, copy, name) {
 export async function openFile(fennec, name = 'default.fennec', opts) {
   named(name, 'openFile(db, name, { dir })');
   // A `cryptoKey` passed over left a file any page of the origin reads.
-  const o = only(opts, 'openFile', ['dir', 'schema', 'migrations', 'relations'], ": it seals nothing, the file is fennec-server's own");
+  const plainly = ": it seals nothing, the file is fennec-server's own";
+  const o = only(opts, 'openFile', ['dir', 'schema', 'migrations', 'relations'], { cryptoKey: plainly, cryptokey: plainly, key: plainly });
   schemaOf(o);
   return inTurn(fennec, () => openFileNow(fennec, name, o), 'openFile');
 }
@@ -2214,7 +2244,7 @@ function shapeParams(where) {
   const out = [];
   if (where == null) return out;
   if (!isSpec(where)) throw new FennecError('a shape condition must be an object');
-  for (const [field, spec] of fieldsOf(where, "a shape's condition")) {
+  for (const [field, spec] of namedIn(where, "a shape's condition")) {
     ident(field);
     if (spec === null) {
       out.push([field, 'is.null']);
@@ -2232,7 +2262,10 @@ function shapeParams(where) {
       }
       out.push([field, restOp([k, v], field)]);
     }
-    // As the builder refuses it: no condition was every row of the collection.
+    // As the builder refuses them: no condition was every row of the
+    // collection, and so was one named by a symbol.
+    const by = symbolOf(spec);
+    if (by) throw new FennecError(`unknown operator \`${String(by)}\` in shape (field: ${field})`);
     if (out.length === n) throw new FennecError(`empty condition object (field: ${field})`);
   }
   return out;
@@ -2678,8 +2711,8 @@ export class FennecSync {
     this.#fetch = this.#fetch.bind(globalThis);
     this.#bounds = { ...SYNC_BOUNDS, ...opts[BOUNDS] };
     this.#remote = new FennecHttp(this.#url, { token: this.#token, fetch: this.#fetch });
-    this.#persistKey = opts.persist ?? null;
-    this.#cryptoKey = opts.cryptoKey ?? null;
+    this.#persistKey = named(opts.persist, "sync({ persist: 'todos', cryptoKey })") ?? null;
+    this.#cryptoKey = sealed(opts.cryptoKey);
     this.#onError = opts.onError ?? null;
     this.#onRefused = opts.onRefused ?? null;
     this.#tokenProvider = opts.tokenProvider ?? null;
@@ -2920,7 +2953,10 @@ export class FennecSync {
    * back -- whole. Resolves with the number of statements once the server
    * has them.
    */
-  async batch(fn) {
+  async batch(fn, opts) {
+    // A key here made nothing once: the batch twice was its writes twice.
+    servers(opts);
+    only(opts, "a replica's batch", []);
     if (this.#batch) throw new FennecError('nested batches are not supported');
     const b = [];
     this.#batch = b;
@@ -4933,7 +4969,7 @@ function normalizeShape(spec, url) {
   if (!isSpec(spec) || typeof nameOf(spec.collection) !== 'string' || spec instanceof Query) {
     throw new FennecError(`a shape must be \`{ collection, where?, select?, key? }\`${spec instanceof Query ? ', not a query' : ''}`);
   }
-  if (spec.select && !(Array.isArray(spec.select) && spec.select.length)) {
+  if (spec.select != null && !(Array.isArray(spec.select) && spec.select.length)) {
     throw new FennecError("a shape's `select` is a list of the fields it takes, one at least");
   }
   const collection = ident(nameOf(spec.collection), 'collection');
@@ -4942,7 +4978,7 @@ function normalizeShape(spec, url) {
   const params = shapeParams(spec.where);
   return {
     collection,
-    key: spec.key ? ident(spec.key) : null,
+    key: spec.key != null ? ident(spec.key) : null,
     select,
     params,
     // The server, the filter and the projection, as the native core writes

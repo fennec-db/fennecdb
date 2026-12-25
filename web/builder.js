@@ -22,6 +22,7 @@ export const declared = new WeakMap();
 
 /** What stands where an object was meant, in a refusal's words: never the value, which may be a key or a token. */
 export function kindOf(v) {
+  if (v === undefined || v === null) return String(v);
   const k = typeof v !== 'object' ? typeof v : Array.isArray(v) ? 'list' : v.constructor?.name ?? 'object';
   return `${/^[AEIO]/i.test(k) ? 'an' : 'a'} ${k}`;
 }
@@ -46,10 +47,11 @@ export function alike(a, b) {
  * sealed: `{ ifabsent: true }` wrote over the row it was to keep, `{
  * cryptokey: key }` stored the image in the clear. Refused before anything
  * is read or written, naming what is taken and the one that looks meant, or
- * else where to write it (`hint`). An option that is `undefined` is not
- * given; what is no object of options holds none that could be read.
+ * else where that one is written (`hints`, by name). An option that is
+ * `undefined` is not given; what is no object of options holds none that
+ * could be read.
  */
-export function only(opts, what, takes, hint = '') {
+export function only(opts, what, takes, hints = {}) {
   if (opts === undefined || opts === null) return {};
   let k;
   if (typeof opts === 'object') {
@@ -65,10 +67,12 @@ export function only(opts, what, takes, hint = '') {
     if (k === undefined && (plain(opts) || Object.keys(opts).length)) return opts;
   }
   if (k === undefined || Array.isArray(opts)) {
-    throw new FennecError(`${what} takes its options as an object, { ${takes.join(', ')} }, not ${kindOf(opts)}`);
+    const how = takes.length ? `its options as an object, { ${takes.join(', ')} }` : 'no options';
+    throw new FennecError(`${what} takes ${how}, not ${kindOf(opts)}`);
   }
   const meant = takes.find((n) => alike(n, k));
-  const list = `\`${takes.join('`, `').replace(/, (`[^,]*)$/, ' and $1')}\`${takes.length > 1 ? '' : ' alone'}`;
+  const list = !takes.length ? 'no options' : `\`${takes.join('`, `').replace(/, (`[^,]*)$/, ' and $1')}\`${takes.length > 1 ? '' : ' alone'}`;
+  const hint = Object.hasOwn(hints, k) ? hints[k] : '';
   throw new FennecError(`${what} takes ${list}, not \`${k}\`${meant ? ` -- did you mean \`${meant}\`?` : hint}`);
 }
 
@@ -91,6 +95,28 @@ export function fieldsOf(v, what) {
   if (typeof v !== 'object' || Array.isArray(v) || (!fields.length && !plain(v))) {
     throw new FennecError(`expected an object of fields as ${what}, not ${kindOf(v)}${typeof v.then === 'function' ? ': await it first' : ''}`);
   }
+  return fields;
+}
+
+/**
+ * A name an object shows by a symbol, as Sequelize writes `{ [Op.or]: [..]
+ * }`, undefined for none: no walk of its fields meets it, and a filter read
+ * without it holds for more rows. One its owner hides, as MobX does its own,
+ * is not shown.
+ */
+export function symbolOf(v) {
+  for (const k of Object.getOwnPropertySymbols(v)) if (Object.prototype.propertyIsEnumerable.call(v, k)) return k;
+}
+
+/**
+ * `fieldsOf` a filter, or of a call's arguments, none of them named by a
+ * symbol. A document's are not asked: a library marks its own objects so
+ * (Immer's `immerable`), and JSON leaves a symbol out.
+ */
+export function namedIn(v, what) {
+  const fields = fieldsOf(v, what);
+  const k = symbolOf(v);
+  if (k) throw new FennecError(`expected an object of fields as ${what}: ${String(k)} is no field's name`);
   return fields;
 }
 
@@ -160,7 +186,7 @@ export function statementOf(item, i) {
   if (item instanceof Call) return item.toCall();
   if (typeof item === 'string') return [item, []];
   // Two and no more: options given a statement (`{ require: 1 }`) were passed over.
-  if (Array.isArray(item) && item.length < 3 && typeof item[0] === 'string' && (item[1] === undefined || Array.isArray(item[1]))) {
+  if (Array.isArray(item) && item.length < 4 && item[2] === undefined && typeof item[0] === 'string' && (item[1] === undefined || Array.isArray(item[1]))) {
     return [item[0], item[1] ?? []];
   }
   throw new FennecError(`batch statement ${i}: a query, a FennecQL text or [text, params]`);
@@ -322,17 +348,35 @@ export function whole(n, what) {
  * `v`, no object, as JSON carries it. `JSON.stringify` writes `null` for a
  * NaN, an infinity, a function and a symbol, or leaves a member out: a null
  * nobody wrote, over the value it was stored on, and in a filter the rows
- * whose field is null -- `del docs where x != $1` was every row.
+ * whose field is null -- `del docs where x != $1` was every row. `at` is its
+ * place in the list `what` names, a vector's or a hole's, where no `null` is
+ * meant.
  */
-export function sent(v, what = 'value') {
+export function sent(v, what = 'value', at) {
   if (typeof v === 'number' ? v - v === 0 : v !== undefined && typeof v !== 'function' && typeof v !== 'symbol') return v;
+  const place = at === undefined ? '' : `[${at}]`;
   throw new FennecError(
-    `${what} is ${
+    `${what}${place} is ${
       typeof v === 'function' ? 'a function -- did you mean to call it?'
         : typeof v === 'symbol' ? 'a symbol, which is no value'
-          : `${v}${v === undefined ? '' : ', a number JSON cannot carry'} -- did you mean 'null'?`
+          : `${v}${v === undefined ? '' : ', a number JSON cannot carry'}${place ? '' : " -- did you mean 'null'?"}`
     }`,
   );
+}
+
+/**
+ * What an object that says how it is written (`toJSON`) writes: dinero.js's
+ * money is a literal of functions and that one. Asked once, as
+ * `JSON.stringify` asks, and never `null`, which an invalid day of dayjs's
+ * writes itself as.
+ */
+export function itself(v, what = 'value') {
+  const x = v.toJSON();
+  if (x === null) throw new FennecError(`${what} writes itself as null (toJSON) -- did you mean 'null'?`);
+  if (typeof x !== 'object') return sent(x, what);
+  if (typeof x.toJSON !== 'function') return x;
+  const { toJSON: _, ...rest } = x;
+  return rest;
 }
 
 /**
@@ -350,14 +394,23 @@ export function normalize(v, what = 'value') {
   if (v instanceof Date) return v.toISOString();
   if (ArrayBuffer.isView(v) && !(v instanceof DataView)) {
     const list = Array.from(v);
-    for (let i = 0; i < list.length; i++) if (list[i] - list[i] !== 0) sent(list[i], what);
+    for (let i = 0; i < list.length; i++) if (list[i] - list[i] !== 0) sent(list[i], what, i);
     return list;
   }
-  // A vector's numbers, asked here rather than each by a call.
-  if (Array.isArray(v)) return v.map((x) => (typeof x === 'number' && x - x === 0 ? x : normalize(x, what)));
+  if (Array.isArray(v)) {
+    const out = new Array(v.length);
+    for (let i = 0; i < v.length; i++) {
+      // A vector's numbers, asked here rather than each by a call; by its
+      // place, as `map` passes over a hole, which JSON writes `null`.
+      const x = v[i];
+      out[i] = typeof x === 'number' && x - x === 0 ? x : x !== null && typeof x === 'object' ? normalize(x, what) : sent(x, what, i);
+    }
+    return out;
+  }
   // A plain object is a json field's value, each member as a value is.
   const proto = Object.getPrototypeOf(v);
   if (proto === Object.prototype || proto === null) {
+    if (typeof v.toJSON === 'function') return normalize(itself(v, what), what);
     const out = {};
     for (const [k, x] of Object.entries(v)) {
       if (x !== undefined) out[k] = normalize(x, what);
@@ -373,34 +426,44 @@ export function normalize(v, what = 'value') {
  * none (docs/design/indexes.md#sorted weighs the ways).
  */
 export function bodyOf(sql, params) {
+  if (!Array.isArray(params)) throw new FennecError(`the parameters are a list, $1 first, not ${kindOf(params)}`);
   const seen = { wide: false };
-  return jsonOf({ query: sql, params: params.map((p) => counted(p, seen)) }, seen.wide);
+  const out = new Array(params.length);
+  for (let i = 0; i < params.length; i++) out[i] = counted(params[i], seen);
+  return jsonOf({ query: sql, params: out }, seen.wide);
 }
 
 /**
  * `normalize`'s value, a `wide` number noted in `seen`: a walk of its own,
  * as a note kept by `normalize` cost the module's builder.
  */
-function counted(v, seen, what) {
+function counted(v, seen, what, at) {
   if (typeof v === 'number') {
     // Nearly every number passes on this one comparison, which a NaN and
     // an infinity fail as a `wide` one does.
     if (!(Math.abs(v) < 2 ** 53)) {
-      sent(v, what);
+      sent(v, what, at);
       if (wide(v)) seen.wide = true;
     }
     return v;
   }
-  if (Array.isArray(v)) return v.map((x) => (typeof x === 'number' && Math.abs(x) < 2 ** 53 ? x : counted(x, seen, what)));
-  if (v !== null && typeof v === 'object') {
-    const proto = Object.getPrototypeOf(v);
-    if (proto === Object.prototype || proto === null) {
-      const out = {};
-      for (const [k, x] of Object.entries(v)) {
-        if (x !== undefined) out[k] = counted(x, seen, k);
-      }
-      return out;
+  if (v === null || typeof v !== 'object') return sent(v, what, at);
+  if (Array.isArray(v)) {
+    const out = new Array(v.length);
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      out[i] = typeof x === 'number' && Math.abs(x) < 2 ** 53 ? x : counted(x, seen, what, i);
     }
+    return out;
+  }
+  const proto = Object.getPrototypeOf(v);
+  if (proto === Object.prototype || proto === null) {
+    if (typeof v.toJSON === 'function') return counted(itself(v, what), seen, what);
+    const out = {};
+    for (const [k, x] of Object.entries(v)) {
+      if (x !== undefined) out[k] = counted(x, seen, k);
+    }
+    return out;
   }
   const out = normalize(v, what);
   return Array.isArray(out) ? counted(out, seen, what) : out;
@@ -523,8 +586,11 @@ export function and(...conds) {
   return marked({ t: 'and', items: conds.flat().map(toCond) });
 }
 
-/** `not(condition)` */
-export function not(cond) {
+/** `not(condition)`: one, since `not(a, b)` read as `not(a)` took b's rows. `conds.map(not)` hands it a place beside. */
+export function not(cond, other) {
+  if (other !== undefined && typeof other !== 'number') {
+    throw new FennecError('`not` takes one condition: not(or(a, b)), or not(and(a, b))');
+  }
   return marked({ t: 'not', item: toCond(cond) });
 }
 
@@ -685,7 +751,7 @@ function toCond(x) {
 
 /** `{ year: {gte: 2024}, tags: {has: 'rust'} }` -> an `and` tree */
 function objectCond(obj) {
-  const items = fieldsOf(obj, 'a condition').map(([field, spec]) =>
+  const items = namedIn(obj, 'a condition').map(([field, spec]) =>
     fieldCond(path(field), spec),
   );
   if (items.length === 0) return { t: 'and', items: [] };
@@ -721,6 +787,8 @@ function fieldCond(field, spec) {
     }
     items.push(op === 'in' ? inCond(field, v) : cmp(field, op, v));
   }
+  const k = symbolOf(spec);
+  if (k) throw new FennecError(`unknown operator \`${String(k)}\` (field: ${field})`);
   if (items.length === 0) {
     throw new FennecError(`empty condition object (field: ${field})`);
   }
@@ -842,9 +910,12 @@ export function render(c, bind, parent = null) {
 // What a `Query` renders its text through as the inner query of an `in`.
 const INNER = Symbol('inner');
 
-// Where a filter handed to `near` or `match` goes: dropped, it showed
+// Where what is handed to `near` or `match` goes: a filter dropped showed
 // every owner's rows.
-const FILTER = ': a filter is where(...)';
+const WHERE = ': a filter is where(...)';
+const LIMIT = ': how many rows it answers is limit(n)';
+const BESIDE = { filter: WHERE, where: WHERE, k: LIMIT, limit: LIMIT };
+const NO_FIELD = "select names the fields it answers, one at least: '*' is every one";
 
 // What a `lookup` and each write take (`only`): an option one gains goes in
 // its list here, in `fennec.d.ts` and on its page.
@@ -953,6 +1024,8 @@ export class Query {
    */
   select(...cols) {
     const flat = cols.flat();
+    // The fields a user may see, none of them, were every one.
+    if (cols.length && !flat.length) throw new FennecError(NO_FIELD);
     if (flat.length === 0 || flat.includes('*')) {
       return this.#with({ project: null, aggregate: false });
     }
@@ -1071,7 +1144,7 @@ export class Query {
 
   /** `near field $n [ef N] [exact]` */
   near(field, vector, opts) {
-    opts = only(opts, 'near', ['ef', 'exact'], FILTER);
+    opts = only(opts, 'near', ['ef', 'exact'], BESIDE);
     return this.#with({
       // `fuse` writes its two searches in the order they were first
       // called: `match` first where it came while no `near` was there.
@@ -1080,7 +1153,7 @@ export class Query {
         field: ident(field),
         vector,
         ef: opts.ef === undefined ? null : whole(opts.ef, 'ef'),
-        exact: !!opts.exact,
+        exact: flag(opts.exact, 'exact'),
       },
     });
   }
@@ -1095,7 +1168,7 @@ export class Query {
    *   db.from('products').match('title', input, { fuzzy: true, prefix: true }).limit(10)
    */
   match(field, query, opts) {
-    const { fuzzy = false, prefix } = only(opts, 'match', ['fuzzy', 'prefix'], FILTER);
+    const { fuzzy = false, prefix } = only(opts, 'match', ['fuzzy', 'prefix'], BESIDE);
     if (fuzzy !== true && fuzzy !== false && !(Number.isInteger(fuzzy) && fuzzy >= 0 && fuzzy <= 2)) {
       throw new FennecError(`fuzzy is true, false or 0 to 2 edits: ${fuzzy}`);
     }
@@ -1213,6 +1286,7 @@ export class Query {
       throw new FennecError('lookup needs `on`: the child field holding the key');
     }
     const select = opts.select === undefined ? null : [opts.select].flat();
+    if (select && !select.length) throw new FennecError(NO_FIELD);
     const on = [opts.on].flat().map((f) => ident(f));
     const parent = opts.parentKey === undefined ? [] : [opts.parentKey].flat().map((f) => ident(f));
     if (!on.length) throw new FennecError('lookup needs `on`: the child field holding the key');
@@ -1801,9 +1875,11 @@ function heldOf(opts) {
 /**
  * Refuses what a server alone does for a write, on a database in the page
  * and on a replica: passed over, a claim was not held and a key's second
- * write was made.
+ * write was made. One whose signal is aborted by then is not made, as no
+ * request of it would be; after, there is none out to give up.
  */
 export function servers(opts) {
+  opts?.signal?.throwIfAborted?.();
   if (opts?.wait !== undefined && opts.wait !== null) {
     throw new FennecError('wait holds a write at a server: a database in the page has no other worker to wait for');
   }
@@ -1989,7 +2065,7 @@ function given(v, what) {
   if (!isSpec(v)) throw new FennecError(`a call's ${what} are an object of values by name`);
   // A copy, as every other SDK's builder takes: a frozen call is not
   // changed by the object it was given changing after.
-  return Object.fromEntries(fieldsOf(v, `a call's ${what}`));
+  return Object.fromEntries(namedIn(v, `a call's ${what}`));
 }
 
 /**
