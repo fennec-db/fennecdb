@@ -100,15 +100,18 @@ as a break:</p>
     defined so before reads as it did until it is defined again.</li>
   <li><b><code>fennec</code>'s commands refuse what they passed over.</b>
     v0.2.0's <code>fennec import</code> wrote a row over the one before it
-    where their ids were the same, took the last of two <code>--table</code>s
-    or <code>--where</code>s, and passed over a misspelt <code>--cast</code>
-    (<a href="import.html">Import</a>). <code>fennec backup</code> put another
-    database's image into an archive, and one in the clear into a sealed one;
+    where their ids were the same, took the last of two <code>--table</code>s,
+    <code>--where</code>s or <code>--source-where</code>s, and passed over a
+    misspelt <code>--cast</code>
+    (<a href="import.html">Import</a>). <code>fennec backup</code> and
+    <code>fennec archive</code> put another database's image into an archive,
+    and wrote in the clear into a sealed one, a node's root too;
     <code>fennec restore</code> read a <code>--to</code> with no zone as UTC,
     and gave the whole of one backup whatever <code>--to</code> said;
     <code>verify --tenants</code> of an empty directory passed
     (<a href="replication.html">Replication</a>); <code>fennec types -o</code>
-    wrote over a database. Each is refused now, in words that say what to
+    wrote over a database, or over the schema it read. Each is refused now, in
+    words that say what to
     write instead. A script piped to the shell runs to its end as before, and
     exits <code>1</code>, not <code>0</code>, where a statement or a command
     of it failed: one that is run again says <code>create collection if not

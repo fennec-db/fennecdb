@@ -104,7 +104,8 @@ untyped columns are resolved from the first 1000 rows.</p>
 <p>Each column is read where SQLite puts it in a row. A <code>VIRTUAL</code>
 generated column (<code>b AS (a * 2)</code>), which SQLite computes as a row
 is read and never stores, is left out, and the import names it in a
-<code>warning</code> line; a <code>STORED</code> one comes across as a plain
+<code>warning</code> line, or in the refusal of a <code>--cast</code> or an
+<code>--id</code> that names it; a <code>STORED</code> one comes across as a plain
 field holding the values SQLite stored. The import computes no expression. A
 column named <code>""</code> keeps its place as <code>column&lt;N&gt;</code>,
 N its place from 1, as SQLite names a result column that has no name. A row
@@ -352,9 +353,10 @@ match are refused until you say what to do with <code>--cast</code>.</p>
 <p>Types without an equivalent are not silently rounded: say what you want with
 <code>--cast &lt;field&gt;=&lt;type&gt;</code>. It names a column of the source,
 as <code>--vector</code> does, and a column takes one type, from one of the
-two: a name the source has not, a second type for a column, and one for the
-column the document ids come from (<code>--id none</code> makes that one a
-field, <code>source_id</code>) are refused. On PostgreSQL,
+two: a name the source has not, a second type for a column, and any for the
+column the document ids come from are refused — an id is always an integer,
+and <code>--id none</code> makes that column a field, <code>source_id</code>,
+which takes one. On PostgreSQL,
 <code>--cast price=text</code> preserves a decimal exactly. In SQLite a
 <code>decimal</code> is already stored as an <code>int</code> or a
 <code>float</code> at the source, so the exact value is gone before the import
@@ -376,7 +378,8 @@ sources.</p>
     is anything after the condition — a <code>match</code>, a
     <code>limit</code>: join conditions with <code>and</code>.</li>
   <li><b><code>--source-where</code></b> (PostgreSQL only) filters on the
-    server in SQL, so skipped rows never travel.</li>
+    server in SQL, so skipped rows never travel; a second one is refused as a
+    second <code>--where</code> is.</li>
   <li><b><code>--limit</code></b> counts rows that pass the filter.</li>
 </ul>
 
@@ -431,7 +434,9 @@ following docs: ctrl-c stops, and the same command resumes
   <li><b>Drop the slot when you stop for good,</b> or PostgreSQL keeps its log
     for it. A follower that stops waits up to 3 s for PostgreSQL to let the
     slot go, so a drop right after is not refused as "active for PID"; a
-    second ctrl-c stops that wait.</li>
+    second ctrl-c stops that wait. One that ends on an error no later start
+    gets past, ids that repeat in the table for one, names the slot it leaves
+    and how to drop it, each time.</li>
   <li><b>TLS is the connection string's</b>, <code>sslmode</code> and all,
     as for the copy (<a href="#tls">TLS</a>).</li>
 </ul>
@@ -557,7 +562,8 @@ follow: docs: streaming its changes
 
 <ul>
   <li><b>Import options take a <code>--follow-</code> prefix:</b>
-    <code>--follow-index</code>, <code>--follow-cast</code> and so on.</li>
+    <code>--follow-index</code>, <code>--follow-cast</code> and so on, as the
+    server's log names them.</li>
   <li><b>A server follows one table:</b> a second
     <code>--follow-table</code> is refused, as a second
     <code>--follow-where</code> is.</li>

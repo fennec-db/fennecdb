@@ -89,9 +89,12 @@ no durable write waits for; a sync waits for no stream
 (`replication::unwaited`). Whatever makes, installs, deletes, promotes or
 makes a tenant follow touches the stream, and an image on a history not
 leading from an archive's end never lands among its changes, the stream's
-(`archive::Took::Diverged`) or a backup's (`Archive::leads`). A root that
+(`archive::Took::Diverged`) or a backup's (`Archive::leads`), nor another
+database's after them, told by its lineage's first id wherever an archive is
+kept (`Took::judge`). A root that
 holds neither a line nor its node's name is none, never one of no tenants
-(`node_archive::root_lines`).
+(`node_archive::root_lines`), and no directory is a root and one database's
+archive both (`Archive::no_root`, `node_archive::no_databases`).
 
 **[`/_changes` reads the writes on disk, documents and all](../../../../docs/design/replication.md#change-data-capture)**
 (`Database::changes_in`): only what an fsync covered, never with writes
