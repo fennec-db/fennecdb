@@ -24,7 +24,7 @@ export const declared = new WeakMap();
 export const kindOf = (v) => `a ${typeof v !== 'object' ? typeof v : Array.isArray(v) ? 'list' : v.constructor?.name ?? 'object'}`;
 
 /** A literal, `Object.create(null)` or what JSON made, of any realm: no class's instance. */
-function plain(v) {
+export function plain(v) {
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null || Object.getPrototypeOf(proto) === null;
 }
@@ -48,12 +48,22 @@ export function alike(a, b) {
  */
 export function only(opts, what, takes, hint = '') {
   if (opts === undefined || opts === null) return {};
-  const names = typeof opts === 'object' && !Array.isArray(opts) ? Object.keys(opts) : null;
-  if (!names || (!names.length && !plain(opts))) {
+  let k;
+  let any = false;
+  if (typeof opts === 'object') {
+    // One loop and no array: `FennecHttp.run` asks it of every write.
+    for (const n in opts) {
+      any = true;
+      if (!takes.includes(n) && opts[n] !== undefined && Object.hasOwn(opts, n)) {
+        k = n;
+        break;
+      }
+    }
+    if (k === undefined && (any || plain(opts))) return opts;
+  }
+  if (k === undefined || Array.isArray(opts)) {
     throw new FennecError(`${what} takes its options as an object, { ${takes.join(', ')} }, not ${kindOf(opts)}`);
   }
-  const k = names.find((n) => !takes.includes(n) && opts[n] !== undefined);
-  if (k === undefined) return opts;
   const meant = takes.find((n) => alike(n, k));
   const list = `\`${takes.join('`, `').replace(/, (`[^,]*)$/, ' and $1')}\`${takes.length > 1 ? '' : ' alone'}`;
   throw new FennecError(`${what} takes ${list}, not \`${k}\`${meant ? ` -- did you mean \`${meant}\`?` : hint}`);
@@ -336,7 +346,8 @@ export function normalize(v, what = 'value') {
   if (v instanceof Param) throw new FennecError('this object cannot be used as a fennecdb value (a param() inside a value)');
   if (v instanceof Date) return v.toISOString();
   if (ArrayBuffer.isView(v) && !(v instanceof DataView)) return Array.from(v);
-  if (Array.isArray(v)) return v.map((x) => normalize(x, what));
+  // A vector's numbers, asked here rather than each by a call.
+  if (Array.isArray(v)) return v.map((x) => (typeof x === 'number' && x - x === 0 ? x : normalize(x, what)));
   // A plain object is a json field's value, each member as a value is.
   const proto = Object.getPrototypeOf(v);
   if (proto === Object.prototype || proto === null) {
@@ -373,7 +384,7 @@ function counted(v, seen, what) {
     }
     return v;
   }
-  if (Array.isArray(v)) return v.map((x) => counted(x, seen, what));
+  if (Array.isArray(v)) return v.map((x) => (typeof x === 'number' && Math.abs(x) < 2 ** 53 ? x : counted(x, seen, what)));
   if (v !== null && typeof v === 'object') {
     const proto = Object.getPrototypeOf(v);
     if (proto === Object.prototype || proto === null) {

@@ -125,8 +125,9 @@ export class FennecHttp {
    * that position -- one another client's write answered, handed here --
    * home or near (`Fennec-After`, `Fennec-History`).
    */
-  async run(sql, params = [], opts) {
-    opts = only(opts, 'run', RUN, SAID);
+  async run(sql, params = [], opts = {}) {
+    // The builder's own reads say theirs, by a mark no caller has.
+    if (!opts?.[BUILT]) opts = only(opts, 'run', RUN, SAID);
     const { body, seq, history, replayed } = await this.#send(
       '/query',
       'application/json',

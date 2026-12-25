@@ -41,6 +41,7 @@ import {
   kindOf,
   nameOf,
   only,
+  plain,
   rowsOf,
   sent,
   servers,
@@ -429,14 +430,15 @@ export class Fennec {
    */
   run(sql, params = [], opts) {
     servers(opts);
-    return this.#run(sql, params, null);
+    return this.#run(sql, params, null, false, opts === PARSED);
   }
 
   /**
    * `run`, the parameters at `asJson` sent as JSON rather than apart; a
-   * live query's own run `quiet`, which has nothing to tell them.
+   * live query's own run `quiet`, which has nothing to tell them; `parsed`,
+   * its parameters looked at no more (`PARSED`).
    */
-  #run(sql, params, asJson, quiet = false) {
+  #run(sql, params, asJson, quiet = false, parsed = false) {
     // A typed array sent as JSON goes as the numbers it holds.
     if (asJson) params = params.map((p, i) => (asJson.includes(i) && ArrayBuffer.isView(p) ? Array.from(p) : p));
     // A module from before vectors went over as f32s takes five arguments,
@@ -447,8 +449,8 @@ export class Fennec {
     // its parameters read twice each run. Looked up only where a list of
     // numbers is among the parameters, so a run with none pays nothing.
     const known = vectors && !asJson ? this.#asked?.get(sql) : null;
-    if (known) return this.#run(sql, params, known, quiet);
-    for (const p of json) written(p);
+    if (known) return this.#run(sql, params, known, quiet, parsed);
+    if (!parsed) written(json, 'value');
     const [sp, sl] = this.#write(sql);
     let pp = 0;
     let pl = 0;
@@ -486,7 +488,7 @@ export class Fennec {
       this.#asked ??= new Map();
       if (this.#asked.size >= 256) this.#asked.clear();
       this.#asked.set(sql, places);
-      return this.#run(sql, params, places, quiet);
+      return this.#run(sql, params, places, quiet, parsed);
     }
     if (res.kind === 'error') {
       // On a sync's replica a named statement is the sync's refusal,
@@ -516,13 +518,13 @@ export class Fennec {
    */
   async query(sql, params = [], opts) {
     servers(opts);
-    return this.#fetching(sql, params, false);
+    return this.#fetching(sql, params, false, opts === PARSED);
   }
 
-  async #fetching(sql, params, quiet) {
+  async #fetching(sql, params, quiet, parsed) {
     for (;;) {
       try {
-        return this.#run(sql, params, null, quiet);
+        return this.#run(sql, params, null, quiet, parsed);
       } catch (e) {
         if (!e.collation || e.ran || !(await this.#fetched(e.collation))) throw e;
       }
@@ -1112,20 +1114,39 @@ function beside(src) {
 }
 
 /**
- * Refuses, in a parameter about to be JSON, what `JSON.stringify` writes as
- * a `null` nobody wrote (`sent`), as `normalize` refuses it on the way to a
- * server: walked here, no copy made, since every `run` meets it
+ * Refuses, in parameters about to be JSON, what `JSON.stringify` writes as
+ * a `null` nobody wrote, or leaves out: `sent`'s, as `normalize` refuses
+ * them on the way to a server, and a date that is none. Every `run` meets
+ * it, so it copies nothing, and calls `odd` for no text, number or boolean
  * (docs/design/js-client.md#options weighs it).
  */
 function written(v, what) {
-  if (v === null || typeof v !== 'object') sent(v, what);
-  else if (Array.isArray(v)) for (let i = 0; i < v.length; i++) written(v[i], what);
-  else if (v instanceof Date) {
-    if (Number.isNaN(v.getTime())) throw new FennecError(`${what ?? 'value'} is an invalid Date -- did you mean 'null'?`);
-  } else if (!ArrayBuffer.isView(v) && typeof v.toJSON !== 'function') {
-    for (const [k, x] of fieldsOf(v, 'a value')) if (x !== undefined) written(x, k);
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      if (typeof x === 'number' ? x - x !== 0 : typeof x !== 'string' && typeof x !== 'boolean') odd(x, what);
+    }
+    return;
+  }
+  for (const k in v) {
+    const x = v[k];
+    if (typeof x === 'number' ? x - x !== 0 : typeof x !== 'string' && typeof x !== 'boolean' && x !== undefined && Object.hasOwn(v, k)) odd(x, k);
   }
 }
+
+function odd(x, what) {
+  if (x === null || typeof x !== 'object') sent(x, what);
+  else if (Array.isArray(x)) written(x, what);
+  else if (x instanceof Date) {
+    if (Number.isNaN(x.getTime())) throw new FennecError(`${what} is an invalid Date -- did you mean 'null'?`);
+  } else if (!ArrayBuffer.isView(x) && typeof x.toJSON !== 'function') {
+    if (!plain(x)) fieldsOf(x, 'a value');
+    written(x, what);
+  }
+}
+
+/** The options of a run whose parameters `JSON.parse` made: a stream's rows, which hold nothing `written` looks for. */
+const PARSED = Object.freeze({});
 
 // Whether this machine's typed arrays are little-endian, as the module
 // reads the vectors `vectorsApart` hands it. Every browser's are.
@@ -4020,7 +4041,7 @@ export class FennecSync {
     for (let i = 0; i < rows.length; i += PUT_ROWS) {
       const chunk = rows.slice(i, i + PUT_ROWS);
       if (s.apart) await from(c).bind(this.#localExec).insert(chunk);
-      else await this.#local.query(`put ${c} $1`, [chunk]);
+      else await this.#local.query(`put ${c} $1`, [chunk], PARSED);
     }
   }
 
@@ -4033,7 +4054,7 @@ export class FennecSync {
     for (let i = 0; i < rows.length; i += PUT_ROWS) {
       const chunk = rows.slice(i, i + PUT_ROWS);
       if (s.apart) this.#local.run(...from(c).toInsert(chunk));
-      else this.#local.run(`put ${c} $1`, [chunk]);
+      else this.#local.run(`put ${c} $1`, [chunk], PARSED);
     }
   }
 
