@@ -194,6 +194,39 @@ collection of those rows alone gives -- alice's memo went 9.87 -> 4.79
 once bob wrote 200 holding the word -- 0.16 -> 0.24 ms for 2.5% of 100
 000 rows; the browser module leaves the counting out.
 
+**A line that would be read as less than it says is refused** (`rule`,
+`one_collection`, `unquoted`, `Access::with`). Each of these started the
+server in silence. `owner = "$jwt.sub"`, every template's habit, compared
+the rows with the text left where the claim was replaced: alice's row was
+stored with the owner `$1` and bob read and deleted it, and `!=` read every
+row. `read,read(title)` let go of the list and showed every field, as
+`update(amount),write` changed every one: which was meant is not for the
+server to guess, as it is not of `append-only` beside a grant of `update`,
+and two lines still widen each other. `ledger,docs append-only`, `"ledger"
+append-only` and `ledger: append-only` were each one collection of that
+name, so both ledgers' rows were changed and deleted; a declared schema can
+make no collection so named, and one FennecQL made so is reached by `*`
+alone. And behind a byte order mark, which few editors show and some on
+Windows write, the first line's collection began with the mark, an
+`append-only` there holding nothing (the hooks file refused one already).
+All stop the start, naming the line and what to write. What the start cannot
+refuse, a policy being read before the collections are made, the log says
+once they are looked for (`calls::log_unheld`, as of a `call` line naming no
+statement: at the start, as a tenant opens or its schema lands): an
+`append-only` line whose collection the database does not hold, since
+`ledgr append-only` left the ledger open to every `set` and `del`.
+
+**A field no collection has is no `null` to a write** (`access::read`). A
+row about to be written is asked a rule's fields by name, and one the row
+left out was `null` -- a declared field's answer -- whether or not its
+collection had it. So a rule that denies failed open where its field was
+misspelt: `notes insert where ownr != 'ann'`, `where lockd is null` and `not
+(ownr = 'ann')` let in each row they were to keep out, where a read under the
+same rule was 404 at the first row it reached. A write is 404 there too now,
+naming the field, as a path into a field that is no json is the read's 400.
+The schema is asked only where the document holds no value there, so a write
+whose row holds what its rule reads costs what it did.
+
 **A claim names someone or is not there** (`usable`). A rule naming a
 claim the token lacked did not apply, but one the token held as `null` was
 bound as it came: `owner = $jwt.sub` became `owner = null`, which
@@ -381,6 +414,54 @@ rows 285 us against the server token's 0.85, 1.3 us after; a page of 20
 claims, json, `nocase` and collated indexes against a scan, plans, counts,
 `not`s, rows with no value, `like` patterns, text fields under a time
 claim, indexes over several fields and deny lists.
+
+**A value the rule writes is held as a claim of its kind is** (`hold_written`,
+`kind_held`). Claims alone were, and a policy's own text failed open: `docs
+read,delete where level <= '3'` over an int read and deleted every row,
+`insert where level <= '3'` let in a level of 99, `tier >= 5` read every text,
+and `at < '2021'`, a year alone being no time, every time. A number in quotes
+is a habit and a year alone how people write a date, where the same texts in a
+claim gave no row. A literal meets the edges of its own kind now, under a
+`not` too, so over a field declared of another kind it gives none, and beside
+one of its own what it gave. Three are left as written: two literals, whose
+order is no row's; a number beside a `distance`, `cosine`, `l2`, `dot` or
+`len`, which is a number whatever the row holds (`measured`) and which an
+index over the point answers alone, where the edge would work the distance out
+again; and an order inside a value, `(level <= '3') = false`, which has no
+polarity to hold it by (above). There a claim is refused at startup and a
+literal is not: `case when level > 3 then ...` is a rule whose kinds agree
+more often than not, and what a policy means by it cannot be told until a
+collection says what `level` is. Once one does, the log names each field
+ordered by a value of another kind, its line, both kinds and what comes of it,
+no row or the same of every row (`misordered`, beside the lines above).
+`a_rule_s_own_value_is_held_as_a_claim_is` holds eight values against seven
+declared types, each order, each side and a `not`, to the plain comparison
+where the kinds agree and to nothing where they do not, and the log's words to
+the same table (`ordered_alike`). One thing passes beside a text, a claim or
+the rule's own: a list of numbers from 0 to 255, which a comparison reads as
+bytes and bytes rank with texts (`tags > 'a'` over `[1, 2]`), the one shape a
+list has no edge for.
+
+It is held once, as the policy is read, as it stands and as it is under a
+`not` (`Rule::held`). Every request binds every rule its token has, and held
+at each one a row by id under a policy with two such rules, neither asked,
+took 49.7 -> 56.6 thousand instructions; a rule that names no claim now shares
+its filter with every request (`Held::Policy`), where each took a copy of it,
+and that row takes 46.7. A rule asked pays what one ordering by a claim does,
+the edge read off each row beside the order: a scoped read of 1 000 rows under
+`level <= 5000`, answered as JSON, went 6.78 -> 7.01 million instructions
+(+3.3%, 227 a row; 7.01 where the 5000 is a claim), under `at < '2099-01-01'`
+6.90 -> 7.10 (+2.8%), and a count of the thousand, which reads nothing else of
+a row, 0.61 -> 0.84 (+37%). An ordered index takes the edge as no bound
+(`by_kind`, above), and no row is asked. A row by id took 44.9 -> 46.2
+thousand under the first and 46.6 -> 62.8 under the second, whose edge is the
+`or` a text that reads as a time has, folded in a copy of the select
+(`fold_kinds`), as beside a claim that reads as one. Under a policy ordering
+by no value of its own a row by id, a `set`, a `PATCH`, a `GET`, a `/batch`
+of two and an insert are within 0.4% of what they took, and so are the
+thousand rows under a claim and what the server's token asks (in process
+through `handle`, instructions as macOS counts them, the median of five runs
+each in turns, an Apple M1).
 
 **The rules are asked before the caller's terms, and a plan is the server
 token's** (`access::and`, `Hook::before_upsert`, `Scope::rewrite_with`).
@@ -692,7 +773,18 @@ field) unless every row they reach shows it (`View::open`): every read
 rule grants it, or one granting it has no filter or one whose `and` terms
 are each an `and` term of the statement's own `where`, parameters bound
 (`Reach::implies`, structural: a courier's `where courier = $1` is their
-rule's `courier = $jwt.sub`) -- nothing finer is proved. A computed column
+rule's `courier = $jwt.sub`) -- nothing finer is proved. The terms are the
+policy's: what holds an order in one to its value's kind (`kind_held`), which
+no caller knows to write, is left out of the match (`as_written`) and ANDed
+into the level instead (`Reach::taken_as`, `narrow`), so `where level <= 5`
+orders by the door `read(door) where level <= 5` shows, over the rule's rows,
+a json `true` below every number not among them. And a disjunctive facet
+reaches the rows of its own filter, the `where` less its conditions on the
+facet's field: up to 1.0.0-rc.1 the whole `where` was asked, so under
+`read(dept) where dept = $jwt.dept` a `get staff where dept = "ops" facet
+dept disjunctive` passed for a read of one's own department and answered
+every department's name and count
+(`a_disjunctive_facet_counts_the_rows_that_show_it`). A computed column
 over one is `case when showing_f then <it> end`, null and never worked out
 where hidden. Writes reach the rows they reached: a field every read rule
 grants is as exposed to an update rule wider than the read rules as every
@@ -1311,6 +1403,15 @@ every request after a client's first, pays nothing. `--mint-token` stamps the fi
 issuer, audience and client told on claims naming none, as it stamps
 `exp`, and an `exp` no further ahead than `--jwt-max-age` (an hour's was
 refused by the server minting it): it mints no token it would refuse.
+
+Beside the three, a token's `exp` and `nbf` are asked to be numbers, as RFC
+7519 has them, whatever the server was told: 401 `the token's nbf is not a
+number`. A text, a list or a `null` there was read as no such claim, so a
+token whose `nbf` was an hour ahead as a text was taken now, and one whose
+`exp` had passed as a text for good under `--jwt-require-exp off`,
+`--jwt-max-age` with it (by default it was refused as one with no `exp`). A
+look at two claims, once a token, before it is kept
+(`a_token_s_times_are_numbers`).
 
 Where the flags are needed and where they are not enough, the docs say by
 issuer, and the server says one: `--jwt-keys` with no `--jwt-issuer` is a

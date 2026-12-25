@@ -332,4 +332,5 @@ read-only; the router fails and names a tenant its merge cannot hold
 exactly, and refuses (413) past its bounds, never cuts. It is one audit
 `admin` line, the router's: each `/_shard/` arm marks its route
 (`audit::admin_route`), and a node's read takes the mark back in its own
-arm (`audit::admin_read`).
+arm (`audit::admin_read`). Each arm has its line in `read_whole`, which
+refuses (400) what it does not read.

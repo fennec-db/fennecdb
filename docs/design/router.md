@@ -1,6 +1,6 @@
 # The router
 
-The long form of the invariants [crates/fennec-shard/CLAUDE.md](../../crates/fennec-shard/CLAUDE.md) lists under *The router*: the router's CORS, its pooled connections, the cuts a failover makes -- by the router failing the node over and by the routers following its directory -- and queries across tenants. Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
+The long form of the invariants [crates/fennec-shard/CLAUDE.md](../../crates/fennec-shard/CLAUDE.md) lists under *The router*: the router's CORS, its pooled connections, the cuts a failover makes -- by the router failing the node over and by the routers following its directory -- queries across tenants, and what an admin route takes. Each section below but the last is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
 
 ## CORS
 
@@ -974,3 +974,82 @@ agents' work (load 3.5-6.4), the plain top 20 1.34-1.46 against main's
 1.34-1.49, medians 1.40 and 1.395; a forwarded request's added p50 23.0
 us against main's 23.8 in ABBA turns.
 The SDKs have no `/_shard/` call, so none for this; the studio does not ask it.
+
+## What an admin route takes
+
+**A change under `/_shard/` is read whole, or refused before a step of it
+is done** (`fennec-shard`'s `read_whole`). A member of a body or a name in
+a query string that a route did not read was passed over and the rest
+carried out, and these are the requests an operator writes by hand:
+`{"dry_run": true}` and `?dry_run=1` failed over a node that was up and
+answering, the costliest request the router takes and the first member
+anyone guesses; `{"regoin": "eu"}` placed a tenant in another region,
+`{"qouta": {..}}` left it with none, and a `node` or a `schema` that was no
+text was read as none given (`field`); `{"stanby": "n2"}` recorded a node
+with nothing to fail over to, which shows on the day it is lost;
+`{"to": 5, "region": ""}` moved a tenant to a node the router chose; a
+repair told `{"tenant": "t1"}` looked at every tenant. `?forget`, which lets
+go of a read replica's record and leaves its file, deleted the tenant and
+its file one path segment short of the replica; `?forget=false` let go of
+the record too, and the copy followed on with nothing to stop it, a deleted
+tenant's rows read there afterwards. `GET /_shard/tenants?node=n2` answered
+every node's tenants to a script about to move or delete one's. A quota's
+kinds alone had been held to their names (`quota::Set`), for the same
+reason: a tenant nobody bounded is what a misspelt kind makes.
+
+One table holds what each route takes, a line a route: what a refusal calls
+the request, the members of its body, the names of its query string. A
+change with no line is the 404 of a path no route takes, so a route added
+later meets the rule by saying what it reads. The refusal names what the
+route takes ("a tenant takes `node`, `region`, `schema` and `quota`, not
+`regoin`"), or where the name belongs (`?region=eu` on a create goes in the
+body, `{"forget": true}` in the query string), and a tenant's `DELETE` asked
+to `forget` is told what it would have deleted and the path that lets go of
+a record. An empty body and `{}` say nothing, since some HTTP libraries send
+one or the other with every request; a member given twice was JSON's
+refusal already.
+
+**Where it is asked.** Past the router's token and past a standby's 409: a
+standby answers a change by naming its primary, whose build may read a
+member this one does not. Before `regional_admin`: at the global router a
+homed tenant's delete took its read replicas off first, and a create its
+name, for a request the region's router was then to refuse. The region's
+router asks it again of what it is relayed, its own build's table.
+
+**What is passed over.** What a router asks a router -- `placements`,
+`traces`, a move's `export`, `file`, `thaw` and `release` -- goes as it
+came: two regions' routers are upgraded one after another, and a later one
+may say what this one does not know. So do a tenant's promotion and follow
+at a node (`admin::from`, `expected`), a router being upgraded before its
+nodes: a failover must not stop half way at a node that has not heard of a
+member. A member they do know is held to its kind all the same -- `lineage`
+as a number promoted a copy of another tenant unchecked, where as a text it
+was 409 -- and a `null` lineage is none given, as a router sends one it does
+not know. A read passes over its query string, as a load balancer's probe or
+a cache buster sends one, but for the list of tenants, whose answer is acted
+on.
+
+At a node, `PUT` and `DELETE /_admin/tenants/<t>` take neither a body nor a
+query string, no router having ever sent either with one (`admin::bare`):
+`schema` and `quota` are the router's own create's, so whoever runs one node
+wrote them there and the tenant ran on without its limit, and a delete whose
+body named another file's instance, as `reclaim` reads it, took this one. A
+later router that must tell a node more says it in a header, as it names the
+file its call makes (`Fennec-Instance`), which a node passes over.
+
+**A pair's end.** `"standby": null` looked as if it ended a node's pair and
+left it recorded, and a move onto a standby advised recording the node
+again without the member, which does the same: `set_node` never takes a pair
+away. Refused, `null` can mean it in a later release; what ends a pair is a
+failover that moved every tenant, or either node taken out of the directory,
+and the refusals say so. The copies the old standby holds stay on it, and a
+tenant is not moved over a file there no router left
+(`tests/replicas.rs`, `a_tenant_is_never_placed_on_or_moved_to_a_standby`,
+walks the way named).
+
+Not taken: a `dry_run` that says what a failover would do, which is a
+feature and can come in any release now that no router reads the word as
+nothing; and reading `?forget=true` as given, a second spelling for one
+thing. `tests/router.rs` holds each refusal, that nothing was done and the
+nearest request still taken, `tests/region_leases.rs` that a region's change
+is refused where it arrives.
