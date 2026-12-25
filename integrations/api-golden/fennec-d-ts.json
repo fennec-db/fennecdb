@@ -214,7 +214,7 @@
   "Exec": {
    "kind": "type",
    "declarations": [
-    "type Exec = (sql: string, params: unknown[], held?: {wait?: number; signal?: AbortSignal}) => unknown"
+    "type Exec = (sql: string, params: unknown[], held?: SendOptions) => unknown"
    ]
   },
   "Expression": {
@@ -1014,7 +1014,7 @@
   },
   "RunOptions": {
    "kind": "interface",
-   "head": "interface RunOptions extends WriteOptions",
+   "head": "interface RunOptions extends SendOptions",
    "members": {
     "after": [
      "after?: Position"
@@ -1135,6 +1135,21 @@
     ],
     "schema": [
      "schema: string"
+    ]
+   }
+  },
+  "SendOptions": {
+   "kind": "interface",
+   "head": "interface SendOptions",
+   "members": {
+    "idempotencyKey": [
+     "idempotencyKey?: string"
+    ],
+    "signal": [
+     "signal?: AbortSignal"
+    ],
+    "wait": [
+     "wait?: number"
     ]
    }
   },
@@ -1496,8 +1511,14 @@
    "kind": "interface",
    "head": "interface UpsertOptions extends RequireOptions",
    "members": {
+    "idempotencyKey": [
+     "idempotencyKey?: string"
+    ],
     "returning": [
      "returning?: true | readonly string[]"
+    ],
+    "signal": [
+     "signal?: AbortSignal"
     ]
    }
   },
@@ -1527,7 +1548,7 @@
   },
   "WriteOptions": {
    "kind": "interface",
-   "head": "interface WriteOptions + interface WriteOptions extends RequireOptions",
+   "head": "interface WriteOptions extends RequireOptions",
    "members": {
     "all": [
      "all?: boolean"
