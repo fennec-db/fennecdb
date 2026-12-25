@@ -2304,7 +2304,8 @@ impl Parser {
         if fennec {
             ty = self.data_type()?;
         } else {
-            const ENDS: [&str; 13] = [
+            const ENDS: [&str; 14] = [
+                "as",
                 "primary",
                 "array",
                 "not",
@@ -2319,7 +2320,8 @@ impl Parser {
                 "autoincrement",
                 "auto_increment",
             ];
-            let (mut words, mut args) = (String::new(), Vec::new());
+            // `odd`: a modifier that is no number.
+            let (mut words, mut args, mut odd) = (String::new(), Vec::new(), false);
             loop {
                 // The token read in place, and the words lowercased once
                 // they are all read: each was a copy, and a copy of that.
@@ -2332,8 +2334,9 @@ impl Parser {
                     Tok::LParen if !words.is_empty() => {
                         self.skip();
                         while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
-                            if let Tok::Int(n) = self.next() {
-                                args.push(n);
+                            match self.next() {
+                                Tok::Int(n) => args.push(n),
+                                other => odd |= other != Tok::Comma,
                             }
                         }
                         self.expect(Tok::RParen)?;
@@ -2345,11 +2348,10 @@ impl Parser {
             if words.is_empty() {
                 return Err(self.taught("a column has a type: `<name> <type>`"));
             }
-            serial = words.ends_with("serial");
+            serial = matches!(&words[..], "serial" | "bigserial" | "smallserial");
             let mapped = match serial {
                 true => crate::sqltypes::Mapped::Type(DataType::Int, false),
-                false => crate::sqltypes::postgres(&words, &args)
-                    .unwrap_or_else(|| crate::sqltypes::sqlite(&words)),
+                false => crate::sqltypes::declared(&words, &args),
             };
             (ty, nocase) = match mapped {
                 crate::sqltypes::Mapped::Type(t, n) => (t, n),
@@ -2363,11 +2365,21 @@ impl Parser {
                         Why::NoDimension => format!("`{words}` has its dimension: `vector(384)`"),
                         Why::Untyped => format!(
                             "`{words}` is no type here: `int`, `float`, `text`, `bool`, \
-                             `timestamp`, `bytea`, `jsonb`, `vector(n)`, an array `text[]`"
+                             `timestamp`, `bytea`, `jsonb`, `vector(n)`, an array `text[]`, and \
+                             after it `not null`, `unique`, `primary key`"
                         ),
                     });
                 }
             };
+            // `vector(3, f16)` was a vector of `f32`s, twice the bytes asked
+            // for, and `int(banana)` an int.
+            let dimensioned = matches!(ty, DataType::Vector(..) | DataType::Sparse(_));
+            if odd || (dimensioned && args.len() > 1) {
+                return self.err(
+                    "a type's parentheses hold numbers, a vector's its dimension alone: \
+                     `varchar(80)`, `vector(3)`, `halfvec(3)`",
+                );
+            }
             // `text[]`, `integer array`, `int array[3]`: a list, its length
             // not held, as PostgreSQL holds none.
             let array = self.eat_kw("array");
@@ -2457,7 +2469,7 @@ impl Parser {
                 if let Some(c) = order {
                     field = field.collated(c);
                 }
-            } else if self.peek_among(&["default", "references", "check"]) {
+            } else if self.peek_among(&["default", "references", "check", "as"]) {
                 return self.err(NO_RULE);
             } else {
                 break;

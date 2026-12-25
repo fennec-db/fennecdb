@@ -83,6 +83,28 @@ pub fn postgres(name: &str, args: &[i64]) -> Option<Mapped> {
     })
 }
 
+/// The words SQLite's and MySQL's types of several are made of: `unsigned big
+/// int`, `varying character`, `int unsigned zerofill`, `long varchar`.
+const WORDS: &str = "int|integer|tinyint|smallint|mediumint|bigint|big|unsigned|signed|\
+    zerofill|real|float|double|precision|char|character|varchar|varying|native|national|long";
+
+/// The type of a column of SQL's `create table`, lowercased and its modifiers
+/// apart as [`postgres`] takes them: PostgreSQL's by name, or as a SQLite
+/// file's column of it imports ([`sqlite`]) -- any one word, and several
+/// where each is one of a type's ([`WORDS`]). Those rules look for `INT` and
+/// `TEXT` anywhere in a declaration, since a file's is what it is; in a
+/// statement they made `email text uniqe` a text and `a int nto null` an int,
+/// the rule lost for good while the answer said `created`.
+pub fn declared(name: &str, args: &[i64]) -> Mapped {
+    let one = !name.as_bytes().contains(&b' ');
+    let known = |w: &str| WORDS.split('|').any(|k| k == w);
+    match postgres(name, args) {
+        Some(m) => m,
+        None if one || name.split(' ').all(known) => sqlite(name),
+        None => Mapped::Not(Why::Untyped),
+    }
+}
+
 /// A declared type as SQLite reads it -- its affinity, by the words in it
 /// -- with the types fennecdb has besides: a boolean, and a time.
 pub fn sqlite(decl: &str) -> Mapped {

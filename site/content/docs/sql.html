@@ -234,6 +234,7 @@ FennecQL text asks for.</p>
 <tr data-refused><td><code>TRUNCATE t</code></td><td><code>del t</code></td><td></td></tr>
 <tr data-refused><td><code>BEGIN</code></td><td>a <code>/batch</code></td><td>no transaction is held open across requests; a <a href="/docs/http#batches"><code>/batch</code></a> lands whole or not at all, and <a href="/docs/fennecql-writing#require"><code>require</code></a> makes a count its condition</td></tr>
 <tr data-refused><td><code>CREATE TABLE t (n int DEFAULT 0, u int REFERENCES users(id))</code></td><td><code>create collection t (n int, u int @hash)</code></td><td>no default, foreign key or <code>CHECK</code>: dropped, the collection would take writes SQL refuses (<a href="#create-table">below</a>)</td></tr>
+<tr data-refused><td><code>CREATE TABLE t (email text uniqe)</code></td><td><code>create collection t (email text @unique)</code></td><td>a word that is no type's and no rule's, <a href="#create-table">never taken as part of the type</a></td></tr>
 <tr data-refused><td><code>CREATE TABLE t (price numeric(10, 2))</code></td><td><code>create collection t (price_cents int)</code></td><td>no decimal: an <code>int</code> of the smallest unit keeps it exact</td></tr>
 <tr data-refused><td><code>CREATE TABLE t (id uuid PRIMARY KEY, n int)</code></td><td><code>create collection t (uuid text required @unique, n int)</code></td><td>a row's <code>id</code> is an int the database makes</td></tr>
 <tr data-refused><td><code>CREATE INDEX ON docs USING ivfflat (emb vector_l2_ops)</code></td><td><code>create index on docs (emb) @hnsw(l2)</code></td><td>the vector index is a graph</td></tr>
@@ -474,7 +475,13 @@ IN</code></a>.</p>
 
 <p>Each column's type is the one <a href="/docs/import"><code>fennec
 import</code></a> gives a column of it — one table for both, PostgreSQL's
-names and then SQLite's affinity rules for any other word:</p>
+names and then SQLite's affinity rules for any other word. A type of
+several words is made of SQLite's and MySQL's own, <code>unsigned big
+int</code>, <code>int unsigned zerofill</code>, and its parentheses hold
+numbers; anything else beside a column is refused — <code>text
+uniqe</code>, <code>int nto null</code>, <code>vector(3, f16)</code> —
+where a misspelt rule read as a part of the type would be lost while the
+answer said the table was made:</p>
 
 <div class="tbl">
 <table>
@@ -520,7 +527,8 @@ names and then SQLite's affinity rules for any other word:</p>
   <li><b>What fennecdb has no rule of is refused</b> rather than dropped,
     which would take writes SQL refuses: <code>DEFAULT</code>,
     <code>REFERENCES</code> and <code>FOREIGN KEY</code>, <code>CHECK</code>,
-    a computed column, a sequence on another column. A key a join reads is
+    a computed column (<code>AS (…)</code>, <code>GENERATED ALWAYS AS
+    (…)</code>), a sequence on another column. A key a join reads is
     a field with <code>@hash</code> — <code>CREATE INDEX … USING hash</code>.</li>
   <li><b><code>CREATE INDEX</code></b> keeps no name. A btree is
     <code>@sorted</code> (<code>UNIQUE</code>, <code>@unique</code>), over
