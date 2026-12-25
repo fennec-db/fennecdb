@@ -293,6 +293,11 @@ def test_an_idempotency_key_makes_a_write_once(client):
             with pytest.raises(FennecError, match="an Idempotency-Key is 1 to 255 bytes") as e:
                 write("")
             assert e.value.status == 400
+            # Nor is `retried and key` where nothing was retried: the key
+            # `False` was every such write's, the second of two alike not made.
+            for none in (False, True):
+                with pytest.raises(TypeError, match="^an idempotency key is a text, not a bool: None is no key$"):
+                    write(none)
             assert client.query(f"get {name} count") == [{"count": 4}]
         assert client.query(put, ["d"], idempotency_key=None) == {"affected": 1}
     finally:

@@ -73,6 +73,10 @@ def test_an_idempotency_key_and_where_a_batch_stopped():
                     with pytest.raises(FennecError, match="an Idempotency-Key is 1 to 255 bytes") as e:
                         await sent
                     assert e.value.status == 400
+                # Nor is a bool one, `retried and key` where nothing was.
+                for sent in (db.query(put, ["d"], idempotency_key=False), db.batch([(put, ["d"])], idempotency_key=False)):
+                    with pytest.raises(TypeError, match="^an idempotency key is a text, not a bool: None is no key$"):
+                        await sent
                 assert await db.query(f"get {name} count") == [{"count": 3}]
                 unmet = f"del {name} where t = $1 require 1 else 'no such t'"
                 with pytest.raises(FennecError) as e:

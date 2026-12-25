@@ -816,7 +816,7 @@ class Client:
         if key is None:
             key = self.idempotency_key
         if key is not None:
-            headers["Idempotency-Key"] = key
+            headers["Idempotency-Key"] = _keyed(key)
         if wait:
             headers["Fennec-Wait"] = _wait_ms(wait)
         timeout = _more(self.timeout, wait)
@@ -1007,6 +1007,15 @@ def _kind(v: Any) -> str:
     """What `v` is, in a refusal's words: never the value, which may be a secret."""
     kind = type(v).__name__
     return f"{'an' if kind[0] in 'aeiouAEIOU' else 'a'} {kind}"
+
+
+def _keyed(key: Any) -> Any:
+    """`key`, refused where it is a bool: `retried and key` is False where
+    there is none, and every write so sent went under the one key `False`,
+    all but the first of two alike not made."""
+    if isinstance(key, bool):
+        raise TypeError(f"an idempotency key is a text, not {_kind(key)}: None is no key")
+    return key
 
 
 def _params(params: Any) -> list:
@@ -1284,7 +1293,7 @@ class AsyncClient:
         wait: float | None = None,
         read: bool = False,
     ) -> Any:
-        key = self.idempotency_key if key is None else key
+        key = _keyed(self.idempotency_key if key is None else key)
         _header_value("Idempotency-Key", key)
         held = _wait_ms(wait) if wait else None
         # As `Client._post`'s: what may run twice -- a read the builder made,
