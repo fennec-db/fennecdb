@@ -1082,6 +1082,7 @@ const OPS: &[Op] = &[
         summary: "Refuse a tenant's writes, once those in flight landed",
         flag: "--admin-token",
         auth: Auth::Admin,
+        body: Body::Optional(r##"{"$ref":"#/components/schemas/Freeze"}"##),
         ..DEFAULT
     },
     Op {
@@ -1755,6 +1756,7 @@ const COMPONENTS: &str = r##"{
 "Instances":{"description":"The identities a file may carry: a list, or one.","oneOf":[{"type":"array","minItems":1,"items":{"$ref":"#/components/schemas/Instance"}},{"$ref":"#/components/schemas/Instance"}]},
 "Lineage":{"type":"string","pattern":"^[0-9a-fA-F]{8}$","description":"The lineage a tenant's history is of, 8 hex digits."},
 "Reclaim":{"type":"object","required":["instances"],"properties":{"instances":{"$ref":"#/components/schemas/Instances"}}},
+"Freeze":{"type":"object","description":"Left out, a freeze whatever stands.","properties":{"hold":{"type":"boolean","description":"Leave a freeze that stands and is not the named move's as it is."}}},
 "Promote":{"type":"object","description":"What the router knows of the tenant, which the copy is held to (409 where it differs); left out, nothing is said.","properties":{"lineage":{"$ref":"#/components/schemas/Lineage"},"history":{"type":"string","pattern":"^[0-9a-fA-F]{16}$","description":"The history its primary forked at its last failover."},"force":{"type":"boolean","description":"Promote it whatever it holds."}}},
 "Promoted":{"type":"object","description":"The copy promoted, and what it knew of its primary as it was: a failover promotes it where it stands, and what it was not sent -- a write its primary answered among it -- is lost. lineage and instance besides, each null where it has none.","properties":{"promoted":{"type":"string","description":"The tenant."},"seq":{"type":"integer","description":"The change its history forked at."},"history":{"type":"string","pattern":"^[0-9a-f]{16}$","description":"The history it took writes on."},"connected":{"type":"boolean","description":"Connected to its primary as the promotion began: true until a read of its stream fails, at once where its primary's process was killed, 10 s on where its machine was lost or cut off. last_contact_ms past two keep-alives says it was hearing nothing."},"behind":{"type":"integer","minimum":0,"description":"Writes on its primary's disk, as its primary last said -- every 2 s, behind or caught up -- it had not applied."},"last_contact_ms":{"type":"integer","minimum":-1,"description":"How long before the promotion its primary was last heard from, a keep-alive every 2 s included; -1, not since the copy was opened."}}},
 "Follow":{"type":"object","description":"Whom the tenant follows; left out, this node's upstream.","properties":{"from":{"type":"string","description":"The node to follow, its address."},"lineage":{"$ref":"#/components/schemas/Lineage"},"instances":{"$ref":"#/components/schemas/Instances"},"reader":{"type":"boolean","description":"A read replica's copy, which no hook's answer waits for."}}},

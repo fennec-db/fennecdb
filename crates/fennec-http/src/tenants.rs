@@ -37,7 +37,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
+mod frozen;
 mod syncs;
+
+pub(crate) use frozen::{rebind_beside as rebind_freeze, unlink as unlink_freeze};
 
 /// A test's hold by name ([`syncs::held`]) for a seam outside this module:
 /// the compacter's compact at each of its looks (`link::compact`).
@@ -117,7 +120,8 @@ impl From<Refused> for Kept {
 /// taken the database lock yet would otherwise land *after* the export
 /// that was meant to be final. Shared with the sweeper
 /// ([`crate::sweep::watch_tenant`]), which holds the database and this,
-/// never the tenant.
+/// never the tenant. A freeze naming its move is kept beside the tenant's
+/// file too, and stands as the file is opened again ([`frozen`]).
 #[derive(Default)]
 pub(crate) struct Fence {
     gate: RwLock<()>,
@@ -125,9 +129,19 @@ pub(crate) struct Fence {
     /// The move whose freeze stands, 0 for one naming none
     /// ([`Tenants::freeze_as`]).
     by: AtomicU64,
+    /// The move whose freeze has waited out the requests in flight as it was
+    /// made, 0 for none: asked for again, it waits for none. Waiting takes
+    /// the gate alone, each request after it, a read too, behind the longest
+    /// one running.
+    still: AtomicU64,
+    /// Held as a freeze is made, as its note is written and as a thaw ends
+    /// both ([`Self::noting`]). A thaw landing while its freeze's note was
+    /// on its way to the disk left the note of a move undone, and the next
+    /// start froze the tenant by it with nobody to thaw it.
+    noting: Mutex<()>,
 }
 
-/// How many moves undone a node remembers by name ([`Tenants::thaw_as`]):
+/// How many moves ended a node remembers by name ([`Tenants::thaw_as`]):
 /// a freeze comes late by as long as its connection's bytes are sent again
 /// for, minutes, and a router makes one move of a tenant at a time.
 const UNDONE_KEPT: usize = 1024;
@@ -140,6 +154,35 @@ impl Fence {
 
     pub(crate) fn is_frozen(&self) -> bool {
         self.frozen.load(Ordering::SeqCst)
+    }
+
+    /// Frozen by the move `by`, 0 for none.
+    fn freeze(&self, by: u64) {
+        self.by.store(by, Ordering::SeqCst);
+        self.frozen.store(true, Ordering::SeqCst);
+    }
+
+    /// Takes writes again.
+    fn thaw(&self) {
+        self.still.store(0, Ordering::SeqCst);
+        self.frozen.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the freeze of the move `of` stands, nothing in flight from
+    /// before it ([`Fence::still`]): asked under [`Self::noting`].
+    fn is_still(&self, of: Option<u64>) -> bool {
+        let still = self.still.load(Ordering::SeqCst);
+        still != 0 && of == Some(still) && self.frozen_by() == of
+    }
+
+    /// The move whose freeze stands, `None` where none does.
+    fn frozen_by(&self) -> Option<u64> {
+        self.is_frozen().then(|| self.by.load(Ordering::SeqCst))
+    }
+
+    /// A freeze's or a thaw's turn (the field of its name).
+    fn noting(&self) -> MutexGuard<'_, ()> {
+        self.noting.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -374,14 +417,20 @@ const SWEPT: [&str; 6] = {
 /// directory alone, as until the image review's second round, they stayed
 /// beside a linked tenant's file for good. A tenant whose file is gone has
 /// what is beside it looked at first as its open looks at it ([`finished`]).
-fn sweep_left(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+///
+/// The tenants a freeze is kept for, the notes met on the way
+/// ([`frozen::noted`]): one pass over the directory for both. A directory
+/// that does not list whole is refused, and the node does not start: its
+/// files open by name all the same, and a move's source whose note went
+/// unread took writes with nothing said.
+fn sweep_left(dir: &Path) -> std::io::Result<Vec<String>> {
+    let mut noted = Vec::new();
+    let entries = std::fs::read_dir(dir)?;
     // The tenants whose files stay gone, what is beside them kept: each
     // refusal said once, however many side files it keeps.
     let mut refused: Vec<PathBuf> = Vec::new();
-    for e in entries.flatten() {
+    for e in entries {
+        let e = e?;
         let name = e.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -402,6 +451,7 @@ fn sweep_left(dir: &Path) {
             }
             continue;
         }
+        noted.extend(frozen::noted(dir, name));
         let Some(file) = SWEPT
             .iter()
             .find_map(|side| name.strip_suffix(side).and_then(|n| n.strip_suffix('.')))
@@ -417,6 +467,7 @@ fn sweep_left(dir: &Path) {
             }
         }
     }
+    Ok(noted)
 }
 
 /// Whether what is beside `file`, a tenant's -- `named` as the node names
@@ -794,6 +845,9 @@ pub struct Tenants {
     /// node starts and as each is set: an event is verified against them
     /// before its tenant is looked up ([`crate::tenant_hooks`]).
     hooks: Arc<crate::tenant_hooks::Store>,
+    /// The freezes kept beside their tenants' files, read as the node
+    /// starts and as each is made or ended ([`frozen`]).
+    freezes: Arc<frozen::Freezes>,
     /// The threads syncing its tenants under `--sync <ms>`
     /// ([`Tenants::sync_each`]).
     syncs: syncs::Syncs,
@@ -803,8 +857,9 @@ pub struct Tenants {
     /// never left waiting on the holder's `<file>.lock` nor answered as if
     /// the file it may yet put in place were gone.
     claims: Mutex<Vec<(String, &'static str)>>,
-    /// The moves a thaw ended here, the last [`UNDONE_KEPT`]: a freeze of
-    /// one landing after its thaw is refused ([`Tenants::freeze_as`]).
+    /// The moves ended here, by a thaw or with the file they held frozen,
+    /// the last [`UNDONE_KEPT`]: a freeze of one landing after is refused
+    /// ([`Tenants::freeze_as`]).
     undone: Mutex<VecDeque<u64>>,
 }
 
@@ -905,7 +960,8 @@ impl Tenants {
     pub fn new(dir: impl Into<PathBuf>) -> std::io::Result<Tenants> {
         let dir = dir.into();
         fennec_core::fs::create_dir_private(&dir)?;
-        sweep_left(&dir);
+        let noted = sweep_left(&dir)?;
+        let freezes = Arc::new(frozen::Freezes::open(&dir, noted));
         let hooks = Arc::new(crate::tenant_hooks::Store::open(&dir)?);
         Ok(Tenants {
             dir,
@@ -929,6 +985,7 @@ impl Tenants {
             me: std::sync::OnceLock::new(),
             scheduler: std::sync::OnceLock::new(),
             hooks,
+            freezes,
             syncs: syncs::Syncs::default(),
             claims: Mutex::new(Vec::new()),
             undone: Mutex::new(VecDeque::new()),
@@ -1286,13 +1343,16 @@ impl Tenants {
 
     /// Opens every tenant that follows a node of its own, and on a standby
     /// every tenant: a follower that is not running is a replica falling
-    /// behind, and nothing else opens a replica's tenant. What did not
-    /// open, and why.
+    /// behind, and nothing else opens a replica's tenant. And every tenant a
+    /// freeze is kept for ([`frozen`]), which so says in the log and in `GET
+    /// /_admin/open` that it is frozen still, or ended, as its node starts
+    /// rather than at its first request. What did not open, and why.
     pub fn resume_following(&self) -> Vec<(String, Refused)> {
         let standby = self.repl.as_ref().is_some_and(|r| r.upstream.is_some());
         let mut failed = Vec::new();
         for name in self.names() {
-            if !standby && !self.follows_path(&name).exists() {
+            let resumed = self.follows_path(&name).exists() || self.freezes.holds(&name);
+            if !standby && !resumed {
                 continue;
             }
             if let Err(e) = self.get(&name) {
@@ -1738,6 +1798,9 @@ impl Tenants {
             _ => {}
         }
         let wanted = from.map(str::to_string).or_else(|| repl.upstream.clone());
+        if named.is_none() {
+            self.open_kept_frozen(name)?;
+        }
         let followed = self.with_slot(name, |held| {
             self.refuse_if_shutting_down()?;
             let path = self.path(name);
@@ -1897,8 +1960,10 @@ impl Tenants {
             // An identity a file of the name left -- a binary from before
             // this one deleting it -- names another file, and goes before
             // this one is made, where a file system that keeps no birth
-            // time could give it that one's inode ([`instance`]).
+            // time could give it that one's inode ([`instance`]). So does
+            // the freeze of one.
             self.put_away(name)?;
+            self.put_away_freeze(name)?;
             // Made beside, empty, as the open would make it, and given its
             // identity before it has the name ([`instance::stamp_beside`]);
             // where an install writes, whose leftovers a start sweeps.
@@ -2030,6 +2095,31 @@ impl Tenants {
         })
     }
 
+    /// Puts away the freeze kept for a file of `name` gone since, synced,
+    /// before another is made there: a later file is held by none of it.
+    fn put_away_freeze(&self, name: &str) -> std::result::Result<(), Refused> {
+        self.freezes.end(name).map_err(|e| {
+            Refused(
+                500,
+                format!("tenant `{name}`'s freeze could not be put away before it changes: {e}"),
+            )
+        })
+    }
+
+    /// Opens tenant `name` where a freeze is kept for its file, before what
+    /// goes beside that file is changed: its open says whether the freeze
+    /// stands ([`frozen::Freezes::standing`]), its fence refuses the change,
+    /// and a frozen tenant is closed by nothing. Asked of an open tenant
+    /// alone, a quota, a hook or a follow landed on a move's source whose
+    /// node had started again and opened it for nobody yet. One no freeze is
+    /// kept for pays a map's look.
+    fn open_kept_frozen(&self, name: &str) -> std::result::Result<(), Refused> {
+        match self.freezes.holds(name) {
+            true => self.get(name).map(|_| ()),
+            false => Ok(()),
+        }
+    }
+
     /// What a create, an install or a promotion of `name` (`by`), whose
     /// file at `path` is gone, meets beside it, under the tenant's lock,
     /// before anything of the name is put away or made: nothing a swap
@@ -2129,12 +2219,15 @@ impl Tenants {
         let bound = Arc::new(Mutex::new(instance::Bound::taken(taken, opened)));
         let within = {
             let (bound, file) = (Arc::clone(&bound), path.to_path_buf());
-            let hooks = Arc::clone(&self.hooks);
+            let (hooks, freezes) = (Arc::clone(&self.hooks), Arc::clone(&self.freezes));
+            let name = name.to_string();
             move |mut sink: Box<dyn Sink>| {
                 sink.on_swap(Box::new(move |side| {
                     let mut bound = bound.lock().unwrap_or_else(|e| e.into_inner());
+                    freezes.rebind(&name, &file);
                     instance::swapping(&mut bound, &file, side);
                     hooks.swapping(&file, &bound);
+                    freezes.swapping(&name);
                 }));
                 fennec_abi::lock::holding(lock)(sink)
             }
@@ -2306,6 +2399,14 @@ impl Tenants {
         if let (Some(streams), Some(feed)) = (&self.streams, &feed) {
             streams.attach(name, feed, db.change_seq(), db.history());
         }
+        // And before a sweep, a scheduled run or a request may: a freeze its
+        // move has not ended stands, whichever process of the node made it.
+        let fence = Arc::new(Fence::default());
+        let (seq, follows) = (db.change_seq(), db.history().following);
+        if let Some(by) = self.freezes.standing(name, taken, seq, follows) {
+            fence.freeze(by);
+            fence.still.store(by, Ordering::SeqCst);
+        }
         let db = Arc::new(RwLock::new(db));
         crate::link::beside(&format!("tenant `{name}`"), &db);
         // Kept by the process's compacter and graph keeper, but in a test's
@@ -2325,7 +2426,6 @@ impl Tenants {
         }
         // Swept through its fence, as a request writes: no sweep lands on
         // a move's source after its export.
-        let fence = Arc::new(Fence::default());
         crate::sweep::watch_tenant(&format!("tenant `{name}`"), &db, &fence);
         if let Some(w) = &self.warm {
             crate::warm::start(&format!("tenant `{name}`"), &db, w);
@@ -2449,6 +2549,9 @@ impl Tenants {
         ) -> std::result::Result<String, Refused>,
     ) -> std::result::Result<String, Refused> {
         check_name(name)?;
+        if changes {
+            self.open_kept_frozen(name)?;
+        }
         self.with_slot(name, |held| {
             if !self.path(name).exists() {
                 return Err(Refused(404, format!("no tenant `{name}` on this node")));
@@ -2480,6 +2583,7 @@ impl Tenants {
     pub fn set_quota(&self, name: &str, set: Set) -> std::result::Result<Quota, Refused> {
         check_name(name)?;
         let quota = set.over(&self.quota);
+        self.open_kept_frozen(name)?;
         self.with_slot(name, |held| {
             if !self.path(name).exists() {
                 return Err(Refused(404, format!("no tenant `{name}` on this node")));
@@ -2841,7 +2945,9 @@ impl Tenants {
     }
 
     /// Closes the tenants untouched for `idle` that nothing holds. A frozen
-    /// tenant stays: the freeze lives on the open instance.
+    /// tenant stays: a freeze naming no move lives on the open instance
+    /// alone, and one naming its move is listed frozen (`GET /_admin/open`)
+    /// for as long as it stands.
     pub fn close_idle(&self, idle: Duration) -> usize {
         let cutoff = self.now().saturating_sub(idle.as_millis() as u64);
         let names: Vec<String> = self
@@ -2881,26 +2987,121 @@ impl Tenants {
     /// again by its connection for minutes, the router's end closed or not:
     /// landing after the thaw that undid its move, it froze the tenant with
     /// no move under way and no router to say so.
+    ///
+    /// One naming its move is on disk before it is answered ([`frozen`]),
+    /// and stands whatever becomes of this process until that move ends; one
+    /// naming none is this process's.
     pub fn freeze_as(
         &self,
         name: &str,
         of: Option<u64>,
     ) -> std::result::Result<Option<u64>, Refused> {
+        self.frozen_as(name, of, false)
+    }
+
+    /// [`Self::freeze_as`], but a freeze of another's standing is left as it
+    /// is: a router's for the source of a move it may not end by itself,
+    /// which one of its looks found taking writes (`fennec-shard`'s
+    /// `hold_source`). Taken over by that move's name, a hand's freeze, or
+    /// one of a move another router makes, ended with that move's thaw.
+    pub fn hold_as(
+        &self,
+        name: &str,
+        of: Option<u64>,
+    ) -> std::result::Result<Option<u64>, Refused> {
+        self.frozen_as(name, of, true)
+    }
+
+    fn frozen_as(
+        &self,
+        name: &str,
+        of: Option<u64>,
+        hold: bool,
+    ) -> std::result::Result<Option<u64>, Refused> {
+        let ended = || {
+            let why =
+                format!("tenant `{name}` is not frozen: its move was undone before this came");
+            Err(Refused(409, why))
+        };
         let t = self.get(name)?;
-        {
-            // One step with a thaw's.
-            let undone = self.undone.lock().unwrap_or_else(|e| e.into_inner());
-            if of.is_some_and(|id| undone.contains(&id)) {
-                return Err(Refused(
-                    409,
-                    format!("tenant `{name}` is not frozen: its move was undone before this came"),
-                ));
+        let (anothers, still) = {
+            // One step with a thaw's, whose look at whose freeze stands and
+            // its end no other's lands between.
+            let _turn = t.fence.noting();
+            if of.is_some_and(|id| self.undone().contains(&id)) {
+                return ended();
             }
-            t.fence.by.store(of.unwrap_or(0), Ordering::SeqCst);
-            t.fence.frozen.store(true, Ordering::SeqCst);
+            let still = t.fence.is_still(of);
+            let anothers = t.is_frozen() && t.fence.frozen_by() != of;
+            if !(hold && anothers) {
+                t.fence.freeze(of.unwrap_or(0));
+            }
+            (anothers, still)
+        };
+        if hold && anothers {
+            return Ok(self.identity(name, true));
         }
-        drop(t.fence.gate.write().unwrap_or_else(|e| e.into_inner()));
-        Ok(self.identity(name, true))
+        // The turn let go through this, which waits for a request as long as
+        // one takes: a thaw meanwhile ends the freeze rather than wait. Once
+        // a freeze ([`Fence::still`]).
+        if !still {
+            drop(t.fence.gate.write().unwrap_or_else(|e| e.into_inner()));
+        }
+        let id = self.identity(name, true);
+        let Some(by) = of else {
+            return Ok(id);
+        };
+        // Its move's still, or its router gave it up and thawed the tenant
+        // while a write was waited for: a note then is nobody's to end. A
+        // freeze of another move since is that one's to keep.
+        let _turn = t.fence.noting();
+        match t.fence.frozen_by() {
+            None => return ended(),
+            Some(now) if now != by => return Ok(id),
+            Some(_) => t.fence.still.store(by, Ordering::SeqCst),
+        }
+        if let Err(e) = self.keep_freeze(&t, by, id) {
+            // Answered all the same: a node whose disk is full is one its
+            // tenants are moved off, and refused, none would be. Its move's
+            // router undoes or finishes it as ever, but for a restart.
+            crate::log!(
+                "tenant `{name}` is frozen in this process's memory alone, its freeze not kept: \
+                 its node started again before its move ends would have it take writes: {e}"
+            );
+        }
+        Ok(id)
+    }
+
+    /// Keeps the freeze of `t`'s file, whose identity is `id`, by the move
+    /// `by` ([`frozen::Freezes::keep`]).
+    fn keep_freeze(&self, t: &Tenant, by: u64, id: Option<u64>) -> std::io::Result<()> {
+        let Some(of) = id else {
+            return Err(std::io::Error::other(
+                "the file carries no identity to keep it by",
+            ));
+        };
+        let file = instance::binding(&self.path(&t.name))?;
+        let seq = t.read().change_seq();
+        self.freezes
+            .keep(&t.name, frozen::Note { by, of, file, seq })
+    }
+
+    /// The moves ended here ([`Self::undone`]'s field).
+    fn undone(&self) -> MutexGuard<'_, VecDeque<u64>> {
+        self.undone.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes the move `id` ended here, 0 for none, once: a freeze of it after
+    /// is refused.
+    fn move_ended(&self, id: u64) {
+        let mut undone = self.undone();
+        if id == 0 || undone.contains(&id) {
+            return;
+        }
+        if undone.len() >= UNDONE_KEPT {
+            undone.pop_front();
+        }
+        undone.push_back(id);
     }
 
     /// Has the tenant take writes again, whoever froze it.
@@ -2914,20 +3115,41 @@ impl Tenants {
     /// land as late as a freeze, in the middle of the tenant's next move,
     /// whose source then took writes its image held none of, lost at the
     /// flip.
+    ///
+    /// The note of a freeze kept ([`frozen`]) is gone, on disk, before the
+    /// tenant takes a write, and one that would not go refuses the thaw
+    /// (500), the tenant frozen still, its router to ask again: thawed over
+    /// it, a restart would have frozen the tenant for a move long ended. So
+    /// is this move's where another's freeze stands over it, one naming none
+    /// among them: that one is left, and ends with this process.
     pub fn thaw_as(&self, name: &str, of: Option<u64>) -> std::result::Result<bool, Refused> {
         let t = self.get(name)?;
         {
-            let mut undone = self.undone.lock().unwrap_or_else(|e| e.into_inner());
+            let _turn = t.fence.noting();
+            let (by, kept) = (t.fence.frozen_by(), self.freezes.by(name));
+            let anothers = of.is_some() && by.is_some() && by != of;
             if let Some(id) = of {
-                if undone.len() >= UNDONE_KEPT {
-                    undone.pop_front();
-                }
-                undone.push_back(id);
-                if t.is_frozen() && t.fence.by.load(Ordering::SeqCst) != id {
-                    return Ok(true);
+                self.move_ended(id);
+            }
+            if !anothers || kept == of {
+                self.freezes.end(name).map_err(|e| {
+                    let why = format!("{name}.frozen was not removed: {e}");
+                    Refused(500, format!("tenant `{name}` is frozen still: {why}"))
+                })?;
+            }
+            if anothers {
+                return Ok(true);
+            }
+            t.fence.thaw();
+            // A thaw naming no move ends the ones it met as one naming each
+            // does: a router freezing the source again for a move it holds
+            // for an operator (`fennec-shard`'s `undo_moves`) is told so, and
+            // undoes nothing the operator did.
+            if of.is_none() {
+                for id in [by, kept].into_iter().flatten() {
+                    self.move_ended(id);
                 }
             }
-            t.fence.frozen.store(false, Ordering::SeqCst);
         }
         // A move undone leaves the source to run the slot it passed over
         // while frozen: looked at now, not a minute on -- and named in the
@@ -3125,6 +3347,7 @@ impl Tenants {
                 .and_then(|_| step("log forgotten"))
                 .and_then(|_| instance::put_away(&self.dir, name))
                 .and_then(|_| self.hooks.put_away(name))
+                .and_then(|_| self.freezes.end(name))
                 .and_then(|_| {
                     #[cfg(any(unix, windows))]
                     fennec_core::fs::still_named(side.file(), &tmp)?;
@@ -3391,10 +3614,11 @@ impl Tenants {
     }
 
     /// A move's source, deleted after the flip, its delete refused -- a
-    /// request holds it -- or failed once it was closed, its freeze gone
-    /// with it: no longer this node's to run. Named in the hint, a look or
-    /// a restart -- the freeze memory's -- would run its slots into a file
-    /// no router sends to, which the router takes back by its identity.
+    /// request holds it -- or failed once it was closed, a freeze naming no
+    /// move gone with it: no longer this node's to run. Named in the hint,
+    /// a look or a restart would open it for nothing, or -- its freeze
+    /// memory's -- run its slots into a file no router sends to, which the
+    /// router takes back by its identity.
     fn left_frozen(&self, name: &str) {
         if let Some(node) = self.scheduler.get() {
             node.left(name);
@@ -3403,6 +3627,11 @@ impl Tenants {
 
     /// [`Self::delete_held`] but for what a frozen tenant's failure owes.
     fn delete_unfrozen(&self, name: &str, held: &mut Held) -> std::result::Result<(), Refused> {
+        let by = match &*held {
+            Held::Open(t) => t.fence.frozen_by(),
+            Held::Closed => None,
+        };
+        let moves = [by, self.freezes.by(name)];
         if let Held::Open(t) = &*held {
             self.release(t, name)?;
             // The last `Arc`: dropping it syncs, and the file is closed
@@ -3423,13 +3652,29 @@ impl Tenants {
         // naming a file gone -- by its inode alone where the file system
         // keeps no birth time, which the next file there may be given.
         // Kept, the delete is refused.
+        self.freezes.rebind(name, &path);
         self.put_away(name)?;
         // Let go of in steps once its database and every mapping of it
         // are gone (`fennec_core::fs::release`): on a disk mounted with
         // `discard`, removed whole it held every tenant's reads and fsyncs
         // behind its discards, 0.25 s a gigabyte.
-        fennec_core::fs::remove_in_steps(&path)
+        step("identity put away")
+            .and_then(|_| fennec_core::fs::remove_in_steps(&path))
+            .and_then(|_| step("file removed"))
             .map_err(|e| Refused(500, format!("could not remove tenant `{name}`: {e}")))?;
+        // Its freeze after the file: put away first, a delete that failed or
+        // was cut short between the two left a move's source to take writes
+        // its target, the tenant's primary by then, held none of. One that
+        // stays names a file gone, and holds none after it.
+        if let Err(e) = self.freezes.forget(name) {
+            crate::log!("tenant `{name}` is deleted, and {name}.frozen was not removed: {e}");
+        }
+        // Its move ended with it: a router that looks after the move goes on
+        // freezing its source until it is told, and a file an operator put
+        // in this one's place (`deploy/RUNBOOK.md`) is none of the move's.
+        for id in moves.into_iter().flatten() {
+            self.move_ended(id);
+        }
         // Once the file is gone: a delete that failed is no departure --
         // noted before, a removal refused had the archive say the tenant
         // went and came back 62 ms later, and a restore between left out
@@ -3620,7 +3865,9 @@ impl Tenants {
                         crate::log!("could not write the checkpoint ({}): {e}", t.name);
                     }
                 }
-                // Its last rewrite this process's, as a close's is.
+                // Its last rewrite this process's, as a close's is. The note
+                // of a frozen one first, which no close meets.
+                self.freezes.rebind(&t.name, &self.path(&t.name));
                 instance::closing(&self.dir, &t.name, t.bound().file, &self.path(&t.name));
                 self.hooks.rebind(&t.name, t.opened);
                 // The file synced and its sync log removed, as the close the
@@ -4081,17 +4328,22 @@ fn passed_over(device: u32, dir: &Path, file: &str, name: &str) {
 mod tests {
     use super::*;
 
-    fn scratch(tag: &str) -> PathBuf {
+    /// A directory of the caller's own, by a count beside the clock: a Mac's
+    /// clock steps by the microsecond, and two threads asking under one tag
+    /// in the same one were given one directory.
+    pub(super) fn scratch(tag: &str) -> PathBuf {
+        static MADE: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "fennec-registry-{tag}-{}-{}",
+            "fennec-registry-{tag}-{}-{}-{}",
             std::process::id(),
-            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos(),
+            MADE.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
 
-    fn run(t: &Tenant, sql: &str) {
+    pub(super) fn run(t: &Tenant, sql: &str) {
         let stmt = fennec_ql::parse_one(sql).unwrap();
         t.db.write().unwrap().execute(&stmt).unwrap();
     }
@@ -4861,7 +5113,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn replicating(dir: &Path) -> Tenants {
+    pub(super) fn replicating(dir: &Path) -> Tenants {
         Tenants::new(dir).unwrap().with_replication(Replicated {
             token: "r".into(),
             buffer: 1 << 20,
@@ -4993,7 +5245,7 @@ mod tests {
     /// `dir` as a node killed now leaves it: the same files by a second name
     /// each, since a copy is another file to an identity, but for the locks,
     /// which go with their process.
-    fn killed(dir: &Path, tag: &str) -> PathBuf {
+    pub(super) fn killed(dir: &Path, tag: &str) -> PathBuf {
         let left = scratch(tag);
         std::fs::create_dir_all(&left).unwrap();
         for e in std::fs::read_dir(dir).unwrap().flatten() {

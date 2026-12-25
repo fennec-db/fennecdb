@@ -40,13 +40,21 @@ fn start(tag: &str, cfg: Config) -> Node {
     start_with(tag, cfg, |t| t)
 }
 
-fn start_with(tag: &str, mut cfg: Config, build: impl FnOnce(Tenants) -> Tenants) -> Node {
+/// A node over the files a node before it left in `dir`.
+fn start_over(dir: PathBuf, cfg: Config) -> Node {
+    start_in(dir, cfg, |t| t)
+}
+
+fn start_with(tag: &str, cfg: Config, build: impl FnOnce(Tenants) -> Tenants) -> Node {
+    start_in(scratch(tag), cfg, build)
+}
+
+fn start_in(dir: PathBuf, mut cfg: Config, build: impl FnOnce(Tenants) -> Tenants) -> Node {
     // The wait after a refusal is the process's, counted by address and
     // doubled to 5 s: every test here asks from 127.0.0.1, so the refusals
     // of the tests running at once held one's 401 past its read timeout.
     // tests/audit.rs and fennec-shard's tests/refusals.rs hold the wait.
     fennec_http::audit::set_delay(0);
-    let dir = scratch(tag);
     let tenants = Arc::new(build(Tenants::new(&dir).expect("dir")));
     cfg.addr = "127.0.0.1:0".into();
     cfg.stream_keepalive = Duration::from_millis(80);
@@ -357,6 +365,157 @@ fn a_frozen_tenant_refuses_writes_with_retry_after_and_keeps_reading() {
     );
     let r = call(n.port, "POST", "/t/acme/notes", br#"{"title":"b"}"#, None);
     assert_eq!(r.status, 201, "{}", r.text());
+}
+
+/// A freeze naming its move (`Fennec-Instance`, as a router names it) holds
+/// the tenant over its node started again: its writes told to come back, its
+/// reads answered, its hooks and quota refused, and listed frozen before
+/// anything asked for it. A thaw of that move ends it, for the process after
+/// too; one naming no move is ended by the restart.
+#[test]
+fn a_move_holds_its_source_over_a_restart_of_the_node() {
+    let n = start("freeze-kept", admin_cfg());
+    let asked = |port: u16, what: &str, of: Option<&str>| {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let of = of.map_or(String::new(), |id| format!("Fennec-Instance: {id}\r\n"));
+        let target = format!("/_admin/tenants/acme/{what}");
+        write!(
+            s,
+            "POST {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Authorization: {ADMIN}\r\n{of}Content-Length: 0\r\n\r\n"
+        )
+        .unwrap();
+        answer(s, "POST", &target)
+    };
+    create(n.port, "acme");
+    query(n.port, "acme", "create collection notes (title text)");
+    let put = |port| call(port, "POST", "/t/acme/notes", br#"{"title":"a"}"#, None);
+    assert_eq!(put(n.port).status, 201);
+    n.tenants.sync_dirty();
+    for (of, held) in [(Some("00000000000000a1"), true), (None, false)] {
+        let r = asked(n.port, "freeze", of);
+        assert_eq!(r.status, 200, "{}", r.text());
+        // The files as a kill leaves them, by a second name each: the first
+        // node holds its own.
+        let left = scratch("freeze-kept-again");
+        std::fs::create_dir_all(&left).unwrap();
+        for e in std::fs::read_dir(&n.dir).unwrap().flatten() {
+            if !e.path().to_string_lossy().ends_with(".lock") {
+                std::fs::hard_link(e.path(), left.join(e.file_name())).unwrap();
+            }
+        }
+        let again = start_over(left, admin_cfg());
+        assert!(again.tenants.resume_following().is_empty());
+        let r = call(again.port, "GET", "/_admin/open", b"", Some(ADMIN));
+        let frozen = r.text().contains(r#""name":"acme""#) && r.text().contains(r#""frozen":true"#);
+        assert_eq!(frozen, held, "{of:?}: {}", r.text());
+        let wrote = put(again.port);
+        assert_eq!(
+            wrote.status,
+            if held { 503 } else { 201 },
+            "{}",
+            wrote.text()
+        );
+        assert_eq!(query(again.port, "acme", "get notes count").status, 200);
+        for (target, body) in [
+            ("/_admin/tenants/acme/quota", &br#"{"rows":9}"#[..]),
+            (
+                "/_admin/tenants/acme/hook-secrets",
+                &br#"{"version":null,"hooks":{}}"#[..],
+            ),
+        ] {
+            let r = call(again.port, "PUT", target, body, Some(ADMIN));
+            assert_eq!(
+                r.status,
+                if held { 409 } else { 200 },
+                "{target}: {}",
+                r.text()
+            );
+        }
+        if held {
+            assert_eq!(asked(again.port, "thaw", of).text(), r#"{"frozen":false}"#);
+            assert_eq!(put(again.port).status, 201);
+            assert!(!again.dir.join("acme.frozen").exists());
+        }
+        assert_eq!(asked(n.port, "thaw", None).status, 200);
+    }
+}
+
+/// A freeze from a router another was promoted over is refused where the
+/// node is leased by that one, as its promotion or its reclaim is: kept past
+/// the process, it held the tenant for a move the router alone still had,
+/// asked at every look of it. The one leasing the node, and a hand's naming
+/// none, freeze as ever.
+#[test]
+fn a_superseded_routers_freeze_is_refused() {
+    let n = start_with("freeze-superseded", admin_cfg(), |t| t.with_lease());
+    let grant = br#"{"ms":60000,"epoch":"e","primaries":["acme"],"authority":"eu","term":2,"history":"0000000000000009"}"#;
+    let r = call(n.port, "POST", "/_admin/lease", grant, Some(ADMIN));
+    assert_eq!(r.status, 200, "{}", r.text());
+    create(n.port, "acme");
+    let frozen = || n.tenants.get("acme").unwrap().is_frozen();
+    for (holder, status) in [
+        (Some("eu 1 0000000000000007"), 409),
+        (Some("eu 2 0000000000000009"), 200),
+        (None, 200),
+    ] {
+        let mut s = TcpStream::connect(("127.0.0.1", n.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let named = holder.map_or(String::new(), |h| {
+            format!("Fennec-Lease-Holder: {h}\r\nFennec-Instance: 00000000000000a1\r\n")
+        });
+        let target = "/_admin/tenants/acme/freeze";
+        write!(
+            s,
+            "POST {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Authorization: {ADMIN}\r\n{named}Content-Length: 0\r\n\r\n"
+        )
+        .unwrap();
+        let r = answer(s, "POST", target);
+        assert_eq!(r.status, status, "{holder:?}: {}", r.text());
+        assert_eq!(frozen(), status == 200, "{holder:?}");
+        assert_eq!(
+            n.dir.join("acme.frozen").exists(),
+            holder.is_some() && status == 200
+        );
+        n.tenants.thaw("acme").unwrap();
+    }
+}
+
+/// The admin's `schema` is a write of the tenant's as any is: refused, to
+/// come back, while a move holds it frozen. It asked the node's lease alone,
+/// and landed on a move's source after its export, lost at the flip.
+#[test]
+fn a_frozen_tenant_refuses_the_admins_schema() {
+    let n = start("freeze-schema", admin_cfg());
+    create(n.port, "acme");
+    let schema = |text: &str| {
+        let mut body = String::from(r#"{"format":1,"fennecql":"#);
+        fennec_core::json::escape_into(&mut body, text);
+        body.push('}');
+        let target = "/_admin/tenants/acme/schema";
+        call(n.port, "POST", target, body.as_bytes(), Some(ADMIN))
+    };
+    let r = schema("create collection notes (title text)");
+    assert_eq!(r.status, 200, "{}", r.text());
+    n.tenants.freeze("acme").unwrap();
+    let seq = || {
+        n.tenants
+            .get("acme")
+            .unwrap()
+            .db
+            .read()
+            .unwrap()
+            .change_seq()
+    };
+    let was = seq();
+    let r = schema("create collection notes (title text, body text)");
+    assert_eq!((r.status, seq()), (503, was), "{}", r.text());
+    assert!(r.head.contains("Retry-After: "), "{}", r.head);
+    n.tenants.thaw("acme").unwrap();
+    let r = schema("create collection notes (title text, body text)");
+    assert_eq!(r.status, 200, "{}", r.text());
 }
 
 #[test]

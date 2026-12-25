@@ -55,6 +55,26 @@ fn node(tag: &str) -> Node {
     let dir = std::env::temp_dir().join(format!("fennec-rl-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    serving(tag, dir)
+}
+
+/// `n`, made under `tag`, killed and started again at another port: a node
+/// over its files as they are, the same ones by a second name each, since a
+/// copy is another file to a tenant's identity.
+fn started_again(n: &Node, tag: &str) -> Node {
+    let dir = PathBuf::from(format!("{}-again", n.dir.display()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(&n.dir).unwrap().flatten() {
+        // The lock goes with the process that held it.
+        if !e.path().to_string_lossy().ends_with(".lock") {
+            std::fs::hard_link(e.path(), dir.join(e.file_name())).unwrap();
+        }
+    }
+    serving(tag, dir)
+}
+
+fn serving(tag: &str, dir: PathBuf) -> Node {
     let tenants = Tenants::new(&dir)
         .unwrap()
         .with_replication(Replicated {
@@ -1636,6 +1656,50 @@ fn a_global_router_killed_at_each_step_of_a_move_out_of_a_region_finishes_it_sta
             assert_eq!(status, 200, "{step}: {body}");
         }
     }
+}
+
+/// A move into us its global router stopped in once us held the image, its
+/// source's node started again before a router finishes it, us out of reach:
+/// the tenant is placed on the source still, and leased there, and takes no
+/// write, its freeze kept. The finish goes forward and compares nothing: with
+/// the freeze ended by the restart, a write answered 200 meanwhile was gone
+/// with the source.
+#[test]
+fn a_source_started_again_takes_no_write_the_finish_of_its_move_would_drop() {
+    let mut w = World::new("again");
+    made_in_eu(&w, "acme");
+    w.global_router.stop_moves_at("landed");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 500, "{body}");
+    w.partition();
+    w.eu1 = started_again(&w.eu1, "again-eu1");
+    {
+        let mut d = Directory::load(Arc::clone(&w.global_db)).unwrap();
+        let mut n = d.node("eu1").unwrap().clone();
+        n.addr = format!("127.0.0.1:{}", w.eu1.port);
+        d.set_node("eu1", n).unwrap();
+    }
+    w.restart_global();
+    // Leased the tenant, the source refuses its writes for the move alone.
+    until("eu1's lease names acme", || w.eu1_leases("acme"));
+    assert!(w.globally("acme").1, "the move finished with us cut off");
+    let mut answered = 0;
+    for _ in 0..3 {
+        let (status, body) = query(w.global, "acme", r#"put notes {title: "early"}"#);
+        answered += usize::from(status == 200);
+        assert_eq!(status, 503, "{body}");
+        assert!(body.contains("being moved"), "{body}");
+    }
+    w.heal();
+    until("the finish goes forward", || {
+        shard(w.global, "POST", "/_shard/replicas", "");
+        w.move_finished("acme") && w.globally("acme").0.as_deref() == Some("@us")
+    });
+    let count = write_one(&w, "acme");
+    assert!(
+        count.contains(&format!(r#""count":{}"#, 2 + answered)),
+        "{count}"
+    );
 }
 
 /// Refuses, as a failing disk would, a move's note written landed
