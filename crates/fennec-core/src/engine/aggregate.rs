@@ -1476,7 +1476,7 @@ impl Database {
         let mut terms_of = vec![filter];
         let (mut ranges, mut alive) = (0, Vec::new());
         while let Some(t) = terms_of.pop() {
-            match t {
+            match kinds::seen(&c.schema, t) {
                 Expr::And(a, b) => terms_of.extend([&**a, &**b]),
                 Expr::Not(x) => match &**x {
                     Expr::Cmp(CmpOp::Le, a, b) => match (&**a, &**b) {
@@ -1489,7 +1489,8 @@ impl Database {
                 _ => return Ok(None),
             }
         }
-        let Some((mut range, true)) = sorted_range(fd, f, filter, params).filter(|_| ranges > 0)
+        let Some((mut range, true)) =
+            sorted_range(&c.schema, fd, f, filter, params).filter(|_| ranges > 0)
         else {
             return Ok(None);
         };
