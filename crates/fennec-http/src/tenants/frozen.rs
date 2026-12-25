@@ -1009,4 +1009,26 @@ mod tests {
         drop(reg);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// A node that cannot list its directory does not start: it would serve
+    /// by name the files whose freezes it could not read of, a source of a
+    /// move taking writes with nothing said.
+    #[cfg(unix)]
+    #[test]
+    fn a_node_that_cannot_list_its_directory_does_not_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, reg) = made("frozen-unlisted");
+        reg.freeze_as("t", Some(0xa1)).unwrap();
+        drop(reg);
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o300);
+        // A root's process lists it all the same.
+        let listed = std::fs::read_dir(&dir).is_ok();
+        let node = Tenants::new(&dir);
+        mode(0o700);
+        assert_eq!(node.is_ok(), listed, "started with its freezes unread");
+        drop(node);
+        assert_eq!(started(&dir), FROZEN);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

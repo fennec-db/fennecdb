@@ -419,16 +419,18 @@ const SWEPT: [&str; 6] = {
 /// what is beside it looked at first as its open looks at it ([`finished`]).
 ///
 /// The tenants a freeze is kept for, the notes met on the way
-/// ([`frozen::noted`]): one pass over the directory for both.
-fn sweep_left(dir: &Path) -> Vec<String> {
+/// ([`frozen::noted`]): one pass over the directory for both. A directory
+/// that does not list whole is refused, and the node does not start: its
+/// files open by name all the same, and a move's source whose note went
+/// unread took writes with nothing said.
+fn sweep_left(dir: &Path) -> std::io::Result<Vec<String>> {
     let mut noted = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return noted;
-    };
+    let entries = std::fs::read_dir(dir)?;
     // The tenants whose files stay gone, what is beside them kept: each
     // refusal said once, however many side files it keeps.
     let mut refused: Vec<PathBuf> = Vec::new();
-    for e in entries.flatten() {
+    for e in entries {
+        let e = e?;
         let name = e.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -465,7 +467,7 @@ fn sweep_left(dir: &Path) -> Vec<String> {
             }
         }
     }
-    noted
+    Ok(noted)
 }
 
 /// Whether what is beside `file`, a tenant's -- `named` as the node names
@@ -958,7 +960,7 @@ impl Tenants {
     pub fn new(dir: impl Into<PathBuf>) -> std::io::Result<Tenants> {
         let dir = dir.into();
         fennec_core::fs::create_dir_private(&dir)?;
-        let noted = sweep_left(&dir);
+        let noted = sweep_left(&dir)?;
         let freezes = Arc::new(frozen::Freezes::open(&dir, noted));
         let hooks = Arc::new(crate::tenant_hooks::Store::open(&dir)?);
         Ok(Tenants {
