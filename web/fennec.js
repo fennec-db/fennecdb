@@ -2181,7 +2181,7 @@ function shapeParams(where) {
       if (!Array.isArray(v) || v.length === 0) {
         throw new FennecError(`\`in\` expects a non-empty array (field: ${field})`);
       }
-      return `in.(${v.map((x) => listedValue(restValue(x, field))).join(',')})`;
+      return `in.(${v.map((x) => listedValue(restValue(x, field))).join(',') || '""'})`;
     }
     return `${op}.${restValue(v, field)}`;
   }
@@ -2200,7 +2200,7 @@ function restValue(v, field) {
 
 /** A listed value, quoted where the server would read another: fennec-abi's sync/shape.rs says why. */
 function listedValue(v) {
-  if (v && !/[,()]|^["\s\u0085]|[\s\u0085]$/.test(v)) return v;
+  if (!/[,()]|^["\s\u0085]|[\s\u0085]$/.test(v)) return v;
   return `"${v.replace(/["\\]/g, '\\$&')}"`;
 }
 

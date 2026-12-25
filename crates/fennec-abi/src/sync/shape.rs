@@ -153,21 +153,26 @@ fn op(k: &str, v: &Value, field: &str) -> Result<String> {
     let parts: Result<Vec<String>> = (items.iter())
         .map(|x| scalar(x, field).map(listed))
         .collect();
-    Ok(format!("in.({})", parts?.join(",")))
+    // The empty text alone is quoted: `in.()` lists nothing. Beside others
+    // it goes bare, which every server reads as itself.
+    let list = parts?.join(",");
+    Ok(match list.is_empty() {
+        true => "in.(\"\")".into(),
+        false => format!("in.({list})"),
+    })
 }
 
 /// A value as the list of `in.(..)` holds it: as it is, or, where the
 /// server would read it as something else -- a comma or a bracket in it, a
-/// quote before it, a blank at an end, nothing at all -- in double quotes,
-/// a `\` before each quote and backslash (fennec-http's `api::listed`).
+/// quote before it, a blank at an end -- in double quotes, a `\` before
+/// each quote and backslash (fennec-http's `api::listed`).
 /// Bare, `Doe, Jane` was the two values `Doe` and `Jane`: a replica followed
 /// the wrong rows, and said nothing. Quoted only there, so that a server
 /// from before the quotes reads every other list as it did. As
 /// `web/fennec.js` quotes it: a blank is what either's `trim` takes.
 fn listed(v: String) -> String {
     let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
-    let bare = !v.is_empty()
-        && !v.contains([',', '(', ')'])
+    let bare = !v.contains([',', '(', ')'])
         && !v.starts_with(|c| c == '"' || blank(c))
         && !v.ends_with(blank);
     match bare {
@@ -311,7 +316,6 @@ mod tests {
             (" padded", r#"" padded""#),
             ("padded\u{85}", "\"padded\u{85}\""),
             ("\u{feff}x", "\"\u{feff}x\""),
-            ("", r#""""#),
             (r#""quoted""#, r#""\"quoted\"""#),
             (r"C:\a,b", r#""C:\\a,b""#),
             ("plain", "plain"),
@@ -333,6 +337,15 @@ mod tests {
                 "{text:?}"
             );
         }
+        // The empty text goes bare beside another, and alone in quotes.
+        let shape = r#"{"collection":"t","where":{"a":{"in":["","x"]},"b":{"in":[""]}}}"#;
+        assert_eq!(
+            params(shape),
+            [
+                ("a".to_string(), "in.(,x)".to_string()),
+                ("b".to_string(), "in.(\"\")".to_string()),
+            ]
+        );
     }
 
     #[test]

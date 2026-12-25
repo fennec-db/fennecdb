@@ -797,11 +797,13 @@ by a byte.
 goes as `in.(open,new)`, which the server split at every comma: `in: ['Doe,
 Jane']` followed the rows of `Doe` and of `Jane` and none of its own, in
 both runners alike. A text holding a comma or a bracket, beginning with a
-quote, with a blank at an end, or empty, goes in double quotes, `\` before
-each quote and backslash in it, which the server reads as PostgREST does
-([http.md](http.md#what-a-route-takes)). No other text is quoted: a server
-from before the quotes reads a quote as part of the text, and an app's
-clients meet it until it is upgraded. A blank is what either language's
+quote or with a blank at an end goes in double quotes, `\` before each
+quote and backslash in it, which the server reads as PostgREST does
+([http.md](http.md#what-a-route-takes)); so does the empty text where it is
+all the list holds, `in.()` being a list of nothing, and beside another it
+goes bare. No other text is quoted: a server from before the quotes reads a
+quote as part of the text, and an app's clients meet it until it is
+upgraded. A blank is what either language's
 trimming takes, so both quote the same texts, one scenario holding every
 kind of them and `web/fennec.sync.test.js` a replica of a live server.
 

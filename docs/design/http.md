@@ -1942,8 +1942,8 @@ both sync clients quote such a text now ([Sync
 scenarios](native-and-sync.md#sync-scenarios)). A backslash before any other
 character is refused, since PostgREST reads it as that character and JSON as
 an escape. An empty item beside others, `in.(a,,b)`, is the empty text still,
-which is how clients up to 1.0.0-rc.1 send one; alone it is refused, being a
-list of nothing as often. `like` keeps its meaning, the text anywhere in the
+which is how every sync client sends one; alone it is refused, being a list
+of nothing as often. `like` keeps its meaning, the text anywhere in the
 field whatever its case: giving it SQL's would have changed every `like` of
 0.2.0 without a word, and refusing a `%` would refuse a search for `50%`, so
 the reference says it and names `where=title like 'old%'`.
