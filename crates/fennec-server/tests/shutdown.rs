@@ -6,6 +6,8 @@
 //! the file left behind -- exactly what `docker stop` does.
 
 use crate::support::{documents, json_string, start, tmp, SIGKILL};
+#[cfg(unix)]
+use crate::support::{try_listen, without_tokens};
 use std::time::{Duration, Instant};
 
 /// `--sync off`: nothing reaches the disk except on shutdown. So every row
@@ -53,6 +55,35 @@ fn a_server_in_memory_says_its_writes_go_with_it() {
     assert!(!log.contains("pushed to disk"), "{log}");
     let first = format!("fennec-server {}: in memory\n", env!("CARGO_PKG_VERSION"));
     assert!(log.contains(&first), "{log}");
+}
+
+/// A last sync that fails says the writes are not on disk: `writes were
+/// pushed to disk` stood under its error. The server is given a file it may
+/// grow by a few KiB, a write past them failing as a full disk's does, and
+/// one write that waits in its buffer for the stop.
+#[cfg(unix)]
+#[test]
+fn a_failed_last_sync_is_not_said_to_have_pushed_the_writes() {
+    let path = tmp("shutdown", "full.fennec");
+    let mut sh = std::process::Command::new("sh");
+    // Blocks of 512 bytes or 1 KiB, by the shell; the signal a write past
+    // the limit raises is ignored, which leaves the error.
+    let limited = "trap '' XFSZ; ulimit -f 16; exec \"$0\" \"$@\"";
+    let args = ["--http", "127.0.0.1:0", "--sync", "off", "--file"];
+    sh.args(["-c", limited, env!("CARGO_BIN_EXE_fennec-server")])
+        .args(args)
+        .arg(&path);
+    let server = try_listen(without_tokens(&mut sh)).unwrap();
+    let mut c = server.http();
+    c.run("create collection t (body text)");
+    c.run(&format!("put t {{body: \"{}\"}}", "x".repeat(40 << 10)));
+    let (_, log) = server.terminate();
+    assert!(log.contains("sync error: "), "{log}");
+    assert!(
+        log.contains("shutting down: the last writes are not on disk"),
+        "{log}"
+    );
+    assert!(!log.contains("pushed to disk"), "{log}");
 }
 
 /// `--sync <ms>`: the syncer pushes what was written to disk within its

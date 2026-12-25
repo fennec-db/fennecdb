@@ -48,11 +48,38 @@ fn an_empty_replication_token_is_none_or_refused() {
     assert!(said(&out).contains("--token is empty"), "{}", said(&out));
 }
 
+/// A token ending in white space is refused (2), as the server that would
+/// hold it refuses it, in the variable and as the flag: its line's end cut
+/// the request's head in two (400), and a space there went unseen.
+#[test]
+fn a_token_ending_in_white_space_is_refused() {
+    let dir = std::env::temp_dir().join(format!("fennec-cli-ends-{}", std::process::id()));
+    let out_file = dir.join("out.fennec");
+    for token in ["repl ", "repl\n"] {
+        for (flag, env, name) in [
+            (&["--token", token][..], &[][..], "--token"),
+            (
+                &[],
+                &[("FENNEC_REPLICATION_TOKEN", token)],
+                "FENNEC_REPLICATION_TOKEN",
+            ),
+        ] {
+            let args = [&["backup", PRIMARY, out_file.to_str().unwrap()], flag].concat();
+            let out = fennec(&args, env);
+            assert_eq!(out.status.code(), Some(2), "{token:?}: {}", said(&out));
+            assert!(
+                said(&out).contains(&format!("{name} ends in white space, which no request")),
+                "{token:?}: {}",
+                said(&out)
+            );
+        }
+    }
+}
+
 /// A variable that is not text is refused (2) naming it, nothing written:
 /// read as one not set, FENNEC_KEY_FILE wrote an archive in the clear, and
 /// AWS_ENDPOINT_URL sent one to another store. Read only by a command that
-/// takes its flag, and where the flag is not given. A token no request can
-/// send -- a line's end after it -- is refused likewise.
+/// takes its flag, and where the flag is not given.
 #[cfg(unix)]
 #[test]
 fn a_variable_that_is_not_text_is_refused() {
@@ -104,17 +131,6 @@ fn a_variable_that_is_not_text_is_refused() {
             said(&out)
         );
     }
-    let line = std::ffi::OsStr::new("repl\n");
-    let out = run(
-        &["backup", PRIMARY, "out"],
-        &[("FENNEC_REPLICATION_TOKEN", line)],
-    );
-    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
-    assert!(
-        said(&out).contains("FENNEC_REPLICATION_TOKEN ends in white space, which no request"),
-        "{}",
-        said(&out)
-    );
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "written");
 
     // `fennec key` takes neither flag, and reads neither variable.
