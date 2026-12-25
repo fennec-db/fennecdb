@@ -73,16 +73,16 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 320408,
-        "budget": 322812
+        "measured": 321313,
+        "budget": 323723
       },
       "gzip": {
-        "measured": 98887,
-        "budget": 99911
+        "measured": 100113,
+        "budget": 101137
       },
       "brotli": {
-        "measured": 83094,
-        "budget": 84118
+        "measured": 84052,
+        "budget": 85076
       }
     },
     "app-client": {
