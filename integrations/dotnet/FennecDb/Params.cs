@@ -64,8 +64,19 @@ static class Params
         }
     }
 
-    // How an object's members go: as System.Text.Json writes them, but for bytes.
-    static readonly JsonSerializerOptions Members = Bytes.With(new());
+    // How an object's members go: as System.Text.Json writes them, but for bytes, and for what is no value.
+    static readonly JsonSerializerOptions Members = Bytes.With(new()
+    {
+        Converters = { new OfText<Computed>(), new OfText<Cond>(), new OfText<Param>(), new OfText<Query>() },
+    });
+
+    // What is a part of a statement's text, met in an object or among the parameters: refused in the builder's words,
+    // where System.Text.Json wrote its properties.
+    sealed class OfText<T> : JsonConverter<T>
+    {
+        public override T Read(ref Utf8JsonReader r, Type type, JsonSerializerOptions options) => throw new NotSupportedException();
+        public override void Write(Utf8JsonWriter w, T v, JsonSerializerOptions options) => Builder.NotText(v);
+    }
 
     static void Vector(Utf8JsonWriter w, ReadOnlySpan<float> v)
     {
@@ -113,6 +124,7 @@ static class Bytes
     // Memory's converter alone: System.Text.Json reads a byte[]'s itself.
     static byte[]? Read(ref Utf8JsonReader r)
     {
+        if (r.TokenType == JsonTokenType.Null) return null;
         if (r.TokenType != JsonTokenType.StartArray) return r.GetBytesFromBase64();
         var bytes = new List<byte>();
         while (r.Read() && r.TokenType != JsonTokenType.EndArray) bytes.Add(r.GetByte());
@@ -124,19 +136,18 @@ static class Bytes
         public override byte[]? Read(ref Utf8JsonReader r, Type type, JsonSerializerOptions options) => Bytes.Read(ref r);
         public override void Write(Utf8JsonWriter w, byte[] v, JsonSerializerOptions options) => Bytes.Write(w, v);
     }
-        if (r.TokenType == JsonTokenType.Null) return null;
 
     sealed class OfMemory : JsonConverter<Memory<byte>>
     {
+        public override bool HandleNull => true; // a field holding none is an empty one, as System.Text.Json reads it
         public override Memory<byte> Read(ref Utf8JsonReader r, Type type, JsonSerializerOptions options) => Bytes.Read(ref r);
         public override void Write(Utf8JsonWriter w, Memory<byte> v, JsonSerializerOptions options) => Bytes.Write(w, v.Span);
     }
 
     sealed class OfReadOnlyMemory : JsonConverter<ReadOnlyMemory<byte>>
     {
+        public override bool HandleNull => true;
         public override ReadOnlyMemory<byte> Read(ref Utf8JsonReader r, Type type, JsonSerializerOptions options) => Bytes.Read(ref r);
         public override void Write(Utf8JsonWriter w, ReadOnlyMemory<byte> v, JsonSerializerOptions options) => Bytes.Write(w, v.Span);
     }
 }
-        public override bool HandleNull => true; // a field holding none is an empty one, as System.Text.Json reads it
-        public override bool HandleNull => true;

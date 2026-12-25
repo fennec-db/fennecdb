@@ -473,6 +473,50 @@ public sealed class BuilderTests(Servers servers)
             Refused(() => Query.From("t").Require(1).ToInsertNew(new { a = 1 })));
     }
 
+    // Inside a value there is no text for it to be: an expression went out as {}, a param and a query as their
+    // properties, a json field holding what each was made of.
+    [Fact]
+    public async Task WhatIsTheStatementsTextIsNoValue()
+    {
+        using var db = new FennecClient("http://golden.invalid"); // refused before anything is sent
+        var q = db.From("docs");
+        foreach (var (v, what) in new (object, string)[]
+        {
+            (Computed.Expr("now()"), "an expr() where a plain value goes"),
+            (Computed.CountDistinct("a").As("n"), "an expr() where a plain value goes"),
+            (Computed.Inc(1), "an inc() where a plain value goes"),
+            (Cond.Raw("a = 1"), "a condition where a plain value goes"),
+            (new Param(1), "a param() inside a value"),
+            (Query.From("own"), "a query is one only as an `in`'s list"),
+        })
+        {
+            var words = $"this object cannot be used as a fennecdb value ({what})";
+            foreach (var made in new Action[]
+            {
+                () => q.ToInsert(new { meta = new[] { v } }),
+                () => q.Where("id", 1).ToUpdate(new { meta = new Dictionary<string, object?> { ["at"] = v } }),
+                () => q.Where("tags", "has", new[] { v }).ToDelete(),
+                () => Query.Call("stamp", new { at = new[] { v } }),
+                () => Query.Call("stamp", v),
+                () => q.ToInsert(v),
+            })
+                Assert.Equal(words, Assert.Throws<FennecQueryException>(made).Message);
+            // A member of an object's own, and a statement's parameter.
+            foreach (var sent in new Func<Task>[]
+            {
+                () => q.InsertAsync(new { meta = new { at = v } }),
+                () => db.ExecAsync("put docs {meta: $1}", [v]),
+                () => db.ExecAsync("put docs $1", [new[] { new { at = v } }]),
+            })
+                Assert.Equal(words, (await Assert.ThrowsAsync<FennecQueryException>(sent)).Message);
+        }
+        Assert.EndsWith("(an expr() where a plain value goes)",
+            Assert.Throws<FennecQueryException>(() => q.Where("at", ">=", Computed.Expr("now()")).ToFennecQL()).Message);
+        // A field's own value in a write is each one's place.
+        Assert.Equal("set docs {at: now(), n: coalesce(n, 0) + $1} where id = $2",
+            q.Where("id", 1).ToUpdate(new { at = Computed.Expr("now()"), n = Computed.Inc(1) }).Text);
+    }
+
     // ---------------------------------------------------------- against the primary
 
     sealed record Title(string title);

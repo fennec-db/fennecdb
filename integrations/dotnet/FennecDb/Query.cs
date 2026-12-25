@@ -195,7 +195,7 @@ public sealed class Computed
             out_.Append(pieces[i]).Append(bind.Bind(Values[i]));
         }
         if (pieces.Length - 1 != Values.Count) throw Builder.Refuse("expr(): too many parameters given");
-        return out_.Append(pieces[^1]).ToString();
+        return Builder.Ended(out_.Append(pieces[^1]).ToString());
     }
 }
 
@@ -472,12 +472,25 @@ internal static class Builder
         IDictionary dict => Entries(dict).ToDictionary(
             e => Convert.ToString(e.Key, CultureInfo.InvariantCulture)!, e => Normalize(e.Value)),
         IEnumerable list => list.Cast<object?>().Select(Normalize).ToList(),
-        // A param is bound where a value stands, never from inside a list or a json value; a query is a value
-        // only as an `in`'s list. Either would otherwise go out as its properties.
-        Param => throw Refuse("this object cannot be used as a fennecdb value (a param() inside a value)"),
-        Query => throw Refuse("this object cannot be used as a fennecdb value (a query is one only as an `in`'s list)"),
-        _ => v,
+        _ => NotText(v),
     };
+
+    /// <summary><paramref name="v"/>, unless it is a part of the statement's text, which is no value: an expression
+    /// went out as <c>{}</c> and a param or a query as its properties. A param is bound where a whole value stands,
+    /// never from inside a list or a json value, and a query is a value only as an <c>in</c>'s list. Every builder
+    /// refuses them in these words (builder-golden.json).</summary>
+    public static object? NotText(object? v)
+    {
+        var what = v switch
+        {
+            Param => "a param() inside a value",
+            Query => "a query is one only as an `in`'s list",
+            Computed c => $"an {c.Kind}() where a plain value goes",
+            Cond => "a condition where a plain value goes",
+            _ => null,
+        };
+        return what is null ? v : throw Refuse($"this object cannot be used as a fennecdb value ({what})");
+    }
 
     public static Node CondOf(string field, string op, object? value)
     {
@@ -621,12 +634,16 @@ internal static class Builder
             out_.Append(pieces[i]).Append(bind.Bind(c.Values[i]));
         }
         if (pieces.Length - 1 != c.Values.Count) throw Refuse("raw(): too many parameters given");
-        out_.Append(pieces[^1]);
+        var text = Ended(out_.Append(pieces[^1]).ToString());
         // Beside another condition it is one of its own: an `or` in it, bare, took the rows the other had left out
-        // -- `del docs where owner = $1 and x = $2 or x = $3` was every owner's -- and a clause or a comment in it
-        // ends at the parenthesis.
-        return parent is null ? out_.ToString() : $"({out_})";
+        // -- `del docs where owner = $1 and x = $2 or x = $3` was every owner's -- and a clause in it is refused
+        // where the parenthesis closes.
+        return parent is null ? text : $"({text})";
     }
+
+    /// <summary>A raw's or an expr's text, a comment at its end closed with its line: over what the builder writes
+    /// after it, it took an update's <c>require</c>, and the parenthesis a raw stands in.</summary>
+    public static string Ended(string text) => text.Contains("--") || text.Contains('#') ? text + "\n" : text;
 
     /// <summary>A document's fields in order: a dictionary's, or an object's public properties as declared,
     /// named as System.Text.Json names them by default -- <c>[JsonPropertyName]</c>, else the property's name.</summary>
@@ -642,7 +659,7 @@ internal static class Builder
                 throw Refuse("expected a document object");
         }
         // A number, a date, a text is no document; a struct of fields is.
-        if (Type.GetTypeCode(doc.GetType()) != TypeCode.Object) throw Refuse("expected a document object");
+        if (Type.GetTypeCode(NotText(doc)!.GetType()) != TypeCode.Object) throw Refuse("expected a document object");
         return doc.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.GetIndexParameters().Length == 0 && p.GetCustomAttribute<JsonIgnoreAttribute>() is null)
             .OrderBy(p => p.MetadataToken)
