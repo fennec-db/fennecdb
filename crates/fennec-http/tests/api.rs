@@ -1919,6 +1919,93 @@ fn raw_fennecql_endpoint() {
     assert_eq!(q(r#"{"query":"get articles get articles"}"#).status, 400);
 }
 
+/// A body holds its text, by one of its names, and its parameters, a list.
+/// A member beside them is a guard its writer believes was read: `require`,
+/// `dry_run` and `idempotency_key` were passed over and the rows deleted,
+/// as an object of parameters was the one parameter, which no row equals.
+/// `/batch` reads each line so, and refuses the whole batch.
+#[test]
+fn a_statement_s_body_holds_its_text_and_its_parameters_alone() {
+    let h = start(Config::default());
+    let unread = |name: &str| format!("a body holds `query` and `params`, not `{name}`");
+    let twice = "a body names its statement once: `query` or `sql`".to_string();
+    let list = "`params` is a list: [2024, \"rust\"]".to_string();
+    let del = "\"query\":\"del remarks where stars > 0\"";
+    let but = "\"query\":\"del remarks where body != $1\"";
+    for (members, words) in [
+        (format!("{del},\"require\":1"), unread("require")),
+        (format!("\"dry_run\":true,{del}"), unread("dry_run")),
+        (
+            format!("{del},\"params\":[],\"idempotency_key\":\"k\""),
+            unread("idempotency_key"),
+        ),
+        (
+            format!("{but},\"parameters\":[\"x\"]"),
+            unread("parameters"),
+        ),
+        (format!("{del},\"sql\":\"get remarks\""), twice.clone()),
+        (format!("\"sql\":\"get remarks\",{del}"), twice),
+        (
+            format!("{but},\"params\":{{\"body\":\"solid\"}}"),
+            list.clone(),
+        ),
+        (format!("{but},\"params\":\"solid\""), list.clone()),
+        (format!("{but},\"params\":7"), list.clone()),
+        (format!("{but},\"params\":false"), list),
+    ] {
+        let r = call(h.port, "POST", "/query", Some(&format!("{{{members}}}")));
+        assert_eq!(why(r), words, "{members}");
+        let lines = format!("{{\"query\":\"put remarks {{stars: 1}}\"}}\n{{{members}}}\n");
+        let r = call(h.port, "POST", "/batch", Some(&lines));
+        assert_eq!(why(r), format!("batch line 2: {words}"), "{members}");
+    }
+    for body in [
+        r#"{"sql":"get remarks count"}"#,
+        r#"{"sql":"get remarks where stars > $1 count","params":[0]}"#,
+        r#"{"params":[0],"query":"get remarks where stars > $1 count"}"#,
+        r#"{"query":"get remarks count","params":null}"#,
+        r#"{"query":"get remarks count","params":[]}"#,
+    ] {
+        let r = call(h.port, "POST", "/query", Some(body));
+        assert_eq!(r.body, "[{\"count\":3}]", "{body}");
+    }
+}
+
+/// `/query`, `/batch` and `/_call/<name>` take no query string, as a row's
+/// path takes none: `?dry_run=true` deleted the rows, and `?owner=eq.2`, a
+/// filter on PostgREST's `/rpc`, answered everybody's.
+#[test]
+fn a_statement_route_takes_no_query_string() {
+    let h = start(Config::default());
+    let made = r#"{"query":"create statement poor() public scans as del remarks where stars < 3"}"#;
+    let r = call(h.port, "POST", "/query", Some(made));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let del = r#"{"query":"del remarks where stars > 0"}"#;
+    for (target, body, words) in [
+        (
+            "/query?dry_run=true",
+            del,
+            "`/query` takes no query string: what it runs is its body",
+        ),
+        (
+            "/batch?atomic=false",
+            del,
+            "`/batch` takes no query string: what it runs is its body",
+        ),
+        (
+            "/_call/poor?limit=1",
+            "",
+            "`/_call/<name>` takes no query string: its arguments are its body's `params`",
+        ),
+    ] {
+        assert_eq!(why(call(h.port, "POST", target, Some(body))), words);
+    }
+    assert_eq!(get(h.port, "/remarks?count").body, "{\"count\":3}");
+    // A `?` with nothing after it asks for nothing.
+    let r = call(h.port, "POST", "/_call/poor?", Some(""));
+    assert_eq!((r.status, r.body.as_str()), (200, "{\"affected\":1}"));
+}
+
 /// Parameters keep their numbers: read as a vector, `[123456789, 19.99]`
 /// handed the query the `f32`s 123456792 and 19.989999771118164, and a row
 /// holding the numbers themselves was not found. The browser module read

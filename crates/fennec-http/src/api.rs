@@ -1544,7 +1544,10 @@ struct Seen {
     listing: Option<fennec_ql::Listing>,
 }
 
-/// The body of `POST /query`: `{"query": "...", "params": [...]}`.
+/// The body of `POST /query`: `{"query": "...", "params": [...]}`, `sql`
+/// taken for `query`, and nothing beside them: an option it does not know --
+/// a `require`, a `dry_run`, an `idempotency_key` -- would be a write made
+/// without it ([`not_a_query`]).
 ///
 /// The REST surface is derived from the schema and is deliberately narrow
 /// (no DDL, no `or` groups). Raw input lifts that wall: so the query builder
@@ -1564,30 +1567,26 @@ pub fn parse_query(body: &str) -> Result<Query> {
         let Value::Text(sql) = &before[at].1 else {
             return None;
         };
-        let f = Found::of(at, sql);
+        let f = Found::of(sql);
         let hint = f.hint();
         found = Some(f);
         hint
     })?;
     let at = text_at(&obj);
+    let params = listed_params(&mut obj)?;
+    // The members read are the text and the parameters: a body holding
+    // more than those holds one passed over, looked for only then.
+    if obj.len() != usize::from(at.is_some()) + usize::from(params.is_some()) {
+        return Err(not_a_query(&obj));
+    }
+    let params = params.unwrap_or_default();
     // Taken, not cloned: the text and the parameters are the body's alone.
     let sql = match at.map(|a| &mut obj[a].1) {
         Some(Value::Text(s)) => std::mem::take(s),
         Some(_) => return Err(Error::Query("`query` must be text".into())),
         None => return Err(Error::Query("`query` is required".into())),
     };
-    let mut params = listed_params(&mut obj);
     crate::timing::lap(crate::timing::Phase::Json);
-    // Found for the text the statement is: a body holding both `sql` and
-    // `query`, the latter after its parameters, was told of the other --
-    // and its parameters, read by the other's hint, are read again.
-    if found
-        .as_ref()
-        .is_some_and(|f| Some(f.at) != at && f.hint().is_some())
-    {
-        params = listed_params(&mut json::parse_object_listing(body, "params")?);
-    }
-    let found = found.filter(|f| Some(f.at) == at);
     // Whether the shard was asked already, and had nothing.
     let looked = found.is_some();
     let mut seen = Seen {
@@ -1659,32 +1658,54 @@ fn text_at(members: &[(String, Value)]) -> Option<usize> {
     at("query").or_else(|| at("sql"))
 }
 
-/// A body's parameters, taken out of its members: a list whose elements
-/// keep their types, as the browser module reads its parameters -- a
-/// vector parameter is an array inside it, `[[..]]`.
-fn listed_params(members: &mut [(String, Value)]) -> Vec<Value> {
+/// The refusal of a body holding a member no statement reads, naming it:
+/// or both names of its text, of which the `query` ran and the `sql` was
+/// passed over, whichever came first.
+#[cold]
+#[inline(never)]
+fn not_a_query(members: &[(String, Value)]) -> Error {
+    let unread = (members.iter()).find(|(k, _)| !matches!(k.as_str(), "query" | "sql" | "params"));
+    Error::Query(match unread {
+        Some((name, _)) => format!(
+            "a body holds {}, not `{name}`",
+            together(&["query", "params"])
+        ),
+        None => "a body names its statement once: `query` or `sql`".into(),
+    })
+}
+
+/// A body's parameters, taken out of its members where it names them: a
+/// list whose elements keep their types, as the browser module reads its
+/// parameters -- a vector parameter is an array inside it, `[[..]]` -- or
+/// `null` for none. Anything else is refused, in the words an agent's tool
+/// refuses it by: an object, read as the one parameter, made `owner != $1`
+/// true of every row.
+fn listed_params(members: &mut [(String, Value)]) -> Result<Option<Vec<Value>>> {
     match members
         .iter_mut()
         .find(|(k, _)| k == "params")
         .map(|(_, v)| v)
     {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::List(items)) => std::mem::take(items),
-        Some(other) => vec![std::mem::replace(other, Value::Null)],
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(Vec::new())),
+        Some(Value::List(items)) => Ok(Some(std::mem::take(items))),
+        Some(_) => Err(Error::Query(PARAMS_LIST.into())),
     }
 }
 
+/// The refusal of parameters that are no list.
+pub(crate) const PARAMS_LIST: &str = "`params` is a list: [2024, \"rust\"]";
+
 /// What the parse cache holds of a body's text, found as its parameters
-/// are reached ([`parse_query`]): where the text stands among the members,
-/// its hash, its statement where kept, and the hint its last request left.
+/// are reached ([`parse_query`]): its hash, its statement where kept, and
+/// the hint its last request left.
 struct Found {
-    at: usize,
     hash: u64,
     hit: Option<Hit>,
 }
 
 impl Found {
-    fn of(at: usize, text: &str) -> Found {
+    fn of(text: &str) -> Found {
         let hash = hash_of(text);
         let hit = match text.len() > PARSED_LONGEST {
             // A long text's hint alone: its statement is not kept.
@@ -1695,7 +1716,7 @@ impl Found {
             }),
             false => cached(text, hash),
         };
-        Found { at, hash, hit }
+        Found { hash, hit }
     }
 
     fn hint(&self) -> Option<Arc<[usize]>> {
@@ -1879,7 +1900,8 @@ fn exactly_in(
     if hint.is_some_and(|h| !h.iter().all(|i| need.params.binary_search(i).is_ok())) {
         // Read again in their place, counted once ([`read_again`]).
         read_again(&params);
-        params = listed_params(&mut json::parse_object_listing(body, "params")?);
+        params =
+            listed_params(&mut json::parse_object_listing(body, "params")?)?.unwrap_or_default();
         hint = None;
     }
     // A list of numbers alone given one read as written at once, its
@@ -2813,13 +2835,55 @@ mod tests {
                 assert_eq!(params[0], floats);
             }
         }
-        // A body naming its text as `sql` before its parameters and as
-        // `query` after them is the `query`'s: the `sql`'s hint read its
-        // parameters, and they are read the quick way again.
-        let both = r#"{"sql":"put hinted {id: 1, fs: $1, v: $2}","params":[[0.1],[0.5, 0.25]],"query":"get hinted where id = $3"}"#;
-        let q = parse_query(both).unwrap();
-        assert!(q.seen.hint.is_none());
-        assert!(matches!(q.params[0], Value::Vector(_)));
+    }
+
+    /// A body holds its text, by either name, and its parameters, a list:
+    /// a member beside them is named, both names of the text refused, in
+    /// whatever order they come, and nothing is read as a parameter that
+    /// is no list.
+    #[test]
+    fn a_body_holds_its_text_and_its_parameters_alone() {
+        let why = |body: &str| match parse_query(body) {
+            Ok(_) => panic!("read: {body}"),
+            Err(e) => e.to_string(),
+        };
+        for (body, words) in [
+            (
+                r#"{"query":"del t","require":1}"#,
+                "a body holds `query` and `params`, not `require`",
+            ),
+            (
+                r#"{"dry_run":true,"query":"del t","params":[]}"#,
+                "a body holds `query` and `params`, not `dry_run`",
+            ),
+            (
+                r#"{"querry":"del t"}"#,
+                "a body holds `query` and `params`, not `querry`",
+            ),
+            (
+                r#"{"sql":"del t","query":"get t count"}"#,
+                "a body names its statement once: `query` or `sql`",
+            ),
+            (
+                r#"{"query":"get t count","params":[1],"sql":"del t"}"#,
+                "a body names its statement once: `query` or `sql`",
+            ),
+            (r#"{"query":"get t","params":{"a":1}}"#, PARAMS_LIST),
+            (r#"{"query":"get t","params":1}"#, PARAMS_LIST),
+            (r#"{"params":[1]}"#, "`query` is required"),
+            (r#"{}"#, "`query` is required"),
+            (r#"{"query":1}"#, "`query` must be text"),
+        ] {
+            assert_eq!(why(body), format!("query error: {words}"), "{body}");
+        }
+        for (body, n) in [
+            (r#"{"query":"get held_alone"}"#, 0),
+            (r#"{"query":"get held_alone","params":null}"#, 0),
+            (r#"{"params":[1,2],"query":"get held_alone"}"#, 2),
+            (r#"{"sql":"get held_alone","params":[[1,2]]}"#, 1),
+        ] {
+            assert_eq!(parse_query(body).unwrap().params.len(), n, "{body}");
+        }
     }
 
     /// A list read at once as the hint asks, its `f32`s the integers

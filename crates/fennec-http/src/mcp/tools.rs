@@ -393,10 +393,7 @@ fn params<'a>(args: Args<'a>) -> Checked<&'a [Value]> {
     match arg(args, "params") {
         None => Ok(&[]),
         Some(Value::List(items)) => Ok(items),
-        Some(_) => Err(Outcome::refused(
-            400,
-            "`params` is a list: [2024, \"rust\"]",
-        )),
+        Some(_) => Err(Outcome::refused(400, api::PARAMS_LIST)),
     }
 }
 

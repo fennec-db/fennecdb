@@ -3207,20 +3207,32 @@ fn handle_for(
     // Raw FennecQL input: its shape is only known after parsing, so it makes
     // its own locking decision.
     if req.method == Method::Post && req.segments() == ["query"] {
-        return handle_query(db, cfg, req, &who);
+        let why = "`/query` takes no query string: what it runs is its body";
+        return match api::no_parameters(req, why) {
+            Ok(()) => handle_query(db, cfg, req, &who),
+            Err(e) => error_response(&e),
+        };
     }
 
     // Batch: several statements, one lock, one round trip.
     if req.method == Method::Post && req.segments() == ["batch"] {
-        return handle_batch(db, cfg, req, &who);
+        let why = "`/batch` takes no query string: what it runs is its body";
+        return match api::no_parameters(req, why) {
+            Ok(()) => handle_batch(db, cfg, req, &who),
+            Err(e) => error_response(&e),
+        };
     }
 
     // A named statement called by its path, the `call <name> $1` it stands
     // for: a POST alone, a path of its own so that a proxy or the router
     // tells one call from another without reading a body.
     if let Some(name) = called(req) {
+        let why = "`/_call/<name>` takes no query string: its arguments are its body's `params`";
         return match (req.method, name) {
-            (Method::Post, Some(name)) => handle_call(db, cfg, req, &who, name),
+            (Method::Post, Some(name)) => match api::no_parameters(req, why) {
+                Ok(()) => handle_call(db, cfg, req, &who, name),
+                Err(e) => error_response(&e),
+            },
             (_, Some(_)) => {
                 Response::error(405, "a call is a POST: POST /_call/<name>").header("Allow", "POST")
             }
