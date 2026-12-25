@@ -652,9 +652,10 @@ fennec restore /backups/archive before.fennec --to-change 41873
     0.2.0</a>).</li>
   <li><b>An archive holds one database.</b> A backup into an archive's
     directory is a base image that goes on from the archive's end: one of
-    another database, or of this one restored to an earlier moment and
-    written since, is refused, the archive as it was. Back it up into a
-    directory of its own.</li>
+    another database, of this one restored to an earlier moment and written
+    since, or of a replica promoted without the archive's last changes is
+    refused, the archive as it was. Back it up into a directory of its
+    own.</li>
   <li><b>A backup is written to its file as it arrives</b>, sealed as it
     goes, and every record's checksum is checked on the way: a database
     damaged in transit is refused, its file never put in place, and a

@@ -3438,8 +3438,10 @@ in either. `Archive::leads` asks before a byte of the image is read what a
 line in a bucket asks (`bucket_line::follow::backup_image`): whether the
 primary's history holds the one the archive is on at the lower of their two
 changes (`History::continues`). So a nightly backup goes on through every
-fork an unclean stop makes, a change the archive holds already is taken
-again, and an archive holding no image takes any. The archive's history is
+fork an unclean stop makes and through a promotion level with the archive --
+one short of its end is refused, whose writes past the fork are other ones
+--, a change the archive holds already is taken again, and an archive
+holding no image takes any. The archive's history is
 its `history`'s and, where its last image is past every segment, that
 image's own too: a backup writes no `history`, so one an archiver left is
 behind the backups added since, and an archive of backups alone has none. It
