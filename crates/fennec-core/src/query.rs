@@ -4431,13 +4431,13 @@ fn picks_by_rows(list: &[Column], order: &[Sort]) -> Result<()> {
 }
 
 /// Whether a list names one thing twice, asked of each in turn: a JSON row
-/// holds a name once. Each looked for among those before it, a list of
-/// 100 000 aggregates took 11 s to read and as long again to run, so past
-/// [`FEW_NAMES`] natively they are looked up; a shorter list is looked
-/// through, holding nothing, and so is every one in the browser module, whose
-/// statements are its page's.
+/// holds a name once, and a JSON document a field. Each looked for among
+/// those before it, a list of 100 000 aggregates took 11 s to read and as
+/// long again to run, so past [`FEW_NAMES`] natively they are looked up; a
+/// shorter list is looked through, holding nothing, and so is every one in
+/// the browser module, whose statements are its page's.
 #[derive(Default)]
-struct Met<'a> {
+pub(crate) struct Met<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     many: Option<crate::maps::Map<&'a str, usize>>,
     #[cfg(target_arch = "wasm32")]
@@ -4451,7 +4451,12 @@ impl<'a> Met<'a> {
     /// Whether the name of `list`'s `i`th is one before it's; each is asked
     /// in turn.
     #[inline(always)]
-    fn again<T>(&mut self, list: &'a [T], i: usize, name: impl Fn(&'a T) -> &'a str) -> bool {
+    pub(crate) fn again<T>(
+        &mut self,
+        list: &'a [T],
+        i: usize,
+        name: impl Fn(&'a T) -> &'a str,
+    ) -> bool {
         let this = name(&list[i]);
         #[cfg(not(target_arch = "wasm32"))]
         if i >= FEW_NAMES {

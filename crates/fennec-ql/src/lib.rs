@@ -66,7 +66,8 @@ fn one_definition(stmt: Statement) -> Result<fennec_core::named::Definition> {
 /// ([`stored_float`]) -- so a definition stored then reads to the tree its
 /// digest was taken of, under the grammar epoch it was stored with, rather
 /// than being marked broken; a new one holding one is refused at its
-/// `create statement`.
+/// `create statement`. So does a clause, an option or a field written twice,
+/// whose last stood ([`stored`]).
 #[cfg(feature = "statements")]
 pub fn stored_definition(text: &str) -> Result<(u64, fennec_core::named::Definition)> {
     /// What the thread's reading was, set back as this one ends, a panic's
@@ -323,10 +324,15 @@ pub fn bound_into(d: &mut fennec_core::declared::Declared) -> Result<()> {
 /// A listed text read as the one definition it must be.
 #[cfg(all(not(target_arch = "wasm32"), feature = "statements"))]
 fn declared_def(name: &str, text: &str) -> Result<fennec_core::named::Definition> {
-    let mut read = parse(text)?;
+    use fennec_core::declared::{bad, cat};
+    // Its name goes with the reason: a description lists many, and one a
+    // server wrote itself may hold what is refused now and was not when it
+    // was defined, a clause written twice.
+    let mut read =
+        parse(text).map_err(|e| bad(name, &cat(&["does not read: ", &e.to_string()])))?;
     match (read.len(), read.pop()) {
         (1, Some(Statement::CreateStatement(def))) => Ok(*def),
-        _ => Err(fennec_core::declared::bad(
+        _ => Err(bad(
             name,
             "is listed with a text that is not its definition",
         )),
