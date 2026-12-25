@@ -165,15 +165,22 @@ as a break:</p>
     <code>like</code> is SQL's pattern, as FennecQL's is; the text anywhere,
     which it found, is <code>contains</code>. An <code>or</code> of no
     condition is refused, and <code>first</code> over a total answers the
-    total. Swift, Kotlin and Dart refuse a NaN and an infinity, which went as
-    <code>null</code>; Python a text where a statement's parameters are a
-    list, read a letter a parameter; Go an option beside a step that does not
-    read it, as the <code>Where</code> of <code>Delete(ctx, All(),
+    total. An <code>expr</code>, an <code>inc</code> or a condition inside a
+    value is refused, where JavaScript, Go, .NET and Swift stored the object
+    it is made of. Swift, Kotlin and Dart refuse a NaN and an infinity, which
+    went as <code>null</code>; Python a text where a statement's parameters
+    are a list, read a letter a parameter, and an <code>if_absent</code> that
+    is neither true nor false, as a numpy comparison's answer, which was
+    dropped and a held row written over; Go an option beside a step that does
+    not read it, as the <code>Where</code> of <code>Delete(ctx, All(),
     Where(...))</code>, which deleted every row. An empty idempotency key is
     sent, for the server to refuse. The LangChain and LlamaIndex stores
-    refuse a <code>delete</code> by what is no id and a search's option they
-    do not read (<a href="languages.html#builder">The builder</a>, <a
-    href="integrations.html">Integrations</a>).</li>
+    refuse a <code>delete</code> by what is no id and a name they do not
+    read, and <code>python -m fennecdb.relay</code> a second
+    <code>--to</code> or <code>--consumer</code> and an address that is no
+    URL (<a href="languages.html#builder">The builder</a>, <a
+    href="integrations.html">Integrations</a>, <a
+    href="microservices.html">Microservices</a>).</li>
   <li><b>Go's <code>[]byte</code> and .NET's <code>byte[]</code> are bytes.</b>
     They went as base64 — .NET's inside an object — and a <code>bytes</code>
     field held the base64's letters. They go as their numbers now, and read

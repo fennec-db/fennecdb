@@ -622,17 +622,26 @@ text anywhere, whatever its case, and <code>like</code> is SQL's pattern,
 <code>%</code> and <code>_</code>, as FennecQL reads the word. An
 <code>or</code> of no condition — the teams of a user who has none — is
 refused, where left out it would be every row; an <code>and</code> of none is
-no condition. <code>first</code> is the first row, and over a list that
+no condition. A list of conditions goes in as the language hands one over:
+<code>or_(*conds)</code> in Python, <code>Or(conds...)</code> in Go, Swift's
+<code>.or(conds)</code>. <code>first</code> is the first row, and over a list that
 aggregates without <code>group</code> the one row it answers, every row
 folded.</p>
 
 <p>A value goes as JSON carries it: a date as its ISO text, a vector as its
 numbers, and bytes — Go's <code>[]byte</code>, .NET's <code>byte[]</code> and
-<code>ReadOnlyMemory&lt;byte&gt;</code>, Swift's <code>Data</code>, Dart's
-<code>Uint8List</code> — as the list of numbers a <code>bytes</code> field
-holds. JSON has no word for a NaN or an infinity, and every SDK's is refused,
-nothing written: taken for a <code>null</code>, one would go over the value a
-field holds, and in a filter find the rows whose field is null.</p>
+<code>ReadOnlyMemory&lt;byte&gt;</code>, JavaScript's <code>Uint8Array</code>,
+Dart's <code>Uint8List</code> — as the list of numbers a <code>bytes</code>
+field holds; in Python, Swift and Kotlin give that list,
+<code>list(data)</code> in Python. JSON has no word for a NaN or an infinity,
+and every SDK's is refused, nothing written: taken for a <code>null</code>,
+one would go over the value a field holds, and in a filter find the rows
+whose field is null.</p>
+
+<p>An <code>expr</code>, an <code>inc</code> and a condition are the
+statement's text, never a value: inside a list or a json value, or as what a
+filter compares with, each is refused. A comparison with an expression is a
+<code>raw</code>: <code>raw("at >= now()")</code>.</p>
 
 <p>Every builder also writes an inner query
 as the list of an <code>in</code> (<a href="fennecql-lookup.html#subqueries">Subqueries</a>),
