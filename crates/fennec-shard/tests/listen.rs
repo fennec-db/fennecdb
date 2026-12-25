@@ -192,12 +192,15 @@ fn a_flag_that_holds_one_thing_is_refused_a_second_time() {
 /// into MiB unasked, a ceiling of 16 EiB was one of 0; and a ceiling of 0,
 /// which reads as none -- as 0 is for `--max-connections` and
 /// `--http-max-answer-bytes` -- refused every request that met it, adding a
-/// node among them. A lease longer than a clock holds was a panic (101).
+/// node among them. A lease longer than a clock holds was a panic (101), and
+/// a timeout as long one at each request to a node, which got no answer.
 #[test]
 fn a_bound_of_0_or_past_its_range_is_refused() {
     let most = usize::MAX >> 20;
     let past = (most + 1).to_string();
     let mib = format!("expects MiB, {most} at most, got `{past}`");
+    let none = "expects seconds, 1 to 9223372036854775, got `0`";
+    let long = "expects seconds, 1 to 9223372036854775, got `9223372036854775807`";
     for (flag, value, why) in [
         ("--max-body", "0", "cannot be zero"),
         ("--fanout-max-rows", "0", "cannot be zero"),
@@ -205,16 +208,12 @@ fn a_bound_of_0_or_past_its_range_is_refused() {
         ("--max-body", &past, &mib),
         ("--fanout-max-bytes", &past, &mib),
         ("--replication-buffer", &past, &mib),
-        (
-            "--auto-failover",
-            "0",
-            "expects seconds, 1 to 9223372036854775, got `0`",
-        ),
-        (
-            "--auto-failover",
-            "18446744073709551615",
-            "expects seconds, 1 to 9223372036854775, got `18446744073709551615`",
-        ),
+        ("--auto-failover", "0", none),
+        ("--auto-failover", "9223372036854775807", long),
+        ("--upstream-timeout", "0", none),
+        ("--upstream-timeout", "9223372036854775807", long),
+        ("--fanout-timeout", "0", none),
+        ("--fanout-timeout", "9223372036854775807", long),
     ] {
         let said = refused("bounds", &[flag, value]);
         assert!(said.contains(&format!("{flag} {why}")), "{said}");
@@ -236,10 +235,32 @@ fn a_bound_of_0_or_past_its_range_is_refused() {
         &most,
         "--auto-failover",
         "9223372036854775",
+        "--upstream-timeout",
+        "9223372036854775",
+        "--fanout-timeout",
+        "9223372036854775",
     ];
     let router = api_dump::listening(Path::new(env!("CARGO_BIN_EXE_fennec-shard")), &args);
     let (status, body) = api_dump::get(router.port, "/_shard/nodes", "");
     assert_eq!(status, 200, "{body}");
+    // Each timeout used: a node that is not there dialed, tenants asked.
+    let none_there = r#"{"addr":"127.0.0.1:1","token":"tok"}"#;
+    for (head, body, answer) in [
+        ("PUT /_shard/nodes/n1", none_there, "HTTP/1.1 502"),
+        ("POST /_shard/query", r#"{"query":"get t"}"#, "HTTP/1.1 200"),
+    ] {
+        let mut s = TcpStream::connect(("127.0.0.1", router.port)).unwrap();
+        let length = body.len();
+        write!(
+            s,
+            "{head} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {length}\r\n\
+             Connection: close\r\n\r\n{body}"
+        )
+        .unwrap();
+        let mut said = String::new();
+        s.read_to_string(&mut said).unwrap();
+        assert!(said.starts_with(answer), "{head}: {said:?}");
+    }
 }
 
 /// What a crash left beside the directory's file -- a compact's image --

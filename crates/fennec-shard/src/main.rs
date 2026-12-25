@@ -387,19 +387,15 @@ fn main() {
                     _ => cfg.write_timeout = bound,
                 }
             }
-            "--upstream-timeout" => {
-                let secs = number(next(&mut i, "--upstream-timeout"), "--upstream-timeout");
-                if secs == 0 {
-                    fail("--upstream-timeout cannot be zero");
+            // Each is a deadline, now and so many seconds: past what a clock
+            // holds, every request to a node was a panic and no answer.
+            flag @ ("--upstream-timeout" | "--fanout-timeout") => {
+                let v = next(&mut i, flag);
+                let within = given::seconds(flag, &v).unwrap_or_else(|e| fail(&e));
+                match flag {
+                    "--upstream-timeout" => cfg.upstream_timeout = within,
+                    _ => cfg.fanout.timeout = within,
                 }
-                cfg.upstream_timeout = Duration::from_secs(secs);
-            }
-            "--fanout-timeout" => {
-                let secs = number(next(&mut i, "--fanout-timeout"), "--fanout-timeout");
-                if secs == 0 {
-                    fail("--fanout-timeout cannot be zero");
-                }
-                cfg.fanout.timeout = Duration::from_secs(secs);
             }
             "--fanout-max-rows" => {
                 let n = number(next(&mut i, "--fanout-max-rows"), "--fanout-max-rows");
