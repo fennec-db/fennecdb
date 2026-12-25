@@ -53,7 +53,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 use upstream::Pool;
 
@@ -7600,8 +7600,10 @@ impl Router {
     /// answered is asked again at the next look.
     fn hold_source(&self, m: &directory::OwnMove) {
         // Another look's hold, or an undo's thaw: this one's comes next.
-        let Ok(_one) = self.holding.try_lock() else {
-            return;
+        let _one = match self.holding.try_lock() {
+            Ok(one) => one,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
         };
         let (marked, placed) = {
             let dir = self.read_dir();
