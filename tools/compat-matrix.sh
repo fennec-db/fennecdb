@@ -81,7 +81,8 @@
 #   d3-d4  RELEASING.md's router and move lines: a tenant created with a
 #       schema declaring the newest kinds of statement, by a new router on a
 #       new node and moved onto an old one, and by an old router on a new
-#       node and moved onto another;
+#       node and moved onto another; 1.x: d3's move compares the two copies'
+#       digests, each release's own of a row;
 #   e   a rolling upgrade under durable writes: a router and two `--dir`
 #       nodes, one the other's standby, all of the release, upgraded in
 #       RELEASING.md's and deploy/RUNBOOK.md's order -- the router, the
@@ -2051,7 +2052,7 @@ release_of() {
 # is a kind it does not read, so each works; while UNKNOWN_TO_OLD names a
 # write the part fails saying so, until its stop is written here.
 schema_case() {
-    local name=$1 rbin=$2 sbin=$3 tbin=$4 code want after
+    local name=$1 rbin=$2 sbin=$3 tbin=$4 code want after alike=,
     if unknown_entry >/dev/null; then
         differs "$name" "UNKNOWN_TO_OLD names a write the old release does not read: this part holds the old router and node to a schema of the tree's newest statements, and is given that write's stop before it can hold them"
         return 0
@@ -2087,6 +2088,14 @@ schema_case() {
     2??) ;;
     *) fail "the move onto $(basename "$tbin") of the other release was refused ($code): $(head -c 300 "$C/admin.out")" ;;
     esac
+    # A move compares its two copies' digests before its flip, and fails where
+    # they differ: a row hashed alike by both releases, where the old one
+    # answers a digest, which 0.2.x does not.
+    if [ "$sbin" != "$tbin" ] && ! old_is_02; then
+        jq -e '.compared == true' "$C/admin.out" >/dev/null ||
+            fail "the move did not compare the two releases' digests of the tenant: $(head -c 300 "$C/admin.out")"
+        alike=", its copy's digest the source's (\`compared\`),"
+    fi
     admin "$RT" GET /_shard/tenants/acme >/dev/null
     jq -e '.node == "dst"' "$C/admin.out" >/dev/null || fail "the tenant is not on dst after its move: $(cat "$C/admin.out")"
     # Read on dst itself, which asks no data token: its answers, held to the
@@ -2101,7 +2110,7 @@ schema_case() {
     w "$RT/t/acme" "set notes {kind: 'paid'} where title = 'two'"
     q "$RT/t/acme" "get ledger count" | jq -e '. == [{"count": 2}]' >/dev/null ||
         fail "the bound statement did not run on dst after the move: $(q "$RT/t/acme" "get ledger order id")"
-    held "$name" "the $(release_of "$rbin") router created a tenant with a schema declaring a bound, a scheduled and a hook's statement on the $(release_of "$sbin") release's node, written there, its bound statement run; moved onto the $(release_of "$tbin") release's node, which answers it as its source did and runs the statement on a write after$(open_under "$rbin" "$sbin")"
+    held "$name" "the $(release_of "$rbin") router created a tenant with a schema declaring a bound, a scheduled and a hook's statement on the $(release_of "$sbin") release's node, written there, its bound statement run; moved onto the $(release_of "$tbin") release's node$alike which answers it as its source did and runs the statement on a write after$(open_under "$rbin" "$sbin")"
 }
 
 case_d3() { schema_case d3 "$NEW" "$NEW" "$OLD"; }
