@@ -2034,25 +2034,26 @@ Held by fennec-http's `tests/api.rs` (`a_write_by_a_filter_takes_no_clause`,
 `tests/cdc.rs`, `tests/changes.rs` and `tests/schema.rs`, each naming what
 stays taken beside what is refused; by `api.rs`'s
 `a_shapes_list_goes_between_the_releases`, which reads every list of up to
-three of 21 texts as an older replica sends it and as this one does; and by
+three of 23 texts as an older replica sends it and as this one does; and by
 `tests/openapi.rs`, which sends each body the document closes a member it
 does not know.
 
 *What it costs.* A compare where a name was read already, and no second
 walk. One call of `handle_for` stepped in both builds
 (`tools/instr/trace.py`), in instructions of the program's own code: a read
-by id through `/query` 14 203 -> 14 227, a `put` of five fields 17 801 -> 17
-820, `GET /t/<id>` 12 638 -> 12 634, `GET /t?id=eq.<id>` 14 872 -> 14 925, a
-`PATCH` by the same filter 17 355 -> 17 415, one naming a path 18 889 -> 19
-063, a `PUT` of a row 26 409 -> 26 448, a `POST` of one 14 673 -> 14 718, a
-list of five texts 13 473 -> 13 567. Whole, from the request's bytes to the
-answer, 16 processes of each build in turns, each of those moved by +0.05 to
-+0.22%, the path's by +0.57% -- its names put in order -- and within two
-standard errors a page of 20 rows asked with five clauses (+0.06%), a list
-of 100 ids (-0.14%) and a `/batch` of 100 reads or 100 `put`s (+0.09%).
-`fennec-server`'s release binary grew 7 971 056 -> 8 004 160 bytes on
-aarch64 macOS: 17 152 of code, 8 192 of the document's and the refusals'
-text, for refusals the API could not add once it is frozen.
+by id through `/query` 14 203 -> 14 227, a `put` of five fields 17 801 ->
+17 820, `GET /t/<id>` 12 638 -> 12 634, `GET /t?id=eq.<id>` 14 872 ->
+14 925, a `PATCH` by the same filter 17 355 -> 17 415, one naming a path
+18 889 -> 19 063, a `PUT` of a row 26 409 -> 26 448, a `POST` of one 14 673
+-> 14 718, a list of five texts 13 473 -> 13 567. Whole, from the request's
+bytes to the answer, 16 processes of each build in turns, each of those
+moved by +0.05 to +0.22%, the path's by +0.57% -- its names put in order --
+and within two standard errors a page of 20 rows asked with five clauses
+(+0.06%), a list of 100 ids (-0.14%) and a `/batch` of 100 reads or 100
+`put`s (+0.09%). `fennec-server`'s release binary grew 7 971 056 ->
+8 004 160 bytes on aarch64 macOS: 17 152 of code, 8 192 of the document's
+and the refusals' text, for refusals the API could not add once it is
+frozen.
 
 ## JSON from stored rows
 
