@@ -1282,3 +1282,131 @@ pub(crate) fn followed(db: &Database, request: &str) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An answer as its host reads it: status, flags, change and body, its
+    /// buffer freed as its length says.
+    fn ask(h: u32, kind: u32, body: &[u8], sent: &[u8]) -> (u16, u8, f64, String) {
+        let at = 86_400_000.0;
+        // SAFETY: two slices' pointers and lengths, alive across the call;
+        // then a buffer `Answer::handed` made, its length's four bytes and
+        // that many after them, copied and freed once with its whole length.
+        let all = unsafe {
+            let p = fennec_request(
+                h,
+                kind,
+                body.as_ptr(),
+                body.len(),
+                sent.as_ptr(),
+                sent.len(),
+                at,
+            );
+            let mut len = [0u8; 4];
+            std::ptr::copy_nonoverlapping(p, len.as_mut_ptr(), 4);
+            let len = u32::from_le_bytes(len) as usize;
+            let all = std::slice::from_raw_parts(p, 4 + len).to_vec();
+            fennec_free(p, 4 + len);
+            all
+        };
+        let seq = f64::from_le_bytes(all[8..HEAD].try_into().unwrap());
+        let body = String::from_utf8(all[HEAD..].to_vec()).unwrap();
+        (
+            u16::from_le_bytes([all[4], all[5]]),
+            all[6] | all[7],
+            seq,
+            body,
+        )
+    }
+
+    /// What `web/fennec.js` hands beside a body (`carried`).
+    fn beside(key: Option<&str>, claims: &str) -> Vec<u8> {
+        let len = key.map_or(u32::MAX, |k| k.len() as u32);
+        let mut out = len.to_le_bytes().to_vec();
+        out.extend(key.unwrap_or_default().bytes().chain(claims.bytes()));
+        out
+    }
+
+    /// A body, its key and its claims go through the export as a host hands
+    /// them, and the answer comes back behind its head: natively, each
+    /// pointer's use read by Miri (`make miri`), where `parity.test.js` holds
+    /// the bytes of many more to a server's in the module. What a host hands
+    /// wrong -- no such handle, a key longer than what came, claims that are
+    /// no object -- is status 0, and no database is asked anything.
+    #[test]
+    fn a_request_goes_through_the_export() {
+        let h = fennec_open();
+        let q = |body: &str| ask(h, 0, body.as_bytes(), &[]);
+        let made = q(r#"{"query":"create collection t (a int)"}"#);
+        assert_eq!((made.0, made.1), (200, WROTE | SEQ), "{}", made.3);
+        let put = r#"{"query":"insert t {a: $1}","params":[9007199254740993]}"#;
+        let first = ask(h, 0, put.as_bytes(), &beside(Some("k"), ""));
+        assert_eq!((first.0, first.1), (200, WROTE | SEQ), "{}", first.3);
+        assert!(first.2 > made.2, "a write's change: {} {}", first.2, made.2);
+        let again = ask(h, 0, put.as_bytes(), &beside(Some("k"), ""));
+        assert_eq!(again, (200, REPLAYED | SEQ, first.2, first.3));
+        let rows = q(r#"{"query":"get t"}"#);
+        assert_eq!((rows.0, rows.1), (200, 0));
+        assert_eq!(rows.3, r#"[{"id":1,"a":9007199254740993}]"#);
+        let two = b"{\"query\":\"get t count\"}\n{\"query\":\"get t select a\"}";
+        let r = ask(h, 1, two, &[]);
+        let want =
+            r#"{"ok":2,"results":[{"rows":[{"count":1}]},{"rows":[{"a":9007199254740993}]}]}"#;
+        assert_eq!((r.0, r.1, r.3.as_str()), (200, SEQ, want));
+        assert_eq!(ask(h, 0, b"\xff", &[]).0, 400);
+        let claimed = beside(None, r#"{"sub":"ann"}"#);
+        assert_eq!(ask(h, 0, br#"{"query":"get t"}"#, &claimed).0, 403);
+
+        let mut short = beside(Some("key"), "");
+        short.pop();
+        for sent in [short, beside(None, "[1]"), beside(None, "{")] {
+            let r = ask(h, 0, put.as_bytes(), &sent);
+            assert_eq!((r.0, r.1), (0, 0), "{}", r.3);
+        }
+        assert_eq!(
+            ask(h, 0, br#"{"query":"get t count"}"#, &[]).3,
+            r#"[{"count":1}]"#
+        );
+        fennec_close(h);
+        let r = ask(h, 0, br#"{"query":"get t"}"#, &[]);
+        assert_eq!(
+            (r.0, r.3),
+            (0, format!(r#"{{"error":"not found: handle {h}"}}"#))
+        );
+    }
+
+    /// The bytes a database is held to: a write past them put back, and what
+    /// takes away or leaves no more than there was let through -- from over
+    /// them too, where a database was held to less than it holds.
+    #[test]
+    fn a_database_past_its_bytes_is_deleted_from() {
+        let h = fennec_open();
+        let q = |body: &str| ask(h, 0, format!(r#"{{"query":"{body}"}}"#).as_bytes(), &[]).0;
+        assert_eq!(q("create collection t (a int, s text)"), 200);
+        for a in 0..20 {
+            assert_eq!(
+                q(&format!("insert t {{a: {a}, s: 'twenty bytes of text'}}")),
+                200
+            );
+        }
+        fennec_hold(h, 0.0, 0.0, 200.0);
+        assert_eq!(q("insert t {a: 20, s: 'x'}"), 507);
+        assert_eq!(
+            q("set t {s: 'longer than the twenty bytes it was'} where a = 1"),
+            507
+        );
+        assert_eq!(q("set t {s: 'less'} where a = 1"), 200);
+        assert_eq!(q("del t where a > 2"), 200);
+        assert_eq!(q("insert t {a: 20, s: 'x'}"), 200);
+        fennec_hold(h, 0.0, 0.0, 0.0);
+        for a in 0..20 {
+            assert_eq!(
+                q(&format!("insert t {{a: {a}, s: 'twenty bytes of text'}}")),
+                200
+            );
+        }
+        fennec_close(h);
+    }
+}
