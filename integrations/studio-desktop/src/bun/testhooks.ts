@@ -65,6 +65,11 @@ export function report(what: string, extra: Record<string, unknown> = {}) {
 	appendFileSync(REPORT, JSON.stringify({ at: Date.now(), since: Date.now() - T0, what, ...extra }) + "\n");
 }
 
+/** How often the app looks for commands. */
+const LOOK_MS = 150;
+/** The longest a look came past its time, in ms, and when, in ms after the start: how long this thread was ever held, which a `ping` is answered with. */
+let held = { ms: 0, since: 0 };
+
 const detailOf = (e: any): any => e?.data?.detail ?? e?.data;
 
 /** Windows by the name a check addresses them: a studio window's key, `launcher`, `newdb`, `notice:<n>`. */
@@ -115,7 +120,12 @@ export function pagePreload(origin: string): string {
 		`var e=n===1&&performance.getEntriesByType?performance.getEntriesByType("navigation")[0]:null;`,
 		`var nav=e?{origin:Math.round(performance.timeOrigin),fetch:Math.round(e.fetchStart),connect:Math.round(e.connectStart),connected:Math.round(e.connectEnd),request:Math.round(e.requestStart),response:Math.round(e.responseStart),done:Math.round(e.responseEnd)}:undefined;`,
 		`window.__electrobunSendToHost&&window.__electrobunSendToHost({type:"state",n:n,at:Date.now(),signin:signin,loaded:loaded,side:side,title:document.title,text:txt.slice(0,300),nav:nav});}`,
-		`if(n>1200)clearInterval(t);},100);})();`,
+		`if(n>1200)clearInterval(t);},100);`,
+		// What the page's own script threw or left unhandled: with the files it lost (lostfile.ts),
+		// what tells a studio that drew nothing from one that waits for its server's answer.
+		`var threw=function(m){window.__electrobunSendToHost&&window.__electrobunSendToHost({type:"page-error",message:String(m).slice(0,300)});};`,
+		`window.addEventListener("error",function(e){if(e.message)threw(e.message+" ("+e.filename+":"+e.lineno+")");});`,
+		`window.addEventListener("unhandledrejection",function(e){threw(e.reason&&e.reason.stack||e.reason);});})();`,
 	].join("");
 }
 
@@ -217,6 +227,8 @@ async function run(c: any) {
 		// (script-src 'self') does not apply to it. The code reports its
 		// result itself, through the event-only bridge.
 		case "eval": win(c.key)?.view.executeJavascript(c.js); break;
+		// Whether this thread answers at all, and the longest it was ever held: what a check that waited in vain asks first.
+		case "ping": report("pong", { id: c.id, held }); break;
 		case "sessions": report("sessions", { keys: [...windows.keys()], pids: [...windows.values()].map((s) => s.server?.pid ?? s.on?.server.pid), pages: [...pages.keys()] }); break;
 		case "answer": answers[c.kind as "file" | "folder" | "key"].push(c.path ?? null); break;
 		// Serving: the settings are the sheet's defaults, but for what a check names.
@@ -374,9 +386,13 @@ export async function boot(): Promise<boolean> {
 	}
 	if (CONTROL) {
 		let offset = 0;
+		let looked = Date.now();
 		// A look's lines run in turn, but the next look does not wait for them:
 		// commands read in two looks run side by side and report in either order.
 		setInterval(async () => {
+			const late = Date.now() - looked - LOOK_MS;
+			looked = Date.now();
+			if (late > held.ms) held = { ms: late, since: looked - T0 };
 			let text = "";
 			try {
 				text = readFileSync(CONTROL, "utf8");
@@ -393,7 +409,7 @@ export async function boot(): Promise<boolean> {
 				// (`serve-token` on Linux arm64, where the credential store refused once).
 				await run(c).catch((e: Error) => report("cmd-failed", { cmd: c.cmd, message: e?.message ?? String(e) }));
 			}
-		}, 150);
+		}, LOOK_MS);
 	}
 	report("ready");
 	const open = process.env["FENNEC_DESKTOP_OPEN"];
