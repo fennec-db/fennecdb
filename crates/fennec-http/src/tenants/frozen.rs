@@ -25,9 +25,10 @@
 //!
 //! **And by the change it was frozen at.** Nothing writes a frozen tenant, so
 //! a file further on was written by a server that keeps no freeze: a node
-//! rolled back to 0.2.0 and upgraded again. Its move ended there or not, the
-//! note was not told, and is let go: held to it, a tenant thawed and written
-//! meanwhile was frozen by the upgrade with nobody to thaw it.
+//! rolled back to 0.2.0 or 1.0.0-rc.1 and upgraded again. Its move ended
+//! there or not, the note was not told, and is let go: held to it, a tenant
+//! thawed and written meanwhile was frozen by the upgrade with nobody to thaw
+//! it.
 //!
 //! The note is one line, `1 <move> <identity> <device> <inode> <birth ns>
 //! <change>`: a later layout adds after it, and a number other than 1, or a
