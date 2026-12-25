@@ -310,6 +310,18 @@ class GoldenTest {
         assertEquals(2, shelf.where("lang", "en").count())
         assertEquals("Dunes", shelf.order("year").first()?.string("title"))
         assertTrue(shelf.near("embed", v).limit(1).explain().isNotEmpty())
+        // Bare, the `or` of the raw took the English rows with the Turkish one.
+        assertEquals(1, shelf.where("lang", "tr").where(Cond.raw("year = ? or year = ?", 2023, 2021)).count())
+        // `D%` is what begins with a D; `contains` finds the text anywhere.
+        for ((op, text, n) in listOf(Triple("like", "D%", 1L), Triple("like", "d%", 0L), Triple("contains", "D%", 0L), Triple("contains", "D", 1L), Triple("~", "u", 2L))) {
+            assertEquals(n, shelf.where("title", op, text).count(), "$op $text")
+        }
+        // A limit picks the rows an ungrouped aggregate folds, so the one `first` added counted one row of three;
+        // one the caller wrote stays theirs.
+        val folded = shelf.select("count(*)", "sum(year)")
+        assertEquals<Any?>(mapOf("count" to 3L, "sum(year)" to 6068L), folded.first())
+        assertEquals<Any?>(mapOf("count" to 2L, "sum(year)" to 4047L), folded.order("year", "desc").limit(2).first())
+        assertEquals<Any?>(mapOf("lang" to "en", "count" to 2L), shelf.select("lang", "count(*)").group("lang").order("lang").first())
         assertEquals(1, shelf.where("lang", "tr").update(mapOf("year" to 2025)))
         kotlin.test.assertFailsWith<FennecException> { shelf.delete() }
         assertEquals(1, shelf.where("year", "<", 2022).delete())

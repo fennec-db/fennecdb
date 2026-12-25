@@ -128,6 +128,63 @@ class NumbersTest {
         }
     }
 
+    /**
+     * JSON has no word for a NaN or an infinity, and each went as `null`:
+     * over the value it was stored on, and in a filter as the rows whose
+     * field is null. Refused by its field before anything is run.
+     */
+    @Test
+    fun aNaNOrAnInfinityIsRefusedWhereANullWasSent() = runBlocking {
+        val db = Fennec.memory()
+        db.execute("create collection docs (x float, xs [float], v vector<2>, meta json)")
+        db.execute("put docs [{id: 1, x: 3, xs: [1], v: [1, 2], meta: {a: 1}}, {id: 2}]")
+        val kept = db.query("get docs")
+        val docs = db.from("docs")
+        val far = BigDecimal("1" + "0".repeat(400) + ".5")
+        for (n in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            suspend fun refused(what: String, text: String = what, step: suspend () -> Any?) {
+                val e = assertFailsWith<FennecException>(text) { step() }
+                assertEquals(FennecException.Code.BUILDER, e.code)
+                assertEquals("$what is $n, a number JSON cannot carry -- did you mean 'null'?", e.message, text)
+            }
+            refused("x") { docs.where("id", 1).toUpdate(mapOf("x" to n)) }
+            refused("x") { docs.toInsert(mapOf("x" to n.toFloat())) }
+            refused("x") { docs.toUpsert(mapOf("id" to 1), mapOf("x" to Computed.expr("x + ?", n))) }
+            refused("xs") { docs.toInsert(mapOf("xs" to listOf(1, n))) }
+            refused("xs") { docs.toInsert(mapOf("xs" to doubleArrayOf(1.0, n))) }
+            refused("v") { docs.toInsert(mapOf("v" to floatArrayOf(1f, n.toFloat()))) }
+            refused("meta") { docs.toInsert(mapOf("meta" to mapOf("a" to mapOf("b" to n)))) }
+            refused("x") { docs.where("x", n).toDelete() }
+            refused("x") { docs.where("x", "!=", n).toDelete() }
+            refused("x") { docs.where(mapOf("x" to mapOf("in" to listOf(n, 3)))).toDelete() }
+            refused("x") { docs.where(mapOf("x" to param(n))).toDelete() }
+            refused("raw") { docs.where(Cond.raw("x > ?", n)).toFennecQL() }
+            refused("v") { docs.near("v", floatArrayOf(n.toFloat(), 0f)).toFennecQL() }
+            refused("argument") { call("stamp", mapOf("x" to n)) }
+            // A text's parameters, by the name of the member holding it.
+            for ((what, text, value) in listOf(
+                Triple("value", "set docs {x: \$1} where id = 1", n), Triple("value", "del docs where x != \$1", n),
+                Triple("value", "set docs {xs: \$1} where id = 1", listOf(1, n)),
+                Triple("value", "set docs {v: \$1} where id = 1", floatArrayOf(1f, n.toFloat())),
+                Triple("x", "put docs \$1", listOf(mapOf("id" to 1, "x" to n))),
+                Triple("a", "set docs {meta: \$1} where id = 1", mapOf("a" to n)),
+            )) refused(what, text) { db.runList(text, listOf(value)) }
+            // A replica of the rows whose field is null.
+            refused("x") { Shape("docs", where = mapOf("x" to n)).json() }
+            assertEquals("inc() takes a number: $n", assertFailsWith<FennecException> { Computed.inc(n) }.message)
+        }
+        // One of a kind whose digits are a Double's, past its range.
+        for (past in listOf<Number>(far, DoubleAdder().apply { add(Double.POSITIVE_INFINITY) })) {
+            val e = assertFailsWith<FennecException> { db.runList("set docs {x: \$1} where id = 1", listOf(past)) }
+            assertEquals("value is Infinity, a number JSON cannot carry -- did you mean 'null'?", e.message)
+        }
+        assertEquals(kept, db.query("get docs"))
+        // The nearest that stays taken.
+        assertEquals(1, docs.where("id", 1).update(mapOf("x" to 1e300, "xs" to listOf(-0.0), "meta" to null)))
+        assertEquals(1, docs.where("x", null).count())
+        db.close()
+    }
+
     /** A refusal that names a value names an integer past 64 bits too, by its text, and says what was wrong with the call. */
     @Test
     fun aRefusalNamesAnIntegerPast64Bits() {

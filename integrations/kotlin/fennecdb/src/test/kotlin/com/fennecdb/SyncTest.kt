@@ -540,6 +540,26 @@ class SyncTest {
             db.runList("""put tasks {key: "i"}""", emptyList(), idempotencyKey = "put-1")
         }
         assertEquals(listOf<Any?>(422, null), listOf(reused.status, reused.at))
+        // An empty key is one the server refuses, never a write sent as one that may run twice; a NaN is refused
+        // before a request is made, where `null` went in its place.
+        for (bare in listOf<suspend () -> Any?>(
+            { db.withIdempotencyKey("").run("""put tasks {key: "j"}""") },
+            { db.runList("""put tasks {key: "j"}""", emptyList(), idempotencyKey = "") },
+        )) {
+            val e = assertFailsWith<FennecException> { bare() }
+            assertEquals(400, e.status)
+            assertTrue("an Idempotency-Key is 1 to 255 bytes" in e.message!!, e.message)
+        }
+        for ((what, step) in listOf<Pair<String, suspend () -> Any?>>(
+            "value" to { db.run("del tasks where priority != \$1", Double.NaN) },
+            "priority" to { db.batch(listOf(Statement("put tasks \$1", listOf(mapOf("key" to "k", "priority" to Double.NaN))))) },
+            "priority" to { tasks.where("priority", Double.NaN).delete() },
+        )) {
+            val e = assertFailsWith<FennecException> { step() }
+            assertEquals(FennecException.Code.BUILDER, e.code)
+            assertEquals("$what is NaN, a number JSON cannot carry -- did you mean 'null'?", e.message)
+        }
+        assertEquals(6L, tasks.count())
     }
 
     /**

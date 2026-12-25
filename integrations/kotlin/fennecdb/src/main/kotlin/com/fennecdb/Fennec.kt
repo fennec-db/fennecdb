@@ -560,14 +560,23 @@ internal object Values {
     /**
      * A value as it goes into the parameters: a [java.util.Date] or an
      * `Instant` as the text JavaScript's `toISOString` writes, which the JS
-     * builder sends a `Date` as, inside lists and maps too.
+     * builder sends a `Date` as, inside lists and maps too. A NaN and an
+     * infinity are refused ([Json.unsendable]), named by [what] -- the
+     * field the builder binds it for -- or else by the member it stands in.
      */
-    fun normalize(v: Any?): Any? = when (v) {
-        null, is String, is Boolean, is Number, is FloatArray, is DoubleArray, is IntArray, is LongArray -> v
+    fun normalize(v: Any?, what: String? = null, member: String = "value"): Any? = when (v) {
+        null, is String, is Boolean, is IntArray, is LongArray -> v
+        is Double -> if (v.isFinite()) v else throw Json.unsendable(v, what ?: member)
+        is Float -> if (v.isFinite()) v else throw Json.unsendable(v.toDouble(), what ?: member)
+        is Number -> v
+        is FloatArray -> v.also { for (x in v) if (!x.isFinite()) throw Json.unsendable(x.toDouble(), what ?: member) }
+        is DoubleArray -> v.also { for (x in v) if (!x.isFinite()) throw Json.unsendable(x, what ?: member) }
         is java.util.Date -> Json.iso(v.time)
-        is Map<*, *> -> LinkedHashMap<String, Any?>().also { m -> v.forEach { (k, x) -> m[k.toString()] = normalize(x) } }
-        is List<*> -> v.map { normalize(it) }
-        is Array<*> -> v.map { normalize(it) }
+        is Map<*, *> -> LinkedHashMap<String, Any?>().also { m ->
+            v.forEach { (k, x) -> k.toString().let { m[it] = normalize(x, what, it) } }
+        }
+        is List<*> -> v.map { normalize(it, what, member) }
+        is Array<*> -> v.map { normalize(it, what, member) }
         is CharSequence -> v.toString()
         // A param is bound where a whole value stands, never from inside a
         // list or a json value; a query is a value only as an `in`'s list.
@@ -590,7 +599,7 @@ internal object Values {
      * A value kept for the statement that binds it: a [Param] as itself, which
      * the binder numbers once, every other value as [normalize] has it.
      */
-    fun held(v: Any?): Any? = if (v is Param) v else normalize(v)
+    fun held(v: Any?, what: String): Any? = if (v is Param) v else normalize(v, what)
 
     /** `java.time.Instant`, which Android has from API 26: by name, so older ones load this class. */
     private fun instant(v: Any): String? {
