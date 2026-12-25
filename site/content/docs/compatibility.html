@@ -117,8 +117,10 @@ as a break:</p>
     minute in <code>@ttl</code>, <code>bucket</code> and <code>every</code>.
     A text or a parameter as a key of <code>order</code> or
     <code>group</code> ordered nothing, and a <code>limit</code> beside
-    SQL's <code>select count(*) from t</code> counted that many rows. A
-    parameter's default of another type, a json field's <code>j.*</code>, an
+    SQL's <code>select count(*) from t</code>, or in the query string
+    <code>?select=count(*)&amp;limit=1</code>, counted that many rows. A
+    parameter's default of another type, a json field's <code>j.*</code>, in
+    a query string and a body too, an
     <code>@text</code>'s <code>prefix</code> under its
     <code>prefix_min</code>, a <code>b</code> past 1, a third decimal of
     <code>k1</code> or <code>b</code> and a collection with an empty name

@@ -270,7 +270,11 @@ call's own check (`named::Param::read`): refused at the call that left it out,
 it was a schedule's failure weeks later. `j.*`, lexed since SQL's `o.*` was,
 was the path of a key `*` wherever a path stands: a column of nulls in a list,
 a member of that name in a document. It is a token of its own (`Tok::Every`),
-which a list alone takes, for a JOIN to say which table's columns it is.
+which a list alone takes, for a JOIN to say which table's columns it is. A
+query string's names and a body's keys meet no lexer and ask the same
+(`fennec_ql::no_column`): `DELETE /docs?meta.*=is.null` deleted every row. A
+document handed as a parameter still writes the member its path says, on a
+path of its own the parser never sees.
 
 A stored definition's text reads as it did when it was defined, refusals and
 the three changed readings alike (`crate::stored`): [the section

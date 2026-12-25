@@ -1229,6 +1229,18 @@ pub struct SelectList {
     every: bool,
 }
 
+/// What a `j.*` is told, which is a JOIN's every column of a table and here
+/// the name of none: `None` for any other name. A query string's names ask
+/// it too (`?select=j.*`), which no lexer reads.
+pub fn no_column(name: &str) -> Option<String> {
+    name.strip_suffix(".*").map(|j| every_column(name, j))
+}
+
+/// `j.*`'s refusal.
+fn every_column(name: &str, j: &str) -> String {
+    format!("`{name}` is no column: every one is `*`, a json field's `{j}.k`")
+}
+
 /// A select list on its own -- `status, sum(total), count(*)` -- as `get
 /// ... select` reads one: the fields, or the aggregates when it has any.
 /// For a caller that assembles a select from parts, such as a query string.
@@ -4082,9 +4094,7 @@ impl Parser {
         // Not `trim_end_matches`, whose searcher of a text was 10 KB of the
         // browser module for this alone.
         let j = name.strip_suffix(".*").unwrap_or(name);
-        self.error(&format!(
-            "`{name}` is no column: every one is `*`, a json field's `{j}.k`"
-        ))
+        self.error(&every_column(name, j))
     }
 
     /// `order year desc, title asc` -- keys in priority order. Over groups a
