@@ -222,11 +222,16 @@ pub struct Router {
     pool: Pool,
     cfg: Config,
     /// Tenants with a create, move or delete in progress: a second
-    /// operation on the same tenant is refused rather than interleaved.
-    busy: Mutex<HashSet<String>>,
+    /// operation on the same tenant is refused rather than interleaved. Each
+    /// with what holds it ([`By`]).
+    busy: Mutex<HashMap<String, By>>,
     /// Told as a tenant's operation lets it go: what a failover on a lease
-    /// waits on for a tenant it had to leave ([`Router::fail_over_held`]).
+    /// waits on for a tenant it had to leave ([`Router::fail_over_held`]),
+    /// and what an operation asked for does while a look holds its tenant.
     freed: std::sync::Condvar,
+    /// The operations waiting for a look to let their tenant go
+    /// ([`Router::claims_waiting`]).
+    claim_waiting: AtomicUsize,
     /// The connections served now, each a slot
     /// (`fennec_http::accept::Slot`).
     live: Arc<AtomicUsize>,
@@ -529,6 +534,11 @@ const LEFT_ANSWERS: Duration = Duration::from_secs(2);
 /// ([`Router::next_look`]).
 const LOOK_SOON: Duration = Duration::from_secs(1);
 const LOOK_SOON_FOR: Duration = Duration::from_secs(60);
+
+/// How long an operation waits for a look at its tenant's move to let the
+/// tenant go ([`Router::claim`]): a thaw's call as a rule, and as long as the
+/// pool waits where the source's node hangs in it.
+const LOOK_HELD: Duration = Duration::from_secs(5);
 
 /// How long a failover on a lease waits for the tenants another operation
 /// held through it ([`Router::fail_over_held`]): an operation is bounded by
@@ -918,8 +928,9 @@ impl Router {
             dir: RwLock::new(dir),
             repl,
             pool: Pool::new(cfg.upstream_timeout),
-            busy: Mutex::new(HashSet::new()),
+            busy: Mutex::new(HashMap::new()),
             freed: std::sync::Condvar::new(),
+            claim_waiting: AtomicUsize::new(0),
             marks: Mutex::new(Default::default()),
             listens: std::sync::atomic::AtomicU8::new(0),
             live: Arc::default(),
@@ -1366,7 +1377,7 @@ impl Router {
             leases.lapse_of(node)
         );
         let mut held = Vec::new();
-        let (status, why) = match self.failover(node, &mut held, false) {
+        let (status, why) = match self.failover(node, Some(&mut held), false) {
             Ok(r) => (r.status, String::from_utf8_lossy(&r.body).into_owned()),
             Err(Fail(status, why)) => (status, why),
         };
@@ -1469,7 +1480,7 @@ impl Router {
                 let now = Instant::now();
                 let busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
                 let ready = left.iter().any(|h| {
-                    !busy.contains(&h.tenant)
+                    !busy.contains_key(&h.tenant)
                         && leases
                             .withheld_until(node, &h.tenant)
                             .is_none_or(|from| from <= now)
@@ -1514,7 +1525,7 @@ impl Router {
                 {
                     return true;
                 }
-                let Ok(_claim) = self.claim(tenant) else {
+                let Ok(_claim) = self.claim_by(tenant, By::Operation, false) else {
                     return true;
                 };
                 let Some(to) = &h.to else {
@@ -1599,7 +1610,14 @@ impl Router {
         self.busy
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(tenant)
+            .contains_key(tenant)
+    }
+
+    /// The operations waiting for a look to let their tenant go
+    /// ([`Self::claim`]): how a test knows one came while a look held it.
+    #[doc(hidden)]
+    pub fn claims_waiting(&self) -> usize {
+        self.claim_waiting.load(Ordering::SeqCst)
     }
 
     /// Lease grants waiting for their node's turn behind another: how a
@@ -4763,7 +4781,7 @@ impl Router {
                     }
                     {
                         let busy = router.busy.lock().unwrap_or_else(|e| e.into_inner());
-                        if held.iter().all(|t| busy.contains(t)) {
+                        if held.iter().all(|t| busy.contains_key(t)) {
                             let _ = router.freed.wait_timeout(busy, Duration::from_millis(100));
                         }
                     }
@@ -5841,7 +5859,7 @@ impl Router {
             .filter(|(_, p)| p.node == name)
             .map(|(t, _)| t)
             .collect();
-        let answer = self.failover(name, &mut Vec::new(), force);
+        let answer = self.failover(name, None, force);
         if let Some((leases, _)) = &self.leases {
             let (lists, reading, holder) = self.primaries_read(leases);
             for (node, list) in &lists {
@@ -5858,10 +5876,16 @@ impl Router {
     /// directory points at it. One tenant at a time, because they are
     /// separate databases: there is nothing to make atomic between them, and
     /// one that will not promote leaves the others promoted and says so.
-    /// A tenant another operation holds is left, said, and added to `busy`:
-    /// a failover by hand is answered at once, and one on a lease goes back
-    /// to those once they are let go of ([`Self::fail_over_held`]).
-    fn failover(&self, name: &str, busy: &mut Vec<HeldTenant>, force: bool) -> Outcome<Response> {
+    /// A tenant another operation holds is left, said, and on a lease added
+    /// to `held`, which it goes back to once they are let go of
+    /// ([`Self::fail_over_held`]); by hand, `held` is none, one a look holds
+    /// is waited for ([`Self::claim`]) and any other answered at once.
+    fn failover(
+        &self,
+        name: &str,
+        mut held: Option<&mut Vec<HeldTenant>>,
+        force: bool,
+    ) -> Outcome<Response> {
         if self.read_dir().node(name).is_none() {
             return Err(Fail(404, format!("no node `{name}`")));
         }
@@ -5884,7 +5908,7 @@ impl Router {
                     ),
                 ));
             }
-            return Ok(self.failover_replicas(name, busy, force));
+            return Ok(self.failover_replicas(name, held, force));
         }
         let to = {
             let dir = self.read_dir();
@@ -5908,13 +5932,15 @@ impl Router {
         let holder = self.holder_header();
         let (mut promoted, mut failed) = (Vec::new(), Vec::new());
         for tenant in tenants {
-            let Ok(_claim) = self.claim(&tenant) else {
+            let Ok(_claim) = self.claim_by(&tenant, By::Operation, held.is_none()) else {
                 failed.push(why(&tenant, "another operation is in progress"));
-                busy.push(HeldTenant {
-                    tenant,
-                    to: Some(to.clone()),
-                    own_replica: false,
-                });
+                if let Some(held) = held.as_mut() {
+                    held.push(HeldTenant {
+                        tenant,
+                        to: Some(to.clone()),
+                        own_replica: false,
+                    });
+                }
                 continue;
             };
             match self.promote_on(&tenant, &to, &holder, false, force) {
@@ -6057,9 +6083,14 @@ impl Router {
     /// its own replica and routed there, so its tenants spread over the
     /// nodes that held their replicas. One at a time, as a pair's are. The
     /// tenants whose replica it held have none now, and are named: a repair
-    /// gives them one. A tenant another operation holds goes into `busy`,
+    /// gives them one. A tenant another operation holds goes into `held`,
     /// as in [`Self::failover`].
-    fn failover_replicas(&self, name: &str, busy: &mut Vec<HeldTenant>, force: bool) -> Response {
+    fn failover_replicas(
+        &self,
+        name: &str,
+        mut held: Option<&mut Vec<HeldTenant>>,
+        force: bool,
+    ) -> Response {
         let (tenants, lost) = {
             let dir = self.read_dir();
             let tenants: Vec<(String, Option<String>)> = dir
@@ -6078,13 +6109,15 @@ impl Router {
         let holder = self.holder_header();
         let (mut promoted, mut failed) = (Vec::new(), Vec::new());
         for (tenant, replica) in tenants {
-            let Ok(_claim) = self.claim(&tenant) else {
+            let Ok(_claim) = self.claim_by(&tenant, By::Operation, held.is_none()) else {
                 failed.push(why(&tenant, "another operation is in progress"));
-                busy.push(HeldTenant {
-                    tenant,
-                    to: replica,
-                    own_replica: true,
-                });
+                if let Some(held) = held.as_mut() {
+                    held.push(HeldTenant {
+                        tenant,
+                        to: replica,
+                        own_replica: true,
+                    });
+                }
                 continue;
             };
             let Some(to) = replica else {
@@ -6610,15 +6643,39 @@ impl Router {
         }
     }
 
-    /// Marks a tenant busy for the length of an operation.
+    /// Marks a tenant busy for the length of an operation: refused at once
+    /// where another holds it, and past [`LOOK_HELD`] where a look at the
+    /// moves left does ([`By::Look`]). Nobody asked for the look, it is over
+    /// in a call, and one comes every second for a minute after a move
+    /// failed whose source did not hear its thaw: a failover of that
+    /// source's node by hand met one, was answered 502 and left the tenant
+    /// on the node gone.
     fn claim(&self, tenant: &str) -> Outcome<Claim<'_>> {
+        self.claim_by(tenant, By::Operation, true)
+    }
+
+    /// [`Self::claim`], as what `by` says, a look waited for only where told
+    /// to: not by another look, nor by a failover on a lease, whose node's
+    /// other tenants are down with this one and which comes back to it
+    /// ([`Self::fail_over_held`]).
+    fn claim_by(&self, tenant: &str, by: By, waits: bool) -> Outcome<Claim<'_>> {
+        let looked_at = |busy: &HashMap<String, By>| busy.get(tenant) == Some(&By::Look);
         let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        if !busy.insert(tenant.to_string()) {
+        if waits && looked_at(&busy) {
+            self.claim_waiting.fetch_add(1, Ordering::SeqCst);
+            let let_go = self
+                .freed
+                .wait_timeout_while(busy, LOOK_HELD, |b| looked_at(b));
+            busy = let_go.unwrap_or_else(|e| e.into_inner()).0;
+            self.claim_waiting.fetch_sub(1, Ordering::SeqCst);
+        }
+        if busy.contains_key(tenant) {
             return Err(Fail(
                 409,
                 format!("another operation on `{tenant}` is in progress"),
             ));
         }
+        busy.insert(tenant.to_string(), by);
         Ok(Claim {
             router: self,
             tenant: tenant.to_string(),
@@ -7892,7 +7949,7 @@ impl Router {
                 failed.push((m.tenant, w));
                 continue;
             }
-            let Ok(_claim) = self.claim(&m.tenant) else {
+            let Ok(_claim) = self.claim_by(&m.tenant, By::Look, false) else {
                 continue;
             };
             match self.undo_move(&m.tenant, there) {
@@ -8148,6 +8205,15 @@ fn held_in(answer: std::io::Result<(u16, Vec<u8>)>, node: &str) -> Outcome<Optio
             format!("node `{node}` answered no digest: {}", words(&body)),
         )),
     }
+}
+
+/// What holds a tenant's claim ([`Router::claim`]).
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    /// An operation: a create, a move, a repair of it.
+    Operation,
+    /// A look at the moves left ([`Router::undo_moves`]).
+    Look,
 }
 
 struct Claim<'a> {
