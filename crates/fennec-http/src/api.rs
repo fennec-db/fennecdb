@@ -241,7 +241,16 @@ fn unrouted(req: &Request) -> Error {
 
 /// Holds `req`'s query string to the parameters `route` reads, `names`,
 /// each given once.
+#[inline]
 pub fn parameters(req: &Request, route: &str, names: &[&str]) -> Result<()> {
+    match req.query.is_empty() {
+        true => Ok(()),
+        false => held_to(req, route, names),
+    }
+}
+
+/// [`parameters`] of a query string that names something.
+fn held_to(req: &Request, route: &str, names: &[&str]) -> Result<()> {
     for (i, (name, _)) in req.query.iter().enumerate() {
         if !names.contains(&name.as_str()) {
             return Err(Error::Query(format!(
@@ -1411,13 +1420,9 @@ fn document(schema: &Schema, req: &Request) -> Result<Vec<(String, Expr)>> {
 /// the same object with its members turned round both.
 fn check_fields(schema: &Schema, doc: Vec<(String, Value)>) -> Result<Vec<(String, Expr)>> {
     let mut out = Vec::with_capacity(doc.len());
-    // The deepest path so far, and whether a name that goes less deep, a
-    // field's not at all, came after one.
-    let (mut deepest, mut turned) = (0, false);
+    let mut paths = false;
     for (k, v) in doc {
-        if k == "id" || schema.field(&k).is_some() {
-            turned |= deepest > 0;
-        } else {
+        if k != "id" && schema.field(&k).is_none() {
             // A path names a key inside a json field: `{"meta.lang": "en"}`.
             if !matches!(schema.path_of(&k), Ok(Some(_))) {
                 return Err(Error::Query(format!(
@@ -1425,35 +1430,33 @@ fn check_fields(schema: &Schema, doc: Vec<(String, Value)>) -> Result<Vec<(Strin
                     schema.name
                 )));
             }
-            let deep = depth(&k);
-            turned |= deep < deepest;
-            deepest = deepest.max(deep);
+            paths = true;
         }
         out.push((k, Expr::Lit(v)));
     }
-    Ok(match turned {
+    Ok(match paths {
         true => by_depth(out),
         false => out,
     })
 }
 
-/// How deep into its field a name goes: its dots, a field's none.
-fn depth(name: &str) -> usize {
-    name.bytes().filter(|b| *b == b'.').count()
-}
-
-/// A body's names, the fields first and each path after those that go less
-/// deep, the rest as they came. By a list a depth, few (`MAX_PATH_KEYS`):
-/// a stable sort's code, made for this one list, was 42 KB of the server.
+/// A body's names by how deep into its field each goes, its dots, a
+/// field's none; those of one depth as they came. Moved only where they
+/// came otherwise, and by a list a depth, few (`MAX_PATH_KEYS`): a stable
+/// sort's code, made for this one list, was 42 KB of the server.
 #[cold]
 fn by_depth(named: Vec<(String, Expr)>) -> Vec<(String, Expr)> {
+    let depth = |(k, _): &(String, Expr)| k.bytes().filter(|b| *b == b'.').count();
+    if named.is_sorted_by_key(depth) {
+        return named;
+    }
     let mut depths: Vec<Vec<(String, Expr)>> = Vec::new();
-    for (k, v) in named {
-        let deep = depth(&k);
+    for name in named {
+        let deep = depth(&name);
         if depths.len() <= deep {
             depths.resize_with(deep + 1, Vec::new);
         }
-        depths[deep].push((k, v));
+        depths[deep].push(name);
     }
     let mut out = Vec::new();
     for mut of_one in depths {
