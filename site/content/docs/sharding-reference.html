@@ -144,10 +144,10 @@ image:</p>
 <tr><td><code>GET /_admin/sizes</code></td><td>each tenant's bytes on disk, which the router's <code>GET /_shard/tenants?bytes</code> joins into its list</td></tr>
 <tr><td><code>PUT /_admin/tenants/&lt;t&gt;</code></td><td>create an empty tenant (409 if it exists), answered once its file and its name in the directory are on disk; one the disk would not make durable is taken back (500)</td></tr>
 <tr><td><code>DELETE /_admin/tenants/&lt;t&gt;</code></td><td>end its streams, close it, remove the file. Its lock file, <code>&lt;t&gt;.fennec.lock</code>, a line long, stays, for the name made again: removed as the tenant goes, a process opening it in that moment and the next to make the name would each hold a lock, two writers over one file. So every name a node ever held leaves one: a tenant a game or a session, made and deleted ten thousand times, leaves ten thousand lock files on each node that held it or its copy. Name such tenants from a pool used again (<code>m-1</code> to <code>m-&lt;n&gt;</code>, a slot taken back as its tenant is deleted), which bounds them by the pool; the lock files of names never to be made again can go while the node is stopped and nothing else opens them</td></tr>
-<tr><td><code>POST /_admin/tenants/&lt;t&gt;/schema</code></td><td>a schema description, applied as <code>/_schema/apply</code> applies it: what the router sends for a tenant created with a schema</td></tr>
+<tr><td><code>POST /_admin/tenants/&lt;t&gt;/schema</code></td><td>a schema description, applied as <code>/_schema/apply</code> applies it: what the router sends for a tenant created with a schema. Refused (503) while the tenant is frozen for a move, as its writes are</td></tr>
 <tr><td><code>POST /_admin/tenants/&lt;t&gt;/query</code></td><td>a read, <code>{query, params}</code> as <code>/query</code> takes it, answered as <code>/query</code> answers it; a statement that writes is refused (403). What the router sends each tenant for a <a href="sharding-tenants.html#across-tenants">query across tenants</a></td></tr>
-<tr><td><code>POST /_admin/tenants/&lt;t&gt;/freeze</code></td><td>refuse writes and wait for the ones in flight. The router names its move in <code>Fennec-Instance</code>, 16 hex digits: refused (409) once a thaw named it</td></tr>
-<tr><td><code>POST /_admin/tenants/&lt;t&gt;/thaw</code></td><td>accept writes again. With <code>Fennec-Instance</code>, only from that move's freeze: <code>{"frozen": true}</code> where another's stands</td></tr>
+<tr><td><code>POST /_admin/tenants/&lt;t&gt;/freeze</code></td><td>refuse writes and wait for the ones in flight. The router names its move in <code>Fennec-Instance</code>, 16 hex digits: refused (409) once that move ended here, by a thaw or with the file. Such a freeze is on disk before it is answered, in <code>&lt;t&gt;.frozen</code> beside the file, and stands over the node's restarts until its move ends; <code>GET /_admin/open</code> and the log list it from the node's start. One naming no move is the process's, and a restart ends it. Asked again for the move whose freeze stands, it waits for nothing. Sent <code>{"hold": true}</code>, as a router freezes again the source of a move it leaves to an operator, a freeze standing that is not that move's is left as it is</td></tr>
+<tr><td><code>POST /_admin/tenants/&lt;t&gt;/thaw</code></td><td>accept writes again. With <code>Fennec-Instance</code>, only from that move's freeze: <code>{"frozen": true}</code> where another's stands. A freeze kept is off the disk first, and a disk that refuses that refuses the thaw (500), the tenant frozen still</td></tr>
 <tr><td><code>GET /_admin/tenants/&lt;t&gt;/file</code></td><td>the whole image, graph included</td></tr>
 <tr><td><code>GET /_admin/tenants/&lt;t&gt;/digest</code></td><td>what the tenant holds, summed: <code>{version, lineage, seq, collections: {&lt;c&gt;: {rows, digest}}}</code>, each collection's rows and the sum of a hash of each row's id and document, at the tenant's change; read with no lock held, every document of it. What the router compares a move's two copies by before its flip (<a href="replication.html#comparing-copies">Comparing two copies</a>)</td></tr>
 <tr><td><code>PUT /_admin/tenants/&lt;t&gt;/file</code></td><td>install an image as a new tenant, answered once the file and its rename into place are on disk; one the disk would not make durable is taken back (500). An image with a <code>Content-Length</code> is written beside the tenant's file as it arrives, every record's checksum checked, and opened there before it is renamed into place; a chunked one is read whole first. While one is installed, a second install of the name, a create or a reclaim of it is refused before its body is read: <code>503</code>, <code>Retry-After</code> and its body's <code>retry_after</code> saying when to come back, never the <code>409</code> that says a file is there. An image may be up to 1 GiB, read only once the request's head carries the admin token: with another token or none it is refused (401) before a byte of it is read, and every other request's body is held to 64 MiB from its head (413)</td></tr>
@@ -429,20 +429,20 @@ it.</p>
 <tr><td><code>--tls-cert &lt;pem&gt;</code></td><td>Serves clients HTTPS alone, with this certificate chain: the router's certificate first, then its intermediates. Needs <code>--tls-key</code>, both or neither; a file that cannot be read or parsed, or a key that is not the certificate's, is refused at the start. A plain HTTP request is answered 400, naming <code>https://</code>. Read again as the files change, as a node reads them, so a renewed certificate needs no restart; a renewal that cannot be served keeps the old certificate and is counted in <code>fennec_router_tls_reloads_total{outcome="failed"}</code> (<a href="server.html#tls">HTTPS</a>).</td></tr>
 <tr><td><code>--tls-key &lt;pem&gt;</code></td><td>The private key of that certificate, PKCS#8, PKCS#1 or SEC1. The router ends the clients' TLS with it; what the router dials itself does not need it.</td></tr>
 <tr><td><code>--tls-ca &lt;pem&gt;</code></td><td>The CAs every <code>https://</code> the router dials is held to &mdash; its nodes, a region's routers, <code>--replica-of</code> and <code>--global</code> &mdash; in place of Mozilla's roots, which it trusts without the flag. A file that cannot be read, or holds no certificate, is refused at the start (<a href="#https-nodes">Nodes that serve HTTPS</a>).</td></tr>
-<tr><td><code>--http-cors &lt;origin&gt;</code></td><td><code>Access-Control-Allow-Origin</code> on every answer the router gives, its own and the nodes' it forwards, whose CORS headers it replaces, and a browser's preflight answered here (<a href="#cors">the router's CORS rule</a>).</td></tr>
+<tr><td><code>--http-cors &lt;origin&gt;</code></td><td><code>Access-Control-Allow-Origin</code>, one origin or <code>*</code> for every one, on every answer the router gives, its own and the nodes' it forwards, whose CORS headers it replaces, and a browser's preflight answered here (<a href="#cors">the router's CORS rule</a>).</td></tr>
 <tr><td><code>--studio</code></td><td>Serves fennec studio, the admin pages, at <code>/_studio/</code>: a tenant's collections and rows in a browser, through this router, with the token pasted in. Keep it on a private network. Off by default.</td></tr>
 <tr><td><code>--entry-token &lt;value&gt;</code></td><td>The global entry's <code>ENTRY_TOKEN</code>: a request whose <code>Fennec-Client</code> header carries the entry's mark for its address, made within 60 s of this clock, is that client's (<a href="sharding-entry.html#global-entry">One URL for every region</a>). Past loopback 32 bytes at least.</td></tr>
 <tr><td><code>--audit &lt;path&gt;</code></td><td>Appends a JSON line to this file for each request refused for its token and each <code>/_shard/</code> request that changes something.</td></tr>
 <tr><td><code>--auth-delay &lt;ms&gt;</code></td><td>How long a request refused for its token waits, doubled for each one from the same address within a minute, 5 s at most; 0 turns it off. An IPv6 address counts as its /64. Default <code>100</code>.</td></tr>
-<tr><td><code>--max-connections &lt;n&gt;</code></td><td>Ceiling on concurrent connections. Default <code>1000</code>.</td></tr>
-<tr><td><code>--max-body &lt;MiB&gt;</code></td><td>Request body ceiling. Default <code>64</code>.</td></tr>
+<tr><td><code>--max-connections &lt;n&gt;</code></td><td>Ceiling on concurrent connections; <code>0</code> for none. Default <code>1000</code>.</td></tr>
+<tr><td><code>--max-body &lt;MiB&gt;</code></td><td>Request body ceiling, 1 at least. Default <code>64</code>.</td></tr>
 <tr><td><code>--http-max-answer-bytes &lt;size&gt;</code></td><td>The most bytes of a node's answer it reads whole to forward: past it the answer is copied to the client as it comes, never held whole. A size, <code>256M</code> or bytes; <code>0</code> for none. Default <code>256M</code>, a node's own default.</td></tr>
 <tr><td><code>--header-timeout &lt;s&gt;</code></td><td>A client's request must come within it of its first byte, and a second more for each KiB that came, head and body alike. Else the router answers 408, sends nothing on and closes the connection (0 = only the 60 s a read). Default <code>10</code>.</td></tr>
 <tr><td><code>--write-timeout &lt;s&gt;</code></td><td>The longest a write to a client &mdash; an answer, or a node's stream relayed to it &mdash; waits for it to take any of it: a client that reads nothing is let go within twice this (0 = never). Default <code>30</code>.</td></tr>
 <tr><td><code>--upstream-timeout &lt;s&gt;</code></td><td>Connect and read bound towards a node; to an <code>https://</code> node the TLS handshake is part of the connect, within the same bound. Default <code>60</code>.</td></tr>
 <tr><td><code>--fanout-timeout &lt;s&gt;</code></td><td>The longest a query across tenants runs, every call to a node within it; a request may ask for less (<code>timeout_ms</code>) (<a href="sharding-tenants.html#across-tenants">A query across tenants</a>). Default <code>30</code>.</td></tr>
-<tr><td><code>--fanout-max-rows &lt;n&gt;</code></td><td>Rows such a query gathers from its tenants at most: past it the query is refused (413), never answered with what fitted. Default <code>100000</code>.</td></tr>
-<tr><td><code>--fanout-max-bytes &lt;MiB&gt;</code></td><td>Bytes of the tenants' answers it gathers at most, refused past it likewise. Default <code>64</code>.</td></tr>
+<tr><td><code>--fanout-max-rows &lt;n&gt;</code></td><td>Rows such a query gathers from its tenants at most, 1 at least: past it the query is refused (413), never answered with what fitted. Default <code>100000</code>.</td></tr>
+<tr><td><code>--fanout-max-bytes &lt;MiB&gt;</code></td><td>Bytes of the tenants' answers it gathers at most, 1 at least, refused past it likewise. Default <code>64</code>.</td></tr>
 <tr><td><code>--fanout-concurrency &lt;n&gt;</code></td><td>Calls to the nodes it has out at once, the tenants taken node by node in turn. Default <code>16</code>.</td></tr>
 <tr><td><code>--replicas</code></td><td>Gives each tenant created on a node in no pair a replica on another node of its region &mdash; one in another zone first, then the one holding the fewest. The nodes need <code>--replication-token</code>, the same one (<a href="sharding-failover.html#replicas-of-their-own">Replicas of their own</a>). Off by default.</td></tr>
 <tr><td><code>--default-region &lt;name&gt;</code></td><td>The region a tenant created naming neither a region nor a node is placed in. Without it, such a tenant goes to the node with the fewest bytes whatever its region (<a href="sharding-regions.html#regions">Regions</a>).</td></tr>
@@ -464,6 +464,15 @@ it.</p>
 </tbody>
 </table>
 </div>
+
+<p>A flag given twice takes its last value, but for <code>--global</code> and
+<code>--otlp-header</code>, which add one more, and <code>--audit</code>,
+<code>--http-cors</code> and <code>--tls-ca</code>, which hold one thing and are
+refused a second time. A flag standing where another's value was left out
+(<code>--token $ROOT --insecure</code> with <code>ROOT</code> unset) is refused,
+never taken for the value, as is an empty <code>--directory</code> or <code>--listen</code>. The
+directory is kept on disk: <code>:memory:</code>, which would be a file of that
+name, is refused.</p>
 
 <h2 id="quota-bounds">Quotas: what each bounds and what a refusal says</h2>
 
@@ -654,7 +663,9 @@ from <code>FENNEC_HTTP_TOKEN</code>, <code>FENNEC_ADMIN_TOKEN</code> and
 and <code>FENNEC_SHARD_ENTRY_TOKEN</code>, an archiver's from
 <code>FENNEC_REPLICATION_TOKEN</code>. A variable set and empty, as an
 environment file leaves a line it does not use, is no token; a token given
-empty as a flag is refused at the start. A request carrying no
+empty as a flag is refused at the start, as is a variable that is not text
+and a token ending in white space, which no request can send. A request
+carrying no
 <code>Authorization</code> reads as the empty token, so an empty
 <code>FENNEC_SHARD_TOKEN</code>, taken for one, let anyone into
 <code>/_shard/</code> -- and past the check that keeps a router with no

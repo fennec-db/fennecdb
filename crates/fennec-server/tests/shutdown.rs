@@ -6,6 +6,8 @@
 //! the file left behind -- exactly what `docker stop` does.
 
 use crate::support::{documents, json_string, start, tmp, SIGKILL};
+#[cfg(unix)]
+use crate::support::{try_listen, without_tokens};
 use std::time::{Duration, Instant};
 
 /// `--sync off`: nothing reaches the disk except on shutdown. So every row
@@ -35,6 +37,53 @@ fn sigterm_flushes_pending_writes() {
         "writes did not reach the disk on shutdown ({before} -> {after} bytes)"
     );
     assert_eq!(documents(&path, "t"), 2, "a write was lost");
+}
+
+/// A server with no file has nowhere to push its writes, and says so as it
+/// stops: `writes were pushed to disk` told its operator of a file there
+/// never was. Nor does its first line name a sync.
+#[test]
+fn a_server_in_memory_says_its_writes_go_with_it() {
+    let server = start(&[]);
+    server.http().run("create collection t (name text)");
+    let (code, log) = server.terminate();
+    assert_eq!(code, 0, "{log}");
+    assert!(
+        log.contains("shutting down: the database was in memory, and its writes go with it"),
+        "{log}"
+    );
+    assert!(!log.contains("pushed to disk"), "{log}");
+    let first = format!("fennec-server {}: in memory\n", env!("CARGO_PKG_VERSION"));
+    assert!(log.contains(&first), "{log}");
+}
+
+/// A last sync that fails says the writes are not on disk: `writes were
+/// pushed to disk` stood under its error. The server is given a file it may
+/// grow by a few KiB, a write past them failing as a full disk's does, and
+/// one write that waits in its buffer for the stop.
+#[cfg(unix)]
+#[test]
+fn a_failed_last_sync_is_not_said_to_have_pushed_the_writes() {
+    let path = tmp("shutdown", "full.fennec");
+    let mut sh = std::process::Command::new("sh");
+    // Blocks of 512 bytes or 1 KiB, by the shell; the signal a write past
+    // the limit raises is ignored, which leaves the error.
+    let limited = "trap '' XFSZ; ulimit -f 16; exec \"$0\" \"$@\"";
+    let args = ["--http", "127.0.0.1:0", "--sync", "off", "--file"];
+    sh.args(["-c", limited, env!("CARGO_BIN_EXE_fennec-server")])
+        .args(args)
+        .arg(&path);
+    let server = try_listen(without_tokens(&mut sh)).unwrap();
+    let mut c = server.http();
+    c.run("create collection t (body text)");
+    c.run(&format!("put t {{body: \"{}\"}}", "x".repeat(40 << 10)));
+    let (_, log) = server.terminate();
+    assert!(log.contains("sync error: "), "{log}");
+    assert!(
+        log.contains("shutting down: the last writes are not on disk"),
+        "{log}"
+    );
+    assert!(!log.contains("pushed to disk"), "{log}");
 }
 
 /// `--sync <ms>`: the syncer pushes what was written to disk within its

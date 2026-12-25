@@ -1535,6 +1535,20 @@ impl Directory {
         self.write_block_as(&[del, put], false)
     }
 
+    /// Records `id` as the identity of `tenant`'s file on `node`, a move's
+    /// source its node has just frozen, on disk before this returns: where
+    /// this directory named it by another or by none, the file put there by a
+    /// `fennec restore` or by hand. A router promoted in the middle of the
+    /// move holds it frozen by that alone (`Router::hold_source`), and is
+    /// sent what is on disk. Named so already, nothing is written.
+    pub fn note_source(&mut self, tenant: &str, node: &str, id: u64) -> Result<()> {
+        if self.placed_instance(tenant, node) == Some(id) {
+            return Ok(());
+        }
+        self.note_placed(tenant, node, Some(id), None)?;
+        write(&self.db).sync()
+    }
+
     /// Forgets `tenant`'s file on `node`, whose node said it holds none,
     /// unsynced: lost, a delete of the tenant asks that node again. Nothing
     /// is written where no row names it.

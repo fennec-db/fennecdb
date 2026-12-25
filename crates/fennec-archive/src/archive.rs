@@ -2769,6 +2769,7 @@ impl Restoring {
         // Durable once it returns: lost to a crash, the file a server is
         // started on next was whatever was there before.
         sync_dir_of(out)?;
+        fennec_http::instance::replaced_beside(given);
         Ok(r)
     }
 }
@@ -3731,6 +3732,7 @@ pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<
         fennec_core::fs::still_named(&f, &tmp)?;
         fennec_core::fs::rename_over(&tmp, out)?;
         sync_dir_of(out)?;
+        fennec_http::instance::replaced_beside(given);
     }
     Ok(seq)
 }
@@ -3868,6 +3870,7 @@ pub fn unseal_into_by(
     cut_at("before the rename")?;
     fennec_core::fs::rename_over(&saving, out)?;
     sync_dir_of(out)?;
+    fennec_http::instance::replaced_beside(given);
     Ok(seq)
 }
 
@@ -4425,6 +4428,63 @@ mod tests {
             "{e}"
         );
         assert!(!at.exists(), "a file made beside a failed restore's");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A restore with `--force` over a move's frozen source that fails at
+    /// its rename leaves the source frozen, at its node's next start too and
+    /// whatever was compacted since it froze; one done takes the freeze with
+    /// the file it was of. Put away with the identity, before the rename, the
+    /// freeze was gone where the file stayed, and the source took writes its
+    /// target lacked.
+    #[test]
+    fn a_restore_cut_over_a_frozen_source_leaves_it_frozen() {
+        use fennec_http::tenants::Tenants;
+        let dir = std::env::temp_dir().join(format!("fennec-archive-frozen-{}", fresh_id()));
+        let node = dir.join("node");
+        fs::create_dir_all(&node).unwrap();
+        let a = Archive::new(dir.join("archive")).unwrap();
+        let mut p = Source::new();
+        p.run("create collection notes (n int)");
+        let image = p.image(false);
+        a.add_image(p.db.change_seq(), &image).unwrap();
+        let key = Key::from_hex(&"cd".repeat(32)).unwrap();
+        let sealed = dir.join("backup.sealed");
+        fs::write(
+            &sealed,
+            seal::seal_whole(&key, &Binding::backup(), &image).unwrap(),
+        )
+        .unwrap();
+        for from in ["archive", "backup"] {
+            let reg = Tenants::new(&node).unwrap();
+            let t = reg.create(from).unwrap();
+            let run = |sql: &str| {
+                let stmt = fennec_ql::parse_one(sql).unwrap();
+                t.db.write().unwrap().execute(&stmt).unwrap();
+            };
+            run("create collection notes (n int)");
+            run("put notes {n: 1}");
+            reg.freeze_as(from, Some(0xa1)).unwrap();
+            run("compact notes");
+            drop(t);
+            drop(reg);
+            let out = node.join(format!("{from}.fennec"));
+            let restore = || match from {
+                "archive" => a.restore(&out, Target::End).map(|_| ()),
+                _ => unseal(&sealed, &key, &out).map(|_| ()),
+            };
+            let frozen = || {
+                let reg = Tenants::new(&node).unwrap();
+                let t = reg.get(from).unwrap();
+                t.is_frozen()
+            };
+            CUT.with(|c| c.set("before the rename"));
+            restore().unwrap_err();
+            assert!(frozen(), "{from}: a restore not done thawed it");
+            restore().unwrap_or_else(|e| panic!("{from}: {e}"));
+            assert!(!node.join(format!("{from}.frozen")).exists(), "{from}");
+            assert!(!frozen(), "{from}: the restored file");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

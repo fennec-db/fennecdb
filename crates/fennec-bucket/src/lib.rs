@@ -197,8 +197,9 @@ impl Credentials {
         })
     }
 
-    /// The key pair and token the environment names, `var` reading it
-    /// (`std::env::var(..).ok()` in a binary): `AWS_ACCESS_KEY_ID`,
+    /// The key pair and token the environment names, `var` reading it (in a
+    /// binary what `fennec_abi::given::reading` hands it, which refuses a
+    /// variable that is not text): `AWS_ACCESS_KEY_ID`,
     /// `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, a variable set and
     /// empty taken as unset.
     pub fn from_env(var: &dyn Fn(&str) -> Option<String>) -> Result<Credentials, String> {
@@ -554,9 +555,9 @@ fn now_secs() -> i64 {
 
 impl Bucket {
     /// The bucket `url` names (`s3://bucket/prefix`), at `endpoint`
-    /// (`--s3-endpoint`) or the one the environment names, with the
-    /// environment's credentials and region; `var` reads the environment
-    /// (`std::env::var(..).ok()` in a binary).
+    /// (`--s3-endpoint`) or, given none or an empty one, the one the
+    /// environment names, else AWS's own, with the environment's credentials
+    /// and region; `var` reads the environment ([`Credentials::from_env`]).
     pub fn open(
         url: &str,
         endpoint: Option<&str>,
