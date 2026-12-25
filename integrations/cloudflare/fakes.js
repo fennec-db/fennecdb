@@ -12,7 +12,8 @@ import assert from 'node:assert/strict';
 /**
  * A key-value backed object's storage, in memory: a value of 128 KiB at
  * most, 128 keys a call, values cloned on the way in and out. Each key put
- * or deleted is a row written. `failAfter` puts, it throws.
+ * or deleted is a row written, each value handed out a row read (`reads`).
+ * `failAfter` puts, it throws.
  */
 /**
  * What both kinds share: the object's one alarm -- `getAlarm` a read,
@@ -50,8 +51,10 @@ export class Values extends Durable {
   map = new Map();
   puts = 0;
   rows = 0;
+  reads = 0;
   failAfter = Infinity;
   async get(key) {
+    this.reads++;
     return structuredClone(this.map.get(key));
   }
   async put(key, value) {
@@ -67,6 +70,7 @@ export class Values extends Durable {
   }
   async list({ prefix = '', start = '', limit = Infinity } = {}) {
     const keys = [...this.map.keys()].filter((k) => k.startsWith(prefix) && k >= start).sort().slice(0, limit);
+    this.reads += keys.length;
     return new Map(keys.map((k) => [k, structuredClone(this.map.get(k))]));
   }
 }
@@ -75,7 +79,9 @@ export class Values extends Durable {
  * A SQLite-backed object's storage: `sql.exec` and `transactionSync` over
  * node:sqlite, a BLOB of 2 MB at most, a statement's bindings at most 100.
  * Rows written are counted as workerd counts them under `wrangler dev`: a
- * row inserted or deleted one, a table made two, a table dropped none.
+ * row inserted or deleted one, a table made two, a table dropped none. Rows
+ * read (`reads`) too, for the statements index.js makes: each a cursor
+ * comes to, and for a sum every row of the table.
  * Each `exec` and each commit is an operation, and past `failAfter` of
  * them it throws; a transaction it stops is rolled back, and every `exec`
  * outside one is its own, as SQLite's autocommit has it.
@@ -83,6 +89,7 @@ export class Values extends Durable {
 export class Rows extends Durable {
   ops = 0;
   rows = 0;
+  reads = 0;
   failAfter = Infinity;
   #tx = false;
 
@@ -96,7 +103,11 @@ export class Rows extends Durable {
         assert.ok(bindings.length <= 100);
         for (const b of bindings) if (ArrayBuffer.isView(b)) assert.ok(b.byteLength <= 2_000_000, `a BLOB of ${b.byteLength} bytes`);
         const stmt = fake.db.prepare(query);
-        if (/^\s*(SELECT|PRAGMA)\b/i.test(query)) return cursor(stmt.iterate(...bindings));
+        if (/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
+          const summed = /\bsum\(.*\bFROM\s+(.*)$/i.exec(query);
+          if (summed) fake.reads += fake.db.prepare(`SELECT count(*) AS n FROM ${summed[1]}`).get().n;
+          return cursor(stmt.iterate(...bindings), () => (fake.reads += summed ? 0 : 1));
+        }
         const { changes } = stmt.run(...bindings);
         fake.rows += /^\s*CREATE\b/i.test(query) ? 2 : /^\s*DROP\b/i.test(query) ? 0 : changes;
         return cursor([][Symbol.iterator]());
@@ -198,8 +209,14 @@ export class Bucket {
   }
 }
 
-/** A cursor as `sql.exec` gives one: rows as objects, or as arrays through `raw()`. */
-function cursor(it) {
+/** A cursor as `sql.exec` gives one: rows as objects, or as arrays through `raw()`; `read` is told of each. */
+function cursor(rows, read = () => {}) {
+  const it = (function* () {
+    for (const row of rows) {
+      read();
+      yield row;
+    }
+  })();
   return {
     [Symbol.iterator]: () => it,
     raw: () => (function* () {

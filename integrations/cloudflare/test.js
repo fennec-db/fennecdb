@@ -89,6 +89,115 @@ each('a write is one row, and a new image its rows', async (make, kind) => {
   assert.equal(storage.rows - before, kind === 'sql' ? 1 : 2);
 });
 
+/** How many rows or values hold the database, and how many an opening reads. */
+async function opening(storage, kind, db) {
+  const [t] = kind === 'sql' ? storage.tables() : [];
+  const kept = kind === 'sql' ? storage.db.prepare(`SELECT count(*) AS n FROM "${t}"`).get().n : storage.map.size;
+  const before = storage.reads;
+  const again = await back(storage);
+  const read = storage.reads - before;
+  assert.deepEqual(rows(again), rows(db));
+  return [kept, read];
+}
+
+// A row read is billed, a thousandth of one written: read once for how much
+// there is to load and once to load it, 6 822 rows were 13 646 an opening.
+each('an opening reads each row once', async (make, kind) => {
+  const storage = make();
+  const db = await open();
+  db.run('create collection t (n int, s text, e vector<8>)');
+  db.run(many(300, 0, 'a'));
+  const piece = 4096;
+  await persist(db, storage, { piece });
+  // Beside them, the names of the tables and the last two rows, which say
+  // where the bytes end; the record of a generation is a value itself.
+  const once = async (what) => {
+    const [kept, read] = await opening(storage, kind, db);
+    assert.equal(read, kept + (kind === 'sql' ? 1 + Math.min(kept, 2) : 0), what);
+    return kept;
+  };
+  assert.ok((await once('an image')) > 5);
+  for (let i = 0; i < 30; i++) {
+    db.run(many(1, 300 + i, 'b'));
+    await persist(db, storage, { piece });
+  }
+  assert.ok((await once('and writes after it')) > 30);
+  // Writes of a flush cut over several rows.
+  db.run(many(60, 400, 'c'));
+  await persist(db, storage, { piece });
+  await once('one flush over several');
+  // A `compact`'s image, the writes after it in the same flush.
+  db.run('del t where n < 50; compact');
+  db.run(many(1, 500, 'd'));
+  await persist(db, storage, { piece });
+  await once("a compact's image");
+  db.run(many(1, 501, 'e'));
+  await persist(db, storage, { piece });
+  assert.ok((await checkpoint(db, storage, { min: 1 })) > 0);
+  assert.equal(await once('one row alone'), kind === 'sql' ? 1 : 2);
+  // And an empty database.
+  const empty = make();
+  await persist(await open(), empty);
+  const before = empty.reads;
+  assert.equal(await restore(await open(), empty), true);
+  assert.equal(empty.reads - before, kind === 'sql' ? 3 : 2);
+});
+
+// A version before this one gave its rows the next number, 1, 2, 3, where
+// this one's say where their bytes end: both are read, whichever wrote last,
+// as a deploy goes forward, is rolled back, and goes forward again.
+test('a table of an earlier version opens, and one it wrote on after this', { skip: kinds.sql.skip }, async () => {
+  const storage = kinds.sql.make();
+  const db = await open();
+  db.run('create collection t (n int, s text, e vector<8>)');
+  db.run(many(300, 0, 'a'));
+  await persist(db, storage, { piece: 4096 });
+  for (let i = 0; i < 4; i++) {
+    db.run(many(1, 300 + i, 'b'));
+    await persist(db, storage);
+  }
+  const [t] = storage.tables().map((n) => `"${n}"`);
+  const ids = () => storage.db.prepare(`SELECT id, length(data) AS size FROM ${t} ORDER BY id`).all().map((r) => [r.id, r.size]);
+  let end = 0;
+  assert.deepEqual(ids().map(([id]) => id), ids().map(([, size]) => (end += size)), 'where each ends');
+  /** The rows as the earlier version numbered them. */
+  const all = storage.db.prepare(`SELECT image, data FROM ${t} ORDER BY id`).all();
+  storage.db.exec(`DELETE FROM ${t}`);
+  const earlier = (image, data) => storage.db.prepare(`INSERT INTO ${t} (image, data) VALUES (?, ?)`).run(image, data);
+  for (const r of all) earlier(r.image, r.data);
+  assert.deepEqual(ids().map(([id]) => id), all.map((_, i) => i + 1));
+  // Summed, then read: each row twice, as that version did.
+  let [kept, read] = await opening(storage, 'sql', db);
+  assert.equal(read, 2 * kept + 3);
+
+  // This version writes after them: one row of its own is not enough to say
+  // where the bytes end, the row before it numbered by the other; two are.
+  let now = await back(storage);
+  for (const [i, times] of [[0, 2], [1, 1]]) {
+    now.run(many(1, 400 + i, 'c'));
+    await persist(now, storage);
+    [kept, read] = await opening(storage, 'sql', now);
+    assert.equal(read, times * kept + 3, `${i + 1} written after them`);
+  }
+  // Rolled back: the earlier version restores it and writes on.
+  for (let i = 0; i < 3; i++) {
+    now.run(many(1, 500 + i, 'd'));
+    earlier(0, now.drain().bytes);
+    [kept, read] = await opening(storage, 'sql', now);
+    assert.equal(read, 2 * kept + 3, 'summed again');
+  }
+  // And forward again, on to an image, which starts anew.
+  now = await back(storage);
+  now.run(many(1, 600, 'e'));
+  await persist(now, storage);
+  assert.deepEqual(rows(await back(storage)), rows(now));
+  await checkpoint(now, storage, { min: 1 });
+  now.run(many(1, 601, 'f'));
+  await persist(now, storage);
+  [kept, read] = await opening(storage, 'sql', now);
+  assert.deepEqual([kept, read], [2, 5]);
+});
+
 each('writes that land while a flush is on its way share the next', async (make, kind) => {
   const storage = make();
   const db = await open();

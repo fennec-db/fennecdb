@@ -92,7 +92,7 @@ const FLOOR = 64 * 1024;
 
 /**
  * Per database, where it stands in storage and what waits to go there:
- * `image` and `log` its bytes (`pieces` their counts as values), `next`
+ * `image` and `log` its bytes (`pieces` their rows or values), `next`
  * the flush the writes drained since go out with, `flushing` the one under
  * way, `failed` what stopped one.
  */
@@ -1061,11 +1061,23 @@ function generations(sql, key) {
   return gens.sort((a, b) => a - b);
 }
 
-/** Rows of `parts` into table `t`, the image's (`image` 1) or the writes' (0); returns their bytes. */
-function insert(sql, t, image, parts, size, hint) {
-  const cut = cutter(size, (bytes) => sql.exec(`INSERT INTO ${t} (image, data) VALUES (?, ?)`, image, bytes), hint);
+/**
+ * Rows of `parts` into table `t`, after the `at` bytes it holds: the
+ * image's (`image` 1) or the writes' (0). Returns how many, and their bytes.
+ *
+ * A row's id is where its bytes end, so the last one says how much there is
+ * to load (`keptRows`). Asked of the rows themselves, the length read every
+ * row once more at each opening: 6 822 rows stored were 13 646 read.
+ */
+function insert(sql, t, image, parts, size, at, hint) {
+  let rows = 0;
+  const cut = cutter(size, (bytes) => {
+    rows++;
+    at += bytes.length;
+    sql.exec(`INSERT INTO ${t} (id, image, data) VALUES (?, ?, ?)`, at, image, bytes);
+  }, hint);
   for (const p of parts) cut.add(p);
-  return cut.end();
+  return [rows, cut.end()];
 }
 
 function flushRows(s, b, appendable) {
@@ -1083,8 +1095,8 @@ function flushRows(s, b, appendable) {
     }
   }
   if (b.logBytes === 0) return 0;
-  storage.transactionSync(() => insert(sql, table(key, s.gen), 0, b.log, s.piece, b.logBytes));
-  s.log += b.logBytes;
+  const [rows] = storage.transactionSync(() => insert(sql, table(key, s.gen), 0, b.log, s.piece, s.image + s.log, b.logBytes));
+  Object.assign(s, { log: s.log + b.logBytes, pieces: [s.pieces[0], s.pieces[1] + rows] });
   return b.logBytes;
 }
 
@@ -1100,10 +1112,10 @@ function imageRows(s, [parts, deadAtImage, after, afterBytes]) {
     const gen = (before.at(-1) ?? 0) + 1;
     const t = table(key, gen);
     sql.exec(`CREATE TABLE ${t} (id INTEGER PRIMARY KEY, image INTEGER NOT NULL, data BLOB NOT NULL)`);
-    const image = insert(sql, t, 1, parts, s.piece);
-    const log = insert(sql, t, 0, after, s.piece, afterBytes);
+    const [images, image] = insert(sql, t, 1, parts, s.piece, 0);
+    const [logs, log] = insert(sql, t, 0, after, s.piece, image, afterBytes);
     for (const g of before) sql.exec(`DROP TABLE ${table(key, g)}`);
-    return { gen, image, log, deadAtImage };
+    return { gen, image, log, pieces: [images, logs], deadAtImage };
   });
   Object.assign(s, at, { torn: false });
   return at.image + at.log;
@@ -1128,23 +1140,34 @@ function standingRows({ storage: { sql }, key, gen, image, log }) {
   return { length, parts, at: { gen } };
 }
 
-/** What `persist` keeps under `key` in SQL, to load: `{length, parts, at}`, or null. */
+/** What `persist` keeps under `key` in SQL, to load: `{length, parts, at}`, or null; `at` counted as `parts` is read. */
 function keptRows(sql, key) {
   const gen = generations(sql, key).at(-1);
   if (gen === undefined) return null;
   const t = table(key, gen);
-  // Read to its end, not its first row: a statement left part way holds
-  // the table, and a new image's `DROP TABLE` of it was refused ("database
-  // table is locked") under node:sqlite once a restore came before it.
-  const [[length, image]] = [...sql
-    .exec(`SELECT coalesce(sum(length(data)), 0), coalesce(sum(CASE WHEN image THEN length(data) END), 0) FROM ${t}`)
-    .raw()];
-  if (length === 0) return null;
+  // Each statement is read to its end, not its first row: left part way, it
+  // holds the table, and a new image's `DROP TABLE` of it was refused
+  // ("database table is locked") under node:sqlite once a restore came
+  // before it.
+  const [last, before] = [...sql.exec(`SELECT id, length(data) FROM ${t} ORDER BY id DESC LIMIT 2`).raw()];
+  if (!last) return null;
+  // The last id is the length where the row before it ends where the last
+  // begins. A version before this one gave its rows the next number, 1, 2,
+  // 3: its table, or one it wrote on after this one, is summed until two
+  // rows of this one's end it.
+  const [end, size] = last;
+  const [[length]] = end - (before?.[0] ?? 0) === size ? [[end]] : [...sql.exec(`SELECT sum(length(data)) FROM ${t}`).raw()];
+  const at = { gen };
   // Read a row at a time, each copied into the module as it comes.
   const parts = function* () {
-    for (const [data] of sql.exec(`SELECT data FROM ${t} ORDER BY id`).raw()) yield data;
+    Object.assign(at, { image: 0, log: 0, pieces: [0, 0] });
+    for (const [image, data] of sql.exec(`SELECT image, data FROM ${t} ORDER BY id`).raw()) {
+      at[image ? 'image' : 'log'] += data.byteLength;
+      at.pieces[image ? 0 : 1]++;
+      yield data;
+    }
   };
-  return { length, parts, at: { gen, image, log: length - image } };
+  return { length, parts, at };
 }
 
 // ------------------------------------------------ a key-value backed object
