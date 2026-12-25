@@ -80,9 +80,9 @@ public struct Call: Sendable {
     public func toCall() throws -> (text: String, params: [Value]) {
         let bind = Binder()
         var text = "call \(name)"
-        if let args { text += " " + bind.bind(args) }
-        if let claims { text += " as " + bind.bind(claims) }
-        return (text, bind.params)
+        if let args { text += " " + bind.bind(args, "argument") }
+        if let claims { text += " as " + bind.bind(claims, "claim") }
+        return (text, try bind.finish())
     }
 }
 

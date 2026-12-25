@@ -295,6 +295,8 @@ import Testing
 
     // ------------------------------------------------- against the engine
 
+    struct Folded: Codable, Equatable { let count: Int }
+
     @Test func theBuilderAnswersAsTheText() async throws {
         let db = try Fennec.memory()
         try await db.execute(
@@ -336,6 +338,19 @@ import Testing
         #expect(try await shelf.order("year").first()?["title"] == "Dunes")
         #expect(try await shelf.where("lang", "xx").first() == nil)
         #expect(!(try await shelf.near("embed", v).limit(1).explain()).isEmpty)
+        // Bare, the `or` of the raw took the English rows with the Turkish one.
+        #expect(try await shelf.where("lang", "tr").where(.raw("year = ? or year = ?", 2023, 2021)).count() == 1)
+        // `D%` is what begins with a D; `contains` finds the text anywhere.
+        for (op, text, n) in [("like", "D%", 1), ("like", "d%", 0), ("contains", "D%", 0), ("contains", "D", 1), ("~", "u", 2)] {
+            #expect(try await shelf.where("title", op, text).count() == n, "\(op) \(text)")
+        }
+        // A limit picks the rows an ungrouped aggregate folds, so the one
+        // `first` added counted one row of three; one the caller wrote stays theirs.
+        let folded = try shelf.select("count(*)", "sum(year)")
+        #expect(try await folded.first() == ["count": 3, "sum(year)": 6068])
+        #expect(try await folded.first(as: Folded.self) == Folded(count: 3))
+        #expect(try await folded.order("year", "desc").limit(2).first() == ["count": 2, "sum(year)": 4047])
+        #expect(try await shelf.select("lang", "count(*)").group("lang").order("lang").first() == ["lang": "en", "count": 2])
         #expect(try await shelf.where("lang", "tr").update(["year": 2025] as Value) == 1)
         await #expect(throws: FennecError.self) { try await shelf.delete() }
         #expect(try await shelf.where("year", "<", 2022).delete() == 1)

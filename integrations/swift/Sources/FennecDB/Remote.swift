@@ -167,8 +167,8 @@ public final class FennecRemote: @unchecked Sendable {
     /// server holds while they write nothing, until they can or for
     /// `seconds`, at most 30 (`Fennec-Wait`): a worker's claim waits there
     /// for a job -- one enqueued, a delayed one come due, a lease lapsed --
-    /// rather than sleeping and claiming again. Cancelling the task gives
-    /// it up.
+    /// rather than sleeping and claiming again. Zero or less holds nothing.
+    /// Cancelling the task gives it up.
     ///
     ///     let claimed = try await db.withWait(30).from("jobs").where(.raw("run_at <= now()"))
     ///         .order("run_at").limit(10).updateReturning(claim)
@@ -197,13 +197,15 @@ public final class FennecRemote: @unchecked Sendable {
     /// `run`, its parameters as values. With `idempotencyKey` a write runs
     /// once however often it is sent.
     public func run(_ text: String, params: [Value], idempotencyKey: String? = nil) async throws -> Answer {
-        var body = Row()
-        body["query"] = .string(text)
-        body["params"] = .array(params)
         let (v, _, _) = try await post(
-            "/query", type: "application/json", body: Data(Value.object(body).json.utf8),
+            "/query", type: "application/json", body: Data(try FennecRemote.statement(text, params).utf8),
             key: idempotencyKey)
         return FennecRemote.answer(v)
+    }
+
+    /// A `/query` body, and a `/batch` line.
+    private static func statement(_ text: String, _ params: [Value]) throws -> String {
+        "{\"query\":\(Builder.quote(text)),\"params\":\(try Value.array(params).sent())}"
     }
 
     /// What `batch` answers: each statement's answer in order, the change
@@ -229,12 +231,7 @@ public final class FennecRemote: @unchecked Sendable {
     public func batch(
         _ statements: [(text: String, params: [Value])], idempotencyKey: String? = nil
     ) async throws -> BatchAnswer {
-        let lines = statements.map { s -> String in
-            var line = Row()
-            line["query"] = .string(s.text)
-            line["params"] = .array(s.params)
-            return Value.object(line).json
-        }
+        let lines = try statements.map { try FennecRemote.statement($0.text, $0.params) }
         let (v, seq, replayed) = try await post(
             "/batch", type: "application/x-ndjson", body: Data(lines.joined(separator: "\n").utf8),
             key: idempotencyKey)

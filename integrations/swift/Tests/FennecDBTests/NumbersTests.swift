@@ -34,6 +34,68 @@ struct Unsigned: Codable, FennecValue {
         }
     }
 
+    /// JSON has no word for a NaN or an infinity, and each went as `null`:
+    /// over the value it was stored on, and in a filter as the rows whose
+    /// field is null. Refused by its field before anything is run.
+    @Test func aNaNOrAnInfinityIsRefusedWhereANullWasSent() async throws {
+        let db = try Fennec.memory()
+        try await db.execute("create collection docs (x float, xs [float], v vector<2>, meta json)")
+        try await db.execute("put docs [{id: 1, x: 3, xs: [1], v: [1, 2], meta: {a: 1}}, {id: 2}]")
+        let kept = try await db.query("get docs")
+        let docs = try db.from("docs")
+        for (n, shown) in [(Double.nan, "NaN"), (.infinity, "Infinity"), (-.infinity, "-Infinity")] {
+            let v = Value.double(n)
+            let made: [(String, () throws -> Any)] = [
+                ("x", { try docs.where("id", 1).toUpdate(["x": v] as Value) }),
+                ("x", { try docs.toInsert(["x": v] as Value) }),
+                ("x", { try docs.toUpsert(["id": 1] as Value, ["x": .expr("x + ?", v)] as Value) }),
+                ("xs", { try docs.toInsert(["xs": [1, v]] as Value) }),
+                ("v", { try docs.toInsert(["v": .floats([1, Float(n)])] as Value) }),
+                ("meta", { try docs.toInsert(["meta": ["a": ["b": v]]] as Value) }),
+                ("x", { try docs.where("x", n).toDelete() }),
+                ("x", { try docs.where("x", "!=", n).toDelete() }),
+                ("x", { try docs.where(["x": ["in": [v, 3]]]).toDelete() }),
+                ("x", { try docs.where(["x": .param(v)]).toDelete() }),
+                ("raw", { try docs.where(.raw("x > ?", n)).toFennecQL() }),
+                ("v", { try docs.near("v", [Float(n), 0]).toFennecQL() }),
+                ("argument", { try Call.call("stamp", ["x": v] as Value).toCall() }),
+                ("claim", { try Call.call("stamp", claims: ["x": v] as Value).toCall() }),
+            ]
+            for (what, make) in made { #expect(said(make) == words(what, shown), "\(what)") }
+            // A text's parameters, by the name of the member holding it.
+            for (what, text, param) in [
+                ("value", "set docs {x: $1} where id = 1", v), ("value", "del docs where x != $1", v),
+                ("value", "set docs {xs: $1} where id = 1", [1, v]), ("value", "set docs {v: $1} where id = 1", .floats([1, Float(n)])),
+                ("x", "put docs $1", [["id": 1, "x": v]]), ("a", "set docs {meta: $1} where id = 1", ["a": v]),
+            ] as [(String, String, Value)] {
+                await #expect(throws: FennecError.builder(words(what, shown)), "\(text)") { try await db.run(text, param) }
+            }
+            // A replica of the rows whose field is null.
+            await #expect(throws: FennecError.builder(words("x", shown))) {
+                try await Fennec.sync(url: "http://127.0.0.1:9", shapes: [Shape("docs", where: ["x": v])], path: try scratch("nan"))
+            }
+        }
+        #expect(try await db.query("get docs") == kept)
+        // The nearest that stays taken.
+        #expect(try await docs.where("id", 1).update(["x": 1e300, "xs": [-0.0], "meta": nil] as Value) == 1)
+        #expect(try await docs.where("x", nil as Value).count() == 1)
+        try await db.close()
+    }
+
+    private func words(_ what: String, _ n: String) -> String {
+        "\(what) is \(n), a number JSON cannot carry -- did you mean 'null'?"
+    }
+
+    /// What a step's refusal said; nil where it was taken.
+    private func said(_ make: () throws -> Any) -> String? {
+        do {
+            _ = try make()
+            return nil
+        } catch {
+            return (error as? FennecError)?.message ?? "\(error)"
+        }
+    }
+
     /// `int` answers `nil` where an `Int` does not hold the number.
     @Test func aWholeNumberReadsAsTheTypeThatHoldsIt() throws {
         let read = try Value.parse(#"{"t":3000000000,"f":10000000000000000000,"m":-9223372036854775808}"#)
