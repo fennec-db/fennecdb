@@ -324,7 +324,12 @@ types:
 # `--merge-similar-functions`, `--reorder-functions` and `--local-cse` gave
 # some of it back, and `--inlining` added 16.6 KB. opt-level "s" is 20%
 # faster (`make wasm-speed`) for 16.4 KB more brotli, 12%.
+#
+# Its output goes first, here and in the three below: they share one, and a
+# compile that failed -- its exit lost in the pipe -- left the module built
+# before to be copied under this one's name, the object's as the page's.
 wasm:
+	@rm -f $(WASM_OUT)
 	@$(CARGO) build -p fennec-wasm --target wasm32-unknown-unknown --profile wasm $(WASM_FEATURES) 2>&1 | tail -2 || \
 		(echo "the wasm32 target may be missing: rustup target add wasm32-unknown-unknown"; exit 1)
 	@cp $(WASM_OUT) web/fennec.wasm
@@ -338,6 +343,7 @@ wasm:
 ## it, since a page either runs its queries on a server (@fennecdb/web/client)
 ## or takes the full module.
 wasm-lite:
+	@rm -f $(WASM_OUT)
 	@$(CARGO) build -p fennec-wasm --target wasm32-unknown-unknown --profile wasm --no-default-features --features language 2>&1 | tail -2
 	@cp $(WASM_OUT) web/fennec-lite.wasm
 	@echo "web/fennec-lite.wasm  $$(wc -c < web/fennec-lite.wasm) bytes"
@@ -347,6 +353,7 @@ wasm-lite:
 ## one's files in it and holds it to refusing what it lacks. A test build,
 ## shipped by nothing, as wasm-lite.
 wasm-min:
+	@rm -f $(WASM_OUT)
 	@$(CARGO) build -p fennec-wasm --target wasm32-unknown-unknown --profile wasm --no-default-features 2>&1 | tail -2
 	@cp $(WASM_OUT) web/fennec-min.wasm
 	@echo "web/fennec-min.wasm  $$(wc -c < web/fennec-min.wasm) bytes"
@@ -359,6 +366,7 @@ wasm-min:
 ## config's; the linker refuses `--initial-memory`, the 32 pages
 ## web/fennec.js makes that memory with, once the module's data outgrows it.
 wasm-object:
+	@rm -f $(WASM_OUT)
 	@$(CARGO) rustc -p fennec-wasm --lib --crate-type cdylib --target wasm32-unknown-unknown --profile wasm --features object -- \
 		-C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=2097152 2>&1 | tail -2
 	@cp $(WASM_OUT) integrations/cloudflare/fennec.wasm
