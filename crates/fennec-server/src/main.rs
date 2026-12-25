@@ -1138,7 +1138,7 @@ fn main() {
                 let as_import = format!("--{}", &flag["--follow-".len()..]);
                 match fennec_import::args::option(&mut follow_opts, &as_import, &v) {
                     Some(Ok(())) => follow_named = true,
-                    Some(Err(e)) => fail(&e.replace(&as_import, flag)),
+                    Some(Err(e)) => fail(&fennec_import::args::follow_flags(&e)),
                     None => fail(&format!("unknown option: {flag}\n\n{USAGE}")),
                 }
             }

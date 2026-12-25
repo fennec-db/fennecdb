@@ -60,11 +60,6 @@ trait Land {
     fn land(&mut self, stmt: &Statement) -> Result<()>;
     /// The checkpoint that ends a load.
     fn settle(&mut self) -> Result<()>;
-    /// What a source whose ids repeat may be given besides another column
-    /// ([`repeated`]).
-    fn or_none(&self) -> &'static str {
-        ", or give --id none"
-    }
 }
 
 /// A database the load holds whole: the file `fennec import` writes, which
@@ -96,10 +91,6 @@ impl Land for Locked<'_> {
     fn settle(&mut self) -> Result<()> {
         self.write().checkpoint()
     }
-    /// A follower finds a row again by its key: it takes no `--id none`.
-    fn or_none(&self) -> &'static str {
-        ""
-    }
 }
 
 fn load(
@@ -108,8 +99,7 @@ fn load(
     opts: &Options,
     progress: &mut dyn FnMut(u64),
 ) -> Result<Summary> {
-    let columns = src.columns()?;
-    let plan = map::plan(&columns, opts)?;
+    let (columns, plan) = map::plan_of(src, opts)?;
     let t0 = Instant::now();
 
     db.land(&Statement::CreateCollection {
@@ -160,7 +150,10 @@ fn load(
     // from, and whether a row had none in it.
     let ids = plan.targets.iter().position(|t| *t == Target::Id);
     let ids = ids.map_or("id", |i| columns[i].name.as_str());
-    let or_none = db.or_none();
+    let or_none = match opts.follows {
+        true => "",
+        false => ", or give --id none",
+    };
     let mut unnumbered = false;
     while let Some((values, read)) = src.next_counted()? {
         if opts.limit.is_some_and(|n| rows >= n) {
@@ -212,14 +205,11 @@ fn load(
     // does not rebuild the index.
     db.settle()?;
 
-    // What the source left out is the summary's to say too.
-    let mut warnings = plan.warnings;
-    warnings.extend(src.left_out());
     Ok(Summary {
         rows,
         skipped,
         elapsed: t0.elapsed(),
-        warnings,
+        warnings: plan.warnings,
     })
 }
 
@@ -850,7 +840,9 @@ mod tests {
         }
         // A follower finds a row again by its key: it takes no `--id none`.
         let db = std::sync::RwLock::new(Database::new());
-        let copied = run_locked(&mut table(&twice), &db, &Options::new("m"), &mut |_| {});
+        let mut o = Options::new("m");
+        o.follows = true;
+        let copied = run_locked(&mut table(&twice), &db, &o, &mut |_| {});
         let e = copied.unwrap_err().to_string();
         assert!(e.ends_with("Name a column that does not with --id"), "{e}");
     }

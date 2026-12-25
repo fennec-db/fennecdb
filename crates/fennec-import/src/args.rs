@@ -18,6 +18,21 @@ pub const OPTIONS: [&str; 6] = [
     "--where", "--vector", "--index", "--cast", "--id", "--batch",
 ];
 
+/// `text`, words of this crate's that name flags as `fennec import` has
+/// them, with the names `fennec-server` has for them: `--follow-cast` for
+/// `--cast`. A server's mirror refused in the other's was told to change a
+/// flag it does not have.
+pub fn follow_flags(text: &str) -> String {
+    let mut said = text.to_string();
+    for flag in OPTIONS
+        .iter()
+        .chain(&["--table", "--slot", "--publication"])
+    {
+        said = said.replace(flag, &format!("--follow-{}", &flag["--".len()..]));
+    }
+    said
+}
+
 /// Applies `flag`, one of [`OPTIONS`], with its `value`: `None` for a flag
 /// that is not one of them.
 pub fn option(opts: &mut Options, flag: &str, value: &str) -> Option<Result<(), String>> {

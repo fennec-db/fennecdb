@@ -175,6 +175,8 @@ pub fn main(args: &[String]) -> Code {
         fail("--table is required");
     };
     opts.into = into.unwrap_or_else(|| table.clone());
+    // A dry run's plan is refused in a follower's words too.
+    opts.follows = following;
     let target = file.unwrap_or_else(|| format!("{}.fennec", opts.into));
     // A PostgreSQL's address, libpq's variables it leaves to read with it: a
     // port that is no number, a PGPASSWORD that is not text, is the line's
@@ -345,11 +347,7 @@ fn run(
         Box::new(sqlite::Reader::open_sampled(source, table, sample)?)
     };
 
-    let columns = src.columns()?;
-    let mut plan = map::plan(&columns, opts)?;
-    // What the source left out -- a SQLite table's VIRTUAL generated
-    // columns -- is a warning line of the plan and of the import.
-    plan.warnings.extend(src.left_out());
+    let (columns, plan) = map::plan_of(&mut *src, opts)?;
 
     if dry_run {
         print_plan(&plan, &columns, target, total.or_else(|| src.row_count()));
