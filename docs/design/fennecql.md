@@ -264,8 +264,8 @@ A stored definition's text reads as it did when it was defined, refusals and
 the two changed readings alike (`crate::stored`): [the section
 above](#written-once) says why. The corpus holds an entry for each text of
 the repository's that was read and is refused now: `tests/meant.rs`'s own,
-Rust templates such as `get t where {}`, and v0.2.0's frozen `EVERY 1M`, a
-test's. The two changed readings it does not show, no text of the
+Rust templates such as `get t where {}`, and two tests' that v0.2.0's frozen
+one holds, `EVERY 1M` and a default `$n int = 1e300`. The two changed readings it does not show, no text of the
 repository's writing a `get`'s `order by 1` or a page's `distinct` in a
 subquery whole: one that did would move a digest read afresh, which [its
 rule](#the-corpus) takes only with the grammar epoch raised. The epoch stays
