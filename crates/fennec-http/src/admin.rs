@@ -318,7 +318,11 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
         // The rest are told in their bodies, one added later among them.
         // `query` reads, and passes over what it does not know, as
         // `/query` does.
-        (m, path) if m != Method::Get && path.last() != Some(&"query") && !req.query.is_empty() => {
+        (m, path)
+            if m != Method::Get
+                && !req.query.is_empty()
+                && !matches!(path, ["tenants", _, "query"]) =>
+        {
             in_its_body(req).map(|_| Response::empty(204))
         }
         (Method::Get, ["stats"]) => Ok(stats(tenants, cfg)),
