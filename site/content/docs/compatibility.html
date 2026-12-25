@@ -98,6 +98,36 @@ as a break:</p>
     (<a href="fennecql.html#statements">Statements</a>), in a
     <code>--policy</code> file at the server's start. A named statement
     defined so before reads as it did until it is defined again.</li>
+  <li><b>A statement is read as it says, or refused.</b> v0.2.0 took these
+    for something else and said nothing. A value where a test stands,
+    <code>where state = 'open' or 'held'</code>, held for every row, in a
+    <code>--policy</code> rule and a <code>check</code> too: each side of an
+    <code>or</code> is a test, and a flag is <code>$1 = true</code>
+    (<a href="fennecql-reading.html#conditions">What a condition is</a>).
+    PostgreSQL's <code>#&gt;</code> and <code>#&gt;&gt;</code> began a
+    comment. In <code>CREATE TABLE</code>, <code>text uniqe</code> was a
+    text, <code>as (…)</code> no computed column and <code>vector(3,
+    f16)</code> a vector of <code>f32</code>s. A date with no quotes,
+    <code>2026-01-01</code>, was 2024, and a time with an offset of
+    <code>+99:00</code> or a year of two digits was some other time, in a
+    request and an import too. A letter after a <code>\</code> lost it,
+    <code>'C:\Users'</code>; <code>\u00e9</code>, <code>\b</code> and
+    <code>\f</code> are JSON's now
+    (<a href="fennecql.html#escapes">Statements</a>). <code>1M</code> was a
+    minute in <code>@ttl</code>, <code>bucket</code> and <code>every</code>.
+    A text or a parameter as a key of <code>order</code> or
+    <code>group</code> ordered nothing, and a <code>limit</code> beside
+    SQL's <code>select count(*) from t</code> counted that many rows. A
+    parameter's default of another type, a list's <code>j.*</code>, an
+    <code>@text</code>'s <code>prefix</code> under its
+    <code>prefix_min</code>, a <code>b</code> past 1, a third decimal of
+    <code>k1</code> or <code>b</code> and a collection with an empty name
+    were taken. Each is refused now, saying what to write; a named statement
+    defined so before reads as it did until it is defined again. Two are
+    read rightly instead: <code>order by 1</code> in a <code>get</code> is
+    its list's first item, as in a <code>select … from</code>, and
+    <code>distinct</code> beside a <code>limit</code> in a subquery that
+    ranks nothing makes its values one each before they are counted.</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a

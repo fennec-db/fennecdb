@@ -30,6 +30,15 @@ last taken: a new clause is a `Clause` with its word in `CLAUSES` and a
 place in the masks of the loops taking it, read by `Parser::clause`, never
 an `eat_kw` in a loop; a stored definition's text reads as it did
 (`crate::stored`).
+[A text is read as it says](../../docs/design/fennecql.md#read-as-it-says),
+or refused saying what to write, never as the nearest thing it holds: where
+a test stands a value alone is none (`Parser::condition`, never `expr` there),
+a key of `order` or `group` reads the row (`Parser::keyed`), `by` before a
+number names the list's item, a column's type is a type's words
+(`sqltypes::declared`), a letter after a `\` is JSON's escape. New syntax
+taking a value where a test, a name or a unit may be meant owes its refusal
+and the nearest text that stays, in `tests/meant.rs`, and `crate::stored`'s
+reading of one stored before.
 
 **[No text that parsed reads as another statement, held in CI by canonical
 digest.](../../docs/design/fennecql.md#the-corpus)** `make fennecql-corpus`
