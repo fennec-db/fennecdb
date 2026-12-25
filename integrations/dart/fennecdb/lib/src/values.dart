@@ -6,12 +6,17 @@ import 'query.dart' show Param;
 /// A value as it goes into the parameters: a [DateTime] as the text
 /// JavaScript's `toISOString` writes -- UTC, to the millisecond -- which the
 /// JS builder sends a `Date` as, inside lists and maps too; a typed list as
-/// it is. A map keeps its order, which is a document's.
-Object? normalize(Object? v) => switch (v) {
-      null || String() || bool() || num() || TypedData() => v,
+/// it is. A map keeps its order, which is a document's. A NaN and an infinity
+/// are refused ([_finite]), named by [what] -- the field the builder binds it
+/// for -- or else by the [member] it stands in.
+Object? normalize(Object? v, [String? what, String member = 'value']) => switch (v) {
+      null || String() || bool() || int() => v,
+      double() => _finite(v, what ?? member),
+      Float32List() || Float64List() => _finites(v as List<double>, what ?? member),
+      TypedData() when v is List => v,
       DateTime() => iso(v),
-      Map() => {for (final e in v.entries) e.key.toString(): normalize(e.value)},
-      Iterable() => [for (final x in v) normalize(x)],
+      Map() => {for (final e in v.entries) e.key.toString(): normalize(e.value, what, e.key.toString())},
+      Iterable() => [for (final x in v) normalize(x, what, member)],
       // A param is bound where a whole value stands, never from inside a
       // list or a json value; every builder refuses it in these words
       // (builder-golden.json).
@@ -20,6 +25,20 @@ Object? normalize(Object? v) => switch (v) {
       _ =>
         throw FennecException(FennecCode.builder, 'this object cannot be used as a fennecdb value: ${v.runtimeType}'),
     };
+
+/// [d], a number JSON can carry. It has no word for a NaN or an infinity:
+/// sent as `null` it was a null nobody wrote, over the value it was stored
+/// on, and in a filter the rows whose field is null. Every builder's words.
+double _finite(double d, String what) => d.isFinite
+    ? d
+    : throw FennecException(FennecCode.builder, "$what is $d, a number JSON cannot carry -- did you mean 'null'?");
+
+List<double> _finites(List<double> v, String what) {
+  for (final x in v) {
+    _finite(x, what);
+  }
+  return v;
+}
 
 /// A vector: a [Float32List] or a [Float64List], or a list of finite
 /// numbers, which the engine reads as a vector either way.
@@ -48,8 +67,8 @@ bool exactVector(Object? v) {
 }
 
 /// JSON, as the engine reads it: a whole `double` as an integer, as
-/// JavaScript writes one; JSON has no word for a NaN or an infinity, and a
-/// typed field refuses the `null` it goes as.
+/// JavaScript writes one; `null` for a NaN or an infinity, which no parameter
+/// holds ([normalize]).
 String writeJson(Object? v) {
   final out = StringBuffer();
   _write(v, out);

@@ -410,6 +410,24 @@ void main() {
     expect(await shelf.where('lang', 'en').count(), 2);
     expect((await shelf.order('year').first())?['title'], 'Dunes');
     expect(await shelf.near('embed', v).limit(1).explain(), isNotEmpty);
+    // Bare, the `or` of the raw took the English rows with the Turkish one.
+    expect(await shelf.where('lang', 'tr').where(Cond.raw('year = ? or year = ?', [2023, 2021])).count(), 1);
+    // `D%` is what begins with a D; `contains` finds the text anywhere.
+    for (final (op, text, n) in [
+      ('like', 'D%', 1),
+      ('like', 'd%', 0),
+      ('contains', 'D%', 0),
+      ('contains', 'D', 1),
+      ('~', 'u', 2)
+    ]) {
+      expect(await shelf.where('title', op, text).count(), n, reason: '$op $text');
+    }
+    // A limit picks the rows an ungrouped aggregate folds, so the one `first`
+    // added counted one row of three; one the caller wrote stays theirs.
+    final folded = shelf.select(['count(*)', 'sum(year)']);
+    expect(await folded.first(), {'count': 3, 'sum(year)': 6068});
+    expect(await folded.order('year', 'desc').limit(2).first(), {'count': 2, 'sum(year)': 4047});
+    expect(await shelf.select(['lang', 'count(*)']).group('lang').order('lang').first(), {'lang': 'en', 'count': 2});
     expect(await shelf.where('lang', 'tr').update({'year': 2025}), 1);
     expect(() => shelf.delete(), throwsA(isA<FennecException>()));
     expect(await shelf.where('year', '<', 2022).delete(), 1);

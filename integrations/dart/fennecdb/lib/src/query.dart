@@ -33,8 +33,12 @@ class Cond {
   final Node _node;
   Cond._(this._node);
 
-  /// Joins conditions with `or`; a map is an object condition.
-  static Cond or(List<Object> conds) => Cond._(Node('or', items: conds.map(_toNode).toList()));
+  /// Joins conditions with `or`, one at least; a map is an object condition.
+  /// Of none, `or` is false: left out as an empty condition is, the list of
+  /// teams of a user who has none answered every row.
+  static Cond or(List<Object> conds) => conds.isEmpty
+      ? throw _refuse('`or` takes at least one condition')
+      : Cond._(Node('or', items: conds.map(_toNode).toList()));
 
   /// Joins conditions with `and`: `where` already ands, so this is only needed inside [or].
   static Cond and(List<Object> conds) => Cond._(Node('and', items: conds.map(_toNode).toList()));
@@ -44,9 +48,10 @@ class Cond {
 
   /// What the builder cannot express (a function call): each `?` is bound to
   /// the next parameter -- a literal `?` goes in as one too.
-  /// `Cond.raw('cosine(embed, ?) > ?', [vector, 0.5])`
+  /// `Cond.raw('cosine(embed, ?) > ?', [vector, 0.5])` It is one condition,
+  /// in parentheses beside another, and never a clause.
   static Cond raw(String sql, [List<Object?> params = const []]) =>
-      Cond._(Node('raw', sql: sql, values: params.map((p) => p is Param ? p : normalize(p)).toList()));
+      Cond._(Node('raw', sql: sql, values: params.map((p) => p is Param ? p : normalize(p, 'raw')).toList()));
 
   /// One comparison, `where`'s three arguments as a condition.
   static Cond cmp(String field, String op, Object? value) => Cond._(_condOf(field, op, value));
@@ -69,7 +74,7 @@ class Computed {
   /// from 0 where it is null -- `n: coalesce(n, 0) + $1` -- worked out under
   /// the write lock, so increments from many clients all land.
   static Computed inc([Object? by = 1]) {
-    if (!(by is num && by.isFinite)) throw _refuse('inc() takes a number: ${jsonEncode(by)}');
+    if (!(by is num && by.isFinite)) throw _refuse('inc() takes a number: ${by is num ? by : jsonEncode(by)}');
     return Computed._(by, null, const []);
   }
 
@@ -191,7 +196,9 @@ const _ops = {
   '<=': '<=', 'lte': '<=', 'le': '<=',
   '>': '>', 'gt': '>',
   '>=': '>=', 'gte': '>=', 'ge': '>=',
-  '~': '~', 'like': '~', 'contains': '~',
+  // `like` is SQL's pattern, `%` and `_`, as FennecQL reads the word;
+  // `contains` finds the text anywhere, whatever the case.
+  '~': '~', 'contains': '~', 'like': 'like',
   'has': 'has',
   'in': 'in',
 };
@@ -281,24 +288,28 @@ Object _groupKey(Object k) => switch (k) {
       _ => throw _refuse('a group key is a name or an expression, and inc() is neither'),
     };
 
+/// A value made the next parameter, `what` -- its field -- naming one that is
+/// refused.
+typedef _Bind = String Function(Object? v, [String what]);
+
 /// An expression's text, each `?` bound to the next of its parameters.
-String _exprText(Computed v, String Function(Object?) bind) {
+String _exprText(Computed v, _Bind bind, String what) {
   final pieces = v._sql!.split('?');
   final out = StringBuffer();
   for (var i = 0; i < pieces.length - 1; i++) {
     if (i >= v._params.length) throw _refuse('expr(): more `?` placeholders than parameters');
     out
       ..write(pieces[i])
-      ..write(bind(v._params[i]));
+      ..write(bind(v._params[i], what));
   }
   if (pieces.length - 1 != v._params.length) throw _refuse('expr(): too many parameters given');
   return (out..write(pieces.last)).toString();
 }
 
 /// A select item or a group key as text, an expression's values bound.
-String _columnText(Object c, String Function(Object?) bind) {
+String _columnText(Object c, _Bind bind) {
   if (c is! Computed) return c as String;
-  final text = _exprText(c, bind);
+  final text = _exprText(c, bind, 'select');
   return c._name == null ? text : '$text as ${c._name}';
 }
 
@@ -395,7 +406,7 @@ Node _distanceCond(String field, Object? spec) {
     final k = e.key.toString();
     if (k == 'from') continue;
     final op = _ops[k];
-    if (op == null || op == 'in' || op == 'has' || op == '~' || _valueOf(e.value) is! num) {
+    if (op == null || op == 'in' || op == 'has' || op == '~' || op == 'like' || _valueOf(e.value) is! num) {
       throw _refuse('distance compares metres with lt, lte, gt, gte, eq or ne: $k (field: $field)');
     }
     items.add(Node('dist', field: field, op: op, value: e.value, values: [spec['from']]));
@@ -418,7 +429,8 @@ Node _inCond(String field, Object? values) {
   return Node('in', field: field, values: values);
 }
 
-/// `= null` is never true in FennecQL; what is meant is `is null`.
+/// `= null` and `is null` find the same rows in FennecQL; SQL's `= null` finds
+/// none, so the text says the one both read alike.
 Node _cmp(String field, String op, Object? value) {
   if (value != null) return Node('cmp', field: field, op: op, value: value);
   return switch (op) {
@@ -443,7 +455,7 @@ Node? _prune(Node c) {
   return c;
 }
 
-String _render(Node c, String Function(Object?) bind, [String? parent]) {
+String _render(Node c, _Bind bind, [String? parent]) {
   switch (c.t) {
     case 'and' || 'or':
       final s = c.items.map((x) => _render(x, bind, c.t)).join(' ${c.t} ');
@@ -454,18 +466,18 @@ String _render(Node c, String Function(Object?) bind, [String? parent]) {
     case 'null':
       return '${c.field} is ${c.negated ? 'not ' : ''}null';
     case 'in':
-      return '${c.field} in [${c.values.map(bind).join(', ')}]';
+      return '${c.field} in [${c.values.map((v) => bind(v, c.field)).join(', ')}]';
     case 'sub':
       // Its parameters numbered where its text stands, after the outer
       // query's before it.
       return '${c.field} in (${(c.value as Query)._inner(bind)})';
     case 'cmp':
-      return '${c.field} ${c.op} ${bind(c.value)}';
+      return '${c.field} ${c.op} ${bind(c.value, c.field)}';
     case 'within':
-      return 'within(${c.field}, ${bind(c.value)})';
+      return 'within(${c.field}, ${bind(c.value, c.field)})';
     case 'dist':
-      final point = bind(c.values[0]);
-      return 'distance(${c.field}, $point) ${c.op} ${bind(c.value)}';
+      final point = bind(c.values[0], c.field);
+      return 'distance(${c.field}, $point) ${c.op} ${bind(c.value, c.field)}';
   }
   final pieces = c.sql.split('?');
   final out = StringBuffer();
@@ -473,10 +485,15 @@ String _render(Node c, String Function(Object?) bind, [String? parent]) {
     if (i >= c.values.length) throw _refuse('raw(): more `?` placeholders than parameters');
     out
       ..write(pieces[i])
-      ..write(bind(c.values[i]));
+      ..write(bind(c.values[i], 'raw'));
   }
   if (pieces.length - 1 != c.values.length) throw _refuse('raw(): too many parameters given');
-  return (out..write(pieces.last)).toString();
+  out.write(pieces.last);
+  // Beside another condition it is one of its own: an `or` in it, bare, took
+  // the rows the other had left out -- `del docs where owner = $1 and x = $2
+  // or x = $3` was every owner's -- and a clause or a comment in it ends at
+  // the parenthesis.
+  return parent == null ? '$out' : '($out)';
 }
 
 // Whether a condition reads only the collections it names: a `raw` fragment
@@ -720,7 +737,8 @@ class Query {
   /// `where(field, op, value)`, `where(field, spec)` or `where(condition)`,
   /// joined to the conditions before with `and`. The op is a symbol or its
   /// word: `=`, `!=`, `<`, `<=`, `>`, `>=`, `~`, `has`, `in` (a list), or
-  /// `eq`, `ne`, `lt`, `gte`, `like`, `contains` ... A null with `=` or `!=`
+  /// `eq`, `ne`, `lt`, `gte`, `contains` (`~`, the text anywhere whatever its
+  /// case), `like` (SQL's pattern, `%` and `_`) ... A null with `=` or `!=`
   /// is `is null` and `is not null`. A spec is a value (equality), null, or
   /// a map of operators; a condition a [Cond] or a map of fields.
   Query where(Object fieldOrCond, [Object? opOrSpec = _none, Object? value = _none]) =>
@@ -968,21 +986,21 @@ class Query {
 
   // A [Param] takes its `$n` at its first use, and every use after writes
   // that one, by the object: two params of one value stay two parameters.
-  static String Function(Object?) _binder(List<Object?> params) {
+  static _Bind _binder(List<Object?> params) {
     final once = Map<Param, String>.identity();
-    return (v) {
+    return (v, [what = 'value']) {
       if (v is Param) {
         return once.putIfAbsent(v, () {
-          params.add(normalize(v.value));
+          params.add(normalize(v.value, what));
           return '\$${params.length}';
         });
       }
-      params.add(normalize(v));
+      params.add(normalize(v, what));
       return '\$${params.length}';
     };
   }
 
-  String _text(String Function(Object?) bind) {
+  String _text(_Bind bind) {
     // The engine refuses each of these too; failing here runs nothing.
     if (_group != null && !_aggregate) {
       final keys = _group.map((k) => k is Computed ? k._sql : k).join(', ');
@@ -1070,7 +1088,7 @@ class Query {
     if (_group != null) sql.write(' group ${_group.map((k) => _columnText(k, bind)).join(', ')}');
     void nearText() {
       if (_near == null) return;
-      sql.write(' near ${_near.field} ${bind(_near.vector)}');
+      sql.write(' near ${_near.field} ${bind(_near.vector, _near.field)}');
       if (_near.n != null) sql.write(' ef ${_near.n}');
       if (_near.exact) sql.write(' exact');
     }
@@ -1085,7 +1103,7 @@ class Query {
     }
     if (matchFirst) nearText();
     if (_rerank != null) {
-      sql.write(' rerank ${_rerank.field} ${bind(_rerank.vector)}');
+      sql.write(' rerank ${_rerank.field} ${bind(_rerank.vector, _rerank.field)}');
       if (_rerank.n != null) sql.write(' candidates ${_rerank.n}');
     }
     if (_fuse != null) {
@@ -1125,7 +1143,7 @@ class Query {
     return sql.toString();
   }
 
-  static String _markText(_Mark m, String Function(Object?) bind) {
+  static String _markText(_Mark m, _Bind bind) {
     final s = StringBuffer('${m.kind}(${m.field}');
     if (m.words != null) s.write(', ${m.words}');
     // A snippet's tags come after its ellipsis: tags alone bind '' for it.
@@ -1134,11 +1152,11 @@ class Query {
     return (s..write(')')).toString();
   }
 
-  static void _orderText(StringBuffer sql, List<_Key> keys, String Function(Object?) bind) {
+  static void _orderText(StringBuffer sql, List<_Key> keys, _Bind bind) {
     for (var i = 0; i < keys.length; i++) {
       final k = keys[i];
       sql.write(i == 0 ? ' order ' : ', ');
-      sql.write(k.expr == null ? k.field : _exprText(k.expr!, bind));
+      sql.write(k.expr == null ? k.field : _exprText(k.expr!, bind, 'order'));
       if (k.collate != null) sql.write(' collate ${k.collate}');
       sql.write(k.asc ? ' asc' : ' desc');
     }
@@ -1146,7 +1164,7 @@ class Query {
 
   // The text as the inner query of an `in`, its values bound by the binder
   // of the query around it.
-  String _inner(String Function(Object?) bind) {
+  String _inner(_Bind bind) {
     // One column is the list; the engine refuses the rest too.
     if (_project?.length != 1 || _count || _lookups.isNotEmpty || _marks.isNotEmpty || _facets.isNotEmpty) {
       throw _refuse("an inner query of `in` selects exactly one column: from('$collection').select('id')");
@@ -1155,7 +1173,7 @@ class Query {
     return _text(bind);
   }
 
-  static String? _whereOf(List<Node> cond, String Function(Object?) bind) {
+  static String? _whereOf(List<Node> cond, _Bind bind) {
     final root = _prune(Node('and', items: cond));
     return root == null ? null : _render(root, bind);
   }
@@ -1190,7 +1208,7 @@ class Query {
 
   // An update or delete of every row is too easy to do by accident and
   // cannot be undone: it has to be asked for, with all. A limit bounds it.
-  String _requireFilter(String verb, bool all, String Function(Object?) bind) {
+  String _requireFilter(String verb, bool all, _Bind bind) {
     final w = _whereOf(_cond, bind);
     if (w != null) return ' where $w';
     if (all || _limit != null) return '';
@@ -1230,7 +1248,7 @@ class Query {
   // An update's or a delete's ` order ... limit $n returning ...`: the rows
   // it picks, and whether it answers them, under the fields named -- `*`
   // for every one.
-  String _pick(List<String>? returning, String Function(Object?) bind) {
+  String _pick(List<String>? returning, _Bind bind) {
     final sql = StringBuffer();
     _orderText(sql, _order, bind);
     if (_limit != null) sql.write(' limit ${bind(_limit)}');
@@ -1249,7 +1267,7 @@ class Query {
     return ' returning ${returning.map(_pathOf).join(', ')}';
   }
 
-  static String _renderDoc(Object? doc, String Function(Object?) bind, {bool insert = false}) {
+  static String _renderDoc(Object? doc, _Bind bind, {bool insert = false}) {
     if (doc is! Map) throw _refuse('expected a document object');
     if (doc.isEmpty) throw _refuse('cannot write an empty document');
     return '{${doc.entries.map((e) {
@@ -1259,13 +1277,13 @@ class Query {
   }
 
   /// A document's value: [Computed]'s text, or a parameter.
-  static String _value(String key, Object? v, String Function(Object?) bind, bool insert) {
-    if (v is! Computed) return bind(v);
+  static String _value(String key, Object? v, _Bind bind, bool insert) {
+    if (v is! Computed) return bind(v, key);
     if (v._sql == null) {
       if (insert) throw _refuse('inc() reads the row it changes: use it in update (field: $key)');
       return 'coalesce($key, 0) + ${bind(v._by)}';
     }
-    return _exprText(v, bind);
+    return _exprText(v, bind, key);
   }
 
   /// The `put` of a document -- a map of fields, in its order -- or a list of
@@ -1380,9 +1398,13 @@ class Query {
   /// columns, and the facets beside them.
   Future<Answer> answer() => _run(toFennecQL(), read: true);
 
-  /// The first row with `limit 1`, or null.
+  /// The first row with `limit 1`, or null; an ungrouped aggregate's one row
+  /// as it is.
   Future<Map<String, Object?>?> first() async {
-    final r = await limit(1).rows();
+    // A limit over an ungrouped aggregate picks the rows it folds --
+    // `select(['count(*)'])` under `limit 1` counted one -- so its one row is
+    // asked for as it is.
+    final r = await (_aggregate && _group == null ? this : limit(1)).rows();
     return r.isEmpty ? null : r.first;
   }
 
@@ -1528,7 +1550,7 @@ class Call {
   // A call's arguments or claims: an object of values by name, or none.
   static Map<String, Object?>? _given(Object? v, String what) => switch (v) {
         null => null,
-        Map() => normalize(v) as Map<String, Object?>,
+        Map() => normalize(v, what.substring(0, what.length - 1)) as Map<String, Object?>,
         _ => throw _refuse("a call's $what are an object of values by name"),
       };
 
