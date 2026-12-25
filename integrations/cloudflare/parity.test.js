@@ -1053,12 +1053,12 @@ test('statements that nothing here would run', { skip }, async () => {
 // and the database goes on, or a trap stops the module, which says so at
 // every later call; the database is then opened again from what was stored.
 test("near the memory's end", { skip }, async () => {
-  // Under 20 MiB nothing is held aside to refuse a write from.
-  for (const memory of [2 << 20, (20 << 20) - 1, NaN, 2 ** 33, '64', null]) {
-    await assert.rejects(Fennec.open(wasm, { memory }), /memory is a whole number of bytes from 20971520 to 4294967296/, String(memory));
+  // Under 24 MiB it may hold nothing aside to refuse a write from.
+  for (const memory of [2 << 20, (24 << 20) - 1, NaN, 2 ** 33, '64', null]) {
+    await assert.rejects(Fennec.open(wasm, { memory }), /memory is a whole number of bytes from 25165824 to 4294967296/, String(memory));
   }
   await assert.rejects(Fennec.open(wasm), /imports its memory: say how far it may grow/);
-  const open = () => Fennec.open(wasm, { memory: 20 << 20 });
+  const open = () => Fennec.open(wasm, { memory: 24 << 20 });
   let db = await open();
   const q = (query, params) => {
     const a = db.request('query', line(query, params));
@@ -1080,7 +1080,7 @@ test("near the memory's end", { skip }, async () => {
   assert.match(last.text, /the module's memory, \d+ MiB, has no room for the write: it is put back/);
   assert.equal(last.wrote, false);
   // A body the memory has no room for: nothing ran.
-  const wide = db.request('query', line('get t where s = $1', JSON.stringify(['y'.repeat(20 << 20)])));
+  const wide = db.request('query', line('get t where s = $1', JSON.stringify(['y'.repeat(24 << 20)])));
   assert.deepEqual([wide.status, wide.wrote, wide.seq], [507, false, null]);
   assert.match(text(wide.body), /the module's memory has no room for the request/);
   assert.equal(q('get t count').text, `[{"count":${rows}}]`);

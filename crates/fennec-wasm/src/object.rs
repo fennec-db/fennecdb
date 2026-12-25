@@ -106,21 +106,6 @@ pub(crate) fn opened() -> Held {
     Held::default()
 }
 
-/// The pages of 64 KiB the module's memory begins at, and the fewest its host
-/// may bound it to. The module imports its memory, for its host to say how
-/// far it may grow, and an import made smaller than the first does not link;
-/// what the module needs is in its bytes, which a compiled module no longer
-/// shows, but for a section of its own (`WebAssembly.Module.customSections`,
-/// web/fennec.js). `make wasm-object` hands the linker the same figure, which
-/// refuses one its data outgrew. Bounded under the second, the module never
-/// holds its reserve ([`RESERVE_FROM`]), and a write at its memory's end stops
-/// it where one from there on is refused in words: 100 rows at a time into
-/// memories of 8 to 18 MiB each ended in a trap, into 20 MiB in a 507.
-#[cfg(target_arch = "wasm32")]
-#[used]
-#[link_section = "fennec.memory"]
-static PAGES: [u32; 2] = [32, ((RESERVE_FROM + RESERVE_LEN) >> 16) as u32];
-
 // ------------------------------------------------------------ the answer
 
 /// The bytes in front of an answer's body: its length after the first four,

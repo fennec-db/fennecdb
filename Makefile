@@ -356,8 +356,8 @@ wasm-min:
 ## statements, a server's answer to a request's body and what a database is
 ## held to (crates/fennec-wasm/src/object.rs), its memory the host's to make
 ## and to bound. The flags past `--` are this link's alone, beside the
-## config's; `--initial-memory` is the 32 pages the module says of itself
-## (`PAGES`), and the linker refuses it once the module's data outgrows them.
+## config's; the linker refuses `--initial-memory`, the 32 pages
+## web/fennec.js makes that memory with, once the module's data outgrows it.
 wasm-object:
 	@$(CARGO) rustc -p fennec-wasm --lib --crate-type cdylib --target wasm32-unknown-unknown --profile wasm --features object -- \
 		-C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=2097152 2>&1 | tail -2
