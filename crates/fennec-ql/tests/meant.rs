@@ -213,12 +213,121 @@ fn a_value_at_a_lines_end_waits_for_the_next() {
     }
 }
 
-/// `#` begins a comment, and PostgreSQL's `#>` and `#>>` began one too:
+/// A refusal at a line's end that says what it found there found the end,
+/// and with a line more the first word of that line: one refusal, so it
+/// stands, and the statement on the next line is read on its own. Taken for
+/// another, it never stood, and that statement was dropped without a word.
+#[test]
+fn a_refusal_stands_whatever_the_next_line_begins_with() {
+    use fennec_ql::{reading, Rest};
+    let refusal = |text: &str| match reading(text).rest {
+        Rest::Refused(r) => r,
+        r => panic!("{text}: {r:?}"),
+    };
+    for line in [
+        "del notes where 'a = 1'",
+        "get notes where 0",
+        "get notes where a = 1 or 'z'",
+        "get notes order by 'a'",
+        "get notes order by 1",
+        "del notes order by 1",
+        "select count(*) from notes limit 1",
+        "create table u (email text uniqe)",
+        // Refused so before, their next line taken with them.
+        "insert into notes",
+        "create collection u",
+        "create table u",
+        "create index on notes",
+        "set notes",
+        "del notes require",
+    ] {
+        let first = refusal(line);
+        for next in ["insert notes {a: 2}", "del notes where a = 2", "get notes"] {
+            let later = refusal(&format!("{line}\n{next}\n"));
+            // SQL's `insert into notes select ..` is one statement.
+            let one = line == "insert into notes" && next == "get notes";
+            assert_eq!(first.stands(&later), !one, "{line}: {first:?} {later:?}");
+        }
+        // At the end of the text still, a line more may mend it; one that
+        // is no matter of the end stands as it is.
+        let noted = refusal(&format!("{line}\n-- a note\n"));
+        assert_eq!(first.stands(&noted), !first.end, "{line}: {first:?}");
+    }
+    // What the next line's words were read into is another refusal.
+    for (line, next) in [
+        ("get t select a,", "b, 5"),
+        ("get t where 1", "= a or 2 x"),
+        ("get t where a = 1 or 'z'", "= b or 'z' x"),
+    ] {
+        assert!(!refusal(line).stands(&refusal(&format!("{line}\n{next}"))));
+    }
+}
+
+/// A text the lexer refuses is refused from the statement it stands in, or
+/// may go on with: what stands whole before it is read, where the lexer's
+/// refusal took the whole text.
+#[test]
+fn a_statement_before_what_the_lexer_refuses_is_whole() {
+    use fennec_ql::{reading, Rest};
+    for (refused, says) in [
+        ("insert t {at: 2026-01-01}", "is a subtraction here"),
+        ("insert t {b: 'C:\\Users'}", "unknown escape `\\U`"),
+        ("get t where b = 'ş\\d' and c = 'x'", "unknown escape `\\d`"),
+        ("del t where (j #>> '{k}') = 'x'", "is read by a path"),
+        ("get t where a = ?", "unexpected character `?`"),
+        ("insert t {b: 'x", "unterminated string"),
+    ] {
+        for (before, whole) in [
+            ("", 0),
+            ("insert t {b: 'ş'}\n", 1),
+            ("insert t {b: 'ş'}; get t;\n", 2),
+        ] {
+            let text = format!("{before}{refused}");
+            let r = reading(&text);
+            assert_eq!(r.whole.len(), whole, "{text}: {r:?}");
+            assert!(r.whole.last().is_none_or(|w| w.1 == before.len()));
+            let Rest::Refused(f) = r.rest else {
+                panic!("{text}")
+            };
+            assert_eq!((f.at, f.begins), (before.len(), None), "{text}");
+            assert!(f.error.to_string().contains(says), "{text}: {}", f.error);
+            assert_eq!(f.error, parse(&text).unwrap_err(), "{text}");
+        }
+    }
+    // What it refused may go on with the statement before it, or with the
+    // clause it was in: never that statement run alone.
+    for (text, at, begins) in [
+        ("del t\nwhere at < 2026-01-01", 0, None),
+        ("del t where j #>> '{k}' = 'x'", 0, Some(14)),
+        ("del t\n?", 0, Some(6)),
+        ("get t; del t; ? id = 3", 7, Some(14)),
+        // The token refused begins before its place where a word runs into it.
+        ("get t; del t where j#>>'{k}' = 'x'", 7, None),
+        ("get t; del t where event.\"k\n", 7, None),
+        ("get t;del t;?", 6, Some(12)),
+        ("get t; del t?", 7, None),
+        ("del t\nwher at < 2026-01-01", 0, Some(6)),
+    ] {
+        let Rest::Refused(f) = reading(text).rest else {
+            panic!("{text}")
+        };
+        assert_eq!((f.at, f.begins), (at, begins), "{text}");
+    }
+    // Refused for something before it, a text is told that.
+    let Rest::Refused(f) = reading("get t; get t limit \"x\"; insert t {at: 2026-01-01}").rest
+    else {
+        panic!()
+    };
+    assert_eq!(f.at, 7);
+    assert!(f.error.to_string().contains("`limit` takes a whole number"));
+}
+
+/// `#` begins a comment, and PostgreSQL's `#>`, `#>>` and `#-` began one too:
 /// `del docs where j #>> '{k}' = 'x'` was `del docs where j`, every row that
-/// has a `j`.
+/// has a `j`, and `update t set j = j #- '{k}' where id = 1` wrote them all.
 #[test]
 fn a_hash_arrow_is_no_comment() {
-    for op in ["#>>", "#>"] {
+    for op in ["#>>", "#>", "#-"] {
         for text in [
             format!("del docs where j {op} '{{k}}' = 'x'"),
             format!("del docs where j{op}'{{k}}' = 'x'"),

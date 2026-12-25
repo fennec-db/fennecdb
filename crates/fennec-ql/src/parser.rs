@@ -820,6 +820,8 @@ pub struct Refusal {
     /// error's `position` names, which a reader that lets go of the text
     /// before `at` moves with the rest, as the error's words cannot be.
     pub place: usize,
+    /// How many tokens from `at` on the parser had stepped past by there.
+    pub read: usize,
     pub error: Error,
     /// Refused at the end of the text: what comes after may make it read.
     pub end: bool,
@@ -837,9 +839,26 @@ impl Refusal {
     /// `topic + 2` until `as b`, each line a refusal of the same words. A
     /// refusal at the end of `later` never stands, since a line more may
     /// go on with it.
+    ///
+    /// One that says what it found there found the end, and the later one
+    /// the first word after it: `expected `(`, found end of input` and then
+    /// `` found `insert` `` are one refusal, where `later` refused that very
+    /// token, still before it or just past it. Held to be two, the refusal
+    /// never stood, and the statement on the next line was taken for a part
+    /// of the refused one and dropped without a word.
     pub fn stands(&self, later: &Refusal) -> bool {
+        let next = later.read.wrapping_sub(self.read) <= 1;
+        self.again(later, self.end && next)
+    }
+
+    /// Whether `later` is this refusal again, not at its end; `found`: what
+    /// each says it found aside.
+    fn again(&self, later: &Refusal, found: bool) -> bool {
         let same = match (&self.error, &later.error) {
-            (Error::Query(a), Error::Query(b)) => unplaced(a) == unplaced(b),
+            (Error::Query(a), Error::Query(b)) => {
+                let (a, b) = (unplaced(a), unplaced(b));
+                a == b || found && unfound(a) == unfound(b)
+            }
             (a, b) => a == b,
         };
         same && !later.end
@@ -857,13 +876,14 @@ impl Refusal {
     /// of what was read, placed past it at the end, does not (`limit "x"`,
     /// `@foo`). A check a next line could satisfy and `limit` cannot -- an
     /// item with no `as` yet, `select a, b` before its `from` -- stands, as
-    /// it did when the shell ran each line.
+    /// it did when the shell ran each line. What the end was found for is
+    /// the next line's to give: `get t where 1` waits for its `= a`.
     pub fn stands_alone(&self, src: &str) -> bool {
         if !self.end {
             return true;
         }
         match reading(&format!("{src}\nlimit 1")).rest {
-            Rest::Refused(later) => self.stands(&later),
+            Rest::Refused(later) => self.again(&later, false),
             _ => false,
         }
     }
@@ -883,28 +903,91 @@ fn unplaced(m: &str) -> &str {
     }
 }
 
+/// An error's words before what they say was found, which they end with:
+/// `; found end of input`, `` , found `insert` ``.
+fn unfound(m: &str) -> &str {
+    let found = m.as_bytes().windows(6).rposition(|w| w == b"found ");
+    found.and_then(|i| m.get(..i)).unwrap_or(m)
+}
+
+/// The byte of `src` an error's `position N: ` names, a character's count.
+fn placed(src: &str, error: &Error) -> Option<usize> {
+    let Error::Query(m) = error else { return None };
+    let n = m.strip_prefix("position ")?.split(':').next()?;
+    let n = usize::try_from(fennec_core::num::parse_i64(n)?).ok()?;
+    let at = src.char_indices().nth(n);
+    Some(at.map_or(src.len(), |(i, _)| i))
+}
+
 /// What [`Reading`] finds `src` to be.
 pub fn reading(src: &str) -> Reading {
-    let toks = match tokenize(src) {
-        Ok(t) => t,
-        // Refused whole: a text the lexer refuses has no statements to
-        // tell apart. Only an open string is cut short by its end.
-        Err(error) => {
-            let end = matches!(&error, Error::Query(m) if m.ends_with(crate::lexer::UNTERMINATED));
-            let r = Refusal {
-                at: 0,
-                begins: None,
-                place: 0,
-                error,
-                end,
-            };
-            return Reading {
-                whole: Vec::new(),
-                rest: Rest::Refused(r),
-                open: false,
-            };
+    match tokenize(src) {
+        Ok(toks) => read_tokens(src, toks),
+        Err(error) => unlexed(src, error),
+    }
+}
+
+/// A text the lexer refuses, read up to the token it refused: what stands
+/// whole before it is whole, and the statement it stands in, or may go on
+/// with, is refused with it, as where the parser refuses one. Refused whole,
+/// a date with no quotes in one `insert` took the `insert` waiting before it
+/// along, and named itself alone.
+fn unlexed(src: &str, error: Error) -> Reading {
+    // Only an open string is cut short by its end.
+    let end = matches!(&error, Error::Query(m) if m.ends_with(crate::lexer::UNTERMINATED));
+    let refused = |at, begins, place| {
+        Rest::Refused(Refusal {
+            at,
+            begins,
+            place,
+            read: 0,
+            error: error.clone(),
+            end,
+        })
+    };
+    // Up to the word its place is in or ends, since the token may begin
+    // before it: a path does before its quoted key, `event."type`. An escape
+    // is refused inside its string, which the text up to it leaves open: up
+    // to the string, then, each time a shorter text. A refusal that names no
+    // place, a request's budget spent among them, is the text's.
+    let place = placed(src, &error);
+    let mut to = place;
+    let read = loop {
+        let Some(before) = to.and_then(|n| src.get(..n)) else {
+            break None;
+        };
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.');
+        let before = before.trim_end_matches(word);
+        match tokenize(before) {
+            Ok(toks) => break Some((before.len(), read_tokens(before, toks))),
+            Err(e) => to = placed(before, &e).filter(|n| *n < before.len()),
         }
     };
+    let place = place.unwrap_or_default();
+    let Some((to, mut r)) = read else {
+        return Reading {
+            whole: Vec::new(),
+            rest: refused(0, None, place),
+            open: false,
+        };
+    };
+    let (at, begins) = match &r.rest {
+        // Refused before that token, whatever it is.
+        Rest::Refused(f) if !f.end => return r,
+        Rest::Refused(f) => (f.at, f.begins),
+        Rest::Last(at, _) => (*at, Some(to)),
+        Rest::Nothing => match r.whole.pop() {
+            Some((at, _)) => (at, Some(to)),
+            None => (0, None),
+        },
+    };
+    r.open = false;
+    r.rest = refused(at, begins, place);
+    r
+}
+
+/// [`reading`], of the text's tokens.
+fn read_tokens(src: &str, toks: Vec<Token>) -> Reading {
     let mut p = Parser {
         #[cfg(not(target_arch = "wasm32"))]
         ahead: 0,
@@ -927,9 +1010,9 @@ pub fn reading(src: &str) -> Reading {
     // begins after it, and is held back still by a word that begins none:
     // `del notes; where id = 3` on one line is refused, as `-c` and
     // `POST /query` refuse it, where pushed as whole at its `;` it was
-    // every row's delete.
+    // every row's delete. Beside where it starts, its first token.
     let mut whole: Vec<usize> = Vec::new();
-    let mut last: Option<(usize, Statement, bool, bool)> = None;
+    let mut last: Option<((usize, usize), Statement, bool, bool)> = None;
     let mut open = false;
     let rest = loop {
         if p.semis() {
@@ -939,11 +1022,11 @@ pub fn reading(src: &str) -> Reading {
         }
         if p.at_eof() {
             break match last {
-                Some((at, _, _, true)) => {
+                Some(((at, _), _, _, true)) => {
                     whole.push(at);
                     Rest::Nothing
                 }
-                Some((at, s, cut, _)) => {
+                Some(((at, _), s, cut, _)) => {
                     open = cut && left_open(&s);
                     Rest::Last(at, Box::new(s))
                 }
@@ -953,24 +1036,31 @@ pub fn reading(src: &str) -> Reading {
         let (start, first) = (p.pos(), p.i);
         p.cut = false;
         match p.statement() {
-            Ok(s) => whole.extend(last.replace((start, s, p.cut, false)).map(|(at, ..)| at)),
+            Ok(s) => {
+                let before = last.replace(((start, first), s, p.cut, false));
+                whole.extend(before.map(|((at, _), ..)| at));
+            }
             Err(error) => {
                 let mut end = p.at_eof() || p.cut;
                 let begins = (p.i == first).then_some(start);
-                let at = match (begins, last.take()) {
+                let (at, from) = match (begins, last.take()) {
                     (Some(_), Some((at, _, cut, _))) => {
                         end |= cut;
                         at
                     }
                     (_, before) => {
-                        whole.extend(before.map(|(at, ..)| at));
-                        start
+                        whole.extend(before.map(|((at, _), ..)| at));
+                        (start, first)
                     }
                 };
                 break Rest::Refused(Refusal {
                     at,
                     begins,
                     place: p.pos(),
+                    // From the statement's first token, which the parser
+                    // stands at or past: a refusal goes back to a token of
+                    // its own statement at the furthest.
+                    read: p.i.wrapping_sub(from),
                     error,
                     end,
                 });

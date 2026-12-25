@@ -1156,7 +1156,17 @@ it. Piped, the next line says whether a refusal stands
 (`Refusal::stands`: the same words, not at the end, and where the earlier
 one was not at the end, the same `place` -- which a reader that lets go
 of the text before shifts, where the words' `position` it cannot), so a
-script reads as `-c` and `POST /query` read it, and the text refused ends
+script reads as `-c` and `POST /query` read it. Words that end with what
+was found there, `; found end of input`, name the next line's first word
+once it is read, and are the same refusal where the parser stood at that
+token, or a token past it (`Refusal::read`): held to be another, a value alone
+at a line's end never stood refused, and the statement on the next line was
+taken into it and dropped with no word said. What is left is a line that ends
+where any word may follow, `del notes order by` above an `insert`, whose first
+word it takes. A text the lexer refuses is read up to that
+token (`unlexed`): what stands whole before it is run, and the statement the
+token is in, or may go on with, is refused with it, where one date with no
+quotes took the statement waiting before it along. The text refused ends
 where it did (`Held::Refused`'s length: from the latest line instead, the
 lines read inside a string were dropped and the last run alone).
 `a_script_piped_writes_what_minus_c_writes` holds that over generated
