@@ -132,7 +132,7 @@ pub(crate) struct Fence {
     /// The move whose freeze has waited out the requests in flight as it was
     /// made, 0 for none: asked for again, it waits for none. Waiting takes
     /// the gate alone, each request after it, a read too, behind the longest
-    /// one running, and a router asks at every look ([`Tenants::hold_as`]).
+    /// one running.
     still: AtomicU64,
     /// Held as a freeze is made, as its note is written and as a thaw ends
     /// both ([`Self::noting`]). A thaw landing while its freeze's note was
@@ -2998,9 +2998,9 @@ impl Tenants {
 
     /// [`Self::freeze_as`], but a freeze of another's standing is left as it
     /// is: a router's for the source of a move it may not end by itself,
-    /// asked again at each of its looks (`fennec-shard`'s `hold_source`).
-    /// Taken over by that move's name, a hand's freeze, or one of a move
-    /// another router makes, ended with that move's thaw.
+    /// which one of its looks found taking writes (`fennec-shard`'s
+    /// `hold_source`). Taken over by that move's name, a hand's freeze, or
+    /// one of a move another router makes, ended with that move's thaw.
     pub fn hold_as(
         &self,
         name: &str,

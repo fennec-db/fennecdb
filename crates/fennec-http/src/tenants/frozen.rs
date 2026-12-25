@@ -258,9 +258,8 @@ impl Freezes {
 
     /// Keeps `note` for `name`, on disk before it returns, the identity it
     /// names with it: written by a create, that was synced by nothing. Asked
-    /// again for the move it is kept for -- a router's next look at one it
-    /// may not undo -- nothing is written. One freeze or thaw of a tenant at
-    /// a time ([`super::Fence::noting`]).
+    /// again for the move it is kept for, nothing is written. One freeze or
+    /// thaw of a tenant at a time ([`super::Fence::noting`]).
     pub(super) fn keep(&self, name: &str, note: Note) -> io::Result<()> {
         // Told before anything is synced: an image renamed over the file from
         // here on has its sidecar synced ([`Self::swapping`]), one before it
@@ -898,11 +897,11 @@ mod tests {
 
     /// A freeze asked again by the move whose freeze stands waits for
     /// nobody: what was in flight as it was made has ended, and no write
-    /// began since. A router asks for a source's at each of its looks, and
-    /// waiting as the first did, each held every read of the tenant behind
-    /// the longest one running, a millisecond's 10.4 s beside one of 10.8.
-    /// So after a restart, and where the disk would not keep the freeze. One
-    /// asked while the first waits still waits with it.
+    /// began since. Waiting as the first did, each a router asked at its
+    /// looks held every read of the tenant behind the longest one running,
+    /// a millisecond's 10.4 s beside one of 10.8. So after a restart, and
+    /// where the disk would not keep the freeze. One asked while the first
+    /// waits still waits with it.
     #[test]
     fn a_freeze_asked_again_waits_for_no_read() {
         for how in ["kept", "kept over a restart", "not kept"] {

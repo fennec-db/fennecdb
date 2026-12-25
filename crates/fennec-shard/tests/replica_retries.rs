@@ -2923,6 +2923,10 @@ fn a_router_promoted_behind_a_moves_flip_opens_no_second_primary() {
 /// by a `fennec restore` or by hand: its freeze gives it one, which the
 /// router records before the image goes. Unrecorded, the file was never the
 /// one the directory named, and an old node's source took writes for good.
+///
+/// And a source frozen still is asked for no freeze, whichever its node: a
+/// 0.2.0 one waits for the requests in flight at each, and every read of the
+/// tenant waited behind it for the longest one running, at every look.
 #[test]
 fn a_judged_moves_source_takes_no_write_once_its_node_started_again() {
     for (tag, old, silent, restored) in [
@@ -2965,6 +2969,14 @@ fn a_judged_moves_source_takes_no_write_once_its_node_started_again() {
             repair(after).1.contains(why)
         });
         assert_eq!(write_acme(after, "refused").0, 503, "{tag}");
+        let looks = |p: &Proxy, asked: usize| {
+            for _ in 0..3 {
+                leading.look_at_moves();
+            }
+            assert_eq!(p.seen("/acme/freeze "), asked, "{tag}: frozen, asked again");
+        };
+        // The move's own.
+        looks(&p1, 1);
 
         let again = killed(&n1, &t1);
         assert_eq!(frozen(&again), !old, "{tag}: as its node started again");
@@ -2977,6 +2989,7 @@ fn a_judged_moves_source_takes_no_write_once_its_node_started_again() {
             leading.look_at_moves();
             frozen(&again)
         });
+        looks(&q1, usize::from(old));
         let (status, body) = write_acme(after, "the other lacks it");
         assert_eq!(status, 503, "{tag}: {body}");
         if silent {
@@ -3013,6 +3026,113 @@ fn a_judged_moves_source_takes_no_write_once_its_node_started_again() {
     }
 }
 
+/// The source of a move whose target does not answer is held where a look
+/// found it frozen, and left as it is where none did: the freeze never
+/// reached its node, or the router before this one undid the move and this
+/// directory's copy is behind that. Frozen all the same, a tenant that had
+/// taken writes throughout was refused them for as long as the move's target
+/// was down.
+#[test]
+fn a_source_no_look_found_frozen_takes_writes() {
+    for (tag, old, undone) in [
+        ("na", false, false),
+        ("nb", false, true),
+        ("nc", true, false),
+        ("nd", true, true),
+    ] {
+        let mut n1 = node(tag);
+        let dir = Directory::in_memory();
+        let db = Arc::clone(dir.db());
+        let (before, _) = router_over(dir, false);
+        put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), tag, "");
+        create_acme(before);
+        if undone {
+            n1.tenants.freeze_as("acme", Some(0xe1)).unwrap();
+            n1.tenants.thaw_as("acme", Some(0xe1)).unwrap();
+            n1 = killed(&n1, tag);
+        }
+        let p1 = Proxy::to(n1.port);
+        if old {
+            p1.before_moves_names();
+        }
+        let mut dir = Directory::load(Arc::clone(&db)).unwrap();
+        let mut n = dir.node("n1").unwrap().clone();
+        n.addr = p1.addr.clone();
+        dir.set_node("n1", n.clone()).unwrap();
+        // Nothing answers there again.
+        n.addr = "127.0.0.1:1".into();
+        dir.set_node("n2", n).unwrap();
+        dir.place_moving("acme", "n1", 0xe1, Some("n2")).unwrap();
+        drop(dir);
+        db.write().unwrap().fork(0xa2).unwrap();
+        let (after, leading) = router_over(Directory::load(db).unwrap(), false);
+        for title in ["two", "three"] {
+            leading.look_at_moves();
+            let (_, body) = repair(after);
+            assert!(body.contains("its target `n2` does not answer"), "{body}");
+            let (status, body) = write_acme(after, title);
+            assert_eq!(status, 200, "{tag}: {body}");
+        }
+        assert_eq!(p1.seen("/acme/freeze "), 0, "{tag}");
+    }
+}
+
+/// Judged an operator's, a move has its source held though no look found it
+/// frozen: its node started again before the router promoted since looked,
+/// of 0.2.0 or its disk having kept no freeze, the target holding writes the
+/// source lacks. A freeze another makes between the look's question and its
+/// own is left as it is: taken over by the move's name, its own thaw no
+/// longer ended it.
+#[test]
+fn a_judged_moves_source_is_held_though_its_node_started_again_first() {
+    for (tag, old) in [("hj", true), ("hk", false)] {
+        let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
+        let (n1, n2) = (node(&t1), node(&t2));
+        let p2 = Proxy::to(n2.port);
+        let over = router_on_disk(&n2, false);
+        put_node(over.0, "n1", &format!("127.0.0.1:{}", n1.port), &t1, "");
+        put_node(over.0, "n2", &p2.addr, &t2, "");
+        create_acme(over.0);
+        let taken = taken_mid_move(&over, &p2, "flipped");
+        assert_eq!(write_acme(over.0, "acknowledged").0, 200);
+        std::fs::remove_file(n1.dir.join("acme.frozen")).unwrap();
+        let again = killed(&n1, &t1);
+        assert!(!frozen(&again));
+        let q1 = Proxy::to(again.port);
+        if old {
+            q1.before_moves_names();
+        }
+        q1.arm("/acme/freeze ", Act::Hold, 1);
+        let mut dir = opened(&taken, true);
+        let mut n = dir.node("n1").unwrap().clone();
+        n.addr = q1.addr.clone();
+        dir.set_node("n1", n).unwrap();
+        let (after, leading) = router_over(dir, false);
+        q1.wait_holding();
+        if !old {
+            again.tenants.freeze_as("acme", Some(0xb0)).unwrap();
+        }
+        // A look after the one held, which it waits out.
+        let asked = q1.seen("/_admin/open ");
+        q1.release();
+        until("the look never ended", || {
+            leading.look_at_moves();
+            q1.seen("/_admin/open ") > asked
+        });
+        assert!(frozen(&again), "{tag}: never held");
+        if !old {
+            let anothers = again.tenants.thaw_as("acme", Some(0xb0)).unwrap();
+            assert!(!anothers, "taken over by the look's");
+            until("not held once that ended", || {
+                leading.look_at_moves();
+                frozen(&again)
+            });
+        }
+        let (status, body) = write_acme(after, "the other lacks it");
+        assert_eq!(status, 503, "{tag}: {body}");
+    }
+}
+
 /// A look's freeze of a source is over before the thaw that ends its move is
 /// sent, a repair undoing the move beside the look: a node of 0.2.0 takes no
 /// move's name, and a freeze landing after the thaw held the tenant for good,
@@ -3035,6 +3155,8 @@ fn a_look_holding_a_source_is_over_before_the_thaw_that_ends_its_move() {
             .contains("its move to `n2` may have been done")
     });
     p1.arm("/acme/freeze ", Act::Hold, 1);
+    // As its node started again has it.
+    n1.tenants.thaw("acme").unwrap();
     let looking = std::thread::spawn(move || leading.look_at_moves());
     p1.wait_holding();
     // An operator keeps the source's copy, which ends the move at the next
@@ -3333,8 +3455,7 @@ fn a_global_routers_thaw_undoes_the_regions_own_move_by_its_rule() {
 /// no move -- is not thawed by the router, which cannot tell it from an
 /// export's: a repair says so, and once it is thawed by hand, naming none
 /// (`deploy/RUNBOOK.md`), the move is undone. Nor by one promoted since,
-/// which holds the source of the move at each look: the hold taking the
-/// other freeze's place, the thaw that followed it ended that one.
+/// which looks whether the source is frozen still.
 #[test]
 fn a_freeze_of_another_is_said_and_thawed_by_hand() {
     for (tag, promoted) in [("fo", false), ("fpr", true)] {

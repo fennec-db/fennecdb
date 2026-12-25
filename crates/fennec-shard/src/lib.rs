@@ -344,6 +344,10 @@ pub struct Router {
     /// tenant and its own id, as the last look at each found
     /// ([`Router::undo_moves`]).
     judged: Mutex<HashMap<String, u64>>,
+    /// The moves another router may have ended whose source a look found
+    /// frozen, each as [`Self::judged`] keeps its own: found taking writes
+    /// after that, it is frozen again ([`Router::hold_source`]).
+    stood: Mutex<HashMap<String, u64>>,
     /// Held as a look holds a move's source frozen ([`Router::hold_source`])
     /// and as an undo thaws one and drops its mark ([`Router::undo_move`]):
     /// one after the other, so no freeze lands after the thaw that ended its
@@ -944,6 +948,7 @@ impl Router {
             copy_waiting: AtomicUsize::new(0),
             unhomed: AtomicUsize::new(0),
             judged: Mutex::new(HashMap::new()),
+            stood: Mutex::new(HashMap::new()),
             holding: Mutex::new(()),
             stop: Default::default(),
             cfg,
@@ -7550,6 +7555,11 @@ impl Router {
         self.judged.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The moves whose source a look found frozen ([`Router::hold_source`]).
+    fn stood(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+        self.stood.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Undoes `tenant`'s move inside this directory where one was left in
     /// its middle ([`directory::OwnMove`]), under the tenant's claim: its
     /// source thawed, then its image, noted as left on its target in the
@@ -7617,19 +7627,28 @@ impl Router {
         }
     }
 
-    /// Has the source of `m` hold its tenant frozen, by the move's name: a
-    /// move this router may not undo by itself ([`Self::never_flipped`]),
-    /// its target maybe the tenant's primary for a while. A node keeps such
-    /// a freeze beside the file and has it over its restarts
-    /// (`fennec_http::tenants`), asked again writing nothing. One of 0.2.0
-    /// has it in its memory: started again, for its upgrade or after a
-    /// crash, it answered writes 200 beside the target's, each copy then
-    /// holding acknowledged writes the other lacks. Asked at every look, it
-    /// takes them until the next, no longer.
+    /// Has the source of `m` hold its tenant frozen: a move this router may
+    /// not undo by itself ([`Self::never_flipped`]), its target maybe the
+    /// tenant's primary for a while. A node keeps such a freeze beside the
+    /// file and has it over its restarts (`fennec_http::tenants`). One of
+    /// 0.2.0 or 1.0.0-rc.1 has it in its memory: started again, for its
+    /// upgrade or after a crash, it answered writes 200 beside the target's,
+    /// each copy then holding acknowledged writes the other lacks. So each
+    /// look asks the node whether it has the tenant frozen still.
     ///
-    /// Another's freeze is left as it is (`Tenants::hold_as`), a hand's or
-    /// that of a move another router makes: taken over by this move's name,
-    /// it ended with this one's thaw.
+    /// Frozen, whoever by, it is asked for nothing: an older node waits out
+    /// the tenant's requests in flight at each freeze, every read after it
+    /// behind the longest of them, and takes over another's with it. Not
+    /// frozen, it is frozen by the move's name where a look found it so
+    /// before, or the move is an operator's to judge. Any other never was as
+    /// far as this router can tell -- its freeze never reached it, or the
+    /// move was undone since and this directory's copy is behind that -- and
+    /// frozen, a tenant that took its writes throughout was refused them for
+    /// as long as the target was down.
+    ///
+    /// A freeze another made meanwhile is left as it is
+    /// (`Tenants::hold_as`), a hand's or that of a move another router
+    /// makes: taken over by this move's name, it ended with this one's thaw.
     ///
     /// Only the file the directory names, as its node says which it holds --
     /// one of 0.2.0 where it is asked to take a file back, saying so in its
@@ -7657,6 +7676,18 @@ impl Router {
         if moving.as_ref() != Some(m) {
             return;
         }
+        match self.has_frozen(&n, &m.tenant) {
+            Some(false) => {}
+            Some(true) => {
+                self.stood().insert(m.tenant.clone(), m.id);
+                return;
+            }
+            None => return,
+        }
+        let stood = self.stood().get(&m.tenant) == Some(&m.id);
+        if !stood && self.judged().get(&m.tenant) != Some(&m.id) {
+            return;
+        }
         let base = format!("/_admin/tenants/{}", m.tenant);
         let lineage = format!("{base}/lineage");
         let named = match self.pool.call(&n.addr, "GET", &lineage, &n.token, b"") {
@@ -7672,8 +7703,36 @@ impl Router {
         };
         if there.is_empty() || placed.is_none_or(|id| there.contains(&id)) {
             let hold = br#"{"hold":true}"#;
-            let _ = self.as_holder(&n, "POST", &format!("{base}/freeze"), Some(m.id), hold);
+            let answer = self.as_holder(&n, "POST", &format!("{base}/freeze"), Some(m.id), hold);
+            if matches!(answer, Ok((200, _))) {
+                fennec_http::log!(
+                    "tenant `{}` took writes on `{}`, the source of a move not undone: frozen \
+                     again",
+                    m.tenant,
+                    m.from
+                );
+            }
         }
+    }
+
+    /// Whether `n` has `tenant` frozen: it lists what it has open, and a
+    /// frozen tenant is never closed. `None` where it did not say.
+    fn has_frozen(&self, n: &Node, tenant: &str) -> Option<bool> {
+        let open = self
+            .pool
+            .call(&n.addr, "GET", "/_admin/open", &n.token, b"");
+        let Ok((200, body)) = open else {
+            return None;
+        };
+        let open = fennec_core::json::parse_json(&String::from_utf8_lossy(&body));
+        let Ok(Value::List(open)) = open else {
+            return None;
+        };
+        let frozen = |t: &[(String, Value)]| {
+            field(t, "name") == Some(tenant)
+                && (t.iter()).any(|(k, v)| k == "frozen" && *v == Value::Bool(true))
+        };
+        Some((open.iter()).any(|t| matches!(t, Value::Object(t) if frozen(t))))
     }
 
     /// One look at the moves left ([`Self::undo_moves`]), as the checks'
@@ -7732,7 +7791,7 @@ impl Router {
     /// again only where a repair `asked`: its two copies were walked whole
     /// at every look. By its own id: kept by its tenant's name, a move
     /// judged once and ended by an operator had every later one of the
-    /// tenant passed over. Its source is held frozen at every look all the
+    /// tenant passed over. Its source is looked after at every look all the
     /// same, as that of any move another router may have ended is
     /// ([`Self::hold_source`]).
     pub(crate) fn undo_moves(&self, asked: bool) -> Vec<(String, String)> {
@@ -7777,7 +7836,7 @@ impl Router {
             if held.get(&m.tenant) == Some(&m.id) {
                 continue;
             }
-            let to = m.to.filter(|to| self.read_dir().node(to).is_some());
+            let to = (m.to.clone()).filter(|to| self.read_dir().node(to).is_some());
             let there = to.as_deref().is_some_and(&mut answers);
             if let (Some(to), false, false) = (&to, there, m.ours) {
                 let w = format!("its move is not undone: its target `{to}` does not answer");
@@ -7788,13 +7847,20 @@ impl Router {
                 continue;
             };
             match self.undo_move(&m.tenant, there) {
-                Ok(()) => drop(self.judged().remove(&m.tenant)),
+                Ok(()) => {
+                    self.judged().remove(&m.tenant);
+                    self.stood().remove(&m.tenant);
+                }
                 Err(Fail(status, w)) => {
                     let w = format!("its move is not undone: {w}");
                     if status == JUDGED
                         && self.judged().insert(m.tenant.clone(), m.id) != Some(m.id)
                     {
                         fennec_http::log!("tenant `{}`: {w}", m.tenant);
+                        // Held from here on, whatever a look found it.
+                        if !m.ours {
+                            self.hold_source(&m);
+                        }
                     }
                     failed.push((m.tenant, w));
                 }
