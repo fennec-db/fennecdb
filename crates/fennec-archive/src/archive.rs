@@ -908,31 +908,45 @@ pub(crate) fn written_into(
 pub(crate) enum Took {
     /// It goes on from where the hello says, from an image or not.
     Went,
-    /// The image is of a history that does not lead from the archive's
-    /// place, and at or before it: a database restored to an earlier
-    /// moment, or another of the same name. Taken here, its writes would
-    /// land among changes of the same numbers the archive holds -- a
-    /// segment of the same name written over -- so it is not taken.
+    /// The image is not of the database the archive holds, as it stood at
+    /// the archive's place: of a history that does not lead from the place,
+    /// at or before it -- a database restored to an earlier moment, or
+    /// another of the same name -- or another database's, wherever it is.
+    /// Taken here, its writes would land among changes of the same numbers
+    /// the archive holds -- a segment of the same name written over -- or
+    /// after them, one archive then holding two databases; so it is not
+    /// taken.
     Diverged,
 }
 
 impl Took {
     /// A stream's hello judged against an archive's place, wherever the
-    /// archive is: at `at` on `history` (its id), holding an image or not;
+    /// archive is: at `at` on the history `ours`, holding an image or not;
     /// the hello at `seq` of `theirs`, bringing an image or not. An image
     /// on a history that does not lead from the place, at or before it, is
     /// [`Took::Diverged`] -- unless the archive ends on an image whose own
     /// history `theirs` goes on from, which `ends_on_image` answers from
-    /// the archive's own store, asked last and only then. Without an
-    /// image, a hello somewhere else than the place is refused. A
-    /// directory's archive ([`Archive::hello_with`]) and a node's root in a
-    /// bucket (`node_archive::bucket`) both call it.
+    /// the archive's own store, that image's history or none, asked last
+    /// and only then. Past the place nothing of it lands among the
+    /// archive's changes, and a fork of the database it holds goes on from
+    /// its image: a replica promoted short of the archive's last writes
+    /// does. Another database's is diverged there too, told by its
+    /// lineage's first id, which every fork keeps
+    /// ([`fennec_core::history::History::forked`]): an archiver of B given
+    /// A's archive, B further on than A ever was, ended it on B's image,
+    /// and A's own was refused from then on. A history of no lineage names
+    /// no database: a primary's before it had one of its own, and an
+    /// archive's of backups alone, whose last image's is asked for it.
+    /// Without an image, a hello somewhere else than the place is refused.
+    /// A directory's archive ([`Archive::hello_with`]), a line in a bucket
+    /// (`bucket_line::follow`) and a node's root there
+    /// (`node_archive::bucket`) each call it.
     pub(crate) fn judge(
-        (at, history, holds_image): (u64, u64, bool),
+        (at, ours, holds_image): (u64, &History, bool),
         theirs: &History,
         seq: u64,
         brings_image: bool,
-        ends_on_image: &mut dyn FnMut() -> io::Result<bool>,
+        ends_on_image: &mut dyn FnMut() -> io::Result<Option<History>>,
     ) -> io::Result<Took> {
         if !brings_image {
             return match seq == at {
@@ -940,10 +954,43 @@ impl Took {
                 false => Err(io::Error::other("the primary started somewhere else")),
             };
         }
-        if holds_image && seq <= at && !theirs.continues(history, at, seq) && !ends_on_image()? {
-            return Ok(Took::Diverged);
+        if !holds_image {
+            return Ok(Took::Went);
         }
-        Ok(Took::Went)
+        let diverged = if seq > at {
+            let another = |ours: &History| match (ours.lineage.first(), theirs.lineage.first()) {
+                (Some(a), Some(b)) => a.0 != b.0,
+                _ => false,
+            };
+            match ours.lineage.is_empty() {
+                true => ends_on_image()?.is_some_and(|ours| another(&ours)),
+                false => another(ours),
+            }
+        } else {
+            let leads = |ours: &History| theirs.continues(ours.current(), at, seq);
+            !leads(ours) && !ends_on_image()?.is_some_and(|ours| leads(&ours))
+        };
+        Ok(match diverged {
+            true => Took::Diverged,
+            false => Took::Went,
+        })
+    }
+
+    /// The refusal of a hello [`Took::Diverged`] from the place `at`: `what`
+    /// it is, an archive or a line, `at`, and `own`, where to archive the
+    /// primary instead.
+    pub(crate) fn refused(seq: u64, at: u64, (what, own): (&str, &str)) -> io::Error {
+        let why = match seq > at {
+            true => format!("it is another database, and {what} holds one"),
+            false => format!(
+                "it was restored to an earlier moment, or is another database. Its writes would \
+                 land among those {what} holds"
+            ),
+        };
+        corrupt(format!(
+            "the primary is at change {seq} on a history that does not lead from {what}'s \
+             change {at}: {why}; archive it {own} of its own"
+        ))
     }
 }
 
@@ -2109,12 +2156,7 @@ impl Archive {
         let mut take = |out: &mut dyn Write| rx.take_image(len.unwrap_or(0), out);
         let incoming = len.map(|_| &mut take as Incoming<'_>);
         if self.hello_with(&mut w, incoming, seq, lineage)? == Took::Diverged {
-            return Err(corrupt(format!(
-                "the primary is at change {seq} on a history that does not lead from \
-                 this archive's change {at}: it was restored to an earlier moment, or \
-                 is another database. Its writes would land among those the archive \
-                 holds; archive it into a directory of its own"
-            )));
+            return Err(Took::refused(seq, at, ("this archive", "into a directory")));
         }
         if let Some(len) = len {
             report(&format!(
@@ -2395,8 +2437,8 @@ impl Archive {
             lineage,
             following: true,
         };
-        let place = (w.at, w.history.current(), w.images);
-        let mut ends_on_image = || self.ends_on_image_of(w, &theirs, seq);
+        let place = (w.at, &w.history, w.images);
+        let mut ends_on_image = || self.ends_on_image(w);
         let took = Took::judge(place, &theirs, seq, image.is_some(), &mut ends_on_image)?;
         if took == Took::Diverged {
             return Ok(Took::Diverged);
@@ -2433,7 +2475,7 @@ impl Archive {
             // image needs nothing, so a node's first pass pays no sync a
             // tenant: without its history a new archive asks for an image
             // again, and an image without one is read for it
-            // (`ends_on_image_of`).
+            // (`ends_on_image`).
             if taken && had {
                 self.sync_dir()?;
             }
@@ -2457,14 +2499,16 @@ impl Archive {
         Ok(Took::Went)
     }
 
-    /// Whether the archive ends at an image, no segment reaching it, whose
-    /// own history `theirs` goes on from: a crash landed a hello's image and
-    /// not the `history` written after it, which a new archive lacks or an
-    /// old one has a lineage behind. Without this, the primary sending that
-    /// image again, nothing written since, was refused as another database.
-    /// Read only where the `history` file would refuse it, so a hello pays
-    /// nothing for it; an image `consolidate` took is not asked, since a
-    /// segment reaches it and its history is its base image's.
+    /// The history of the image the archive ends at, where no segment
+    /// reaches that end: a crash landed a hello's image and not the
+    /// `history` written after it, which a new archive lacks or an old one
+    /// has a lineage behind, and an archive of backups alone has none.
+    /// Without this, the primary sending that image again, nothing written
+    /// since, was refused as another database. Read only where the
+    /// `history` file would refuse the primary, or says nothing
+    /// ([`Took::judge`]), so a hello pays nothing for it; an image
+    /// `consolidate` took is not asked, since a segment reaches it and its
+    /// history is its base image's.
     ///
     /// It also takes a sibling fork: the history file moved by `lineage`
     /// (a promotion here) with nothing written after it, and a hello from
@@ -2475,15 +2519,14 @@ impl Archive {
     /// write of which is here to be mixed with `theirs`. It is the archive a
     /// crash before `lineage`'s sync leaves, which the `history` file takes
     /// anyway; the other fork saying hello later is refused, as any is.
-    fn ends_on_image_of(&self, w: &Writer, theirs: &History, seq: u64) -> io::Result<bool> {
+    fn ends_on_image(&self, w: &Writer) -> io::Result<Option<History>> {
         if w.segment.is_some() {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(&(_, time)) = self.images()?.iter().rev().find(|i| i.0 == w.at) else {
-            return Ok(false);
+            return Ok(None);
         };
-        let ours = self.image_history(w.at, time)?;
-        Ok(theirs.continues(ours.current(), w.at, seq))
+        self.image_history(w.at, time).map(Some)
     }
 
     /// The history the image of change `seq` taken at `time` holds, read off
@@ -4068,8 +4111,12 @@ fn names_synced(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    /// Every case of a hello against a place, wherever the place is kept:
-    /// a directory's and a bucket's archives both judge by it.
+    /// Every case of a hello against a place, wherever the place is kept: a
+    /// directory's archive, a line in a bucket and a node's root there each
+    /// judge by it. Mutations: a hello past the place taken whatever its
+    /// lineage; judged there by `continues`, which refuses the fork of a
+    /// replica promoted short of it; a history of no lineage held to be
+    /// another database's.
     #[test]
     fn a_hello_is_judged_against_a_place() {
         let h = |lineage: Vec<(u64, u64)>| History {
@@ -4078,43 +4125,79 @@ mod tests {
         };
         let ours = h(vec![(7, 0)]);
         let forked = h(vec![(7, 0), (9, 10)]);
-        let other = h(vec![(8, 0)]);
-        let mut never = || -> io::Result<bool> { panic!("asked where it need not be") };
-        let mut yes = || -> io::Result<bool> { Ok(true) };
-        let mut no = || -> io::Result<bool> { Ok(false) };
+        let (other, root) = (h(vec![(8, 0)]), h(vec![]));
+        let mut never = || -> io::Result<Option<History>> { panic!("asked where it need not be") };
+        let mut none = || -> io::Result<Option<History>> { Ok(None) };
+        let ends_on = |h: &History| {
+            let h = h.clone();
+            move || -> io::Result<Option<History>> { Ok(Some(h.clone())) }
+        };
+        let (mut on_ours, mut on_other) = (ends_on(&ours), ends_on(&other));
+        let judge = |held: (&History, bool),
+                     theirs: &History,
+                     seq,
+                     brings,
+                     image: &mut dyn FnMut() -> io::Result<Option<History>>| {
+            Took::judge((20, held.0, held.1), theirs, seq, brings, image)
+        };
         // No image: at the place, or refused.
         assert_eq!(
-            Took::judge((20, 7, true), &ours, 20, false, &mut never).unwrap(),
+            judge((&ours, true), &ours, 20, false, &mut never).unwrap(),
             Took::Went
         );
-        assert!(Took::judge((20, 7, true), &ours, 21, false, &mut never).is_err());
-        // An image past the place, or at it on a history leading from it.
-        assert_eq!(
-            Took::judge((20, 7, true), &other, 21, true, &mut never).unwrap(),
-            Took::Went
-        );
-        assert_eq!(
-            Took::judge((20, 7, true), &ours, 20, true, &mut never).unwrap(),
-            Took::Went
-        );
+        assert!(judge((&ours, true), &ours, 21, false, &mut never).is_err());
         // No image held: any image goes.
+        for (theirs, seq) in [(&other, 5), (&other, 21), (&forked, 5)] {
+            assert_eq!(
+                judge((&ours, false), theirs, seq, true, &mut never).unwrap(),
+                Took::Went
+            );
+        }
+        // An image past the place: of the database the archive holds, a fork
+        // that left it short of the place too; another's is not taken.
+        for (theirs, took) in [
+            (&ours, Took::Went),
+            (&forked, Took::Went),
+            (&root, Took::Went),
+            (&other, Took::Diverged),
+        ] {
+            assert_eq!(
+                judge((&ours, true), theirs, 21, true, &mut never).unwrap(),
+                took
+            );
+        }
+        // On an archive that names no lineage, by the image it ends on, or
+        // not at all.
+        for (image, took) in [
+            (&mut on_ours as &mut dyn FnMut() -> _, Took::Went),
+            (&mut on_other, Took::Diverged),
+            (&mut none, Took::Went),
+        ] {
+            assert_eq!(
+                judge((&root, true), &forked, 21, true, image).unwrap(),
+                took
+            );
+        }
+        // At the place on a history leading from it.
         assert_eq!(
-            Took::judge((20, 7, false), &other, 5, true, &mut never).unwrap(),
+            judge((&ours, true), &ours, 20, true, &mut never).unwrap(),
             Took::Went
         );
         // At or before the place on another history: diverged, unless the
         // archive ends on an image of a history it goes on from.
+        for (theirs, seq) in [(&other, 20), (&forked, 5), (&forked, 20)] {
+            assert_eq!(
+                judge((&ours, true), theirs, seq, true, &mut none).unwrap(),
+                Took::Diverged
+            );
+        }
         assert_eq!(
-            Took::judge((20, 7, true), &other, 20, true, &mut no).unwrap(),
-            Took::Diverged
-        );
-        assert_eq!(
-            Took::judge((20, 7, true), &forked, 5, true, &mut no).unwrap(),
-            Took::Diverged
-        );
-        assert_eq!(
-            Took::judge((20, 7, true), &other, 20, true, &mut yes).unwrap(),
+            judge((&ours, true), &other, 20, true, &mut on_other).unwrap(),
             Took::Went
+        );
+        assert_eq!(
+            judge((&ours, true), &other, 20, true, &mut on_ours).unwrap(),
+            Took::Diverged
         );
     }
 

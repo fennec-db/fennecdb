@@ -61,7 +61,7 @@ impl Primary {
         }
     }
 
-    fn seq(&self) -> u64 {
+    pub(crate) fn seq(&self) -> u64 {
         self.db.read().unwrap().change_seq()
     }
 }
@@ -1754,6 +1754,89 @@ fn whole(arch: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
+/// An archive holds one database: an archiver given another's primary is
+/// refused wherever that one stands, the archive as it was. Past the
+/// archive's end its image was taken as the database going on: a restore to
+/// the end gave the other database, and the one archived was refused from
+/// then on. An archive an archiver wrote tells it by its `history`, one of
+/// backups alone by the image it ends on. The database it holds, forked
+/// short of its end, goes on past it from an image -- a primary restored to
+/// an earlier moment here, a replica promoted short of the archive's last
+/// writes where the primary is lost.
+#[test]
+fn an_archiver_of_another_database_is_refused_wherever_it_stands() {
+    let d = dir("another");
+    let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
+    p.exec("create collection c (x int)");
+    let (arch, alone) = (d.join("archive"), d.join("alone"));
+    let a = archiver(&arch, &p.url);
+    first_image(&arch);
+    for i in 0..5 {
+        p.exec(&format!("put c {{x: {i}}}"));
+    }
+    archived(&arch, p.seq());
+    a.finish();
+    std::fs::create_dir_all(&alone).unwrap();
+    let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+    archive::backup(&upstream, &alone, None).unwrap();
+    let end = p.seq();
+
+    let other = primary(&d.join("other.fennec"), replication::DEFAULT_BUFFER);
+    other.exec("create collection u (w int)");
+    let refused = |arch: &Path, why: &str| {
+        let before = whole(arch);
+        let upstream = Upstream::new(&other.url, TOKEN.into()).unwrap();
+        let e = Archive::new(arch)
+            .unwrap()
+            .follow(&upstream, &AtomicBool::new(false), &|line| {
+                panic!("went on: {line}")
+            })
+            .unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the primary is at change {} on a history that does not lead from this \
+                 archive's change {end}: {why}; archive it into a directory of its own",
+                other.seq()
+            )
+        );
+        assert!(whole(arch) == before, "a refusal changed the archive");
+    };
+    assert!(other.seq() < end);
+    for arch in [&arch, &alone] {
+        refused(
+            arch,
+            "it was restored to an earlier moment, or is another database. Its writes would \
+             land among those this archive holds",
+        );
+    }
+    while other.seq() <= end {
+        other.exec("put u {w: 1}");
+    }
+    for arch in [&arch, &alone] {
+        refused(arch, "it is another database, and this archive holds one");
+    }
+
+    let back = d.join("back.fennec");
+    drop(restored(&arch, &back, Target::Change(end - 2)));
+    let q = primary(&back, replication::DEFAULT_BUFFER);
+    while q.seq() <= end {
+        q.exec("put c {x: 100}");
+    }
+    let then = rows(&p.db.read().unwrap(), "get c");
+    for (arch, at) in [(&arch, "arch"), (&alone, "alone")] {
+        let a = archiver(arch, &q.url);
+        archived(arch, q.seq());
+        a.finish();
+        let (db, _) = restored(arch, &d.join(format!("{at}-end.fennec")), Target::End);
+        assert_eq!(rows(&db, "get c"), rows(&q.db.read().unwrap(), "get c"));
+        let out = d.join(format!("{at}-then.fennec"));
+        let (db, _) = restored(arch, &out, Target::Change(end));
+        assert_eq!(rows(&db, "get c"), then);
+    }
+}
+
 /// A backup into `arch`, refused for a history that does not lead from its
 /// change `end`, with nothing of the archive changed.
 fn not_led(p: &Primary, arch: &Path, end: u64) {
@@ -2000,7 +2083,7 @@ fn an_image_whose_history_a_crash_lost_goes_on() {
 }
 
 /// The image the archive ends at is held to its change before its history
-/// is read for a hello (`ends_on_image_of`), as `verify` holds every image:
+/// is read for a hello (`ends_on_image`), as `verify` holds every image:
 /// one holding another change than its name says is refused as the corrupt
 /// file it is, never read for what it does not vouch for.
 #[test]

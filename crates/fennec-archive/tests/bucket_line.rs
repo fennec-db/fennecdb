@@ -1405,6 +1405,82 @@ impl Following {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         self.done.join().unwrap()
     }
+
+    /// How it ended by itself, [`BOUND`] at most: refused.
+    fn refused(self) -> std::io::Error {
+        self.until("the archiver was not refused", || self.done.is_finished());
+        self.done.join().unwrap().unwrap_err()
+    }
+}
+
+/// A line holds one database: an archiver of another's primary is refused
+/// wherever that one stands, putting nothing of it, and the generation it
+/// claimed is ended so that the next start takes the line at once. Past the
+/// line's end its image was taken as the line going on. The database the
+/// line holds, forked short of its end, goes on past it from an image.
+/// Mutation: the place judged by its change alone (`seq <= at`).
+#[test]
+fn a_line_is_refused_another_databases_primary_wherever_it_stands() {
+    let d = dir("another");
+    let settle = Duration::from_secs(3600);
+    let made = |name: &str, notes: usize| {
+        let p = crate::archive::primary(&d.join(name), 1 << 20);
+        p.exec("create collection notes (n int)");
+        for n in 0..notes {
+            p.exec(&format!("put notes {{n: {n}}}"));
+        }
+        p
+    };
+    let p = made("p.fennec", 4);
+    let m = MemObjects::new();
+    let line = || line_of(m.client(), None);
+    let end = || {
+        read::line_end(&line(), &read::View::read(&line()).unwrap())
+            .unwrap()
+            .0
+    };
+    let a = following(line(), &p.url, settle);
+    a.until("the line did not reach the primary", || end() == p.seq());
+    p.exec("put notes {n: 4}");
+    a.until("the line did not reach the write", || end() == p.seq());
+    a.finish().unwrap();
+    let at = p.seq();
+    for (gen, notes, why) in [
+        (
+            2,
+            1,
+            "it was restored to an earlier moment, or is another database. Its writes would \
+             land among those the line holds",
+        ),
+        (3, 9, "it is another database, and the line holds one"),
+    ] {
+        let other = made(&format!("other-{notes}.fennec"), notes);
+        assert_eq!(other.seq() > at, notes == 9);
+        let e = following(line(), &other.url, settle).refused();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the primary is at change {} on a history that does not lead from the line's \
+                 change {at}: {why}; archive it under a prefix of its own",
+                other.seq()
+            )
+        );
+        assert!(m.keys().contains(&Name::End(gen).key()), "{:?}", m.keys());
+        assert_eq!(end(), at);
+    }
+    // The line's own database, restored to an earlier moment and gone on
+    // past the line's end.
+    let back = d.join("back.fennec");
+    read::restore(&line(), &back, Target::Change(at - 1), &d.join("s")).unwrap();
+    let q = crate::archive::primary(&back, 1 << 20);
+    while q.seq() <= at {
+        q.exec("put notes {n: 100}");
+    }
+    let a = following(line(), &q.url, settle);
+    a.until("the line did not go on", || end() == q.seq());
+    a.finish().unwrap();
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A line's archiver sweeps the uploads in parts earlier generations left

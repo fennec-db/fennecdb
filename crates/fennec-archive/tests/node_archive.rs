@@ -1044,30 +1044,46 @@ fn a_tenant_deleted_while_the_stream_is_busy_is_gone_from_the_delete() {
 
 /// A tenant deleted and made again while the archiver was away is heard of
 /// as the new tenant alone: the line it moves aside is noted gone, by the
-/// time the node said hello to the new one at the latest.
+/// time the node said hello to the new one at the latest. Past the old
+/// line's end too: the new tenant's image was taken there as that line
+/// going on, one line holding two databases, told apart by the lineage each
+/// was made as.
 #[test]
 fn a_line_moved_aside_while_the_archiver_was_away_is_noted_gone() {
-    let d = scratch("aside-gone");
-    let n = node(&d.join("node"), None);
-    let e = made(&n, "e", 3);
-    let root = d.join("root");
-    let a = archiver(&root, &n.url);
-    archived(&root.join("e"), seq(&e));
-    a.finish();
-    drop(e);
-    n.tenants.delete("e").unwrap();
-    drop(n.tenants.create("e").unwrap());
-    let a = archiver(&root, &n.url);
-    let aside = || {
-        node_archive::lines(&root)
-            .unwrap()
-            .into_iter()
-            .find(|l| l.tenant == "e" && !l.current)
-    };
-    until("the old line was not moved aside", || aside().is_some());
-    archived(&root.join("e"), 0);
-    a.finish();
-    assert!(gone(&aside().unwrap().dir).is_some());
+    for again in [None, Some(9)] {
+        let d = scratch(&format!("aside-gone-{}", again.is_some()));
+        let n = node(&d.join("node"), None);
+        let e = made(&n, "e", 3);
+        let root = d.join("root");
+        let a = archiver(&root, &n.url);
+        archived(&root.join("e"), seq(&e));
+        a.finish();
+        let (end, old) = (seq(&e), rows(&e.db.read().unwrap(), "get notes"));
+        drop(e);
+        n.tenants.delete("e").unwrap();
+        let e = match again {
+            Some(notes) => made(&n, "e", notes),
+            None => n.tenants.create("e").unwrap(),
+        };
+        assert_eq!(seq(&e) > end, again.is_some());
+        let a = archiver(&root, &n.url);
+        let aside = || {
+            node_archive::lines(&root)
+                .unwrap()
+                .into_iter()
+                .find(|l| l.tenant == "e" && !l.current)
+        };
+        until("the old line was not moved aside", || aside().is_some());
+        archived(&root.join("e"), seq(&e));
+        drop(e);
+        a.finish();
+        let aside = aside().unwrap().dir;
+        assert!(gone(&aside).is_some());
+        assert_eq!(
+            rows(&restored(&aside, &d.join("old.fennec")), "get notes"),
+            old
+        );
+    }
 }
 
 /// A tenant made again after a delete, then gone by other means -- its file

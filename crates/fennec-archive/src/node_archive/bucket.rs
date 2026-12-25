@@ -1373,8 +1373,8 @@ fn message_in(
                              holds"
                         )));
                     }
-                    let place = (r.at, r.history.current(), r.image);
-                    Took::judge(place, &theirs, seq, false, &mut || Ok(false))?;
+                    let place = (r.at, &r.history, r.image);
+                    Took::judge(place, &theirs, seq, false, &mut || Ok(None))?;
                     if theirs.lineage != r.history.lineage {
                         s.push(&t, Op::History(theirs.clone()));
                         r.history = theirs;
@@ -1387,8 +1387,8 @@ fn message_in(
                     // nothing lost, a line more.
                     let took = match r.line {
                         true => {
-                            let place = (r.at, r.history.current(), r.image);
-                            Took::judge(place, &theirs, seq, true, &mut || Ok(false))?
+                            let place = (r.at, &r.history, r.image);
+                            Took::judge(place, &theirs, seq, true, &mut || Ok(None))?
                         }
                         false => Took::Diverged,
                     };
