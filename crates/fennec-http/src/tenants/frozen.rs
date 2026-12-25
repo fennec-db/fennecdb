@@ -876,4 +876,73 @@ mod tests {
         assert_eq!(restarted(&dir), FREE);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// A freeze asked again by the move whose freeze stands waits for
+    /// nobody: what was in flight as it was made has ended, and no write
+    /// began since. A router asks for a source's at each of its looks, and
+    /// waiting as the first did, each held every read of the tenant behind
+    /// the longest one running, a millisecond's 10.4 s beside one of 10.8.
+    /// So after a restart, and where the disk would not keep the freeze. One
+    /// asked while the first waits still waits with it.
+    #[test]
+    fn a_freeze_asked_again_waits_for_no_read() {
+        for how in ["kept", "kept over a restart", "not kept"] {
+            let (dir, reg) = made("frozen-again");
+            FAILS.with(|f| f.set((how == "not kept").then_some("freeze written")));
+            assert!(reg.freeze_as("t", Some(0xa1)).unwrap().is_some());
+            FAILS.with(|f| f.set(None));
+            assert_eq!(dir.join("t.frozen").exists(), how != "not kept");
+            let left = (how == "kept over a restart").then(|| killed(&dir, "frozen-again-left"));
+            let reg = Arc::new(left.as_ref().map_or_else(|| reg, |d| replicating(d)));
+            let t = reg.get("t").unwrap();
+            let reading = t.enter();
+            let (tell, told) = std::sync::mpsc::channel();
+            let asking = {
+                let reg = Arc::clone(&reg);
+                std::thread::spawn(move || {
+                    for hold in [true, false] {
+                        let id = match hold {
+                            true => reg.hold_as("t", Some(0xa1)),
+                            false => reg.freeze_as("t", Some(0xa1)),
+                        };
+                        let _ = tell.send(id.is_ok_and(|id| id.is_some()));
+                    }
+                })
+            };
+            for _ in 0..2 {
+                let answered = told.recv_timeout(Duration::from_secs(30));
+                assert_eq!(answered, Ok(true), "{how}: it waited for a read");
+            }
+            drop(reading);
+            asking.join().unwrap();
+            drop(t);
+            for d in [Some(dir), left].into_iter().flatten() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+
+        let (dir, reg) = made("frozen-again-early");
+        let reg = Arc::new(reg);
+        let t = reg.get("t").unwrap();
+        let writing = t.enter();
+        let (tell, told) = std::sync::mpsc::channel();
+        let asking: Vec<_> = (0..2)
+            .map(|_| {
+                let (reg, tell) = (Arc::clone(&reg), tell.clone());
+                std::thread::spawn(move || {
+                    let id = reg.freeze_as("t", Some(0xa1));
+                    let _ = tell.send(id.is_ok());
+                })
+            })
+            .collect();
+        let early = told.recv_timeout(Duration::from_millis(200));
+        assert!(early.is_err(), "answered with a write in flight");
+        drop(writing);
+        for a in asking {
+            a.join().unwrap();
+            assert_eq!(told.recv(), Ok(true));
+        }
+        drop(t);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

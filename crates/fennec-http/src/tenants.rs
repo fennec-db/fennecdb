@@ -129,6 +129,11 @@ pub(crate) struct Fence {
     /// The move whose freeze stands, 0 for one naming none
     /// ([`Tenants::freeze_as`]).
     by: AtomicU64,
+    /// The move whose freeze has waited out the requests in flight as it was
+    /// made, 0 for none: asked for again, it waits for none. Waiting takes
+    /// the gate alone, each request after it, a read too, behind the longest
+    /// one running, and a router asks at every look ([`Tenants::hold_as`]).
+    still: AtomicU64,
     /// Held as a freeze is made, as its note is written and as a thaw ends
     /// both ([`Self::noting`]). A thaw landing while its freeze's note was
     /// on its way to the disk left the note of a move undone, and the next
@@ -155,6 +160,19 @@ impl Fence {
     fn freeze(&self, by: u64) {
         self.by.store(by, Ordering::SeqCst);
         self.frozen.store(true, Ordering::SeqCst);
+    }
+
+    /// Takes writes again.
+    fn thaw(&self) {
+        self.still.store(0, Ordering::SeqCst);
+        self.frozen.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the freeze of the move `of` stands, nothing in flight from
+    /// before it ([`Fence::still`]): asked under [`Self::noting`].
+    fn is_still(&self, of: Option<u64>) -> bool {
+        let still = self.still.load(Ordering::SeqCst);
+        still != 0 && of == Some(still) && self.frozen_by() == of
     }
 
     /// The move whose freeze stands, `None` where none does.
@@ -2381,6 +2399,7 @@ impl Tenants {
         let (seq, follows) = (db.change_seq(), db.history().following);
         if let Some(by) = self.freezes.standing(name, taken, seq, follows) {
             fence.freeze(by);
+            fence.still.store(by, Ordering::SeqCst);
         }
         let db = Arc::new(RwLock::new(db));
         crate::link::beside(&format!("tenant `{name}`"), &db);
@@ -2999,25 +3018,29 @@ impl Tenants {
             Err(Refused(409, why))
         };
         let t = self.get(name)?;
-        let anothers = {
+        let (anothers, still) = {
             // One step with a thaw's, whose look at whose freeze stands and
             // its end no other's lands between.
             let _turn = t.fence.noting();
             if of.is_some_and(|id| self.undone().contains(&id)) {
                 return ended();
             }
+            let still = t.fence.is_still(of);
             let anothers = t.is_frozen() && t.fence.frozen_by() != of;
             if !(hold && anothers) {
                 t.fence.freeze(of.unwrap_or(0));
             }
-            anothers
+            (anothers, still)
         };
         if hold && anothers {
             return Ok(self.identity(name, true));
         }
         // The turn let go through this, which waits for a request as long as
-        // one takes: a thaw meanwhile ends the freeze rather than wait.
-        drop(t.fence.gate.write().unwrap_or_else(|e| e.into_inner()));
+        // one takes: a thaw meanwhile ends the freeze rather than wait. Once
+        // a freeze ([`Fence::still`]).
+        if !still {
+            drop(t.fence.gate.write().unwrap_or_else(|e| e.into_inner()));
+        }
         let id = self.identity(name, true);
         let Some(by) = of else {
             return Ok(id);
@@ -3029,7 +3052,7 @@ impl Tenants {
         match t.fence.frozen_by() {
             None => return ended(),
             Some(now) if now != by => return Ok(id),
-            Some(_) => {}
+            Some(_) => t.fence.still.store(by, Ordering::SeqCst),
         }
         if let Err(e) = self.keep_freeze(&t, by, id) {
             // Answered all the same: a node whose disk is full is one its
@@ -3111,7 +3134,7 @@ impl Tenants {
             if anothers {
                 return Ok(true);
             }
-            t.fence.frozen.store(false, Ordering::SeqCst);
+            t.fence.thaw();
             // A thaw naming no move ends the ones it met as one naming each
             // does: a router freezing the source again for a move it holds
             // for an operator (`fennec-shard`'s `undo_moves`) is told so, and
