@@ -141,3 +141,39 @@ export function schedule(fennec: Fennec<any>, storage: Storage, options?: Mainte
  * rejection.
  */
 export function maintain(fennec: Fennec<any>, storage: Storage, options?: MaintenanceOptions): Promise<Maintained>;
+
+/** What `copyTo` uses of an R2 bucket's binding: a stream put whole, or not at all. `T` is what its `put` answers, an `R2Object`. */
+export interface CopiesInto<T = unknown> {
+  put(key: string, value: ReadableStream): Promise<T>;
+}
+
+/** What `takeFrom` uses of an R2 bucket's binding. */
+export interface CopiesFrom {
+  get(key: string, options?: { onlyIf?: { etagMatches?: string } }): Promise<{ size: number; etag: string; body: ReadableStream } | null>;
+}
+
+/**
+ * Copies the stored database into `bucket`, an R2 bucket's binding, as the
+ * object `object`: every write made before the call, in the bytes a
+ * `.fennec` file holds. Resolves to what the bucket's `put` does. An object
+ * of that name stands until the whole copy is in its place, and requests
+ * run on meanwhile. Rejects as `persist` does where the writes were not
+ * stored; a copy that fails otherwise fails nothing but itself.
+ */
+export function copyTo<T>(fennec: Fennec<any>, storage: Storage, bucket: CopiesInto<T>, object: string, options?: Options): Promise<T>;
+
+/**
+ * Takes the copy `object` of `bucket` in as the database kept under `key`:
+ * what `copyTo` put there, or any `.fennec` file. Resolves to false where
+ * the bucket holds none, to true once it is stored, and later `persist`
+ * calls go on from it. The database has a history of its own from then on.
+ *
+ * Into an empty object alone: `fennec` just opened and nothing written into
+ * it, nothing but an empty database kept under `key`. Rejects otherwise, and
+ * for a copy that is no database or is cut short, with nothing stored.
+ *
+ * Every other call on `fennec` is refused meanwhile: call it inside
+ * `blockConcurrencyWhile`, and catch its rejection there, as one thrown out
+ * of that callback resets the object.
+ */
+export function takeFrom(fennec: Fennec<any>, storage: Storage, bucket: CopiesFrom, object: string, options?: Options): Promise<boolean>;

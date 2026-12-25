@@ -173,16 +173,21 @@ export function checkpoint(fennec, storage, options = {}) {
  */
 export async function restore(fennec, storage, { key = 'fennec' } = {}) {
   if (released.has(fennec)) throw failure({ key, released: true });
+  const at = await loaded(fennec, storage, key);
+  if (!at) return false;
+  kept.set(fennec, Object.assign(state(fennec, storage, key), at));
+  return true;
+}
+
+/** Loads what `persist` keeps under `key`, its journal started; resolves to where it stands in storage, or to null when there is none. */
+async function loaded(fennec, storage, key) {
   const found = storage.sql ? keptRows(storage.sql, key) : await keptValues(storage, key);
-  if (!found) return false;
+  if (!found) return null;
   const taken = await load(fennec, found.length, found.parts);
   fennec.journal();
-  const s = state(fennec, storage, key);
   // A last write cut short is cut off by the load: appended after, a write
   // would be read back as the rest of it, so the next flush is an image.
-  Object.assign(s, found.at, { torn: taken < found.length });
-  kept.set(fennec, s);
-  return true;
+  return { ...found.at, torn: taken < found.length, deadAtImage: 0 };
 }
 
 /**
@@ -550,6 +555,246 @@ function arm(storage, at, slack, ringing, now) {
   return run;
 }
 
+// ------------------------------------------------------------------ copies
+//
+// The rows storage holds are, end to end, the bytes a `.fennec` file holds:
+// an image, then the writes since. So a copy of the database is those rows
+// as one object in an R2 bucket, which `fennec` and `fennec-server` open as
+// any file, and which an object takes in as its own: another one, or the
+// same once its class was deleted and its storage with it.
+
+/** How often `copyTo` begins at most, a new image having dropped the rows it was reading. */
+const TRIES = 4;
+
+/**
+ * Copies the database `persist` keeps in `storage` into `bucket`, an R2
+ * bucket's binding, as the object `object`: every write made before the
+ * call, in the bytes a `.fennec` file holds. Resolves to what the bucket's
+ * `put` does, its `size` and `etag` among it. An object of that name stands
+ * as it was until the whole copy is in its place.
+ *
+ * Requests run on meanwhile: the rows are read one at a time, each once the
+ * bucket took the one before, and a write stored after the copy began is no
+ * part of it. A new image drops the rows it replaces, and the copy then
+ * begins again from the new ones.
+ */
+export async function copyTo(fennec, storage, bucket, object, options = {}) {
+  const stored = persist(fennec, storage, options);
+  const s = kept.get(fennec);
+  await stored;
+  for (let tries = 1; ; tries++) {
+    const copy = s.sql ? standingRows(s) : await keptValues(storage, s.key);
+    try {
+      return await send(bucket, object, copy.length, copy.parts());
+    } catch (e) {
+      // The bucket's own failure, but where the generation read is no
+      // longer the one stored.
+      if (tries === TRIES || s.failed || s.gen === copy.at.gen) throw e;
+    }
+  }
+}
+
+/** Puts `parts`, `length` bytes in all, into `bucket` as `object`; resolves to what its `put` does. */
+async function send(bucket, object, length, parts) {
+  // R2 takes a stream only where it is told the length first.
+  const { readable, writable } = new FixedLengthStream(length);
+  const writer = writable.getWriter();
+  let failed = null;
+  const sent = (async () => {
+    for await (const part of parts) await writer.write(part);
+    await writer.close();
+  })().catch((e) => {
+    failed ??= e;
+    return writer.abort(e).catch(() => {});
+  });
+  try {
+    return await bucket.put(object, readable);
+  } catch (e) {
+    // What stopped the rows, where that is what failed the put; and none of
+    // them is read on for a put that failed by itself.
+    const why = (failed ??= e);
+    await writer.abort(why).catch(() => {});
+    await sent;
+    throw why;
+  }
+}
+
+/**
+ * Takes the copy `object` of `bucket` in as this object's database, kept
+ * under `key` of `storage`: what `copyTo` put there, or any `.fennec` file,
+ * a server's among them. Resolves to false where the bucket holds none, and
+ * to true once the database is stored; later `persist` calls go on from it.
+ *
+ * Into an empty object alone, as the copy would replace what is there:
+ * `fennec` just opened with nothing written into it, and nothing kept under
+ * `key` but an empty database. A copy that is no database, or is cut short,
+ * stores nothing and leaves `fennec` empty.
+ *
+ * The database has a history of its own from here on, as a backup a server
+ * restores has (`fennec_core::history`). One copy may be taken into two
+ * objects, or into one while the object it was made of writes on, and both
+ * then give their next writes the same change numbers: only the history
+ * tells a replica of the one, or a cursor into it, from the other's.
+ *
+ * Every other call on `fennec` is refused meanwhile, so an object calls this
+ * with every other event held back (`blockConcurrencyWhile`), as it does
+ * `restore`, and catches a rejection in there: one thrown out of that
+ * callback resets the object.
+ */
+export async function takeFrom(fennec, storage, bucket, object, options = {}) {
+  const { key = 'fennec', piece } = options;
+  const was = kept.get(fennec);
+  if (released.has(fennec) || was?.failed) return refused(was ?? { key, released: true });
+  if (was) await settled(was);
+  // An empty database may be kept already: `persist`, called after a read
+  // of an object just made, stores one.
+  const holds =
+    was?.key === key ? false : storage.sql ? generations(storage.sql, key).length > 0 : (await storage.get(meta(key))) != null;
+  const written = () => new Error(`fennecdb: ${object} is taken into an empty object, and this one holds a database under ${key}`);
+  if (holds || fennec.changeSeq !== 0 || kept.get(fennec) !== was) throw written();
+  const s = Object.assign(state(fennec, storage, key), { taking: object, failed: new Error('taking a copy in') });
+  kept.set(fennec, s);
+  try {
+    const found = await bucket.get(object);
+    let body = found?.body;
+    const parts = async function* () {
+      // Read again where the load needs collation data the module has to be
+      // handed first: the same copy, not one put over it since.
+      const from = body ?? (await bucket.get(object, { onlyIf: { etagMatches: found.etag } }))?.body;
+      body = null;
+      if (!from) throw new Error(`fennecdb: ${object} was replaced while it was taken in`);
+      yield* from;
+      // A statement run meanwhile, whose write the load would take away.
+      if (fennec.changeSeq !== 0) throw written();
+    };
+    if (found) await load(fennec, found.size, parts);
+    if (s.released) throw failure(s);
+    if (!found) {
+      if (was) kept.set(fennec, was);
+      else kept.delete(fennec);
+      return false;
+    }
+  } catch (e) {
+    // The next `persist` stores an image of whatever the database is then.
+    if (!s.released) kept.delete(fennec);
+    throw e;
+  }
+  fennec.journal();
+  const [fresh] = crypto.getRandomValues(new BigUint64Array(1));
+  Object.assign(s, { taking: null, failed: null, fork: { fresh: fresh || 1n, from: fennec.changeSeq }, piece: piece ?? (s.sql ? ROW : PIECE) });
+  const b = batch(s);
+  whole(b);
+  kick(s);
+  await b.done;
+  // A replica's file: the module takes no write into a database that
+  // follows a primary, and the image stored, which follows none, is what
+  // tells it that this one no longer does.
+  if (s.fork.followed) Object.assign(s, await loaded(fennec, storage, key), { fork: null });
+  return true;
+}
+
+/**
+ * An image's head: its signature, then the counter's record -- its kind,
+ * the counter, the length of the records after it, in 1, 8 and 8 bytes.
+ */
+const HEAD = 8 + 17;
+
+/**
+ * The kind of the record that says which history a database's writes are
+ * of, and the bit of a kind that says its record carries a checksum.
+ */
+const HISTORY = 8;
+const CHECKED = 0x80;
+
+/**
+ * An image's parts with the fork the database took as it was taken in: the
+ * module has no call to take one, so until it is opened from an image that
+ * holds the fork, each image it makes is given it here.
+ */
+function* forked(parts, fork) {
+  let first = true;
+  for (const part of parts) {
+    if (first) yield* withFork(part, fork);
+    else yield part;
+    first = false;
+  }
+}
+
+/**
+ * The first part of an image, in two: its head and the history it says,
+ * with a history of its own after `from` added to the lineage, then the
+ * records after them. The same bytes each time for one fork. An id keeps the
+ * top half of the lineage's first, which names the database it was made as,
+ * over the bottom half of `fresh`, and is `fresh` whole where there is none
+ * (`History::fork_id`, `History::forked`). `fork.followed` is set where the
+ * image says it follows a primary: a replica's.
+ */
+function withFork(part, fork) {
+  const { fresh, from } = fork;
+  const view = new DataView(part.buffer, part.byteOffset, part.byteLength);
+  const sums = (part[HEAD] & CHECKED) !== 0;
+  const lineage = [];
+  let rest = HEAD;
+  if ((sums ? part[HEAD] & 0x1f : part[HEAD]) === HISTORY) {
+    // The kind, the collection it is of (none), the length; then whether it
+    // follows a primary, how many histories, and `[id][from]` for each.
+    let at = HEAD + 2;
+    const number = () => {
+      for (let n = 0, m = 1; ; m *= 128) {
+        const b = part[at++];
+        n += (b & 127) * m;
+        if (b < 128) return n;
+      }
+    };
+    const length = number();
+    rest = at + length;
+    if (part[at++] !== 0) fork.followed = true;
+    for (let n = number(); n > 0; n--) {
+      at += 8;
+      lineage.push([view.getBigUint64(at - 8, true), number()]);
+    }
+  }
+  let id = fresh;
+  if (lineage.length > 0) {
+    const top = (lineage[0][0] >> 32n) << 32n;
+    let low = (fresh & 0xffffffffn) || 1n;
+    while (lineage.some(([held]) => held === (top | low))) low = (low % 0xffffffffn) + 1n;
+    id = top | low;
+  }
+  lineage.push([id, from]);
+  const body = [0, ...uvarint(lineage.length)];
+  for (const [id, from] of lineage) body.push(...littleEndian(id, 8), ...uvarint(from));
+  // Framed as the module framed the records after it: with a checksum, and
+  // a claim of 0 before it, but by a module from before there were any.
+  const record = sums ? [HISTORY | CHECKED, 0, ...uvarint(body.length + 5), ...body, 0] : [HISTORY, 0, ...uvarint(body.length), ...body];
+  if (sums) record.push(...littleEndian(BigInt(crc32c(record)), 4));
+  const head = new Uint8Array(HEAD + record.length);
+  head.set(part.subarray(0, HEAD));
+  head.set(record, HEAD);
+  const length = view.getBigUint64(HEAD - 8, true) + BigInt(record.length - (rest - HEAD));
+  new DataView(head.buffer).setBigUint64(HEAD - 8, length, true);
+  return [head, part.subarray(rest)];
+}
+
+/** `n` as the file writes a number: seven bits a byte, the lowest first. */
+function uvarint(n) {
+  const out = [];
+  for (; n >= 128; n = Math.floor(n / 128)) out.push((n % 128) | 128);
+  return [...out, n];
+}
+
+const littleEndian = (n, bytes) => Array.from({ length: bytes }, (_, i) => Number((n >> BigInt(8 * i)) & 0xffn));
+
+/** CRC-32C, a record's checksum, a bit at a time: over the tens of bytes of a history alone. */
+function crc32c(bytes) {
+  let c = -1;
+  for (const b of bytes) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0x82f63b78 : 0);
+  }
+  return ~c >>> 0;
+}
+
 // ------------------------------------------------------------- the flushes
 
 function state(fennec, storage, key) {
@@ -559,6 +804,10 @@ function state(fennec, storage, key) {
     next: null, flushing: null, failed: null,
     // Let go of (`release`): it refuses everything, as a failed one does.
     released: false,
+    // For `takeFrom`: the copy on its way into the database, refused
+    // everything meanwhile; and the fork it took once in, which every
+    // image is given till the database is opened from one.
+    taking: null, fork: null,
     // For `maintain`: the dead record bytes the module held when the
     // stored image was taken, which the image left out (`deadAtImage`);
     // when it last swept; whether it has asked for a reload; whether the
@@ -577,6 +826,9 @@ function stateOf(fennec, storage, { key = 'fennec', piece } = {}) {
     s ??= Object.assign(state(fennec, storage, key), { released: true, failed: new Error('released') });
     return [s, false];
   }
+  // One taking a copy in is refused under any key too: a state made afresh
+  // would have stored the database the copy then replaces.
+  if (s?.taking) return [s, false];
   const fresh = s?.key !== key;
   if (fresh) {
     fennec.journal();
@@ -591,9 +843,11 @@ function stateOf(fennec, storage, { key = 'fennec', piece } = {}) {
 const failure = (s) =>
   s.released
     ? new Error(`fennecdb: ${s.key} was let go of (release): open it again and restore`)
-    : new Error(`fennecdb: ${s.key} was not stored, and the database holds writes its storage does not: open it again and restore`, {
-        cause: s.failed,
-      });
+    : s.taking
+      ? new Error(`fennecdb: ${s.key} is taking ${s.taking} in (takeFrom): nothing else runs on it until it has`)
+      : new Error(`fennecdb: ${s.key} was not stored, and the database holds writes its storage does not: open it again and restore`, {
+          cause: s.failed,
+        });
 
 /** Resolves once no flush of `s` is under way; a refused one is let go of at once. */
 async function quiet(s) {
@@ -739,7 +993,8 @@ function snapshot(fennec, b) {
 function imageOf(s, b, appendable) {
   // The writes the image holds, kept beside it until it is taken.
   absorb(s.fennec, () => b);
-  if (b.image !== true) return [[b.image], 0, b.log, b.logBytes];
+  const own = (parts) => (s.fork ? forked(parts, s.fork) : parts);
+  if (b.image !== true) return [own([b.image]), 0, b.log, b.logBytes];
   // Read before the snapshot, which takes the database as it stands.
   const { dead } = held(s.fennec);
   let parts;
@@ -750,7 +1005,7 @@ function imageOf(s, b, appendable) {
     b.image = null;
     return null;
   }
-  return [parts, dead, [], 0];
+  return [own(parts), dead, [], 0];
 }
 
 /**
@@ -852,6 +1107,25 @@ function imageRows(s, [parts, deadAtImage, after, afterBytes]) {
   });
   Object.assign(s, at, { torn: false });
   return at.image + at.log;
+}
+
+/**
+ * The rows kept as they stand now, to read across awaits: one at a time by
+ * its id, where a cursor left open across one reads whatever a later write
+ * left there. The rows stored after this are no part of it.
+ */
+function standingRows({ storage: { sql }, key, gen, image, log }) {
+  const t = table(key, gen);
+  const length = image + log;
+  const parts = function* () {
+    for (let id = 0, left = length, data; left > 0; left -= data.byteLength) {
+      const [row] = [...sql.exec(`SELECT id, data FROM ${t} WHERE id > ? ORDER BY id LIMIT 1`, id).raw()];
+      if (!row) throw new Error(`fennecdb: ${key} is missing rows of generation ${gen}`);
+      [id, data] = row;
+      yield data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+    }
+  };
+  return { length, parts, at: { gen } };
 }
 
 /** What `persist` keeps under `key` in SQL, to load: `{length, parts, at}`, or null. */

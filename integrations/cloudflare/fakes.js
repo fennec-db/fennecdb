@@ -4,7 +4,8 @@
 // operations, as storage that goes away part way would. Both keep an alarm
 // as an object does, `setAlarm` billed as a row written and counted apart in
 // `alarms`, and a `sync` a test can hold, as a flush waits to be durable
-// (`Durable`).
+// (`Durable`). And for the copies, an R2 bucket (`Bucket`) with the
+// `FixedLengthStream` its `put` asks for.
 
 import assert from 'node:assert/strict';
 
@@ -127,6 +128,73 @@ export class Rows extends Durable {
   /** The tables there are, but SQLite's own. */
   tables() {
     return this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r) => r.name);
+  }
+}
+
+/** The streams whose length is known, which is all `put` takes: a readable half of `FixedLengthStream`. */
+const known = new WeakSet();
+
+/**
+ * A Worker's `FixedLengthStream`, which Node has none of: a stream told its
+ * length first, that refuses a byte past it and an end before it.
+ */
+globalThis.FixedLengthStream ??= class FixedLengthStream extends TransformStream {
+  constructor(length) {
+    let left = length;
+    super({
+      transform(chunk, out) {
+        left -= chunk.byteLength;
+        if (left < 0) throw new TypeError('Attempt to write too many bytes through a FixedLengthStream.');
+        // The bytes as they are now: the writer may use its buffer again.
+        out.enqueue(new Uint8Array(chunk.slice()));
+      },
+      flush() {
+        if (left > 0) throw new TypeError('FixedLengthStream did not see all expected bytes before close().');
+      },
+    });
+    known.add(this.readable);
+  }
+};
+
+/**
+ * An R2 bucket's binding, in memory: `put` takes a stream whose length it
+ * is told, whole or not at all, and `get` answers an object with its body a
+ * stream of the pieces a network cuts it into, or with none where the
+ * object is no longer the one its `etagMatches` names.
+ */
+export class Bucket {
+  objects = new Map();
+  /** How many bytes of a body `get` streams at once. */
+  piece = 60_000;
+  #puts = 0;
+
+  async put(key, value) {
+    if (value instanceof ReadableStream) {
+      assert.ok(known.has(value), 'Provided readable stream must have a known length');
+      const parts = [];
+      for await (const part of value) parts.push(part);
+      value = Buffer.concat(parts);
+    }
+    const object = { key, bytes: new Uint8Array(value), etag: `etag-${++this.#puts}` };
+    this.objects.set(key, object);
+    return { key, size: object.bytes.length, etag: object.etag };
+  }
+
+  async get(key, { onlyIf } = {}) {
+    const object = this.objects.get(key);
+    if (!object) return null;
+    const { bytes, etag } = object;
+    const head = { key, size: bytes.length, etag };
+    if (onlyIf?.etagMatches !== undefined && onlyIf.etagMatches !== etag) return head;
+    let at = 0;
+    const { piece } = this;
+    const body = new ReadableStream({
+      pull(out) {
+        if (at < bytes.length) out.enqueue(bytes.slice(at, (at += piece)));
+        if (at >= bytes.length) out.close();
+      },
+    });
+    return { ...head, body };
   }
 }
 
