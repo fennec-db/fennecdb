@@ -3438,14 +3438,14 @@ in either. `Archive::leads` asks before a byte of the image is read what a
 line in a bucket asks (`bucket_line::follow::backup_image`): whether the
 primary's history holds the one the archive is on at the lower of their two
 changes (`History::continues`). So a nightly backup goes on through every
-fork an unclean stop makes and through a promotion level with the archive --
-one short of its end is refused, whose writes past the fork are other ones
---, a change the archive holds already is taken again, and an archive
-holding no image takes any. The archive's history is
-its `history`'s and, where its last image is past every segment, that
-image's own too: a backup writes no `history`, so one an archiver left is
-behind the backups added since, and an archive of backups alone has none. It
-is read off the image's first bytes (`engine::image_front`: the counter's
+fork an unclean stop makes, and through the promotion of a replica that held
+all the archive does; one promoted short of that is refused, its writes past
+the fork being other ones. A change the archive holds already is taken again,
+and an archive holding no image takes any. The archive's history is its
+`history`'s and, where its last image is past every segment, that image's
+own too: a backup writes no `history`, so one an archiver left is behind the
+backups added since, and an archive of backups alone has none. It is read
+off the image's first bytes (`engine::image_front`: the counter's
 head and the history's record, which every image begins with; of a sealed
 one the first frame, `seal::open_front`), where the image opened whole for
 it was the database in memory, `ends_on_image_of` below among its readers.
@@ -5085,7 +5085,8 @@ numbers them from the segment's name -- so whoever could write the bucket:
 
 Every reader holds each file it opens -- `verify`, a restore to the end, a
 change or a moment, `restore --tenants`, `consolidate`'s assembly, the
-archiver going on (`position`, `ends_on_image_of`) and `unseal` -- and a
+archiver going on (`position`, `ends_on_image_of`), a backup into it
+(`leads`) and `unseal` -- and a
 directory's files to one another: its sealed files' heads, read without
 opening them, must name one archive and one tenant -- the line's, under
 `--tenants` -- and their images one start, else nothing of it is read; a
@@ -5403,7 +5404,8 @@ said that every row had come -- a table keyed by `(tenant, id)` kept one
 row of each id two tenants shared -- and so was a row that had taken the
 next free id for a NULL one. A row that comes on the stream under an id
 another row holds is written over it still, a put being what makes a replay
-harmless: the key has to be one row's alone, as import.html says. An update arrives without its
+harmless: the key has to be one row's alone, as import.html says. An update
+arrives without its
 TOASTed columns -- a `vector(768)` is 3 KB, past the threshold -- so the
 follower takes them from its pending writes or the collection; flushing
 before each such read cost the batching, 5 900 rows/s against 17 100. The
