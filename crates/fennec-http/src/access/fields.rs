@@ -367,7 +367,7 @@ impl<'a> View<'a> {
         let held = self
             .rules
             .iter()
-            .any(|r| Self::grants(r, f) && r.filter.as_deref().is_some_and(|flt| reach.holds(flt)));
+            .any(|r| Self::grants(r, f) && r.filter().is_some_and(|flt| reach.holds(flt)));
         if held {
             reach.rely(f);
         }
@@ -399,7 +399,7 @@ impl<'a> View<'a> {
         for f in reach.relied.into_inner() {
             let by: Vec<&Expr> = (self.rules.iter())
                 .filter(|r| Self::grants(r, &f))
-                .filter_map(|r| r.filter.as_deref())
+                .filter_map(|r| r.filter())
                 .collect();
             let whole = |flt: &Expr| {
                 let mut terms = Vec::new();
@@ -445,7 +445,7 @@ impl<'a> View<'a> {
     fn showing(&self, f: &str) -> Option<Expr> {
         let mut either: Option<Expr> = None;
         for r in self.rules.iter().filter(|r| Self::grants(r, f)) {
-            let flt = r.filter.as_deref()?;
+            let flt = r.filter()?;
             either = Some(match either {
                 None => flt.clone(),
                 Some(o) => Expr::Or(Box::new(o), Box::new(flt.clone())),
@@ -553,7 +553,7 @@ impl<'a> View<'a> {
         let mut added = 0;
         if let Some(list) = project.as_mut() {
             for r in &self.rules {
-                let Some(f) = &r.filter else { continue };
+                let Some(f) = r.filter() else { continue };
                 for name in fields_of(f) {
                     if !list.contains(&name) {
                         list.push(name);
@@ -937,7 +937,7 @@ fn admitted(
         if !more {
             continue;
         }
-        let admits = r.filter.as_ref().is_none_or(|f| {
+        let admits = r.filter().is_none_or(|f| {
             let is = match schema {
                 Some(s) => over(f, s, at, &ctx),
                 None => eval(f, at, &ctx),

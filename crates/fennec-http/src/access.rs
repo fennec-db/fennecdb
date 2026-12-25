@@ -204,7 +204,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::SystemTime;
 
 mod fields;
@@ -424,7 +424,7 @@ type Claims = Arc<Verified>;
 #[derive(Debug)]
 struct Verified {
     claims: Vec<(String, Value)>,
-    authority: std::sync::OnceLock<[u8; AUTHORITY_LEN]>,
+    authority: OnceLock<[u8; AUTHORITY_LEN]>,
 }
 
 /// The bytes of a caller's digest ([`Scope::authority`]): 128 bits of a
@@ -438,7 +438,7 @@ impl Verified {
     fn new(claims: Vec<(String, Value)>) -> Verified {
         Verified {
             claims,
-            authority: std::sync::OnceLock::new(),
+            authority: OnceLock::new(),
         }
     }
 }
@@ -763,8 +763,11 @@ struct Bound {
     ops: u8,
     fields: Option<Vec<String>>,
     read_fields: Option<Vec<String>>,
+    /// The token's value of each claim the rule names ([`Rule::claims`]),
+    /// for its filters to be bound to; none once they are.
+    values: Vec<Value>,
     filter: Option<Held>,
-    /// [`Rule::before`], its claims bound.
+    /// [`Rule::before`].
     before: Option<Held>,
     transition: bool,
     text: Option<Arc<str>>,
@@ -772,42 +775,86 @@ struct Bound {
     reaches: bool,
 }
 
-/// A bound rule's filter: the policy's own where the rule names no claim,
-/// which every request shares, or the one a token's claims are bound into.
-/// Copied, the first was an allocation a node, made and freed for every
-/// such rule at every request, whatever the request read.
+/// A bound rule's filter, which [`Bound::filter`] reads.
 #[derive(Clone)]
 enum Held {
+    /// The policy's own, where the rule names no claim: every request shares
+    /// it. Copied, it was an allocation a node, made and freed for every such
+    /// rule at every request, whatever the request read.
     Policy(Arc<Expr>),
+    /// The policy's, the token's claims bound into it by the first that asks,
+    /// for a place under an even number of `not`s or an odd one ([`hold`]). A
+    /// token is made anew for each request, which reads a collection or two of
+    /// those its rules name: bound as it was made, every rule's claims were at
+    /// each request, and one whose comparison is held to its claim's kind
+    /// ([`kind_held`]) is a dozen allocations, 4 400 instructions of a row
+    /// read by id under another rule.
+    Claims {
+        rule: Arc<Expr>,
+        pass: bool,
+        bound: OnceLock<Expr>,
+    },
+    /// Made for this request: its inner `get`s held or answered.
     Token(Expr),
 }
 
 impl Held {
-    fn own(self) -> Expr {
-        match self {
-            Held::Policy(e) => Arc::unwrap_or_clone(e),
-            Held::Token(e) => e,
-        }
-    }
-}
-
-impl std::ops::Deref for Held {
-    type Target = Expr;
-    fn deref(&self) -> &Expr {
-        match self {
-            Held::Policy(e) => e,
-            Held::Token(e) => e,
-        }
+    /// The policy's `filter` for a token holding `values`, those of the claims
+    /// it names.
+    fn of(filter: &Option<Arc<Expr>>, values: &[Value], pass: bool) -> Option<Held> {
+        let rule = Arc::clone(filter.as_ref()?);
+        Some(match values.is_empty() {
+            true => Held::Policy(rule),
+            false => Held::Claims {
+                rule,
+                pass,
+                bound: OnceLock::new(),
+            },
+        })
     }
 }
 
 impl Bound {
+    /// The rule's filter, the token's claims in it.
+    fn filter(&self) -> Option<&Expr> {
+        self.held(&self.filter)
+    }
+
+    fn held<'a>(&'a self, f: &'a Option<Held>) -> Option<&'a Expr> {
+        Some(match f.as_ref()? {
+            Held::Policy(e) => e,
+            Held::Claims { rule, pass, bound } => {
+                bound.get_or_init(|| bind_held(rule, &self.values, *pass))
+            }
+            Held::Token(e) => e,
+        })
+    }
+
+    /// [`Self::filter`], taken out for a request to change.
+    fn take_filter(&mut self) -> Option<Expr> {
+        Some(match self.filter.take()? {
+            Held::Policy(e) => Arc::unwrap_or_clone(e),
+            Held::Claims { rule, pass, bound } => bound
+                .into_inner()
+                .unwrap_or_else(|| bind_held(&rule, &self.values, pass)),
+            Held::Token(e) => e,
+        })
+    }
+
     /// What the rule asks of a row as it stands: its filter, or a
     /// transition's half of it the row before can answer.
     fn using(&self) -> Option<&Expr> {
         match self.transition {
-            true => self.before.as_deref(),
-            false => self.filter.as_deref(),
+            true => self.held(&self.before),
+            false => self.filter(),
+        }
+    }
+
+    /// Whether [`Self::using`] asks anything, nothing bound to say so.
+    fn picks(&self) -> bool {
+        match self.transition {
+            true => self.before.is_some(),
+            false => self.filter.is_some(),
         }
     }
 
@@ -1333,26 +1380,21 @@ impl Access {
                     _ => continue 'rules,
                 }
             }
-            let bound = |f: &Option<Arc<Expr>>| {
-                f.as_ref().map(|f| match values.is_empty() {
-                    true => Held::Policy(Arc::clone(f)),
-                    false => Held::Token(bind(f, &values)),
-                })
-            };
+            if self.reaching {
+                negated.push(Held::of(&r.held[1], &values, false));
+            }
             rules.push(Bound {
                 collection: r.collection.clone(),
                 ops: r.ops,
                 fields: r.fields.clone(),
                 read_fields: r.read_fields.clone(),
-                filter: bound(&r.held[0]),
-                before: bound(&r.before),
+                filter: Held::of(&r.held[0], &values, true),
+                before: Held::of(&r.before, &values, true),
+                values,
                 transition: r.transition,
                 text: r.text.clone(),
                 reaches: !r.reads.is_empty(),
             });
-            if self.reaching {
-                negated.push(r.held[1].as_ref().map(|f| bind_held(f, &values, false)));
-            }
         }
         let reaching = rules.iter().any(|r| r.reaches);
         if reaching {
@@ -1831,7 +1873,7 @@ fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
                 }
             };
             // `in $jwt.rooms` is `in [$jwt.rooms]`, whose list claim
-            // [`bind`] spreads: FennecQL's `in` takes a list, and a
+            // [`bind_held`] spreads: FennecQL's `in` takes a list, and a
             // parameter binds one value.
             let is_in = out.trim_end().strip_suffix("in").is_some_and(|b| {
                 b.is_empty() || b.ends_with(|c: char| c.is_whitespace() || c == '(')
@@ -2035,7 +2077,7 @@ fn claims_held(e: &Expr, cond: bool, claims: &[String]) -> std::result::Result<(
 /// ([`Expr::InParam`]), made the `in [$k]` that `in $jwt.c` is written as
 /// ([`rule`]), and `x <> all($jwt.c)` the `not` of it: one rule however it
 /// is spelled, its claim a list spread into the `in`'s
-/// ([`bind`]) and held by every check `in $jwt.c` is -- `claims_held`,
+/// ([`bind_held`]) and held by every check `in $jwt.c` is -- `claims_held`,
 /// `kind_held`, `usable`, [`MAX_CLAIM_VALUES`] -- where the parser's own
 /// node had none of them. An inner `get`'s filter is a rule's too.
 fn any_as_in(e: &mut Expr) {
@@ -2053,7 +2095,7 @@ fn any_as_in(e: &mut Expr) {
 }
 
 /// Marks in `alone` each claim `e` reads as one value somewhere: anywhere
-/// but an `in`'s list, which [`bind`] spreads a list claim into, and the
+/// but an `in`'s list, which [`bind_held`] spreads a list claim into, and the
 /// list `has` looks in -- inner `get`s' filters, where a rule's claims
 /// also go, among them.
 fn read_alone(e: &Expr, alone: &mut [bool]) {
@@ -2254,7 +2296,7 @@ fn role_of(rest: &str) -> std::result::Result<(&str, Option<String>), String> {
 
 /// The collections the inner `get`s of a rule's filter read, at any depth,
 /// each held to what an inner `get` is held to (`check_subquery`). A claim
-/// goes in an inner `get`'s `where` alone, which [`bind`] binds: in a
+/// goes in an inner `get`'s `where` alone, which [`bind_held`] binds: in a
 /// `limit` or a `near` it would make every token's list another statement.
 /// `new.` there would read the inner collection's own field of that name,
 /// not the row a write leaves, and `expired()` its rows past their time,
@@ -2641,23 +2683,18 @@ fn split_grants(grants: &str) -> std::result::Result<Vec<&str>, String> {
     Ok(out)
 }
 
-/// `e` with each parameter replaced by the claim it stands for.
-fn bind(e: &Expr, values: &[Value]) -> Expr {
-    bind_held(e, values, true)
-}
-
-/// [`bind`] of `e` standing under an even number of `not`s (`pass`) or an
-/// odd one: a comparison with a claim that would let a value of another kind
-/// through where it stands is held to the claim's kind ([`kind_held`]), as
-/// `cmp and held` under the first and as `cmp or <of another kind>` under
-/// the second, which the `not` above turns into `not cmp and not <of
-/// another kind>` -- so a value of another kind passes neither the
-/// comparison nor its negation, and a row with no value what the rule
-/// written out says of it. ANDed in under a `not` alone, the guard became an
-/// `or` there, and `not (score > $jwt.max)` admitted every text and list;
-/// negated whole, it held out the rows with no `level` that `not (level >
-/// $jwt.c)` admitted on main, and the server token's `not (level > 5)`
-/// admits.
+/// `e` with each parameter replaced by the claim it stands for, `e` standing
+/// under an even number of `not`s (`pass`) or an odd one: a comparison with a
+/// claim that would let a value of another kind through where it stands is
+/// held to the claim's kind ([`kind_held`]), as `cmp and held` under the first
+/// and as `cmp or <of another kind>` under the second, which the `not` above
+/// turns into `not cmp and not <of another kind>` -- so a value of another
+/// kind passes neither the comparison nor its negation, and a row with no
+/// value what the rule written out says of it. ANDed in under a `not` alone,
+/// the guard became an `or` there, and `not (score > $jwt.max)` admitted every
+/// text and list; negated whole, it held out the rows with no `level` that
+/// `not (level > $jwt.c)` admitted on main, and the server token's
+/// `not (level > 5)` admits.
 /// An inner `get`'s filter stands where its `in` does: under `not ... in`,
 /// a row of another kind is in its list and so held out. The `not`s are
 /// all that negate it: a rule's inner `get` stands under `and`, `or` and
@@ -2933,9 +2970,10 @@ fn edge(x: &Expr, op: CmpOp, v: Value) -> Expr {
 ///
 /// `level <= $jwt.clearance` given the text `"top"` admitted every row of an
 /// `int` field, `name >= $jwt.from` given `5` every row of a `text` one, and
-/// `level != '3'` every row there is, the 3s among them. A value of another
-/// kind is neither below the value nor above it here, nor another one than
-/// it: a rule denying by a value of the wrong kind denied nothing.
+/// `level != $jwt.no` given `"3"` every row there is, the 3s among them. A
+/// value of another kind is neither below the value nor above it here, nor
+/// another one than it: a rule denying by a claim of the wrong kind denied
+/// nothing.
 ///
 /// An order lets the kinds on one side through, and is held on that side
 /// alone: ANDed under an even number of `not`s with an edge an ordered index
@@ -2943,7 +2981,7 @@ fn edge(x: &Expr, op: CmpOp, v: Value) -> Expr {
 /// ([`with_held`]). A `!=`, and under a `not` an `=`, lets both sides
 /// through and is held on both. A `null` is of no kind, and passes each as
 /// it passes the rule written out. `!=` is held over a field or a path
-/// alone: over a call -- `lower(state) != 'done'` -- the call would be
+/// alone: over a call -- `lower(state) != $jwt.no` -- the call would be
 /// worked out three times a row. A call that is a number whatever the row
 /// holds is held to none ([`measured`]).
 ///
@@ -2980,9 +3018,9 @@ fn kind_held(op: CmpOp, other: &Expr, v: &Value, left: bool, pass: bool) -> Opti
 }
 
 /// What holds `e`, a field's or a claim's `in` a list -- or the list's `has`
-/// it -- to the kinds of the values it writes ([`kind_held`]), under a
-/// `not`: `level not in ('3', '4')` is `level != '3' and level != '4'`, each
-/// held to its own value's.
+/// it -- to the kinds of the values in it ([`kind_held`]), under a `not`:
+/// `level not in $jwt.no` given `["3", "4"]` is `level != "3" and level !=
+/// "4"`, each held to its own value's.
 fn listed_held(e: &Expr, pass: bool) -> Option<Expr> {
     if pass {
         return None;
@@ -4060,7 +4098,7 @@ impl Scope {
             .iter()
             .filter(|r| r.ops & op != 0 && r.covers(collection));
         let first = granting.next()?;
-        Some(first.using().is_some() && granting.all(|r| r.using().is_some()))
+        Some(first.picks() && granting.all(Bound::picks))
     }
 
     /// Each reaching rule's inner `get`s held to the token's read rules on
@@ -4075,16 +4113,16 @@ impl Scope {
     /// Done once a token, from the rules as bound to its claims, and as
     /// bound for an odd number of `not`s (`negated`, beside each), which a
     /// `get` under `not ... in` is held to ([`hold`]).
-    fn held(rules: &mut [Bound], negated: Vec<Option<Expr>>) {
+    fn held(rules: &mut [Bound], negated: Vec<Option<Held>>) {
         let read: Vec<Bound> = rules.to_vec();
         let mut unread = read.clone();
         for (r, n) in unread.iter_mut().zip(negated) {
             if n.is_some() {
-                r.filter = n.map(Held::Token);
+                r.filter = n;
             }
         }
         for r in rules.iter_mut().filter(|r| r.reaches) {
-            let mut filter = r.filter.take().map(Held::own);
+            let mut filter = r.take_filter();
             if let Some(f) = &mut filter {
                 hold(&read, &unread, f, true);
             }
@@ -4136,7 +4174,7 @@ impl Scope {
                 rules.push(r.clone());
                 continue;
             }
-            let mut filter = r.filter.as_deref().cloned();
+            let mut filter = r.filter().cloned();
             if let Some(f) = &mut filter {
                 answer(db, f, r)?;
             }
@@ -4154,6 +4192,7 @@ impl Scope {
                 ops: r.ops,
                 fields: r.fields.clone(),
                 read_fields: r.read_fields.clone(),
+                values: Vec::new(),
                 filter: filter.map(Held::Token),
                 before: before.map(Held::Token),
                 transition: r.transition,
@@ -4702,7 +4741,7 @@ impl Scope {
         };
         let (mut before, mut after) = (false, false);
         for r in self.rules.iter().filter(here).filter(|r| covers(r)) {
-            let Some(f) = r.filter.as_deref() else {
+            let Some(f) = r.filter() else {
                 return Ok(());
             };
             if r.transition {
@@ -4761,7 +4800,7 @@ impl Scope {
                 .iter()
                 .filter(move |r| r.ops & op != 0 && r.covers(name))
         };
-        if granting().any(|r| r.using().is_none()) {
+        if granting().any(|r| !r.picks()) {
             return Ok(true);
         }
         let ctx = EvalCtx {
@@ -7202,7 +7241,9 @@ mod tests {
         let one = |text: &str| rule(&format!("c read where {text}"), 1).unwrap();
         // What a token's read is held to, and what it is under a `not`: a
         // claim of the value as the value.
-        let held = |text: &str, claims: &[Value]| bind(&one(text).held[0].clone().unwrap(), claims);
+        let held = |text: &str, claims: &[Value]| {
+            bind_held(&one(text).held[0].clone().unwrap(), claims, true)
+        };
         let under = |text: &str, claims: &[Value]| {
             bind_held(&one(text).held[1].clone().unwrap(), claims, false)
         };
