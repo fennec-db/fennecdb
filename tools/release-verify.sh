@@ -423,9 +423,12 @@ done
 [ -z "$unattached" ] || fails "$tag lacks $(joined "$unattached"), which desktop.yml attaches (RELEASING.md, step 5): every other check passed, and this is run again once they are there"
 ok "$tag verified: its assets, the image, npm's four packages and PyPI's files"
 # The download page links the app of the one release this names, moved by a
-# pull request of its own now that the files are there: nothing else says that
-# it was not.
+# pull request of its own now that the files are there, and quotes sizes that
+# are held to these: nothing else says that it was not.
 linked=$(sed -n 's/^APP_RELEASE = "\([^"]*\)"$/\1/p' "$(dirname "$0")/../site/build.py")
 if [ "$app" = yes ] && [ "$linked" != "$version" ]; then
-    echo "note the download page links the app of release $linked: APP_RELEASE in site/build.py moves it to $version (RELEASING.md, step 5)"
+    echo "note the download page links the app of release $linked: APP_RELEASE in site/build.py moves it to $version, and \"measured\" in tools/size-budgets.json's desktop to these files' bytes (RELEASING.md, step 5):"
+    while read -r kind name; do
+        [ "$kind" != desktop ] || echo "     $name $(wc -c <"$work/assets/$name" | tr -d ' ')"
+    done <"$work/want"
 fi

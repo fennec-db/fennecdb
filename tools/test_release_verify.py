@@ -393,8 +393,11 @@ class ReleaseVerify(unittest.TestCase):
         # The page is moved once the app's files are there, by hand.
         linked = re.search(r'^APP_RELEASE = "(.+)"$', (ROOT / "site" / "build.py").read_text(encoding="utf-8"), re.M).group(1)
         self.given("v99.0.0")
-        self.assertIn(f"\nnote the download page links the app of release {linked}: APP_RELEASE in site/build.py moves it to 99.0.0 ",
-                      self.assertVerifies(self.run_it("v99.0.0"), 29))
+        said = self.assertVerifies(self.run_it("v99.0.0"), 29).splitlines()
+        at = next(i for i, line in enumerate(said) if line.startswith("note "))
+        self.assertIn(f"the app of release {linked}: APP_RELEASE in site/build.py moves it to 99.0.0,", said[at])
+        self.assertEqual(said[at + 1:], [f"     {name} {(self.state / 'files' / name).stat().st_size}"
+                                         for kind, name in self.listed("v99.0.0") if kind == "desktop"])
         self.given(f"v{linked}")
         self.assertNotIn("the download page", self.assertVerifies(self.run_it(f"v{linked}"), 29))
 

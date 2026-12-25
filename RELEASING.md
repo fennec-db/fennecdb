@@ -46,7 +46,7 @@ nothing reaches a registry before the notes have had a read.
    file -- `>=0.1.5` alone holds no pre-release, and npm would not install
    the candidate's web client beside them -- which the next version takes
    off again. The XCFramework's bundles carry a candidate's three numbers
-   alone (`CFBundleShortVersionString` takes no more;
+   alone (App Store Connect takes no more of the apps they go into;
    `integrations/swift/build-xcframework.sh`). The site needs
    nothing more: `site/build.py` writes the workspace's version into every
    `{{version}}` of the docs (Install's lines and the image's tag among them),
