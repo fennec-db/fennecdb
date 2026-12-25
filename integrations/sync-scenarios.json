@@ -333,21 +333,24 @@
     {
       "name": "an insert if absent is sent as one, and passes over a row the replica holds",
       "covers": "fennecql-writing.html#require: a lock taken or not; sent without its words, the line wrote over the row of whoever held it, here and on the server",
+      "differs": "the core writes its line from the statement it read, which holds a put if absent and an insert if absent as one and says insert; the page sends the builder's text, which says put",
       "shapes": [{"collection": "tasks", "where": {"status": "open"}}],
       "steps": [
         {"do": "start"},
         {"do": "seed", "seq": 3, "rows": "@open"},
         {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 1, "status": "open", "title": "mine"}], "if_absent": true}, "expect": {
-          "requests": [{"path": "/query", "key": "<w1>", "body": [{"query": "put tasks {id: $1, status: $2, title: $3} if absent", "params": [1, "open", "mine"]}]}],
-          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}]}, "pending": 1}},
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}]}, "pending": 1},
+          "expect_js": {"requests": [{"path": "/query", "key": "<w1>", "body": [{"query": "put tasks {id: $1, status: $2, title: $3} if absent", "params": [1, "open", "mine"]}]}]},
+          "expect_native": {"requests": [{"path": "/query", "key": "<w1>", "body": [{"query": "insert tasks {id: $1, status: $2, title: $3} if absent", "params": [1, "open", "mine"]}]}]}},
         {"do": "answer", "status": 200, "seq": 3, "body": {"affected": 0}, "expect": {
           "refused": [], "pending": 0, "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}]}}},
         {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 1, "status": "open", "title": "mine"}], "if_absent": true, "require": 1, "reason": "taken"}, "expect": {
           "error": "taken (`insert tasks` wrote 0 rows, and requires 1)", "reason": "taken", "requests": [], "pending": 0,
           "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}]}}},
         {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 7, "status": "open", "title": "seven"}], "if_absent": true, "require": 1, "reason": "taken"}, "expect": {
-          "requests": [{"path": "/query", "key": "<w2>", "body": [{"query": "put tasks {id: $1, status: $2, title: $3} if absent require 1 else 'taken'", "params": [7, "open", "seven"]}]}],
-          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 7, "title": "seven"}]}, "pending": 1}},
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 7, "title": "seven"}]}, "pending": 1},
+          "expect_js": {"requests": [{"path": "/query", "key": "<w2>", "body": [{"query": "put tasks {id: $1, status: $2, title: $3} if absent require 1 else 'taken'", "params": [7, "open", "seven"]}]}]},
+          "expect_native": {"requests": [{"path": "/query", "key": "<w2>", "body": [{"query": "insert tasks {id: $1, status: $2, title: $3} if absent require 1 else 'taken'", "params": [7, "open", "seven"]}]}]}},
         {"do": "answer", "status": 412, "body": {"error": "unmet: taken (`insert tasks` wrote 0 rows, and requires 1)", "reason": "taken"}, "expect": {
           "refused": [{"status": 412, "reason": "taken"}], "pending": 0, "rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
         {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 7, "status": "open", "title": "seven"}], "if_absent": true}, "expect": {
@@ -359,12 +362,14 @@
     {
       "name": "an insert if absent naming no id gets a key and a temporary id, as an insert does",
       "covers": "fennecql-writing.html#insert-and-put: the server's copy is matched by the key, whether `if absent` is asked or not",
+      "differs": "the core writes its line from the statement it read, which holds a put if absent and an insert if absent as one and says insert; the page sends the builder's text, which says put",
       "steps": [
         {"do": "start"},
         {"do": "seed", "seq": 3, "rows": "@open"},
         {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "open", "title": "new"}], "if_absent": true}, "expect": {
-          "requests": [{"path": "/query", "key": "<w1>", "body": [{"query": "put tasks {status: $1, title: $2, key: $3} if absent", "params": ["open", "new", "<k1>"]}]}],
-          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "key": "<k1>", "title": "new"}]}, "pending": 1}},
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "key": "<k1>", "title": "new"}]}, "pending": 1},
+          "expect_js": {"requests": [{"path": "/query", "key": "<w1>", "body": [{"query": "put tasks {status: $1, title: $2, key: $3} if absent", "params": ["open", "new", "<k1>"]}]}]},
+          "expect_native": {"requests": [{"path": "/query", "key": "<w1>", "body": [{"query": "insert tasks {status: $1, title: $2, key: $3} if absent", "params": ["open", "new", "<k1>"]}]}]}},
         {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 0, "refused": []}},
         {"do": "change", "seq": 4, "puts": [{"id": 3, "key": "<k1>", "priority": null, "status": "open", "title": "new"}], "dels": [], "expect": {
           "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3, "key": "<k1>", "title": "new"}]}}}
