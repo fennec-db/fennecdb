@@ -33,9 +33,9 @@ export class Tenant extends FennecObject {
   }
 }
 
-/** A database of a few megabytes, in a module that may take little more. */
+/** A database held by its module's memory alone, near the least one may be given. */
 export class Small extends FennecObject {
-  static limits = { memory: 8 << 20, data: undefined };
+  static limits = { memory: 24 << 20, data: undefined };
 }
 
 const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));

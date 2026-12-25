@@ -30,6 +30,8 @@ integrations/cloudflare/fennec.wasm
 web/collate/
 site/dist/
 .wrangler/
+# The secrets `wrangler dev` hands a Worker.
+.dev.vars
 __pycache__/
 *.egg-info/
 integrations/python/build/

@@ -9,7 +9,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -293,7 +293,8 @@ test('a database past its memory refuses what it has no room for, and answers on
   await c.run('create collection d (n int, body text)');
   const made = [];
   let refused = 0;
-  for (let i = 0; i < 40; i++) {
+  // Two and a half times what its memory may grow to.
+  for (let i = 0; i < 160; i++) {
     const e = await c.run('put d {n: $1, body: $2}', [i, String.fromCharCode(97 + (i % 26)).repeat(400_000)]).then(() => (made.push(i), null), (e) => e);
     if (!e) continue;
     refused++;
@@ -301,6 +302,25 @@ test('a database past its memory refuses what it has no room for, and answers on
   }
   assert.ok(made.length >= 5 && refused > 0, `${made.length} made, ${refused} refused`);
   assert.deepEqual((await c.rows('get d select n order n')).map((r) => r.n), made);
+});
+
+test("the example's Worker is a database a tenant behind one token, and is the README's", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fennecdb-object-'));
+  const own = await serve('example-object', dir, { FENNEC_HTTP_TOKEN: TOKEN });
+  try {
+    const at = (name, token = TOKEN) => connect(`${own.url}/t/${name}`, { token });
+    await at('acme').run('create collection notes (title text @text, n int)');
+    await at('acme').from('notes').insert({ title: 'a first note', n: 1 });
+    assert.deepEqual((await at('acme').rows('get notes match title "note"')).map((r) => [r.id, r.title, r.n]), [[1, 'a first note', 1]]);
+    assert.equal((await refusal(at('globex').rows('get notes'))).status, 404);
+    assert.equal((await refusal(at('acme', 'x'.repeat(64)).rows('get notes'))).status, 401);
+  } finally {
+    await own.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+  const [code, readme] = await Promise.all(['example-object/worker.js', 'README.md'].map((f) => readFile(new URL(f, import.meta.url), 'utf8')));
+  const pasted = code.slice(code.indexOf('import ')).replace("'../object.js'", "'@fennecdb/cloudflare/object'");
+  assert.ok(readme.includes(pasted), `README.md does not hold the example:\n${pasted}`);
 });
 
 test('what the objects stored is there after a restart', { skip, timeout: 180_000 }, async () => {

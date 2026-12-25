@@ -5,6 +5,12 @@ memory and is kept in its storage the way a file would hold it: an image,
 then the writes since. After an eviction or a deploy, the object comes back
 with its database.
 
+The shortest way to one is [a whole database behind
+HTTP](#a-whole-database-behind-http): a class to export and the Worker in
+front of it, which every official client calls as it calls a
+`fennec-server`. Under it is a library, for an object that keeps its database
+in a way of its own:
+
 ```js
 import { DurableObject } from 'cloudflare:workers';
 import { Fennec } from '@fennecdb/web';
@@ -90,6 +96,179 @@ the object's single thread is the single writer.
   KiB by default). A start then restores the graph rather than link every
   vector written since -- 157 ms against 175 for the first `near` over
   50 000 rows of 128 dimensions -- and reads the image's rows alone.
+
+## A whole database behind HTTP
+
+`@fennecdb/cloudflare/object` is an object that is a whole database, and the
+Worker in front of a namespace of them. Each name is a database of its own, in
+an object of its own, at the path a `fennec-server` that holds many gives it,
+`https://<host>/t/<name>`. This is all of `worker.js`:
+
+```js
+import { FennecObject, front } from '@fennecdb/cloudflare/object';
+
+export class Tenant extends FennecObject {}
+
+export default front({ object: 'TENANT', token: (env) => env.FENNEC_HTTP_TOKEN });
+```
+
+and of `wrangler.jsonc`:
+
+```jsonc
+{
+  "name": "my-fennec",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-01",
+  "durable_objects": {
+    "bindings": [{ "name": "TENANT", "class_name": "Tenant" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }]
+}
+```
+
+```sh
+npm install @fennecdb/web @fennecdb/cloudflare    # both of one version
+npm install -D wrangler
+echo "FENNEC_HTTP_TOKEN=$(openssl rand -hex 32)" > .dev.vars    # for wrangler dev; keep it out of git
+npx wrangler dev
+```
+
+A client is given its URL and its token, and nothing tells it from a server:
+
+```js
+import { connect } from '@fennecdb/web/client';
+
+const db = connect('http://localhost:8787/t/acme', { token });
+await db.run('create collection notes (title text @text, n int)');
+await db.from('notes').insert({ title: 'a first note', n: 1 });
+await db.rows('get notes match title "note"');
+```
+
+It answers `/query`, `/batch`, `/_schema`, `/_schema/plan` (`?mode=follow`
+too), `/_schema/apply` and `/_health` with the statuses, bodies and headers a
+server answers them with; the tests send each request to both and compare. An
+`Idempotency-Key` makes a write once, as there. What a request wrote is in
+the object's storage before its answer goes, and so is any other's write it
+read. The object's alarm sweeps and keeps the database as
+[Maintenance](#maintenance) says.
+
+What else a server does is refused in words (501), never passed over: the
+paths of the REST API and `/_call` (a `call` is a statement, sent to
+`/query`), change streams (`live(query, cb, { poll: 1000 })` asks again
+instead), a write held until it can be made (`Fennec-Wait`), and the headers of
+a server with replicas (`Fennec-After`, `Fennec-Read`), of which an object has
+none.
+
+### Who may ask
+
+`token(env, name)` is the token that may do everything to the database `name`:
+one for all, as above, or one for each. It is compared in constant time, and
+one that is missing, empty or under 32 bytes lets nobody in, which the Worker's
+log says.
+
+`claims(token, name, env)` is asked about any other token. It checks it and
+returns the claims of the user it was made for, or `null`. A user may call the
+database's named statements with those claims, and nothing else:
+
+```js
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+const keys = createRemoteJWKSet(new URL('https://auth.example.com/.well-known/jwks.json'));
+
+export default front({
+  object: 'TENANT',
+  token: (env) => env.FENNEC_HTTP_TOKEN,
+  claims: async (token, name) => {
+    const { payload } = await jwtVerify(token, keys, {
+      issuer: 'https://auth.example.com',
+      audience: 'my-app',
+      requiredClaims: ['sub', 'exp'],
+    });
+    // Of this tenant, or nobody here: the signature says who, not where.
+    return payload.org_id === name ? payload : null;
+  },
+  origins: ['https://app.example.com'],
+});
+```
+
+```js
+// Once, with the database's own token:
+await db.run(`create statement my_notes($n int = 20) claims (sub text)
+  as get notes select id, body where owner = $jwt.sub order by id limit $n`);
+
+// In the page, with the user's:
+const { rows } = await connect('https://my-fennec.example.workers.dev/t/acme', { token: session.token }).call('my_notes', { n: 10 });
+```
+
+An object has no policy that grants a statement by name, as a server's
+`--http-policy` does, so **a user may call every statement the database
+holds**. A statement says for itself whom it answers, by `where owner =
+$jwt.sub` or `check $jwt.role = 'admin'`; one that reads no claim answers every
+user alike. A question only the token's holder may ask is not given a name.
+
+`origins` are the pages that may call, none unless named. Whoever holds the
+Durable Object's binding is asked for no token: `front` is the door.
+
+### Limits
+
+| `limits` | unless set | past it |
+| --- | ---: | --- |
+| `memory` | 64 MiB | what the module's memory may grow to: a write it has no room for is refused, and reads go on |
+| `data` | 10 000 000 bytes of live records | a write that adds is a 507; reads, deletes and drops go on |
+| `answer` | 1 000 000 bytes | 413 |
+| `body` | 1 000 000 bytes | 413 |
+| `rows` | 1 000 000 examined by one request | 400 |
+
+```js
+export class Tenant extends FennecObject {
+  static limits = { data: 40_000_000, memory: 100 << 20 };   // undefined is no limit
+}
+```
+
+Cloudflare puts objects of one class into one isolate as it sees fit, and they
+share its 128 MB; past it, all of them are reset. An object answers one
+request at a time, so `rows` bounds how long the others wait: a million rows
+examined were 0.3 to 0.6 s of CPU on an M1, by the filter.
+
+### An object reset under a request
+
+A deploy, a machine that goes, a memory or a CPU limit passed: each resets an
+object with requests in it, and Cloudflare tells the Worker in front only that
+no answer came. A write may have been stored by then. So:
+
+- a read, and a write under an `Idempotency-Key`, `front` sends again itself,
+  three times in all, and the client sees nothing of it -- but for one that
+  ran for all the CPU time a request may take, which would take it again;
+- any other write is a 500 with `"outcome": "unknown"`, which no official
+  client sends again by itself, so none is made twice;
+- a 503 with its `Retry-After` is said only where nothing of the request was
+  kept, and a client may send it again whatever it is.
+
+A write that has to be made goes under a key, `db.run(text, params, {
+idempotencyKey })`, and is made once however often it is sent.
+
+### A method of its own
+
+`use(fn)` hands a method of the class the database as a request holds it, and
+resolves once what `fn` wrote is stored:
+
+```js
+export class Tenant extends FennecObject {
+  /** From the Worker: `env.TENANT.getByName('acme').signup(email)`. */
+  signup(email) {
+    return this.use((db) => db.run('insert users {email: $1} returning id', [email]).rows[0].id);
+  }
+}
+```
+
+`fn` may await, but not on the object's own `use` or `fetch`. A subclass that
+sets its own `alarm` or `fetch` calls `super`'s.
+
+`front` alone, for a Worker whose objects are another script's, is
+`@fennecdb/cloudflare/front`: no module comes with it. `object` may be a
+function there, `(env, name) => stub`, for a jurisdiction or a list of the
+names there are; `null` is a 404. `example-object/` is the Worker above, and
+`object.worker.test.js` runs it under `wrangler dev`.
 
 ## Where it is kept
 
