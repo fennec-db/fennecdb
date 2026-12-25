@@ -318,7 +318,10 @@ get events where t >= "2026-01-01" and t < now()
 time with a <code>T</code> or a space between, the seconds and their
 fraction left out or not, and <code>Z</code>, an offset — <code>+03:00</code>,
 <code>+0300</code>, <code>+03</code> — or nothing, which is UTC. Digits past
-the milliseconds are passed over. Any other text is refused — an offset past
+the milliseconds are passed over, and so is a zone's name after the offset, as
+Go (<code>+0300 MSK</code>), Java and JavaScript's <code>Temporal</code>
+(<code>+03:00[Europe/Istanbul]</code>) write one. Any other text is refused —
+a zone's name with no offset, an offset past
 23:59, a year of two digits — never read as the nearest time to it, and a
 date is written in quotes: with none, <code>2026-01-01</code> is two
 subtractions, and is refused.</p>

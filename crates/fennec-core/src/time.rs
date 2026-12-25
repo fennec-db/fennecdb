@@ -91,11 +91,28 @@ fn digits(s: &str, least: usize, most: usize) -> Option<i64> {
     }
 }
 
+/// Whether `name`, after a time's offset, names its zone: an abbreviation or
+/// a name, `UTC`, `ChST`, `Europe/Istanbul`, or, where the zone has none, its
+/// offset again, `+03` or `+0545`.
+fn names_zone(name: &str) -> bool {
+    match name.as_bytes() {
+        [b'+' | b'-', of @ ..] => matches!(of.len(), 2 | 4) && of.iter().all(u8::is_ascii_digit),
+        [b'A'..=b'Z', _, _, ..] => (name.bytes())
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'+' | b'-')),
+        _ => false,
+    }
+}
+
 /// Epoch ms from text. Accepted forms:
 /// `2026-09-19`, `2026-09-19T12:34:56`, `... 12:34:56.789`, trailing `Z`,
 /// `+03:00`, `+0300` or `+03`. UTC is assumed when no time zone is given; a
 /// month, a day and a part of the time may be of one digit, a space stand
-/// for the `T`, and digits past the milliseconds are passed over.
+/// for the `T`, and digits past the milliseconds are passed over. The zone's
+/// name may follow the offset, which has said the time already: RFC 9557's
+/// `[Europe/Istanbul]`, as Java's `ZonedDateTime` and JavaScript's `Temporal`
+/// write one, or after a space Go's `UTC`, `MSK` and `+03` and Elixir's `+03
+/// Europe/Istanbul`. A name with no offset is a clock this reads no zone's
+/// table for, and none.
 ///
 /// Every other text is refused, never read as the nearest of them: a wrong
 /// time is stored and not seen again. `+99:00` was four days off, `+garbage03`
@@ -105,6 +122,20 @@ pub fn parse(text: &str) -> Result<i64> {
 }
 
 fn read(t: &str) -> Option<i64> {
+    // `[Europe/Istanbul][u-ca=gregory]`: each something in its brackets, and
+    // no space in it.
+    let tagged = t.ends_with(']');
+    let t = match tagged {
+        true => {
+            let (t, tags) = t.split_once('[')?;
+            let held = |n: &str| !n.is_empty() && n.bytes().all(|b| b > b' ' && b != b']');
+            if !(tags.split('[')).all(|tag| tag.strip_suffix(']').is_some_and(held)) {
+                return None;
+            }
+            t
+        }
+        false => t,
+    };
     // Time zone suffix.
     let (body, offset_min) = if let Some(rest) = t.strip_suffix('Z').or(t.strip_suffix('z')) {
         (rest, 0i64)
@@ -120,7 +151,15 @@ fn read(t: &str) -> Option<i64> {
                 // No slice that can panic: its formatting of a `char` kept
                 // tables in the browser module that nothing else used.
                 let (b, off) = t.split_at_checked(i)?;
-                let off = off.get(1..)?;
+                let mut off = off.get(1..)?;
+                if let Some((o, name)) = off.split_once(' ') {
+                    // One name, or an abbreviation before it.
+                    let (short, name) = name.split_once(' ').unwrap_or((name, name));
+                    if !(names_zone(short) && names_zone(name)) {
+                        return None;
+                    }
+                    off = o;
+                }
                 let (hours, minutes) = match off.len() {
                     2 => (off, "00"),
                     4 => off.split_at_checked(2)?,
@@ -133,6 +172,8 @@ fn read(t: &str) -> Option<i64> {
                 let m = hours * 60 + minutes;
                 (b, if c == '-' { -m } else { m })
             }
+            // A zone's clock, and no offset to read it by.
+            None if tagged => return None,
             None => (t, 0),
         }
     };
@@ -380,6 +421,23 @@ mod tests {
             "2026-05-03T10:00:00+0060",
             "2026-05-03T10:00:00+garbage03",
             "2026-05-03T10:00:00+03 garbage",
+            "2026-05-03T10:00:00+0300 +3",
+            "2026-05-03T10:00:00+0300 +030",
+            "2026-05-03T10:00:00+0300  UTC",
+            "2026-05-03T10:00:00+0300 UTC m=+0.000012",
+            "2026-05-03T10:00:00+0300 CEST CEST CEST",
+            // A zone's name with no offset is its clock's time, not UTC's.
+            "2026-05-03T10:00:00 UTC",
+            "2026-05-03T10:00:00[Europe/Istanbul]",
+            "2026-05-03[u-ca=gregory]",
+            // Its brackets hold it.
+            "2026-05-03T10:00:00+03:00[]",
+            "2026-05-03T10:00:00+03:00]",
+            "2026-05-03T10:00:00+03:00[Europe/Istanbul",
+            "2026-05-03T10:00:00+03:00[Europe/Istanbul]junk]",
+            "2026-05-03T10:00:00+03:00[Europe [Istanbul]",
+            "2026-05-03T10:00:00+03:00[Europe/Istanbul]Z",
+            "2026-05-03T10:00:00+99:00[Europe/Istanbul]",
             "2026-05-03T10:00:00-0300junk",
             "2026-05-03T10:00:00-2026-05",
             "2026-05-03T10:00:00+0:300",
@@ -397,6 +455,8 @@ mod tests {
             "2026-05-03T10: 5:00Z",
             "2026-05-03T010:00:00Z",
             "2026-05-03T10:00:00.Z",
+            "2026-05-03T10:00:00.123abc",
+            "2026-05-03T10:00:00.1234x67Z",
             // A year of four digits, a month and a day of one or two.
             "28-02-26",
             "03-04-26",
@@ -430,6 +490,41 @@ mod tests {
             ("+275760-09-13T00:00:00.000Z", "275760-09-13T00:00:00Z"),
         ] {
             assert_eq!(format_iso(parse(s).expect(s)), same, "{s}");
+        }
+    }
+
+    /// What names the zone after the offset takes nothing from the time, and
+    /// is how these print one unless told otherwise: read right before the
+    /// others were refused, a file of Go's stopped an import at its first row,
+    /// and `at < '2026-05-03 10:00:00 +0000 UTC'` was below every time.
+    #[test]
+    fn a_zones_name_after_its_offset_leaves_the_time_as_it_is() {
+        for s in [
+            // Go's `time.Time.String()`, a zone of no abbreviation its offset
+            // again, and one `time.Parse` made.
+            "2026-05-03 10:00:00 +0000 UTC",
+            "2026-05-03 10:00:00.000456789 +0000 UTC",
+            "2026-05-03 13:00:00 +0300 MSK",
+            "2026-05-03 13:00:00 +0300 +03",
+            "2026-05-03 13:00:00 +0300 +0300",
+            "2026-05-03 07:30:00 -0230 NDT",
+            "2026-05-03 15:45:00 +0545 +0545",
+            "2026-05-03 20:00:00 +1000 ChST",
+            // Java's `ZonedDateTime` and JavaScript's `Temporal`, with a
+            // calendar and marked critical (RFC 9557).
+            "2026-05-03T13:00+03:00[Europe/Istanbul]",
+            "2026-05-03T10:00Z[UTC]",
+            "2026-05-03T13:00:00+03:00[Europe/Istanbul]",
+            "2026-05-03T13:00:00+03:00[!Europe/Istanbul][u-ca=gregory]",
+            "2026-05-03T06:00:00-04:00[America/Port-au-Prince]",
+            "2026-05-03T07:00:00-03:00[Etc/GMT+3]",
+            "2026-05-03T13:00:00+03:00[+03:00]",
+            // Elixir's `DateTime.to_string`.
+            "2026-05-03 06:00:00-04:00 AMT America/Manaus",
+            "2026-05-03 13:00:00+03:00 +03 Europe/Istanbul",
+        ] {
+            let ms = parse(s).expect(s);
+            assert_eq!(format_iso(ms), "2026-05-03T10:00:00Z", "{s}");
         }
     }
 
