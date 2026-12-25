@@ -317,11 +317,11 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
         )),
         // The rest are told in their bodies, one added later among them.
         // `query` reads, and passes over what it does not know, as
-        // `/query` does.
+        // `/query` does; `schema` is refused in its own words, below.
         (m, path)
             if m != Method::Get
                 && !req.query.is_empty()
-                && !matches!(path, ["tenants", _, "query"]) =>
+                && !matches!(path, ["tenants", _, "query" | "schema"]) =>
         {
             in_its_body(req).map(|_| Response::empty(204))
         }
@@ -402,6 +402,13 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
                 )),
                 Err(kept) => judged(t, kept),
             }),
+        // `?mode=plan` applied the schema, as `/_schema/apply`'s did.
+        (Method::Post, ["tenants", t, "schema"]) if !req.query.is_empty() => Err(Refused(
+            400,
+            format!(
+                "`/_admin/tenants/{t}/schema` takes no query string: what it applies is its body"
+            ),
+        )),
         // The node's admin token, which the router holds, rather than its
         // data token, which reaches every tenant: an app creating tenants
         // needs the router's token alone.

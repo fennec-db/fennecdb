@@ -1185,7 +1185,6 @@ fn a_change_of_a_tenant_is_told_in_its_body_alone() {
         ("PUT", "acme/hooks/pay", hook("t").as_bytes()),
         ("PUT", "acme/hook-secrets", b"{}"),
         ("POST", "acme/reclaim", named.as_bytes()),
-        ("POST", "acme/schema", schema.as_bytes()),
         ("POST", "acme/freeze", b""),
         ("POST", "acme/promote", b""),
         ("POST", "acme/follow", from.as_bytes()),
@@ -1197,6 +1196,9 @@ fn a_change_of_a_tenant_is_told_in_its_body_alone() {
         let answer = ask(method, &format!("{what}?dry_run=1"), body);
         assert_eq!(answer, (400, why), "{method} {what}");
     }
+    let why = "`/_admin/tenants/acme/schema` takes no query string: what it applies is its body";
+    let answer = ask("POST", "acme/schema?mode=plan", schema.as_bytes());
+    assert_eq!(answer, (400, format!(r#"{{"error":"{why}"}}"#)));
     // An image is read as it comes by its length, and whole where chunked.
     let copy = "/_admin/tenants/copy/file?dry_run=1";
     let r = chunked_call(n.port, "PUT", copy, &image, ADMIN, 4096);
