@@ -846,11 +846,12 @@ def the_sites_build_takes_a_candidate():
                 assert f"\nfennecdb {latest} " in read(doc).replace(">", "\n"), (at, doc)
             # The files named here are the workspace's own.
             assert f"fennec-v{v}-aarch64-apple-darwin.tar.gz" in page and f"fennecdb_{v}-1_amd64.deb" in ways, at
+            assert all(f"curl -LO https://github.com/fennec-db/fennecdb/releases/download/v{v}/SHA256SUMS" in p for p in (page, ways)), at
             # And the words, which say of which release only what is not all one.
             assert ("fennec studio is from release" in page) == (app != v), at
-            for where in (page.split("The app</h3>")[1], ways.split('id="checking"')[1]):
-                assert (f"in release {app}'s, not {v}'s" in where and f"/v{app}/SHA256SUMS" in where) == (app != v), f"{at}: the app's sums"
-            assert page.count("/SHA256SUMS") == 1 + (app != v), at
+            for where, of in ((page.split("The app</h3>")[1], app), (ways.split('id="checking"')[1], latest)):
+                assert re.findall(r"in release (\S+)'s, not (\S+)'s", where) == ([(of, v)] if of != v else []), f"{at}: the app's sums"
+                assert re.findall(r"/v([^/]+)/SHA256SUMS</code>", where) == ([of] if of != v else []), f"{at}: the app's sums"
             if v == latest:
                 assert "GitHub's Latest" not in page + ways and f"The commands here install release <b>{v}</b>" in ways, at
                 continue

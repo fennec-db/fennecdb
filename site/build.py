@@ -634,7 +634,9 @@ def filled(raw, page=None):
     version give and whose number their programs print -- the workspace's
     own, or at a candidate the release before it; `{{app_version}}`, the
     release whose app the download page links, the notes that say which is
-    which (`{{app_note}}`, `{{app_sums}}`, `{{install_note}}`), and the
+    which (`{{app_note}}`, `{{install_note}}`, and where the app's sums are,
+    `{{app_sums}}` for the download page's and `{{latest_sums}}` for the
+    install page's, which the scripts give), and the
     variable an install line of the app takes where that release is not
     Latest (`{{app_pin}}`, `{{app_pin_ps}}`); the HTTP endpoint page's
     tabs of languages; and, for a page that was split (`page` is its NAV key), the
@@ -660,15 +662,20 @@ def filled(raw, page=None):
                f"fennec studio is from release {app}, the newest whose files carry the app; {files}")
             + f" the {v} candidate's. Homebrew, and an install command that names no version, give release {last}, "
               f"GitHub's Latest.</p>") if candidate else ""
-    sums = (f" (in release {app}'s, not {v}'s: the first line takes "
-            f"<code>https://github.com/fennec-db/fennecdb/releases/download/v{app}/SHA256SUMS</code>)") if app != v else ""
+
+    def sums(release):
+        return (f" (in release {release}'s, not {v}'s: the first line takes "
+                f"<code>https://github.com/fennec-db/fennecdb/releases/download/v{release}/SHA256SUMS</code>)"
+                ) if release != v else ""
+
     install = (f"The scripts, Homebrew and a package manager asked for no version install release <b>{last}</b>, "
                f"GitHub's Latest, and print its number. The .deb, .rpm, tarball and image lines here are "
                f"<b>{v}</b>'s, a release candidate, which the script installs too: "
                f"<code>curl -fsSL https://fennecdb.com/install.sh | FENNEC_VERSION={v} sh</code>"
                + (", its studio app with <code>sh -s -- --app</code>" if app == v else "") + ".") if candidate else (
                f"The commands here install release <b>{v}</b>, so what they print is what that release prints.")
-    return (raw.replace("{{app_note}}", note).replace("{{app_sums}}", sums)
+    return (raw.replace("{{app_note}}", note)
+               .replace("{{app_sums}}", sums(app)).replace("{{latest_sums}}", sums(last))
                .replace("{{install_note}}", install)
                .replace("{{app_pin}}", f"FENNEC_VERSION={app} " if app != last else "")
                .replace("{{app_pin_ps}}", f"$env:FENNEC_VERSION = '{app}'; " if app != last else "")
