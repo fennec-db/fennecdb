@@ -440,6 +440,7 @@ function claimsOf(headers) {
  */
 function schema(db, path, query, body) {
   const done = (status, o, more) => ({ status, body: JSON.stringify(o), seq: null, wrote: false, ...more });
+  const mode = path === '/_schema/apply' ? 'apply' : query.getAll('mode').includes('follow') ? 'follow' : 'plan';
   try {
     if (path === '/_schema') {
       const text = query.get('as') === 'fennecql';
@@ -447,7 +448,6 @@ function schema(db, path, query, body) {
       if (text && described.fennecql) described.fennecql = ID_NOTE + described.fennecql;
       return done(200, described);
     }
-    const mode = path === '/_schema/apply' ? 'apply' : query.getAll('mode').includes('follow') ? 'follow' : 'plan';
     // Bytes that are no UTF-8 are no description, as a server has it.
     let asked = '';
     try {
@@ -461,6 +461,9 @@ function schema(db, path, query, body) {
     return done(200, plan, { seq: db.changeSeq, wrote: plan.applied });
   } catch (e) {
     if (!(e instanceof FennecError) || stopped(db)) throw e;
+    // A comparison refuses a description it cannot read and nothing else,
+    // in words that name no kind.
+    if (mode === 'follow') return done(400, { error: e.message });
     const [, kind, why] = /^([a-z ]+): ([\s\S]*)$/.exec(e.message) ?? [];
     if (kind === 'quota') {
       const [, quota, words] = /^([a-z_]+): ([\s\S]*)$/.exec(why) ?? [];

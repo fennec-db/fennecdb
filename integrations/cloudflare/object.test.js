@@ -9,12 +9,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import * as nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Actor, Clock, Disk } from './actors.js';
+import { Actor, Clock, Disk, namespace } from './actors.js';
+import { binaries, request, start } from './entry/cluster.mjs';
 
 const wasm = await readFile(new URL('./fennec.wasm', import.meta.url)).catch(() => null);
 const sqlite = await import('node:sqlite').catch(() => null);
@@ -205,6 +206,122 @@ test('a schema declared in code is planned, followed, applied and refused as a s
       assert.doesNotMatch(r.json.error, /^query error: /);
     }
   });
+});
+
+const SERVER = binaries().server;
+const noServer = skip || (!existsSync(SERVER) && 'no debug fennec-server (cargo build -p fennec-server)');
+if (noServer && process.env.CI) throw new Error(`object.test.js cannot run: ${noServer}`);
+
+test('through the Worker, every status, body and header is the one fennec-server answers', { skip: noServer }, async () => {
+  const { front } = await import('./front.js');
+  const PAGE = 'https://app.example';
+  const token = 't'.repeat(40);
+  const server = await start(SERVER, ['--http', '127.0.0.1:0', '--http-token', token, '--http-cors', PAGE, '--auth-delay', '0']);
+  try {
+    await over(Tenant, async ({ actor }) => {
+      const app = front({ object: 'TENANT', token: () => token, origins: [PAGE] });
+      const env = { TENANT: namespace(() => actor) };
+      // What a connection says and not an answer; what only a server has a
+      // use for: the history of a change, whose replicas an object has none
+      // of, and a read's tag.
+      const apart = new Set(['connection', 'date', 'transfer-encoding', 'content-length', 'keep-alive', 'fennec-history', 'etag']);
+      const ask = async (method, path, body, headers = {}) => {
+        const all = { authorization: `Bearer ${token}`, 'x-request-id': 'the-same', 'accept-encoding': 'identity', ...headers };
+        for (const k of Object.keys(all)) if (all[k] === null) delete all[k];
+        const want = await request(`${server.url}${path}`, { method, headers: all, body });
+        const got = await app.fetch(new Request(`https://db.example/t/acme${path}`, { method, headers: all, body }), env);
+        // A server has one origin, named on every answer; the Worker a list,
+        // of which it names the one that asks.
+        const cors = headers.origin === PAGE ? () => false : (k) => k.startsWith('access-control-');
+        // The type of a preflight's answer, which has no body, is of nothing.
+        const typed = (k) => k !== 'content-type' || want.status !== 204;
+        const named = (list) => Object.fromEntries([...list].filter(([k]) => !apart.has(k) && !cors(k) && typed(k)).sort(([a], [b]) => (a < b ? -1 : 1)));
+        const said = `${method} ${path} ${body ?? ''} ${JSON.stringify(headers)}`;
+        const text = await got.text();
+        assert.deepEqual([got.status, text], [want.status, want.text], said);
+        assert.deepEqual(named(got.headers), named(want.raw), said);
+        if (headers.origin !== PAGE) assert.equal(got.headers.get('access-control-allow-origin'), null, said);
+        return { status: got.status, text };
+      };
+      const q = (query, params, headers) => ask('POST', '/query', JSON.stringify({ query, params }), headers);
+
+      await q('create collection notes (owner text @hash, body text, n int, code text @unique)');
+      await q('create collection notes (n int)');
+      await q("put notes [{owner: 'alice', n: 1, code: 'a'}, {owner: 'bob', n: 2, code: 'b'}]");
+      await q("insert notes {code: 'a'}");
+      await q('insert notes {n: $1} returning id, n', ['x']);
+      await q('insert notes {n: $1} returning id, n', [3]);
+      await q("set notes {n: 9} where owner = 'nobody' require 1 else 'no such owner'");
+      await q("set notes {n: 9} where owner = 'nobody' require 1");
+      await q('get notes');
+      await q('get notes where n = $1 limit 1', [2]);
+      await q('get notes limit 0 facet owner');
+      await q('get nowhere');
+      await q('get notes where nope = 1');
+      await q('nonsense');
+      await q('get notes; del notes');
+      await q('put _own {a: 1}');
+      await q('collections');
+      for (const body of ['', '{', '[]', 'null', '{"params":[]}', '{"query":1}', '{"query":"get notes","query":"del notes"}', '{"sql":"get notes count"}', '{"query":"put notes {n: 9007199254740993} returning n"}']) {
+        await ask('POST', '/query', body);
+      }
+      await ask('POST', '/query', Buffer.from([0x7b, 0xff, 0x7d]));
+      // Keys: kept, replayed, another request's, of a read, and none at all.
+      const key = { 'idempotency-key': 'k1' };
+      await q('put notes {n: 5}', undefined, key);
+      await q('put notes {n: 5}', undefined, key);
+      await q('put notes {n: 6}', undefined, key);
+      await q('get notes count', undefined, key);
+      await q('put notes {n: 7}', undefined, { 'idempotency-key': 'x'.repeat(256) });
+      await q('compact', undefined, key);
+      // Conditions no statement is held to.
+      await q('put notes {n: 8}', undefined, { 'if-match': '"1"' });
+      await q('get notes', undefined, { 'if-match': '*' });
+      await q('put notes {n: 8}', undefined, { 'if-none-match': '*' });
+      await q('get notes', undefined, { 'if-none-match': '"0"' });
+      // Statements by name.
+      await q('create statement of($o text) as get notes select id, n where owner = $o order by id');
+      await q('create statement add($o text) as insert notes {owner: $o} returning id');
+      await q('call of $1', [{ o: 'alice' }], { 'if-none-match': '"0"' });
+      await q('call add $1', [{ o: 'alice' }]);
+      await q('call add $1', [{ o: 'alice' }], { 'if-none-match': '"0"' });
+      await q('call add $1', [{ p: 'alice' }]);
+      await q('call nothing');
+      // Batches: made, stopped, of reads, of nothing.
+      const batch = (lines, headers) => ask('POST', '/batch', lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n'), headers);
+      await batch([{ query: 'put notes {n: 10}' }, { query: 'get notes count' }]);
+      await batch([{ query: 'put notes {n: 11}' }, { query: 'put nowhere {n: 1}' }]);
+      await batch([{ query: 'put notes {n: 11}' }, { query: "set notes {n: 1} where n = 77 require 1 else 'none'" }]);
+      await batch([{ query: 'get notes count' }, { query: 'collections' }]);
+      await batch([{ query: 'put notes {n: 12}' }], { 'idempotency-key': 'b1' });
+      await batch([{ query: 'put notes {n: 12}' }], { 'idempotency-key': 'b1' });
+      await batch([{ query: 'put notes {n: 12}' }], { 'if-none-match': '*' });
+      await batch(['']);
+      await batch(['{"query":"get notes"', 'x']);
+      // The schema, read, planned, followed and applied.
+      await ask('GET', '/_schema');
+      await ask('GET', '/_schema?as=fennecql');
+      await ask('HEAD', '/_schema');
+      const code = (type) => JSON.stringify({ format: 1, collections: [{ name: 'tasks', fields: [{ name: 'title', type }] }] });
+      for (const path of ['/_schema/plan', '/_schema/plan?mode=follow', '/_schema/apply', '/_schema/apply', '/_schema/plan?mode=follow']) await ask('POST', path, code('text'));
+      await ask('POST', '/_schema/apply', code('int'));
+      await ask('POST', '/_schema/apply', JSON.stringify({ format: 1, collections: [{ name: '_own', fields: [] }] }));
+      for (const body of ['', 'nonsense', '{}', '{"format":9,"collections":[]}']) for (const path of ['/_schema/plan', '/_schema/plan?mode=follow', '/_schema/apply']) await ask('POST', path, body);
+      await ask('POST', '/_schema/apply', code('text'), { 'if-match': '"1"' });
+      await ask('DELETE', '/_schema');
+      // Who asks, and from where.
+      for (const authorization of [null, '', 'Bearer nobody', 'Basic dDp0', token]) await ask('POST', '/query', '{"query":"get notes"}', { authorization });
+      await q('get notes count', undefined, { origin: PAGE });
+      await q('get nowhere', undefined, { origin: PAGE });
+      await ask('POST', '/query', '{}', { origin: PAGE, authorization: null });
+      const asks = { 'access-control-request-method': 'POST', 'access-control-request-headers': 'authorization', authorization: null };
+      await ask('OPTIONS', '/query', undefined, { origin: PAGE, ...asks });
+      const other = await q('get notes count', undefined, { origin: 'https://elsewhere.example' });
+      assert.equal(other.status, 200);
+    });
+  } finally {
+    await server.stop();
+  }
 });
 
 test('a path or a method an object does not answer is refused in words', { skip }, async () => {
@@ -522,9 +639,12 @@ test('a request that comes as a database is let go of waits, and runs on the nex
     await over(Tenant, async ({ actor, disk, query, rows, begun }) => {
       await begun(NOTES);
       const before = opened.length;
-      // A write on its way to being durable holds the database an alarm lets go of.
+      // A write on its way to being durable, and one waiting behind it, hold
+      // the database an alarm lets go of.
       disk.held = true;
       const a = query('put notes {n: 1} returning id');
+      await turns();
+      const behind = query('put notes {n: 2} returning id');
       await turns();
       const schemas = Fennec.prototype.schemas;
       Fennec.prototype.schemas = () => {
@@ -534,17 +654,18 @@ test('a request that comes as a database is let go of waits, and runs on the nex
       const ringing = actor.ring(1);
       await turns();
       Fennec.prototype.schemas = schemas;
-      const b = query('put notes {n: 2} returning id');
+      const b = query('put notes {n: 3} returning id');
       const c = query('get notes count');
-      assert.deepEqual([await settledYet(a), await settledYet(b), await settledYet(c)], [false, false, false]);
+      for (const waits of [a, behind, b, c]) assert.equal(await settledYet(waits), false);
       assert.equal(opened.length, before, 'another was opened while the first held a write');
       disk.held = false;
       disk.confirm();
-      assert.deepEqual([(await a).text, (await b).text, (await c).status], ['[{"id":1}]', '[{"id":2}]', 200]);
+      // Neither of the first's is refused: it is let go of once they are stored.
+      assert.deepEqual([(await a).text, (await behind).text, (await b).text, (await c).status], ['[{"id":1}]', '[{"id":2}]', '[{"id":3}]', 200]);
       await ringing;
       assert.equal(opened.length, before + 1);
       assert.equal(opened[before - 1].closed, true);
-      assert.deepEqual(await rows('get notes select id, n order id'), [{ id: 1, n: 1 }, { id: 2, n: 2 }]);
+      assert.deepEqual(await rows('get notes select id, n order id'), [{ id: 1, n: 1 }, { id: 2, n: 2 }, { id: 3, n: 3 }]);
     });
   });
 });
@@ -699,6 +820,32 @@ test('the alarm deletes what expired, and an object with nothing due sets none',
   }
 });
 
+test('a module holding more dead records than it is worth is opened again by the alarm', { skip }, async () => {
+  const clock = new Clock();
+  clock.install();
+  try {
+    await over(Tenant, async ({ actor, disk, query, rows, begun }) => {
+      await begun(NOTES, 'put notes {n: 1}');
+      // Ten versions of one row of 900 kB: nine of them dead.
+      for (let i = 0; i < 10; i++) assert.equal((await query('put notes {id: 1, n: 1, body: $1}', [String(i).repeat(900_000)])).status, 200);
+      await turns();
+      assert.ok(disk.alarm > clock.now, 'no alarm for it');
+      const before = opened.length;
+      clock.now = disk.alarm;
+      // A write on its way as the alarm rings is answered, and kept.
+      const [, write] = await Promise.all([actor.ring(clock.now), query('put notes {n: 2}')]);
+      assert.equal(write.status, 200);
+      await turns();
+      assert.equal(opened[before - 1].closed, true);
+      const got = await rows('get notes select id, n, len(body) as l order id');
+      assert.deepEqual(got, [{ id: 1, n: 1, l: 900_000 }, { id: 2, n: 2, l: 0 }]);
+      assert.equal(opened.length, before + 1);
+    });
+  } finally {
+    clock.restore();
+  }
+});
+
 test("a class's own method uses the database as a request does, and what it wrote is stored", { skip }, async () => {
   class Own extends Tenant {
     add(n) {
@@ -736,4 +883,262 @@ test("a class's own method uses the database as a request does, and what it wrot
     });
     assert.equal((await query('get notes count')).text, '[{"count":3}]');
   });
+});
+
+// ------------------------------------------------------------ all of it, by seed
+
+/** Numbers from a seed (mulberry32): a seed is one run. */
+function dice(seed) {
+  let a = seed >>> 0;
+  const next = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), a | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+  return { next, chance: (p) => next() < p, pick: (list) => list[Math.floor(next() * list.length)], upTo: (n) => Math.floor(next() * n) };
+}
+
+/** What a stub throws as its object is reset, in the runtime's words. */
+const RESETS = [
+  "Durable Object's isolate exceeded its memory limit and was reset.",
+  'Durable Object exceeded its CPU time limit and was reset.',
+  'Network connection lost.',
+  'Internal error in Durable Object storage caused object to be reset; reference = 0123456789',
+  'Durable Object reset because its code was updated.',
+];
+const UNSENT = 'Durable Object is overloaded. Requests queued for too long.';
+
+/**
+ * One run: clients writing and reading through the Worker, unchanged, while
+ * the storage fails, the module stops, the alarm rings and the object is
+ * reset, what it had not confirmed kept or lost. Then everything heals, the
+ * database is read, and read again by an object that opens it, and each
+ * client's word held to it:
+ *
+ * - an answer of 200 is a write made, once;
+ * - a refusal without `outcome` is a write not made at all;
+ * - an outcome unknown is a write made once or not at all, and one sent
+ *   again under its key until it is answered was made once;
+ * - what a read showed is there, and every write answered before it was sent
+ *   is in it;
+ * - and nothing is left waiting.
+ */
+async function run(seed, counts) {
+  const { front } = await import('./front.js');
+  const { FennecHttp } = await import('../../web/http.js');
+  const { namespace } = await import('./actors.js');
+  const d = dice(seed);
+  const clock = new Clock();
+  const dir = mkdtempSync(join(tmpdir(), 'fennecdb-sim-'));
+  const disk = new Disk(sqlite.DatabaseSync, join(dir, 'acme.db'));
+  disk.held = true;
+  const actor = new Actor(Tenant, disk);
+  // The calls whose time is the machine's and not the clock's, waited out:
+  // a seed's steps then fall where they fell.
+  let real = 0;
+  const digest = crypto.subtle.digest;
+  const instantiate = WebAssembly.instantiate;
+  const timed = (f, self) => async (...a) => {
+    real++;
+    try {
+      return await f.apply(self, a);
+    } finally {
+      real--;
+    }
+  };
+  crypto.subtle.digest = timed(digest, crypto.subtle);
+  WebAssembly.instantiate = timed(instantiate, WebAssembly);
+  const settle = async () => {
+    for (let idle = 0; idle < 4; idle = real ? 0 : idle + 1) await new Promise(setImmediate);
+  };
+  const random = Math.random;
+  const said = { error: console.error, warn: console.warn };
+  const lost = [];
+  const unhandled = (e) => lost.push(e);
+  const token = 'server-token-of-forty-bytes-or-so-000000';
+  const calm = { on: false };
+  let unsent = 0;
+  const TENANT = namespace(() => actor, () => (unsent && !calm.on ? (unsent--, Object.assign(new Error(UNSENT), { overloaded: true })) : null));
+  const app = front({ object: 'TENANT', token: () => token, claims: (t) => (t.startsWith('user-') ? { sub: t.slice(5) } : null) });
+  const client = (t = token) => new FennecHttp('https://db.example/t/acme', { token: t, fetch: (url, init) => app.fetch(new Request(url, init), { TENANT }) });
+  const at = opened.length;
+  try {
+    clock.install();
+    Math.random = d.next;
+    console.error = console.warn = () => {};
+    process.on('unhandledRejection', unhandled);
+
+    const pending = new Set();
+    const track = (p) => {
+      pending.add(p);
+      const done = () => pending.delete(p);
+      p.then(done, done);
+      return p;
+    };
+    /** Drives everything until `until` settles, faults as they come unless calm. */
+    const drive = async (until) => {
+      let done = false;
+      until.then(() => (done = true), () => (done = true));
+      for (let step = 0; !done; step++) {
+        assert.ok(step < 20_000, `seed ${seed}: something waits for good`);
+        await settle();
+        if (done) break;
+        const f = d.next();
+        if (!calm.on && f < 0.02) {
+          counts.resets++;
+          actor.reset(Object.assign(new Error(d.pick(RESETS)), { remote: true }), { lost: d.chance(0.5) });
+        } else if (!calm.on && f < 0.05) actor.faults[d.pick(['commit', 'commit', 'sync', 'read'])] = 1 + d.upTo(2);
+        else if (!calm.on && f < 0.065) trap.next = d.pick(['fennec_request', 'fennec_drain']);
+        else if (!calm.on && f < 0.08) unsent = 1 + d.upTo(3);
+        else if (f < 0.12) track(actor.ring(clock.now));
+        else if (disk.awaited && d.chance(0.6)) disk.confirm();
+        else if (!clock.next() && !disk.awaited) clock.pass(1000);
+      }
+    };
+
+    // The schema first, tried until it is there: it may be made and unheard of.
+    const home = client();
+    const setUp = async () => {
+      for (const text of [NOTES, 'create collection counted (n int)', 'insert counted {n: 0}', 'create collection seen (at timestamp @ttl(1h), n int)', ADD]) {
+        for (let n = 0; ; n++) {
+          assert.ok(n < 50);
+          const ok = await home.run(text, [], text.startsWith('insert') ? { idempotencyKey: 'the-count' } : {}).then(() => true, (e) => e.status === 409);
+          if (ok) break;
+        }
+      }
+    };
+    await drive(track(setUp()));
+
+    /** What each write was told: `made`, `not`, or `maybe`. */
+    const writes = [];
+    const reads = [];
+    const adds = { made: 0, maybe: 0 };
+    const verdict = (e) => {
+      if (e.outcome === 'unknown' || e.name === 'AbortError' || e.name === 'TimeoutError') return 'maybe';
+      assert.ok(e.status, `seed ${seed}: ${e.stack}`);
+      assert.ok([413, 500, 503].includes(e.status), `seed ${seed}: ${e.status} ${e.message}`);
+      return 'not';
+    };
+    const one = {
+      async write(k) {
+        const w = { k, told: 'maybe', ended: Infinity };
+        writes.push(w);
+        w.told = await home.run('insert notes {owner: $1, n: $2}', ['plain', k]).then(() => 'made', verdict);
+        w.ended = w.told === 'made' ? ++tick : Infinity;
+      },
+      async keyed(k) {
+        const w = { k, told: 'maybe', ended: Infinity };
+        writes.push(w);
+        // The app's own loop, under one key: until it is answered, or tired.
+        for (let n = 0; n < 4 && w.told !== 'made'; n++) {
+          const e = await home.run('insert notes {owner: $1, n: $2}', ['keyed', k], { idempotencyKey: `key-${k}` }).then(() => null, (e) => e);
+          if (!e) w.told = 'made';
+          else if (verdict(e) === 'not' && w.told !== 'maybe') w.told = 'not';
+          counts.again += n;
+        }
+        w.ended = w.told === 'made' ? ++tick : Infinity;
+      },
+      async user(k) {
+        const w = { k, told: 'maybe', ended: Infinity };
+        writes.push(w);
+        const who = client('user-alice');
+        w.told = await who.call('add_note', { body: String(k) }).then(() => 'made', verdict);
+        w.ended = w.told === 'made' ? ++tick : Infinity;
+      },
+      async add() {
+        const told = await home.run('set counted {n: n + 1}').then(() => 'made', verdict);
+        if (told !== 'not') adds[told]++;
+      },
+      async gone(k) {
+        // A client that leaves before it is answered.
+        const stop = new AbortController();
+        const w = { k, told: 'maybe', ended: Infinity };
+        writes.push(w);
+        setTimeout(() => stop.abort(), d.upTo(400));
+        w.told = await home.run('insert notes {owner: $1, n: $2}', ['gone', k], { signal: stop.signal }).then(() => 'made', verdict);
+        w.ended = w.told === 'made' ? ++tick : Infinity;
+      },
+      async expires(k) {
+        await home.run('insert seen {at: $1, n: $2}', [new Date(clock.now - d.upTo(2) * 7200_000).toISOString(), k]).catch(verdict);
+      },
+      async read() {
+        const began = ++tick;
+        const rows = await home.rows('get notes select id, n, body limit 5000').catch((e) => (verdict(e), null));
+        if (rows) reads.push({ began, rows });
+      },
+    };
+    let tick = 0;
+    let k = 0;
+    const clients = Array.from({ length: 3 + d.upTo(5) }, async () => {
+      for (let n = 8 + d.upTo(12); n > 0; n--) {
+        await one[d.pick(['write', 'write', 'keyed', 'keyed', 'user', 'add', 'gone', 'expires', 'read', 'read'])](++k);
+        if (d.chance(0.3)) await new Promise((go) => setTimeout(go, d.upTo(3000)));
+      }
+    });
+    await drive(track(Promise.all(clients)));
+    await Promise.all(clients);
+
+    // Healed: read by the object as it stands, then by one that opens what is stored.
+    Object.assign(calm, { on: true });
+    Object.assign(actor.faults, { commit: 0, sync: 0, read: 0 });
+    trap.next = null;
+    unsent = 0;
+    const all = () => home.rows('get notes select id, n, body order id limit 5000');
+    const warm = track(all());
+    await drive(warm);
+    actor.reset(new Error('evicted'));
+    const cold = track(all());
+    await drive(cold);
+    const rows = await cold;
+    assert.deepEqual(rows, await warm, `seed ${seed}: an object that opens the database reads another`);
+    const total = track(home.rows('get counted select n'));
+    await drive(total);
+    await settle();
+
+    const found = new Map();
+    for (const r of rows) {
+      const key = r.n ?? Number(r.body);
+      found.set(key, (found.get(key) ?? 0) + 1);
+    }
+    assert.equal(new Set(rows.map((r) => r.id)).size, rows.length, `seed ${seed}: an id twice`);
+    for (const w of writes) {
+      const times = found.get(w.k) ?? 0;
+      const right = w.told === 'made' ? times === 1 : w.told === 'not' ? times === 0 : times <= 1;
+      assert.ok(right, `seed ${seed}: write ${w.k}, told ${w.told}, is there ${times} times`);
+      counts[w.told]++;
+    }
+    for (const { began, rows: seen } of reads) {
+      const had = new Set(seen.map((r) => r.n ?? Number(r.body)));
+      for (const n of had) assert.ok(found.has(n), `seed ${seed}: a read showed ${n}, which is gone`);
+      for (const w of writes) if (w.ended < began) assert.ok(had.has(w.k), `seed ${seed}: a read missed ${w.k}, answered before it`);
+      counts.reads++;
+    }
+    const [{ n }] = await total;
+    assert.ok(n >= adds.made && n <= adds.made + adds.maybe, `seed ${seed}: counted ${n}, told ${adds.made} made and ${adds.maybe} maybe`);
+    const left = opened.slice(at).filter((o) => !o.closed).length;
+    assert.ok(left <= actor.made, `seed ${seed}: ${left} databases open of ${actor.made} instances`);
+    assert.deepEqual(lost, [], `seed ${seed}: a rejection nobody took`);
+    counts.opened += opened.length - at;
+  } finally {
+    process.off('unhandledRejection', unhandled);
+    Object.assign(console, said);
+    Math.random = random;
+    clock.restore();
+    WebAssembly.instantiate = instantiate;
+    crypto.subtle.digest = digest;
+    trap.next = null;
+    disk.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('by seed: no write is made twice, lost or made unsaid, whatever fails beside it', { skip, timeout: 3_600_000 }, async () => {
+  const from = Number(process.env.SEED ?? 1);
+  const seeds = Number(process.env.SEEDS ?? 60);
+  const counts = { made: 0, not: 0, maybe: 0, reads: 0, resets: 0, again: 0, opened: 0 };
+  for (let seed = from; seed < from + seeds; seed++) await run(seed, counts);
+  if (process.env.SEEDS) console.log(JSON.stringify({ seeds, ...counts }));
+  // A run in which nothing went wrong says nothing.
+  if (seeds >= 60) for (const [what, n] of Object.entries(counts)) assert.ok(n > 0, `no ${what}`);
 });
