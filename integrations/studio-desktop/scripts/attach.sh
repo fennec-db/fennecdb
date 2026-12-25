@@ -2,8 +2,9 @@
 # Attaches the app's downloads to a published release and appends each one's
 # line to the release's SHA256SUMS, which only grows: desktop.yml's
 # attach-unsigned, a job with contents: write and no secret, runs it from main
-# with what the build jobs uploaded, and test/attach.test.ts runs it against a
-# stand-in `gh` that keeps a release in a folder.
+# with what the build jobs uploaded, its attach with a signed DMG, and
+# test/attach.test.ts runs it against a stand-in `gh` that keeps a release in a
+# folder.
 #
 #   scripts/attach.sh vX.Y.Z FILE...
 #
@@ -51,9 +52,9 @@ esac || die "$release is no release's tag: vX.Y.Z, or vX.Y.Z-rc.N for a candidat
 version=${release#v}
 tag=v$version
 [ "$#" -gt 0 ] || die "nothing to attach to $tag: the jobs that make the downloads failed or did not run"
-repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY names the repository}
 # The one release that went out without the app is verified without it.
 [ "$tag" != v1.0.0-rc.1 ] || die "$tag was published before a candidate carried the app, and tools/release-verify.sh holds it to the files it went out with: the app comes from v1.0.0-rc.2 on"
+repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY names the repository}
 
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi

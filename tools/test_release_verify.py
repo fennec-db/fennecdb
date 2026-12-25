@@ -858,6 +858,22 @@ class Assets(unittest.TestCase):
         self.assertIn("sh integrations/studio-desktop/scripts/attach.sh", desktop)
         return {f"fennec-studio-v{version}-{b.removeprefix('fennec-studio-')}": "desktop" for b in bases}
 
+    def test_the_app_is_attached_by_attach_sh_alone(self):
+        # Both of desktop.yml's jobs that write a release: under the names
+        # the installers and the page look for, each line in SHA256SUMS, never
+        # over an asset. `attach` once moved the signed DMG to a name of its
+        # own, listed it nowhere and uploaded it with --clobber. One after
+        # the other, since both write SHA256SUMS in the same run.
+        jobs = self.workflow("desktop.yml")["jobs"]
+        writers = {name: job for name, job in jobs.items() if (job.get("permissions") or {}).get("contents") == "write"}
+        self.assertEqual(sorted(writers), ["attach", "attach-unsigned"])
+        for name, job in writers.items():
+            with self.subTest(job=name):
+                self.assertIn('sh integrations/studio-desktop/scripts/attach.sh "$RELEASE" ', self.runs(job).splitlines()[-1])
+                self.assertNotIn("gh ", self.runs(job))
+                self.assertEqual({k: str(v) for k, v in job["concurrency"].items()},
+                                 {"group": "desktop-attach-${{ github.event.inputs.release }}", "cancel-in-progress": "false"})
+
     def test_a_dispatch_builds_all_of_the_app_or_the_half_a_release_lacks(self):
         # Of a run whose Mac job got no runner, or whose Windows job failed,
         # one half is attached, and stays: each half is to be had alone, or
@@ -1546,7 +1562,9 @@ class TagForm(unittest.TestCase):
         # too, whose app is attached as a release's is (RELEASING.md, step
         # 5). `empty_ok`: the two steps where an empty input means this
         # checkout's server and shell.
-        self.assertEqual((ROOT / ".github" / "workflows" / "desktop.yml").read_text(encoding="utf-8").count(f"re='{TAG_FORM}'"), 4)
+        # The two attach jobs hand it to attach.sh, which holds its own copy
+        # (below).
+        self.assertEqual((ROOT / ".github" / "workflows" / "desktop.yml").read_text(encoding="utf-8").count(f"re='{TAG_FORM}'"), 3)
         copies = (
             ("app", "The server to bundle", "RELEASE", self.cut(
                 self.step("desktop.yml", "app", 'echo "version=${RELEASE#v}"'), 'if [ -n "$RELEASE" ]; then echo'), True),
@@ -1554,8 +1572,6 @@ class TagForm(unittest.TestCase):
              self.step("desktop.yml", "other-systems", "$STUDIO_SERVER_RELEASE =~") + "\necho PASSED", False),
             ("sign", "The release asked for", "RELEASE",
              self.step("desktop.yml", "sign", 'echo "version=${RELEASE#v}"') + "\necho PASSED", True),
-            ("attach", "Attach", "RELEASE", self.cut(
-                self.step("desktop.yml", "attach", "mv \"$dmg\""), 'version="${RELEASE#v}"'), False),
         )
         for job, name, var, run, empty_ok in copies:
             self.assertIn(f"re='{TAG_FORM}'", run, name)

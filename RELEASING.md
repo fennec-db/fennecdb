@@ -638,7 +638,10 @@ nothing reaches a registry before the notes have had a read.
    the app, installed through `install.ps1 -App` or `install.sh --app` and
    started. Where the `desktop-signing` Environment holds its secrets the
    `sign` job signs and notarizes and `attach` attaches that DMG (after its
-   reviewer approves). A reviewer set there is asked with no secrets there
+   reviewer approves) -- which is [not ready for a
+   release](#once-the-desktop-apps-signing-environment): put no secret there
+   yet, or this release gets no DMG. A reviewer set there is asked with no
+   secrets there
    too: approve it, since the job then signs nothing and the ad hoc DMG
    waits for it -- rejected, the run attaches the other four alone.
    `attach-unsigned` attaches what nothing signs: the
@@ -763,8 +766,7 @@ nothing reaches a registry before the notes have had a read.
    refs/heads/main`), and `release.yml`'s 22 lines above theirs as they were
    attested. A run that fails at the attest step has attached nothing:
    `desktop.yml` is fixed on `main` and dispatched again. `attach`, the
-   signed DMG's, is not seen so: it has run at no release, and first does
-   where the Environment holds its secrets.
+   signed DMG's, is not seen so: it has run at no release.
 7. Write the release's fixture set, on macOS or Linux, from the tag alone:
    `make compat-fixtures V=X.Y.Z`. It needs rustup with the tag's
    toolchain and its wasm32 target -- the version the tag's
@@ -1178,7 +1180,7 @@ set again with `key body`.
 | `fennecdb` in the Homebrew tap `fennec-db/homebrew-tap` | `packaging/homebrew`, `tools/homebrew-formula.py` | the formula: `fennec` and `fennec-server` from the release's tarballs, by platform, each with its SHA-256 |
 | `fennecdb_X.Y.Z-1_<arch>.deb`, `fennecdb-X.Y.Z-1.<arch>.rpm` on the release | `packaging/nfpm.yaml`, `tools/linux-packages.sh` | `/usr/bin/fennec` and `/usr/bin/fennec-server` from the musl tarballs, for amd64 and arm64; no dependencies |
 | `https://fennecdb.com/install.sh` | `site/install.sh` | the installer: the release's tarball for the machine, checked against `SHA256SUMS`, into `~/.fennecdb/bin`; with `--app`, the app checked the same way: the Mac's DMG, its app into `~/Applications`, or Linux's tarball into `~/.local/share/dev.fennecdb.studio/stable/app` with a menu entry; deployed with the site, not with a release |
-| `fennec-studio-vX.Y.Z-macos-arm64.dmg` on the release | `integrations/studio-desktop` (`scripts/dist.sh`), `.github/workflows/desktop.yml` | fennec studio's Mac app (beta, Apple silicon), unpacked and signed ad hoc, attached by step 5 with its line appended to `SHA256SUMS`; unsigned until the signing Environment holds its secrets |
+| `fennec-studio-vX.Y.Z-macos-arm64.dmg` on the release | `integrations/studio-desktop` (`scripts/dist.sh`), `.github/workflows/desktop.yml` | fennec studio's Mac app (beta, Apple silicon), unpacked and signed ad hoc, attached by step 5 with its line appended to `SHA256SUMS`; unsigned until the signing job is made ready ([below](#once-the-desktop-apps-signing-environment)) |
 | `fennec-studio-vX.Y.Z-windows-x64.zip`, `-windows-arm64.zip`, `-linux-x64.tar.xz`, `-linux-arm64.tar.xz` on the release | `integrations/studio-desktop` (`scripts/dist.sh`), `.github/workflows/desktop.yml` | fennec studio for Windows and Linux (beta): the folder `fennec-studio`, the app unpacked, which runs where it is unpacked; attached by step 5 with their lines appended to `SHA256SUMS`; unsigned |
 | `fennec-vX.Y.Z-x86_64-pc-windows-msvc.zip`, `fennec-vX.Y.Z-aarch64-pc-windows-msvc.zip` on the release | `tools/windows-zip.sh` | `fennec.exe` and `fennec-server.exe`, the C runtime linked in; unsigned |
 | `fennec-ffi-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz`, `fennec-ffi-vX.Y.Z-aarch64-unknown-linux-gnu.tar.gz` on the release | `crates/fennec-ffi`, `tools/linux-ffi.sh` | the C library for Linux with glibc 2.34 or later, in the folder of the tarball's name: `include/fennec.h`, `lib/libfennec_ffi.so` (its SONAME its name, the JNI functions in it for the JVM), `lib/libfennec_ffi.a`, `lib/pkgconfig/fennec-ffi.pc` and `fennec-ffi-static.pc`, `LICENSE`, `README.md`; in `SHA256SUMS` |
@@ -1554,7 +1556,21 @@ and the image's to theirs, and the draft's notes name it.
 
 The Mac app (`integrations/studio-desktop`) is signed and notarized by
 `desktop.yml`, by hand and from `main` only, in a GitHub Environment that holds
-the certificate. **Make the Environment, with its rules, before any secret goes
+the certificate.
+
+**Not yet: put no secret there before the `sign` job is made ready.** What it
+signs today is Electrobun's own DMG, the self-extractor a release never ships
+(`scripts/dist.sh` says why), under the name Electrobun gives it,
+`macos-arm64-fennecstudio.dmg`, where `install.sh --app`, the download page and
+step 6 look for `fennec-studio-vX.Y.Z-macos-arm64.dmg`. `attach` refuses that
+file, so a release dispatched with the secrets in place gets no DMG, signed or
+not. First have the job sign, notarize and staple the DMG `scripts/dist.sh`
+makes, as `fennec-studio-macos-arm64.dmg`, and hold it with
+`scripts/checks/dist.mjs`. Secrets that are there already are taken out
+(`gh secret delete <name> --env desktop-signing`) and the DMG dispatched alone,
+`-f systems=macos`.
+
+**Make the Environment, with its rules, before any secret goes
 into it**: a secret in an Environment that has no rules yet is readable by a
 job from any branch that names it.
 
@@ -1580,9 +1596,8 @@ pasting each when asked (the `.p12` and the `.p8` as base64):
       gh secret set "$s" --env desktop-signing -R fennec-db/fennecdb
     done
 
-A release after 0.2.0 is then signed and its DMG attached with `gh workflow
-run desktop.yml --ref main -f release=vX.Y.Z` (step 5 above), instead of the
-unsigned DMG the same dispatch attaches while the Environment has no secrets. The job's first step reads the Environment's rules back and
+The dispatch of step 5 above then signs, and attaches no unsigned DMG. The
+job's first step reads the Environment's rules back and
 stops unless they are the above, where GitHub lets its token read them; it
 may not be able to (the Environments API asks for administration rights, which
 a workflow's token is not given), so the order above is what stands behind it.

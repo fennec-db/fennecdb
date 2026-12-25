@@ -87,8 +87,13 @@ name: desktop
 # write permission and none of the secrets, attaches that DMG to the release.
 # A signed DMG wins: the unsigned one is attached only where the signing job
 # ran and signed nothing (no secrets), never beside a signed one, and never
-# where that job failed. The README in integrations/studio-desktop lists what
-# a first signed build still has to be verified for.
+# where that job failed. NOT READY for a release yet: what the signing job makes
+# is Electrobun's own DMG, its self-extractor under Electrobun's name, where a
+# release ships the app unpacked (scripts/dist.sh) under one that install.sh,
+# the download page and tools/release-verify.sh look for, so `attach` refuses it
+# and the release gets no DMG. No secret goes in before the job signs what
+# dist.sh makes. The README in integrations/studio-desktop lists what a first
+# signed build still has to be verified for.
 on:
   pull_request:
     paths:
@@ -316,14 +321,14 @@ jobs:
   # that names a release attaches their downloads (`attach-unsigned`).
   other-systems:
     name: app on ${{ matrix.name }} (build, unit tests, checks, the download)
+    # Left out only by a dispatch that asks for the Mac alone; `attach-unsigned`
+    # then attaches the DMG and nothing else.
+    if: github.event.inputs.systems != 'macos'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-    # Left out only by a dispatch that asks for the Mac alone; `attach-unsigned`
-    # then attaches the DMG and nothing else.
-    if: github.event.inputs.systems != 'macos'
         include:
           - { name: Windows x64, os: windows-latest }
           - { name: Windows arm64, os: windows-11-arm }
@@ -785,21 +790,35 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/certificate.p12"
 
-  # One of the two jobs with permission to write to the repository (the other,
-  # attach-unsigned, never runs beside it), and it holds no secret and runs
+  # One of the two jobs with permission to write to the repository; the other,
+  # attach-unsigned, attaches the rest in the same run, and `concurrency` has
+  # them write SHA256SUMS one after the other. It holds no secret and runs
   # nothing from a download but `gh`: a DMG that passed the signing job's
-  # checks, and a release it names.
+  # checks, and a release it names. Attached as the others are
+  # (scripts/attach.sh): under a download's name, its line in SHA256SUMS, never
+  # over one that is there. A DMG of another name, as the signing job's is until
+  # it is made ready (the header), is refused there and nothing is written: under
+  # Electrobun's name no installer or page would find it.
   attach:
     name: attach the signed DMG to the release
     needs: sign
     if: needs.sign.outputs.signed == 'true' && github.event.inputs.release != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: desktop-attach-${{ github.event.inputs.release }}
+      cancel-in-progress: false
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: integrations/studio-desktop/scripts/attach.sh
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fennec-studio-signed-dmg
@@ -812,19 +831,11 @@ jobs:
         with:
           subject-path: dist/*.dmg
 
-      - name: Attach
+      - name: Attach, its line appended to SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ github.event.inputs.release }}
-        run: |
-          set -eu
-          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
-          [[ $RELEASE =~ $re ]] || { echo "::error::the tag asked for is no release's: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"; exit 1; }
-          version="${RELEASE#v}"
-          for dmg in dist/*.dmg; do
-            mv "$dmg" "dist/fennec-studio-v$version-$(basename "$dmg")"
-          done
-          gh release upload "v$version" dist/fennec-studio-v"$version"-*.dmg --clobber -R "$GITHUB_REPOSITORY"
+        run: sh integrations/studio-desktop/scripts/attach.sh "$RELEASE" dist/*.dmg
 
   # What nothing signs, attached to the release a dispatch from main names:
   # Windows' and Linux's four downloads, where every one of their jobs passed

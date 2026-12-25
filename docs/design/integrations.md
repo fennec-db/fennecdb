@@ -2164,7 +2164,17 @@ expands `$(shell ...)` in a value on its command line), runs `release.mjs` on th
 signed bundle, and greps the bundled server's signature for the hardened runtime
 and for the Developer ID separately (one `grep -E` with an alternation passes if
 either is there). A second job, with a write permission and no secret, attaches
-the DMG the first uploaded. Where the Environment holds no secrets the unsigned
+the DMG the first uploaded, by `attach.sh`, as the unsigned one is attached and
+after it (one concurrency group: both write `SHA256SUMS`). It had moved the DMG
+to a name of its own (`fennec-studio-v1.0.0-macos-arm64-fennecstudio.dmg`),
+uploaded it with `--clobber` and listed it nowhere, so `install.sh --app`, the
+download page and `release-verify.sh` would each have found no app on that
+release. The script refuses the name Electrobun gives the DMG, and that is
+meant: what the job signs is Electrobun's self-extractor, not what `dist.sh`
+makes (The download, below), so until the job signs that one, a release run with
+the secrets in place gets no DMG rather than one that breaks it. Making the job
+ready was left for when there is a certificate to try it with; RELEASING.md and
+the README say to add none before. Where the Environment holds no secrets the unsigned
 DMG is attached instead (The download, below): a signed one wins, and a signing
 job that failed or was not approved attaches nothing, so a maintainer who meant
 to sign never finds an unsigned DMG in its place.
@@ -2361,18 +2371,6 @@ written, so no sum anyone took changes. A download of its name already on the
 release is never replaced: one whose SHA-256 is this run's is a re-run's and
 the job goes on to the line, another fails it -- and every file is held to the
 release before anything is written, so a failure uploads nothing.
-`test/attach.test.ts` runs the script against a stand-in `gh` that keeps each
-release in a folder: the five attached and listed in order, a re-run writing
-nothing, a run cut off after its uploads listed the next time, either half
-attached after the other, another file of
-a download's name or a line with another sum failing before any upload, a
-`SHA256SUMS` with no last newline, one that does not read back, one lost between
-its delete and its upload put back from the log, a candidate's
-five beside names that hold one of theirs, and what is not
-a release that takes the app, a download or a file. A dispatch from a branch builds and checks
-every download and attaches nothing (run 43069634009: `attach-unsigned`
-skipped). A separate sums file was considered and not taken: every installer
-and the formula read `SHA256SUMS`, and a second file would be a second place to
 
 So a run that failed in one half leaves the other half attached for good, and
 the missing one has to be had alone. Re-running the run's failed jobs does it
@@ -2389,6 +2387,18 @@ release. It takes `macos` as well now (`tools/test_release_verify.py` holds the
 two halves to be the whole). Not taken: passing over a file that is there and
 differs, which would attest and drop a build without a word.
 
+`test/attach.test.ts` runs the script against a stand-in `gh` that keeps each
+release in a folder: the five attached and listed in order, a re-run writing
+nothing, a run cut off after its uploads listed the next time, either half
+attached after the other, another file of
+a download's name or a line with another sum failing before any upload, a
+`SHA256SUMS` with no last newline, one that does not read back, one lost between
+its delete and its upload put back from the log, a candidate's
+five beside names that hold one of theirs, and what is not
+a release that takes the app, a download or a file. A dispatch from a branch builds and checks
+every download and attaches nothing (run 43069634009: `attach-unsigned`
+skipped). A separate sums file was considered and not taken: every installer
+and the formula read `SHA256SUMS`, and a second file would be a second place to
 trust. GitHub cannot write an asset in place, so `--clobber` deletes and
 uploads, and for that moment the release has no `SHA256SUMS` and an install
 fails saying it could not download it; RELEASING.md runs the dispatch after

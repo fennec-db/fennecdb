@@ -940,8 +940,18 @@ validates. The test variant is never signed.
 `.github/workflows/desktop.yml` signs **only by hand, from `main`, in a GitHub
 Environment that holds the secrets**, so that a pull request, a push or a
 dispatch of another branch never reaches one and the code that is signed is
-main's. **A maintainer sets it up once, in this order** (RELEASING.md has the
-`gh` commands):
+main's.
+
+**It is not ready for a release: no secret goes in yet.** What the job signs is
+Electrobun's own DMG, the self-extractor, under the name Electrobun gives it,
+where a release ships the app unpacked ([what the DMG holds](#download)) under
+the name the installers and the download page look for. `scripts/attach.sh`
+refuses it, so a release dispatched with the secrets in place gets no DMG, signed
+or not. The job has first to sign, notarize and staple the DMG `scripts/dist.sh`
+makes, and to hold it with `scripts/checks/dist.mjs`.
+
+**A maintainer then sets it up once, in this order** (RELEASING.md has the `gh`
+commands):
 
 1. **First**, Settings, Environments, New environment: **`desktop-signing`**,
    with a required reviewer (a dispatch then waits for a person) and the
@@ -973,8 +983,9 @@ use (and no cache restored in it), holds the result to the same hook check the
 unsigned build passes and to `codesign --verify --deep --strict`, the hardened
 runtime and the Developer ID on the bundled server, `spctl` and `stapler
 validate` (app and DMG), and uploads the DMG. A separate job, which has the
-workflow's write permission and none of the secrets, then attaches it to
-the release. Where the Environment holds no secrets, the unsigned DMG
+workflow's write permission and none of the secrets, then runs
+`scripts/attach.sh` on it, as on the unsigned ones, for the release. Where the
+Environment holds no secrets, the unsigned DMG
 ([Download](#download)) is attached instead, by a job of the same kind; a
 signed one wins, and a signing job that fails attaches nothing. The tag is
 held to that form, the one `release.yml` takes, before it reaches `make`, which

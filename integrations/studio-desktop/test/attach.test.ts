@@ -236,20 +236,24 @@ test("what is not a release, a download or a file is refused, and nothing is upl
 	const { releases, dist, files } = setup();
 	const other = join(dist, "fennec-studio-macos-x64.dmg");
 	writeFileSync(other, "an Intel Mac's app, which nothing builds");
+	// What desktop.yml's signing job makes today: under this name no installer or page would find it.
+	const signed = join(dist, "macos-arm64-fennecstudio.dmg");
+	writeFileSync(signed, "Electrobun's own DMG, signed");
 	for (const [args, said] of [
 		[["v0.9", files[0]!], /v0\.9 is no release's tag: vX\.Y\.Z, or vX\.Y\.Z-rc\.N for a candidate/],
 		[["0.9.0", files[0]!], /0\.9\.0 is no release's tag/],
 		[["v0.9.0;x", files[0]!], /is no release's tag/],
 		[["v0.9.0"], /nothing to attach/],
+		[["v1.0.0-rc.1", ...files], /v1\.0\.0-rc\.1 was published before a candidate carried the app/],
 	] as const) {
 		const r = attach(releases, [...args]);
 		assert.notEqual(r.status, 0, args.join(" "));
-		[["v1.0.0-rc.1", ...files], /v1\.0\.0-rc\.1 was published before a candidate carried the app/],
 		assert.match(r.stderr, said);
 	}
 	assert.equal(log(releases), "", "gh was never asked");
 	for (const [args, said] of [
 		[["v0.9.0", other], /fennec-studio-macos-x64\.dmg is not one of the app's downloads/],
+		[["v0.9.0", signed], /macos-arm64-fennecstudio\.dmg is not one of the app's downloads/],
 		[["v0.9.0", files[0]!, files[0]!], /named twice/],
 		[["v0.9.0", join(dist, "missing", "fennec-studio-linux-x64.tar.xz")], /no .*fennec-studio-linux-x64\.tar\.xz/],
 	] as const) {
