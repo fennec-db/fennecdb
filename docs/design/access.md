@@ -195,18 +195,24 @@ once bob wrote 200 holding the word -- 0.16 -> 0.24 ms for 2.5% of 100
 000 rows; the browser module leaves the counting out.
 
 **A line that would be read as less than it says is refused** (`rule`,
-`one_collection`, `unquoted`, `Access::with`). Each of these started the
-server in silence. `owner = "$jwt.sub"`, every template's habit, compared
-the rows with the text left where the claim was replaced: alice's row was
-stored with the owner `$1` and bob read and deleted it, and `!=` read every
-row. `read,read(title)` let go of the list and showed every field, as
+`one_collection`, `role_of`, `unquoted`, `Access::with`). Each of these
+started the server in silence. `owner = "$jwt.sub"`, every template's habit,
+compared the rows with the text left where the claim was replaced: alice's
+row was stored with the owner `$1` and bob read and deleted it, and `!=` read
+every row. `read,read(title)` let go of the list and showed every field, as
 `update(amount),write` changed every one: which was meant is not for the
 server to guess, as it is not of `append-only` beside a grant of `update`,
 and two lines still widen each other. `ledger,docs append-only`, `"ledger"
-append-only` and `ledger: append-only` were each one collection of that
-name, so both ledgers' rows were changed and deleted; a declared schema can
-make no collection so named, and one FennecQL made so is reached by `*`
-alone. And behind a byte order mark, which few editors show and some on
+append-only`, `ledger: append-only`, `ledger* append-only` and
+`public.ledger append-only` were each one collection of that name, so the
+ledgers' rows were changed and deleted. A line's collection is a name's
+letters, digits, `_` and `-`, as a declared schema makes one, or `*` alone,
+which reaches one FennecQL made with another character in quotes too; told
+apart by what a list or a pattern is written with, the next spelling would
+have held nothing in silence. `docs read for admin,editor` was one role of
+that name, which no token holds, and granted nobody anything: a role written
+with a comma, a `;`, a `|` or a quote, or as `*`, is refused outside double
+quotes. And behind a byte order mark, which few editors show and some on
 Windows write, the first line's collection began with the mark, an
 `append-only` there holding nothing (the hooks file refused one already).
 All stop the start, naming the line and what to write. What the start cannot
@@ -214,7 +220,22 @@ refuse, a policy being read before the collections are made, the log says
 once they are looked for (`calls::log_unheld`, as of a `call` line naming no
 statement: at the start, as a tenant opens or its schema lands): an
 `append-only` line whose collection the database does not hold, since
-`ledgr append-only` left the ledger open to every `set` and `del`.
+`ledgr append-only` left the ledger open to every `set` and `del`. A node
+says each once a tenant (`Access::unsaid`): a tenant closed idle opens at its
+next request, and said at every open, one typo filled the node's log.
+
+**A rule's list of numbers is read as written** (`parse_exact` in `rule`,
+`over`). A statement's text is read the quick way, a list of numbers a
+vector's `f32`s, and again as written where a field that is no vector is
+handed one (`fennec_ql::parse_for`), which a policy, read before any
+collection is made, cannot ask. Read the quick way, `distance(loc, [13, 38])
+<= 1000`, `tags = [1, 2]` and `[1, 3] has level` each started the server, and
+every read and write held to the rule was refused, under 0.2.0 and 1.0.0-rc.1
+alike. As written, a list beside a vector field is the `f32`s it writes
+wherever the rule is asked: the engine reads one so where it binds a filter
+(`value::compared_vector`), and over a row written or masked, where a rule is
+worked out by `eval`, `over` does, since a vector is equal to no list and
+`vec != [0, 0]` would let in the rows it keeps out.
 
 **A field no collection has is no `null` to a write** (`access::read`). A
 row about to be written is asked a rule's fields by name, and one the row
@@ -226,6 +247,22 @@ same rule was 404 at the first row it reached. A write is 404 there too now,
 naming the field, as a path into a field that is no json is the read's 400.
 The schema is asked only where the document holds no value there, so a write
 whose row holds what its rule reads costs what it did.
+
+A rule that cannot answer admits nothing, and keeps out nothing another
+admits (`Unanswered`). `* insert where tenant = $jwt.tid` beside `events
+insert where kind = "click"` refused every event, whose collection has no
+`tenant`, or took it where the lines stood the other way round. The first
+such error is the write's refusal where no rule admits the row, so a field
+misspelt is still told of.
+
+**A path a rule fixes is filled in where it is left out, and never written
+over** (`pinned`, `gives`). `notes write where owner = $jwt.sub` gives a
+document that leaves out `owner` the caller's, and one naming bob is refused.
+Under `meta.owner = $jwt.sub` the document was asked for a field of that
+name, which none has, and `meta: {owner: "bob"}` was stored as alice's and
+answered 200, under 0.2.0 and 1.0.0-rc.1. It is asked at the path now, in the
+object it gives: another's is 403, and only what a call makes, not known
+before it runs, still takes the path.
 
 **A claim names someone or is not there** (`usable`). A rule naming a
 claim the token lacked did not apply, but one the token held as `null` was
@@ -315,31 +352,35 @@ working apps for a claim's spelling. vulpes now mints the account as its
 decimal text in `sub` and the number in a claim of its own (`user`), which
 its rules compare with the number fields.
 
-**An ordered comparison against a claim holds the other side to the
-claim's kind** (`kind_held`, `claims_held`). Values of two kinds order by
-kind (`cmp_value`'s type rank), every bool below every number and every
-number below every text, so `level <= $jwt.clearance` given the text
+**A comparison with a claim holds the other side to the claim's kind**
+(`Kind`, `kind_held`, `listed_held`, `claims_held`). Values of two kinds
+order by kind (`cmp_value`'s type rank), every bool below every number and
+every number below every text, so `level <= $jwt.clearance` given the text
 `"top"` read every row of an `int` level, and `name >= $jwt.from` given `5`
-every name. The scope is bound per token with no schema at hand, and a
+every name; and none is equal to one of another, so `level != $jwt.no` and
+`level not in $jwt.hidden` given texts read every row there is, those they
+deny among them. The scope is bound per token with no schema at hand, and a
 `compare` ordering nothing across kinds would part the scan from
 `@sorted`'s ranges, so `bind` ANDs in the edges of the claim's kind, past
 which every other kind ranks: `> true` and `< ""` for a number, `>= ""` and
 `<` the byte `0xFF` for a text (above every text, whose UTF-8 never holds
 it, and below every kind ranked above texts, bytes ranking with them; a
-vector literal, the next kind, is refused beside a json field), `>= false`
-and `<= true` for a bool. A value of another kind is then neither below the
-claim nor above it, which `=`, `!=` and `in` already hold, `cmp_value`
-being `Equal` across no two kinds. Polarity: ANDed in under a `not`, the
-guard became an `or` -- `not (score > $jwt.max)` admitted every text and
-list over a json field, which the bare comparison left out -- so under an
-odd number of `not`s it is `cmp or (not (both edges) and other is not
-null)`, which the `not` turns into `not cmp and (both edges or other is
-null)` (`bind_held`); under an even number the edge on the side the
-comparison leaves open is enough. The `is null` is #415's review: negated
-whole, the guard held out the rows with no `level` that `not (level >
-$jwt.c)` admitted on main and the server token's `not (level > 5)` admits,
-where a row with no value is of no kind and the rule written out is the
-answer. An inner `get`'s filter stands where its `in` does, so under `not
+vector literal, the next kind, is refused beside a json field), `<= true` for
+a bool, below which a `null` alone ranks. A value of another kind is then
+neither below the claim nor above it, and no other value than it. An order
+lets the kinds on one side through and is held on that side; a `!=`, and
+under a `not` an `=`, an `in` or a `has`, lets both through and is held on
+both, a list to each kind it holds. `=`, `in` and `has` find their own alone
+and ask nothing more. Polarity: ANDed in under a `not`, the guard became an
+`or` -- `not (score > $jwt.max)` admitted every text and list over a json
+field, which the bare comparison left out -- so under an odd number of `not`s
+it is `cmp or <of another kind>`, which the `not` turns into `not cmp and not
+<of another kind>` (`bind_held`, `Kind::under`, `Kind::over`). A row with no
+value is of no kind, passes no edge and answers as the rule written out, as
+the server token's `not (level > 5)` admits it (#415's review: a guard
+negated whole held those rows out). A `!=` over a call, `lower(state) !=
+$jwt.state`, is left as it is written: the call would be worked out three
+times a row. An inner `get`'s filter stands where its `in` does, so under `not
 ... in` a row of another kind is in its list and held out -- and the read
 rules of the collection an inner `get` reads, ANDed into it
 (`Scope::held`), are bound for where it stands too: `hold` takes the rules
@@ -391,15 +432,15 @@ text field's `""`, `"-1"` and `"0.9"` were held out of `day <=
 "2026-01-01"`. An int and a time order alike against every value but a
 text that reads as a time, so no edge ANDed in says both, and the scope
 holds no schema to choose by: the edge is `other >= "" or other >=
-"0000-01-01"`, and the engine folds it to the side the field's declared
-type reads (`fold_kinds`, indexes.md) wherever a filter is answered -- the
-second for a `timestamp` field, the first for any other, json among them,
-whose times are their ISO texts -- so an ordered index says it as a key. A
-time field's values before year 0 are held out of such a rule; a text that
-reads as no time leaves a time field nothing. A typed field's edges are
-true or false of every value, which `@sorted`'s range and an index over
-several fields take as no bound or none (`SortedIndex::by_kind`,
-indexes.md), so the range stays exact: without it a scoped count over 20
+"0000-01-01"`, which the engine reads as the side the field's declared type
+does (`engine::kinds`, indexes.md) -- the second for a `timestamp` field, the
+first for any other, json among them, whose times are their ISO texts -- so
+an ordered index says it as a key. A time field's values before year 0 are
+held out of such a rule; a text that reads as no time leaves a time field
+nothing. A typed field's edges are true of every value it holds or of none:
+`@sorted`'s range and an index over several fields take one as no bound or
+none (`SortedIndex::by_kind`, indexes.md), so the range stays exact, and no
+row is asked one a type answers (below): without it a scoped count over 20
 001 of 200 000 rows went 44 us -> 790 us in process, 216 us -> 1 ms over
 HTTP; with it the rule costs +0.35 us a read over main's, what any second
 comparison costs (`level > -1` the same), and a `get` no longer copies its

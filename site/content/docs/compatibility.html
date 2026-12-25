@@ -145,22 +145,28 @@ as a break:</p>
     <code>region</code> placed a tenant elsewhere, <code>?forget</code> on a
     tenant deleted it, and an empty body lifted its quota. Each is
     <code>400</code> now, nothing done, naming what the route takes
-    (<a href="sharding-reference.html#whole">Sharding reference</a>). So is
-    a body or a query string on a replica's
-    <code>/_replication/promote</code>.</li>
+    (<a href="sharding-reference.html#whole">Sharding reference</a>): a
+    node's <code>promote?lineage=</code> and <code>reclaim?dry_run=1</code>
+    among them, whose query strings no change reads. So is a body or a
+    query string on a replica's <code>/_replication/promote</code>.</li>
   <li><b>A policy holds what it says, or stops the start.</b> A claim
     inside a text (<code>owner = "$jwt.sub"</code>),
-    <code>read,read(title)</code>, <code>ledger,docs append-only</code> and
+    <code>read,read(title)</code>, <code>ledger,docs append-only</code>,
+    <code>ledger* append-only</code>, <code>for admin,editor</code> and
     a file saved with a byte order mark each started v0.2.0 and held less
     than was written; now the server names the line and does not start. A
     rule ordering a field by a value of another kind, <code>level &lt;=
     '3'</code> over an int, read every row and gives none now, the log
-    saying so. A write under a rule naming a field its collection does not
-    hold is <code>404</code>, as a read was, and a token whose
+    saying so, and one denying by a claim, <code>level !=
+    $jwt.hidden</code>, gives none to a token holding another kind there. A
+    write under a rule naming a field its collection does not
+    hold is <code>404</code>, as a read was, one naming another's value at a
+    path a rule fixes (<code>meta.owner = $jwt.sub</code>) is
+    <code>403</code>, and a token whose
     <code>exp</code> or <code>nbf</code> is no number is <code>401</code>.
-    A <code>disjunctive</code> facet of a field shown on some rows alone no
-    longer counts the rest (<a href="http-access.html#policy-lines">Scoped
-    access</a>).</li>
+    What a rule shows on some rows alone is ordered, counted, summed and
+    faceted from those rows
+    (<a href="http-access.html#policy-lines">Scoped access</a>).</li>
 </ul>
 
 <h2>Upgrading</h2>

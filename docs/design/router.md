@@ -1007,7 +1007,9 @@ body, `{"forget": true}` in the query string), and a tenant's `DELETE` asked
 to `forget` is told what it would have deleted and the path that lets go of
 a record. An empty body and `{}` say nothing, since some HTTP libraries send
 one or the other with every request; a member given twice was JSON's
-refusal already.
+refusal already. A node's record is taken as `GET /_shard/nodes` lists it, its
+`name` beside its address where it is the path's: a script puts back what it
+read.
 
 **Where it is asked.** Past the router's token and past a standby's 409: a
 standby answers a change by naming its primary, whose build may read a
@@ -1030,11 +1032,18 @@ not know. A read passes over its query string, as a load balancer's probe or
 a cache buster sends one, but for the list of tenants, whose answer is acted
 on.
 
-At a node, `PUT` and `DELETE /_admin/tenants/<t>` take neither a body nor a
-query string, no router having ever sent either with one (`admin::bare`):
-`schema` and `quota` are the router's own create's, so whoever runs one node
-wrote them there and the tenant ran on without its limit, and a delete whose
-body named another file's instance, as `reclaim` reads it, took this one. A
+At a node, `PUT` and `DELETE /_admin/tenants/<t>`, its `thaw` and a hook's
+`DELETE` take neither a body nor a query string, no router having ever sent
+any of them with one (`admin::bare`): `schema` and `quota` are the router's
+own create's, so whoever runs one node wrote them there and the tenant ran on
+without its limit, a delete whose body named another file's instance, as
+`reclaim` reads it, took this one, and a thaw naming its move in a body, where
+a header names it, ended whichever move's freeze stood. Every other change
+there is told in its body and takes no query string (`in_its_body`, asked of
+all that is no read, so that a route added later meets it): `promote?lineage=`
+promoted another tenant's copy, and `reclaim?dry_run=1` deleted the file it
+asked about. A body of `null` is none and a member that is `null` is none
+given, whichever it is, as some HTTP libraries write one left out. A
 later router that must tell a node more says it in a header, as it names the
 file its call makes (`Fennec-Instance`), which a node passes over.
 
