@@ -7782,6 +7782,16 @@ impl Router {
         self.undo_moves(false);
     }
 
+    /// Has the looks at the moves left come [`readers::CHECK_EVERY`] from now
+    /// on, as past [`LOOK_SOON_FOR`] they do: a test's of what makes them
+    /// come sooner again, which has no minute to wait.
+    #[doc(hidden)]
+    pub fn settle_looks(&self) {
+        let (until, wake) = &self.looks;
+        *until.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        wake.notify_all();
+    }
+
     /// Refuses to undo the move `m`, begun on another history than this
     /// directory's, unless its target says it was never flipped. A router
     /// promoted behind the one it took over from may not hold the flip:

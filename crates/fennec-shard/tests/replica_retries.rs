@@ -2515,31 +2515,40 @@ fn a_freeze_landing_after_its_moves_thaw_freezes_nothing() {
 }
 
 /// The source of a move, or of an export, that failed as its node was
-/// started again is thawed as the node answers: its router asks each second
-/// for a while. It took writes from the moment its node was back while a
-/// restart ended a freeze, and kept over it, a freeze held them for as long
-/// as the router waited between two looks.
+/// started again is thawed as the node answers: its router, up for longer
+/// than a minute, asks each second for a while; and so does one started with
+/// such a move left. The source took writes from the moment its node was back
+/// while a restart ended a freeze, and kept over it, a freeze held them for
+/// as long as the router waited between two looks.
 #[test]
 fn a_source_whose_node_is_back_is_thawed_in_seconds() {
-    for (tag, export) in [("bk", false), ("bx", true)] {
+    for (tag, left_by) in [("bk", "move"), ("bx", "export"), ("bs", "a router stopped")] {
         let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
         let (n1, n2) = (node(&t1), node(&t2));
         let (p1, p2) = (Proxy::to(n1.port), Proxy::to(n2.port));
-        let (port, _) = router_over(Directory::in_memory(), false);
+        let dir = Directory::in_memory();
+        let db = Arc::clone(dir.db());
+        let (mut port, router) = router_over(dir, false);
         put_node(port, "n1", &p1.addr, &t1, "");
         put_node(port, "n2", &p2.addr, &t2, "");
         create_acme(port);
+        // Its looks are ten seconds apart until something is left.
+        router.settle_looks();
         // Its own thaw, and the first five asked after it.
         p1.arm("/acme/thaw ", Act::Cut, 6);
         let started = Instant::now();
-        if export {
+        if left_by == "export" {
             p1.arm("GET /_admin/tenants/acme/file ", Act::Refuse, 1);
             let answer = asked_across(port, "export");
             assert!(answer.contains(" 502 "), "{answer}");
-        } else {
+        } else if left_by == "move" {
             p2.arm("PUT /_admin/tenants/acme/file ", Act::Refuse, 1);
             let (status, body) = move_acme(port, "n2");
             assert_eq!(status, 502, "{body}");
+        } else {
+            router.stop_moves_at("frozen");
+            assert_eq!(move_acme(port, "n2").0, 500);
+            port = router_over(Directory::load(db).unwrap(), false).0;
         }
         assert!(frozen(&n1), "{tag}");
         until_written(port, "two");
@@ -2810,6 +2819,35 @@ fn a_pairs_source_left_frozen_and_failed_over_is_its_standbys_copy_again() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(write_acme(port, "three").0, 200);
     reads(back.port, "acme", "get notes select title", "\"three\"");
+}
+
+/// A pair recorded where the directory names the standby's copy by another
+/// identity than its file has, as a router of 1.0.0-rc.1 leaves it, which
+/// recorded none of the follow it had a node back from a failover take: the
+/// copy follows as it is found, and is named by what it has from then on.
+/// Refused as another file, the tenant had no replica once its router was
+/// upgraded.
+#[test]
+fn a_copy_an_older_router_misnamed_follows_as_its_pair_is_recorded() {
+    let n1 = node("pm1");
+    let n2 = node_of("pm2", Some(n1.port));
+    let at = |n: &Node| format!("127.0.0.1:{}", n.port);
+    let dir = Directory::in_memory();
+    let db = Arc::clone(dir.db());
+    let (before, _) = router_over(dir, false);
+    put_node(before, "n1", &at(&n1), "pm1", "");
+    put_node(before, "n2", &at(&n2), "pm2", "");
+    create_acme(before);
+    pair(before, "n1", &at(&n1), "pm1", "n2");
+    let mut dir = Directory::load(Arc::clone(&db)).unwrap();
+    dir.note_placed("acme", "n2", Some(7), None).unwrap();
+    let (after, _) = router_over(dir, false);
+    let said = pair(after, "n1", &at(&n1), "pm1", "n2");
+    assert!(said.contains(r#""unreplicated":[]"#), "{said}");
+    let named = Directory::load(db).unwrap().placed_instance("acme", "n2");
+    assert!(named.is_some());
+    assert_eq!(named, n2.tenants.instance("acme"));
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
 }
 
 /// A router stopped in the middle of a move inside its directory -- its
