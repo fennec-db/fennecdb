@@ -133,7 +133,9 @@ pub(crate) fn is_export(req: &Request) -> bool {
 }
 
 /// The admin token asked of a request under `/_admin/`: `None` where it
-/// carries it, the refusal otherwise.
+/// carries it, the refusal otherwise. A write under a precondition is
+/// refused too, as off every row: no route here answers a tag, and a tenant
+/// deleted under an `If-Match` was gone whatever it named.
 fn admitted(cfg: &Config, req: &Request) -> Option<Response> {
     let Some(token) = &cfg.admin_token else {
         return Some(Response::error(
@@ -145,6 +147,12 @@ fn admitted(cfg: &Config, req: &Request) -> Option<Response> {
         return Some(refused());
     }
     crate::audit::verified();
+    if req.method != Method::Get && crate::conditional::asked(req) {
+        return Some(crate::conditional::off_row(
+            "If-Match and If-None-Match hold a write to one row: PATCH, PUT or DELETE \
+             /<name>/<id>, never /_admin",
+        ));
+    }
     None
 }
 
@@ -356,6 +364,13 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
         // data token, which reaches every tenant: an app creating tenants
         // needs the router's token alone.
         // Asked of the lease again as it is answered, as a tenant's write is.
+        // `?mode=plan` applied the schema, as `/_schema/apply`'s did.
+        (Method::Post, ["tenants", t, "schema"]) if !req.query.is_empty() => Err(Refused(
+            400,
+            format!(
+                "`/_admin/tenants/{t}/schema` takes no query string: what it applies is its body"
+            ),
+        )),
         (Method::Post, ["tenants", t, "schema"]) => tenants.get(t).map(|tenant| {
             let _held = tenant.enter();
             match tenant.writable() {

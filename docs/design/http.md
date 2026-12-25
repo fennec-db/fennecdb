@@ -2151,8 +2151,8 @@ serves -- a `PATCH` naming every field is the same write.
 were held. On a write by a filter, `/all` or `POST /<name>`, either is
 400, read before the lock in one pass over the headers (`off_write`); a
 `/_schema` plan or apply too, a consumer of `/_changes` and every write
-under a router's `/_shard/` (`asked`), where a tenant deleted under an
-`If-Match` was gone whatever the header named. `/query`, `/batch` and `/_call` returned
+under a node's `/_admin/` or a router's `/_shard/` (`asked`), where a tenant
+deleted under an `If-Match` was gone whatever the header named. `/query`, `/batch` and `/_call` returned
 before that check, so `POST /query` with a `set` under `If-Match: "nope"`
 wrote: they refuse `If-Match` whatever they run, and `If-None-Match`
 where they write -- on a read it is the poll's (`content_tag`, `etag`),

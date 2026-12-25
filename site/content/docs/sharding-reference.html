@@ -144,7 +144,7 @@ image:</p>
 <tr><td><code>GET /_admin/sizes</code></td><td>each tenant's bytes on disk, which the router's <code>GET /_shard/tenants?bytes</code> joins into its list</td></tr>
 <tr><td><code>PUT /_admin/tenants/&lt;t&gt;</code></td><td>create an empty tenant (409 if it exists), answered once its file and its name in the directory are on disk; one the disk would not make durable is taken back (500)</td></tr>
 <tr><td><code>DELETE /_admin/tenants/&lt;t&gt;</code></td><td>end its streams, close it, remove the file. Its lock file, <code>&lt;t&gt;.fennec.lock</code>, a line long, stays, for the name made again: removed as the tenant goes, a process opening it in that moment and the next to make the name would each hold a lock, two writers over one file. So every name a node ever held leaves one: a tenant a game or a session, made and deleted ten thousand times, leaves ten thousand lock files on each node that held it or its copy. Name such tenants from a pool used again (<code>m-1</code> to <code>m-&lt;n&gt;</code>, a slot taken back as its tenant is deleted), which bounds them by the pool; the lock files of names never to be made again can go while the node is stopped and nothing else opens them</td></tr>
-<tr><td><code>POST /_admin/tenants/&lt;t&gt;/schema</code></td><td>a schema description, applied as <code>/_schema/apply</code> applies it: what the router sends for a tenant created with a schema</td></tr>
+<tr><td><code>POST /_admin/tenants/&lt;t&gt;/schema</code></td><td>a schema description, applied as <code>/_schema/apply</code> applies it, and like it without a query string: what the router sends for a tenant created with a schema</td></tr>
 <tr><td><code>POST /_admin/tenants/&lt;t&gt;/query</code></td><td>a read, <code>{query, params}</code> as <code>/query</code> takes it, answered as <code>/query</code> answers it; a statement that writes is refused (403). What the router sends each tenant for a <a href="sharding-tenants.html#across-tenants">query across tenants</a></td></tr>
 <tr><td><code>POST /_admin/tenants/&lt;t&gt;/freeze</code></td><td>refuse writes and wait for the ones in flight. The router names its move in <code>Fennec-Instance</code>, 16 hex digits: refused (409) once a thaw named it</td></tr>
 <tr><td><code>POST /_admin/tenants/&lt;t&gt;/thaw</code></td><td>accept writes again. With <code>Fennec-Instance</code>, only from that move's freeze: <code>{"frozen": true}</code> where another's stands</td></tr>
@@ -243,9 +243,10 @@ does not return them.</p>
 </table>
 </div>
 
-<p>A write under <code>/_shard/</code> takes no precondition: none of these
-routes answers a tag, so <code>If-Match</code> or <code>If-None-Match</code>
-on one is refused (<code>400</code>), as on every route but a row's (<a
+<p>A write under <code>/_shard/</code>, or a node's <code>/_admin/</code>,
+takes no precondition: none of these routes answers a tag, so
+<code>If-Match</code> or <code>If-None-Match</code> on one is refused
+(<code>400</code>), as on every route but a row's (<a
 href="http-reference.html#conditional">Writing over the row you read</a>).</p>
 
 <p>Placement goes by disk rather than memory: memory counts only the open

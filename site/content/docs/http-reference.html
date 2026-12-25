@@ -576,8 +576,9 @@ curl -si -X PATCH http://127.0.0.1:8080/orders/42 \
     and the tag tells nothing of the field.</li>
   <li><b>On no other route.</b> <code>If-Match</code> or
     <code>If-None-Match</code> on a write to a filter, <code>/all</code>,
-    <code>POST /&lt;name&gt;</code>, <code>/_schema</code> or a consumer of
-    <code>/_changes</code> is refused (400), never passed over: a write sent
+    <code>POST /&lt;name&gt;</code>, <code>/_schema</code>, a consumer of
+    <code>/_changes</code>, a node's <code>/_admin/</code> or a router's
+    <code>/_shard/</code> is refused (400), never passed over: a write sent
     as conditional is never made as one that is not. <code>/query</code>,
     <code>/batch</code> and
     <code>/_call</code> refuse <code>If-Match</code> whatever they run, and

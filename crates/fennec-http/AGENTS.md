@@ -244,10 +244,11 @@ before it -- a refusal 412, nothing written, waiting as one read from
 others' writes does. A write's `If-None-Match` that is no list is 400
 (`reads`): naming nothing, it let the write through. Elsewhere they are
 refused (400), never passed over: on a write by a filter, `/all`, `POST
-/<name>`, `/_schema`, a `/_changes` consumer or a router's `/_shard/`; at
-`/query`, `/batch` and `/_call`, `If-Match` whatever they run,
-`If-None-Match` where they write (a read's is its poll). A scoped token's conditional write is a
-`PATCH` or `DELETE`: its `PUT` names the id, 403 whatever it asks
+/<name>`, `/_schema`, a `/_changes` consumer, a node's `/_admin/` or a
+router's `/_shard/`; at `/query`, `/batch` and `/_call`, `If-Match`
+whatever they run, `If-None-Match` where they write (a read's is its poll).
+A scoped token's conditional write is a `PATCH` or `DELETE`: its `PUT`
+names the id, 403 whatever it asks
 (`put_row_refused`), the server token's alone. A conditional write's
 `ETag` is worked out under the lock (`tag_after`); an answer carrying a
 row's tag says `Cache-Control: no-transform` (`Response::no_transform`),
