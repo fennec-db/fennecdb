@@ -88,6 +88,20 @@ async function asked(server, kind, body, { key, token = TOKEN } = {}) {
   };
 }
 
+const SCORE = /"_score":([-\d.e]+)/g;
+
+/**
+ * The module's body held to the server's, byte for byte, but for the last
+ * digits of a `match`'s scores: their logarithm is the system's library's,
+ * which macOS's, glibc's and the module's own round differently, as two
+ * servers of two systems do.
+ */
+function same(got, want, said) {
+  const [a, b] = [got, want].map((s) => [...s.matchAll(SCORE)].map((m) => Number(m[1])));
+  b.forEach((n, i) => assert.ok(Math.abs(n - a[i]) <= 1e-6 * Math.abs(n), `${said}: a score of ${a[i]}, not ${n}`));
+  assert.equal(got.replace(SCORE, '"_score":'), want.replace(SCORE, '"_score":'), said);
+}
+
 /** A database in each, and `ask`, which sends both the same and holds the module's answer to the server's. */
 async function pair(opts = {}) {
   const server = await serve(opts);
@@ -97,8 +111,8 @@ async function pair(opts = {}) {
     const want = await asked(server, kind, body, { key, token });
     const before = db.changeSeq;
     const { wrote, ...got } = db.request(kind, body, { key, claims });
-    assert.equal(text(got.body), text(want.body), said);
-    assert.deepEqual(got, want, said);
+    same(text(got.body), text(want.body), said);
+    assert.deepEqual([got.status, got.seq, got.replayed], [want.status, want.seq, want.replayed], said);
     if (db.changeSeq !== before) assert.ok(wrote, said);
     return { ...got, wrote, text: text(got.body), json: () => JSON.parse(text(got.body)) };
   };
@@ -990,6 +1004,112 @@ test('a file moved to a fennec-server keeps its keys, its statements and its row
   }
 });
 
+// What no request runs here -- a statement bound to writes, one the clock
+// runs, a webhook consumer -- is refused as it is defined, in words saying
+// where it runs, and a file a server left holding them opens: its bound
+// writes are refused as the page's module refuses them, the rest goes on.
+test('statements that nothing here would run', { skip }, async () => {
+  const db = await Fennec.open(wasm, { memory: 64 << 20 });
+  const q = (query, params, opts) => {
+    const a = db.request('query', line(query, params), opts);
+    return [a.status, text(a.body)];
+  };
+  q('create collection t (a int @hash)');
+  for (const [definition, words] of [
+    ['after set t where new.a = 1 as insert u {a: new.a}', /no statement bound to a collection's writes runs in this module/],
+    ['every 1h as del t where a = 1', /no scheduler runs this database's statements/],
+    ["at '0 0 1 * *' in 'Europe/Berlin' as set t {a: 0} where a = 1", /no scheduler runs this database's statements/],
+    ['($a int from event.data.a) on hook stripe as del t where a = $a require 1', /no server takes this database's webhook events/],
+  ]) {
+    const [status, said] = q(`create statement s ${definition}`);
+    assert.equal(status, 400, said);
+    assert.match(said, words);
+  }
+  assert.equal(q('statements')[1], '[]');
+  // Written by a server's build: a statement bound to the rows `entries`
+  // makes, one run by the clock with a slot's mark, a webhook consumer, one
+  // broken and two called.
+  db.load(new Uint8Array(readFileSync(here('../../crates/fennec-core/tests/statements.fennec'))));
+  assert.deepEqual(JSON.parse(q('statements')[1]).map((s) => s.name), ['credit', 'lapse', 'like', 'stale', 'stripe_paid', 'transfer']);
+  const bound = '{"error":"`entries` has statements bound to its writes, which this module does not run: write it through a server"}';
+  for (const [query, opts] of [['insert entries {src: 1, amount: 5}'], ['put entries {src: 1, amount: 5}'], ['insert entries {src: 1, amount: 5}', { key: 'k' }]]) {
+    assert.deepEqual(q(query, undefined, opts), [400, bound], query);
+  }
+  assert.equal(q('get entries count')[1], '[{"count":0}]');
+  assert.equal(q('set entries {amount: 1} where src = 1')[0], 200);
+  assert.equal(q('insert accounts {owner: "ann", balance: 1}')[0], 200);
+  // A caller with claims hears of none of them; one it may call runs.
+  for (const name of ['credit', 'lapse', 'stripe_paid', 'none']) {
+    assert.deepEqual(q(`call ${name}`, undefined, { claims: { sub: 'ann' } }), [404, `{"error":"statement \`${name}\`"}`]);
+  }
+  assert.deepEqual(q('call stale', undefined, { claims: { sub: 'ann' } }), [409, '{"error":"statement `stale` is broken: it runs again once it is defined again"}']);
+  assert.equal(q('call transfer $1', '[{"from": 1, "to": 1, "amount": 5}]', { claims: { sub: 'bo' } })[0], 400);
+  // Dropped, what it bound is written.
+  assert.equal(q('drop statement credit')[0], 200);
+  assert.equal(q('insert entries {src: 1, amount: 5}')[0], 200);
+});
+
+// The host's bound on the memory: what comes to its end is refused in words
+// and the database goes on, or a trap stops the module, which says so at
+// every later call; the database is then opened again from what was stored.
+test("near the memory's end", { skip }, async () => {
+  // Under 20 MiB nothing is held aside to refuse a write from.
+  for (const memory of [2 << 20, (20 << 20) - 1, NaN, 2 ** 33, '64', null]) {
+    await assert.rejects(Fennec.open(wasm, { memory }), /memory is a whole number of bytes from 20971520 to 4294967296/, String(memory));
+  }
+  await assert.rejects(Fennec.open(wasm), /imports its memory: say how far it may grow/);
+  const open = () => Fennec.open(wasm, { memory: 20 << 20 });
+  let db = await open();
+  const q = (query, params) => {
+    const a = db.request('query', line(query, params));
+    return { ...a, text: text(a.body) };
+  };
+  let rows = 0;
+  /** Rows written a hundred at a time till one is refused, or `most` of them. */
+  const fill = (most) => {
+    q('create collection t (a int @hash, s text)');
+    for (rows = 0; rows < most; rows += 100) {
+      const a = q('insert t $1', JSON.stringify([Array.from({ length: 100 }, (_, i) => ({ a: rows + i, s: `${rows + i} ${'x'.repeat(400)}` }))]));
+      if (a.status !== 200) return a;
+    }
+    return null;
+  };
+  const last = fill(Infinity);
+  assert.ok(rows > 2000, `${rows} rows`);
+  assert.equal(last.status, 507);
+  assert.match(last.text, /the module's memory, \d+ MiB, has no room for the write: it is put back/);
+  assert.equal(last.wrote, false);
+  // A body the memory has no room for: nothing ran.
+  const wide = db.request('query', line('get t where s = $1', JSON.stringify(['y'.repeat(20 << 20)])));
+  assert.deepEqual([wide.status, wide.wrote, wide.seq], [507, false, null]);
+  assert.match(text(wide.body), /the module's memory has no room for the request/);
+  assert.equal(q('get t count').text, `[{"count":${rows}}]`);
+  // Half as many, as a host's bound on the data keeps them: each statement
+  // answered or refused in words, the next as before it; or stopped.
+  const half = Math.floor(rows / 200) * 100;
+  db = await open();
+  assert.equal(fill(half), null);
+  const stored = [...db.snapshotChunks()];
+  const length = stored.reduce((n, c) => n + c.length, 0);
+  let stops = 0;
+  for (const query of ['get t', 'get t order s', 'get t select s, count(*) group s', 'set t {s: "z"} where id > 0 returning *', 'get t select a, count(distinct s) as n group a', 'create index on t (s) @sorted', 'del t where id > 0 returning s']) {
+    try {
+      const a = q(query);
+      assert.ok(a.status === 200 || a.status === 507, `${query}: ${a.text.slice(0, 200)}`);
+      if (a.status === 507) assert.equal(q('get t count').text, `[{"count":${rows}}]`, query);
+    } catch (e) {
+      stops++;
+      assert.match(e.message, /^the module stopped \(/, query);
+      assert.throws(() => q('get t count'), /^FennecError: the module stopped|the module stopped/, query);
+      assert.throws(() => db.snapshot(), /the module stopped/, query);
+    }
+    db = await open();
+    await db.loadParts(length, () => stored);
+    assert.equal(q('get t count').text, `[{"count":${rows}}]`, query);
+  }
+  assert.ok(stops < 7, 'some of them are answered');
+});
+
 test("a schema compared as the server's follow compares it", { skip }, async () => {
   const p = await pair();
   try {
@@ -1033,6 +1153,89 @@ test("a schema compared as the server's follow compares it", { skip }, async () 
       }
       assert.deepEqual(got, want, body);
     }
+  } finally {
+    p.stop();
+  }
+});
+
+// What the lists above do not think of: statements put together at random
+// over one schema, alone, in batches and under keys, both databases going
+// through the same writes. A failure names its seed, which runs it again
+// (`SEED=7 node --test parity.test.js`); `ROUNDS` runs more of them.
+test('statements put together at random', { skip }, async (t) => {
+  const seed = Number(process.env.SEED ?? 1);
+  let x = seed;
+  const below = (n) => {
+    x = (Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0;
+    return ((x ^ (x >>> 13)) >>> 0) % n;
+  };
+  const one = (...of) => of[below(of.length)];
+  const some = (f, n = 3) => Array.from({ length: 1 + below(n) }, f);
+  const p = await pair();
+  const int = () => one('0', '1', '2', '3', '5', '7', '-1', '9007199254740993', '-9223372036854775808', '16777217');
+  const float = () => one('0.1', '1.0', '2.5', '-0.0', '1e21', '3');
+  const word = () => one('"red"', '"green fox"', '"blue"', '"é ünï"', '""', '"it\'s"', 'null');
+  const json = () => one('null', '5', '[1, 2.50, 16777217]', '[[0.1, 1]]', '{"k": [1.0, 2], "n": null}', '"text"', 'true');
+  const ints = () => one('[]', '[1, 2]', '[9007199254740993]');
+  const values = { a: int, b: int, c: word, d: float, e: json, f: word, g: ints, u: () => String(below(60)), nope: int };
+  const value = (f) => values[f]();
+  const field = () => one('a', 'b', 'c', 'd', 'e', 'f', 'g', 'u', 'a', 'b', 'c', 'e.k', 'nope');
+  const plain = () => one('a', 'b', 'c', 'd', 'u');
+  // A value written in the text, or handed in a parameter.
+  const bound = (params, v) => (below(2) && !/^[[{]/.test(v) ? v : `$${params.push(v)}`);
+  const condition = (params) => {
+    const f = one('a', 'b', 'c', 'd', 'u', 'a', 'b', 'nope');
+    return one(
+      () => `${f} ${one('=', '!=', '<', '<=', '>', '>=')} ${bound(params, value(f))}`,
+      () => `${f} in $${params.push(`[${some(() => value(f)).join(', ')}]`)}`,
+      () => `${f} ${one('=', '!=')} null`,
+      () => `e.k = ${one('1', 'null')}`,
+      () => `id in (get s select r where x > ${below(5)})`,
+      () => `c ~ ${one('"r"', '"é"')}`,
+      () => `not (${f} = ${bound(params, value(f))})`,
+    )();
+  };
+  const where = (params, always) => (always || below(3) ? ` where ${some(() => condition(params)).join(one(' and ', ' or '))}` : '');
+  const fields = () => [...new Set(some(() => one('a', 'b', 'c', 'd', 'e', 'f', 'g', 'u'), 5))];
+  const doc = () => `{${fields().map((f) => `"${f}": ${value(f)}`).join(', ')}}`;
+  const returning = () => one('', '', ' returning *', ' returning id, a, d', ' returning id, e.k');
+  const guard = () => one('', '', '', ` require ${below(4)}`, ` require ${below(4)} else 'no "luck"'`);
+  const page = () => one('', ' order b desc, id', ' order id', ' order c, id', ' order nope', ' order a + b, id') + one('', ' limit 3', ' limit 5 offset 2', ' limit 0');
+  const made = () => {
+    const params = [];
+    const query = one(
+      () => `get r${one('', '', ` select ${some(field).join(', ')}`, ' select id, a + 1 as n, upper(c) as c, d * 2 as dd')}${where(params)}${page()}${one('', '', ' facet a', ' facet c, a top 2')}`,
+      () => `get r select ${plain()}, count(*), ${one('sum', 'min', 'max', 'avg')}(${one('a', 'b', 'd')}) as v${where(params)} group ${one('a', 'c', 'b')}${one('', ' order v', ' having count(*) > 1')}`,
+      () => `get r select a, count(*) as n, sum(b) as v, first(c by b) as c${where(params)} group a order a`,
+      () => `get r${where(params)} count`,
+      () => `get r select id, a${where(params)} order id limit 6 lookup s on r${one('', ' required')}${one('', ' select x', ' select x order x desc limit 1', ' select count(*) as n')}`,
+      () => `get r select id, a match f ${bound(params, one('"fox"', '"green"'))} limit 3`,
+      () => `explain get r${where(params)}${page()}`,
+      () => `insert r $${params.push(one(doc(), `[${some(doc).join(', ')}]`))}${one('', '', ' if absent')}${returning()}`,
+      () => `put r $${params.push(doc())}${returning()}`,
+      () => `insert s {r: ${1 + below(20)}, x: ${below(9)}}${returning()}`,
+      () => `set r {${plain()}: ${bound(params, one(int(), word(), float()))}, b: b + 1}${where(params, true)}${one('', ' order id limit 2')}${returning()}${guard()}`,
+      () => `del r${where(params, true)}${one('', ' order id limit 1', ' order b, id limit 2')}${returning()}${guard()}`,
+    )();
+    return [query, params.length || below(2) ? `[${params.join(', ')}]` : undefined];
+  };
+  const statuses = new Map();
+  const note = (a) => statuses.set(a.status, (statuses.get(a.status) ?? 0) + 1);
+  try {
+    await p.q('create collection r (a int @hash, b int @sorted, c text, d float, e json, f text @text, g [int], u int @unique)');
+    await p.q('create collection s (r int @hash, x int)');
+    for (let i = 0; i < 12; i++) await p.q('insert r $1', `[${doc()}]`);
+    for (let i = 0; i < Number(process.env.ROUNDS ?? 400); i++) {
+      const key = below(4) ? undefined : `k${below(12)}`;
+      if (below(4)) note(await p.q(...made(), { key }));
+      else note(await p.batch(some(made, 5), { key }));
+    }
+    note(await p.q('get r order id'));
+    t.diagnostic(`seed ${seed}: ${[...statuses].map(([s, n]) => `${n} of ${s}`).join(', ')}`);
+    assert.ok(statuses.get(200) > 100);
+  } catch (e) {
+    e.message = `seed ${seed}: ${e.message}`;
+    throw e;
   } finally {
     p.stop();
   }
