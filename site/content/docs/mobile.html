@@ -209,7 +209,10 @@ to one golden file; each language's spelling is on
 <a href="languages.html#builder">Your language</a>. A builder query also
 knows the collections it reads, which is what a live query runs again for.
 To see the text and parameters a chain builds, for logging or a test,
-<code>toFennecQL()</code> returns them and runs nothing.</p>
+<code>toFennecQL()</code> returns them and runs nothing. A NaN or an infinity
+among the values, a statement's own parameters too, is refused by its field
+(<code>x is NaN, a number JSON cannot carry -- did you mean 'null'?</code>,
+the code <code>builder</code>) before the file or a server is asked.</p>
 
 <pre data-lang="swift">let near = try await db.from("notes")
     .select("title")

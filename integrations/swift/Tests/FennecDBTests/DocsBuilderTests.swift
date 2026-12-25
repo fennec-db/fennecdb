@@ -580,7 +580,7 @@ import Testing
             .where("t", ">=", "2026-01-01")
             .where(.raw("t < now()"))
             .rows()
-        try await db.sends("get events where t >= $1 and t < now()", "[\"2026-01-01\"]")
+        try await db.sends("get events where t >= $1 and (t < now())", "[\"2026-01-01\"]")
     }
 
     @Test("docs: people in the root collation") func peopleInTheRootCollation() async throws {
@@ -1045,7 +1045,7 @@ import Testing
             .limit(1)
             .require(1, reason: "coupon used up")
             .rows()
-        try await db.sends("get coupons where code = $1 and uses < max_uses limit $2 require 1 else 'coupon used up'", "[\"X1\", 1]")
+        try await db.sends("get coupons where code = $1 and (uses < max_uses) limit $2 require 1 else 'coupon used up'", "[\"X1\", 1]")
     }
 
     @Test("docs: a product that must be there at its price") func aProductThatMustBeThereAtItsPrice() async throws {
@@ -1067,7 +1067,7 @@ import Testing
             .limit(1)
             .require(1)
             .rows()
-        try await db.sends("get coupons where code = $1 and uses < max_uses limit $2 require 1", "[\"X1\", 1]")
+        try await db.sends("get coupons where code = $1 and (uses < max_uses) limit $2 require 1", "[\"X1\", 1]")
     }
 
     @Test("docs: no hold that must be there") func noHoldThatMustBeThere() async throws {

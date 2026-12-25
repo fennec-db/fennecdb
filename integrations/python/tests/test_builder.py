@@ -5,8 +5,10 @@ written by hand."""
 
 import array
 import asyncio
+import inspect
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -355,6 +357,73 @@ def test_a_param_is_one_parameter_by_its_identity():
         amount.value = 1
 
 
+class NumpyTrue:
+    """As numpy's `np.True_` is, what a comparison there answers: true to
+    Python, and not its `True`."""
+
+    def __bool__(self):
+        return True
+
+    def __repr__(self):
+        return "np.True_"
+
+
+def test_a_flag_is_true_or_false():
+    """An insert's `if_absent` given `np.True_`, or 1, was dropped, and
+    `required="false"`, as an environment gives it, was true."""
+    t = collection("t")
+    flags = {
+        "if_absent": lambda v: t.to_insert({"id": 1}, if_absent=v),
+        "required": lambda v: t.lookup("u", on="t_id", required=v).to_fennecql(),
+        "exact": lambda v: t.near("v", [1], exact=v).to_fennecql(),
+        "prefix": lambda v: t.match("body", "x", prefix=v).to_fennecql(),
+    }
+    for what, made in flags.items():
+        for given, said in [(1, "1"), (0, "0"), ("true", '"true"'), ("false", '"false"'), ("", '""'), (NumpyTrue(), "np.True_")]:
+            with pytest.raises(FennecError, match=re.escape(f"{what} is true or false: {said}") + "$") as e:
+                made(given)
+            assert e.value.status == 0
+        assert what.replace("_", " ") in made(True)[0]
+        # None is one not given, as False is.
+        assert made(None) == made(False)
+        assert what.replace("_", " ") not in made(False)[0]
+
+
+def test_select_of_an_empty_list_is_refused_and_of_none_is_every_field():
+    """The list of the fields a user may see, empty, showed them all."""
+    seen: list = []
+    for made in (
+        lambda: collection("t").where("id", 1).select(seen),
+        lambda: collection("t").select(seen, ()),
+        lambda: collection("t").lookup("n", on="t_id", select=seen),
+    ):
+        with pytest.raises(FennecError, match=r"^select names the fields it answers, one at least: '\*' is every one$"):
+            made()
+    for cols in ((), ("*",), (["*"],)):
+        assert collection("t").select("title").select(*cols).to_fennecql() == ("get t", [])
+    assert collection("t").lookup("n", on="t_id", select=None).to_fennecql() == ("get t lookup n on t_id", [])
+
+
+def test_what_is_the_statements_text_is_no_value():
+    """Inside a value there is no text for it to be."""
+    where = "where a plain value goes"
+    for given, what in [(expr("now()"), "an expr()"), (inc(1), "an inc()"), (raw("a = 1"), "a condition")]:
+        words = re.escape(f"this object cannot be used as a fennecdb value ({what} {where})")
+        for made in (
+            lambda: collection("t").to_insert({"meta": [given]}),
+            lambda: collection("t").where("id", 1).to_update({"meta": {"at": given}}),
+            lambda: collection("t").where("at", ">=", given).to_fennecql(),
+            lambda: call("t", {"at": given}).to_call(),
+        ):
+            with pytest.raises(FennecError, match=words):
+                made()
+    # A field's own value in a write is where each goes.
+    assert collection("t").where("id", 1).to_update({"at": expr("now()"), "n": inc(1)}) == (
+        "set t {at: now(), n: coalesce(n, 0) + $1} where id = $2",
+        [1, 1],
+    )
+
+
 def test_insert_new_sends_insert_and_takes_no_if_absent():
     rec = Recorder()
     q = Query("docs", rec)
@@ -457,6 +526,40 @@ def test_builder_answers_are_the_texts_answers(client, shelf):
     assert any("near" in line or "hnsw" in line.lower() for line in docs.near("embed", v).limit(1).explain())
 
 
+def test_a_comment_at_the_end_of_a_raw_or_an_expr_ends_there(client, shelf):
+    """It took the `require` after it, and both English rows were written
+    where one was to be."""
+    name, _ = shelf
+    docs = client.collection(name)
+    english = docs.where(raw("lang = ? -- the English ones", "en"))
+    with pytest.raises(FennecError) as e:
+        english.update({"year": expr("year + 1 -- a year on"), "title": "x"}, require=1)
+    assert e.value.status == 412
+    assert english.count() == 2 and docs.where("title", "x").count() == 0
+    assert english.where("year", "<", 2022).select("title").rows() == [{"title": "Dunes"}]
+
+
+def test_a_raw_narrows_like_is_a_pattern_and_first_counts_every_row(client, shelf):
+    name, _ = shelf
+    docs = client.collection(name)
+    # Bare, the `or` of the raw took the English rows with the Turkish one.
+    tr = docs.where("lang", "tr").where(raw("year = ? or year = ?", 2023, 2021))
+    assert [r["title"] for r in tr.select("title").rows()] == ["Kum"]
+    # `D%` is what begins with a D, `contains` the text anywhere.
+    assert [r["title"] for r in docs.select("title").where("title", "like", "D%").rows()] == ["Dunes"]
+    assert docs.where("title", "like", "d%").count() == 0
+    assert docs.where("title", "contains", "D%").count() == 0
+    assert docs.where("title", "contains", "u").count() == 2
+    # A limit picks the rows an ungrouped aggregate folds, so the one `first`
+    # added counted one row of three; one the caller wrote stays theirs.
+    folded = docs.select("count(*)", "sum(year)")
+    assert folded.first() == {"count": 3, "sum(year)": 6068}
+    assert folded.order("year", "desc").limit(2).first() == {"count": 2, "sum(year)": 4047}
+    assert docs.select("lang", "count(*)").group("lang").order("lang").first() == {"lang": "en", "count": 2}
+    assert tr.delete() == 1
+    assert docs.count() == 2
+
+
 def test_builder_writes_are_the_texts_writes(client, shelf):
     name, _ = shelf
     docs = client.collection(name)
@@ -471,6 +574,25 @@ def test_builder_writes_are_the_texts_writes(client, shelf):
     assert docs.count() == 0
 
 
+def test_an_insert_if_absent_writes_over_no_row(client):
+    """The lock its owner holds, asked for by another with an `if_absent`
+    that is true and not `True`, was theirs."""
+    name = fresh("locks")
+    client.query(f"create collection {name} (k text @unique, owner text)")
+    locks = client.collection(name)
+    try:
+        assert locks.insert({"id": 1, "k": "job", "owner": "w1"}, if_absent=True) == 1
+        assert locks.insert({"id": 1, "k": "job", "owner": "w2"}, if_absent=True) == 0
+        for given in (1, "true", NumpyTrue()):
+            with pytest.raises(FennecError, match="^if_absent is true or false: "):
+                locks.insert({"id": 1, "k": "job", "owner": "w2"}, if_absent=given)
+            with pytest.raises(FennecError, match="^if_absent is true or false: "):
+                asyncio.run(AsyncQuery(name, client).insert({"id": 1, "k": "job", "owner": "w2"}, if_absent=given))
+        assert locks.rows() == [{"id": 1, "k": "job", "owner": "w1"}]
+    finally:
+        client.query(f"drop collection if exists {name}")
+
+
 def test_the_async_builder_awaits_the_same_answers(client, shelf):
     name, notes = shelf
 
@@ -481,11 +603,25 @@ def test_the_async_builder_awaits_the_same_answers(client, shelf):
             assert await q.rows() == client.query(*q.to_fennecql())
             assert await docs.where("lang", "en").count() == 2
             assert (await docs.order("year").first())["title"] == "Dunes"
+            assert await docs.select("count(*)").first() == {"count": 3}
             assert await db.collection(notes).where("doc_id", 3).update({"stars": 1}) == 1
             assert await db.collection(notes).insert({"doc_id": 2, "stars": 2}) == 1
             assert await db.collection(notes).where("stars", "<=", 2).delete() == 2
+            # Every write answers its rows, as `Query`'s.
+            held = {"id": 9, "doc_id": 1, "stars": 3}
+            assert await db.collection(notes).insert(held, returning=["id"]) == [{"id": 9}]
+            assert await db.collection(notes).upsert(held, {"stars": 5}, returning=True) == [{**held, "stars": 5}]
+            assert await db.collection(notes).insert([], returning=True) == []
+            assert await db.collection(notes).where("id", 9).delete(returning=["stars"]) == [{"stars": 5}]
 
     asyncio.run(go())
+
+
+def test_the_async_query_takes_what_the_query_takes():
+    """An endpoint of one is the other's, awaited: `insert` and `upsert`
+    lacked `returning` there, a TypeError."""
+    for name in [n for n in vars(Query) if not n.startswith("_")]:
+        assert inspect.signature(getattr(AsyncQuery, name)) == inspect.signature(getattr(Query, name)), name
 
 
 def test_marks_and_facets_come_back_where_the_server_puts_them(client):

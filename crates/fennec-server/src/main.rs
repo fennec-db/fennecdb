@@ -266,7 +266,7 @@ usage: fennec-server [options]
       --studio-connect <origin>  one origin the studio's pages may also send
                             requests to: a router (https://router:8080)
       --mcp                 serve MCP, the Model Context Protocol, at POST
-                            /mcp (/t/<tenant>/_mcp with --dir): an agent's
+                            /_mcp (/t/<tenant>/_mcp with --dir): an agent's
                             schema, search, query and get tools, each a
                             statement held to the request's token as
                             /query is. Off by default

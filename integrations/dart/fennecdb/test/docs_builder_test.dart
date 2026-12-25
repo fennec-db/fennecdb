@@ -509,7 +509,7 @@ void main() {
   test('docs: events between a day and now', () async {
     final db = _Recording();
     await db.from('events').where('t', '>=', '2026-01-01').where(Cond.raw('t < now()')).rows();
-    db.sends('get events where t >= \$1 and t < now()', '["2026-01-01"]');
+    db.sends('get events where t >= \$1 and (t < now())', '["2026-01-01"]');
   });
 
   test('docs: people in the root collation', () async {
@@ -911,7 +911,7 @@ void main() {
         .require(1, reason: 'coupon used up')
         .rows();
     db.sends(
-        'get coupons where code = \$1 and uses < max_uses limit \$2 require 1 else \'coupon used up\'', '["X1", 1]');
+        'get coupons where code = \$1 and (uses < max_uses) limit \$2 require 1 else \'coupon used up\'', '["X1", 1]');
   });
 
   test('docs: a product that must be there at its price', () async {
@@ -923,7 +923,7 @@ void main() {
   test('docs: a coupon that must still be usable', () async {
     final db = _Recording();
     await db.from('coupons').where('code', 'X1').where(Cond.raw('uses < max_uses')).limit(1).require(1).rows();
-    db.sends('get coupons where code = \$1 and uses < max_uses limit \$2 require 1', '["X1", 1]');
+    db.sends('get coupons where code = \$1 and (uses < max_uses) limit \$2 require 1', '["X1", 1]');
   });
 
   test('docs: no hold that must be there', () async {

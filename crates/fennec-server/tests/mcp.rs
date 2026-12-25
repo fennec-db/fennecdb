@@ -90,6 +90,22 @@ fn the_flags_turn_the_endpoint_and_its_tools_on() {
     assert_eq!(a.status, 201, "with --mcp too: {}", a.body);
 }
 
+/// The help names the path the endpoint answers at, where it named
+/// `/mcp`, a collection's.
+#[test]
+fn the_help_names_the_endpoints_path() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fennec-server"))
+        .arg("--help")
+        .output()
+        .expect("could not run fennec-server --help");
+    let help = String::from_utf8_lossy(&out.stderr);
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("Model Context Protocol, at POST /_mcp (/t/<tenant>/_mcp with --dir)"),
+        "{help}"
+    );
+}
+
 /// The memory collection is the app's: one named as the server's own --
 /// a name starting with `_`, which no statement writes -- is refused at
 /// the start rather than at every `remember`.

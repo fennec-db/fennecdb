@@ -35,6 +35,7 @@ type Client struct {
 	after   uint64
 	wait    time.Duration
 	key     string
+	keyed   bool // key was given, an empty one too
 	tag     string
 	// near: reads go to a read replica near the client where a router has
 	// one (WithReadsNearest); read: this copy's requests only read (Read,
@@ -171,8 +172,9 @@ type Retry struct {
 	MaxWait time.Duration
 }
 
-// WithRetry sets how often, and for how long, a request is sent again; a
-// zero Attempts is its default (3), a zero MaxWait no waits.
+// WithRetry sets how often, and for how long, a request is sent again; an
+// Attempts of zero or less is its default (3), a MaxWait of zero or less no
+// waits.
 func WithRetry(r Retry) Option {
 	return func(c *Client) {
 		if r.Attempts < 1 {
@@ -246,10 +248,11 @@ func (c *Client) Read() *Client {
 // IdempotencyKey is a copy of the client whose writes carry the key: sent
 // again after a timeout, a write is answered as the first time and not made
 // twice (Result.Replayed). One key per write; the same key with another
-// request is a 422.
+// request is a 422. An empty key is sent too, and refused (400): passed
+// over, the write asked to run once was one that may run twice.
 func (c *Client) IdempotencyKey(key string) *Client {
 	d := *c
-	d.key = key
+	d.key, d.keyed = key, true
 	return &d
 }
 
@@ -260,7 +263,8 @@ func (c *Client) IdempotencyKey(key string) *Client {
 // come due, a lease lapsed -- rather than sleeping and sending it again.
 // The request's context bounds it as ever; WithTimeout's bound is d longer.
 // Beside After, it is also how long a read waits for the change, five
-// seconds unless given.
+// seconds unless given. A d of zero or less, as time.Until gives past its
+// deadline, is no wait: none is sent.
 //
 //	claimed, err := db.Wait(30*time.Second).From("jobs").
 //		WhereCond(Raw("run_at <= now()")).Order("run_at", "asc").Limit(10).
@@ -792,7 +796,7 @@ func (c *Client) headers(req *http.Request) {
 	if c.tag != "" {
 		req.Header.Set("If-None-Match", c.tag)
 	}
-	if c.key != "" {
+	if c.keyed {
 		req.Header.Set("Idempotency-Key", c.key)
 	}
 	if c.wait > 0 {

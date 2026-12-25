@@ -52,6 +52,16 @@ a field not declared is refused rather than applied to the JSON after the
 search, which would return fewer than <code>k</code> rows and not say
 so.</p>
 
+<p>What the store does not read, it refuses. <code>delete</code> takes the
+ids, or nothing for every document: LangChain hands it no filter, and a
+<code>delete(filter=...)</code> of the code's own deletes nothing and says
+so. A search takes <code>k</code>, <code>filter</code> and
+<code>mode</code>, and a <code>filters</code> is an error, not a search of
+every document; so is a <code>filter</code> that is no dict, an empty text
+among them. <code>add_texts</code> takes <code>metadatas</code> and
+<code>ids</code>, one for each text, or none; <code>k</code> is a whole number,
+and <code>$in</code> takes a list.</p>
+
 <p>The score is fennecdb's own, the one the HTTP endpoint and the browser
 module return: the cosine similarity under <code>cosine</code> (the default),
 the distance under <code>l2</code>, the product under <code>dot</code>.
@@ -158,7 +168,12 @@ field. Filters take <code>==</code>, <code>!=</code>, <code>&lt;</code>,
 <code>or</code> and nested; <code>node_ids</code> and <code>doc_ids</code>
 narrow the same way. <code>get_nodes</code>, <code>delete_nodes</code> and
 <code>clear</code> are there; <code>delete_nodes()</code> with neither ids nor
-filters deletes nothing — everything is <code>clear</code>, asked for by name.
+filters deletes nothing, and with filters that hold no condition is refused —
+everything is <code>clear</code>, asked for by name. <code>in</code> and
+<code>nin</code> take a list, never a text. A name the store, its
+<code>query</code> or its <code>delete</code> does not read is refused: the
+collection is <code>collection</code>, and a <code>collection_name</code> an
+error.
 With <code>full_text=True</code> the text is indexed for BM25 as well, and
 a query takes the modes that need it: <code>TEXT_SEARCH</code> ranks by the
 words alone (<code>match</code>), and <code>HYBRID</code> runs
@@ -312,6 +327,11 @@ dotnet add package FennecDb</pre>
   <li><b>Vectors round-trip to the bit:</b> a <code>[]float32</code>,
     <code>float[]</code> or <code>ReadOnlyMemory&lt;float&gt;</code> goes out
     as the decimals that read back as each float.</li>
+  <li><b>Bytes are a <code>bytes</code> field's own:</b> a
+    <code>[]byte</code>, a <code>byte[]</code> or a
+    <code>ReadOnlyMemory&lt;byte&gt;</code>, by itself or inside a document
+    of any type, goes as the list of its numbers and reads back into one,
+    where each language's JSON would write base64.</li>
 </ul>
 
 <p>Each language's example is on <a href="languages.html">Your

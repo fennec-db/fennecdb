@@ -29,8 +29,15 @@ private fun refuse(message: String) = FennecException(FennecException.Code.BUILD
  */
 class Cond internal constructor(internal val node: Node) {
     companion object {
-        /** Joins conditions with `or`; a map is an object condition. */
-        @JvmStatic fun or(vararg conds: Any): Cond = Cond(Node.Or(conds.map(Builder::toNode)))
+        /**
+         * Joins conditions with `or`, one at least; a map is an object
+         * condition. Of none, `or` is false: left out as an empty condition
+         * is, the list of teams of a user who has none answered every row.
+         */
+        @JvmStatic fun or(vararg conds: Any): Cond {
+            if (conds.isEmpty()) throw refuse("`or` takes at least one condition")
+            return Cond(Node.Or(conds.map(Builder::toNode)))
+        }
 
         /** Joins conditions with `and`: `where` already ands, so this is only needed inside [or]. */
         @JvmStatic fun and(vararg conds: Any): Cond = Cond(Node.And(conds.map(Builder::toNode)))
@@ -41,9 +48,10 @@ class Cond internal constructor(internal val node: Node) {
         /**
          * What the builder cannot express (a function call): each `?` is
          * bound to the next parameter -- a literal `?` goes in as one too.
-         * `raw("cosine(embed, ?) > ?", vector, 0.5)`
+         * `raw("cosine(embed, ?) > ?", vector, 0.5)` It is one condition, in
+         * parentheses beside another, and never a clause.
          */
-        @JvmStatic fun raw(sql: String, vararg params: Any?): Cond = Cond(Node.Raw(sql, params.map(Values::held)))
+        @JvmStatic fun raw(sql: String, vararg params: Any?): Cond = Cond(Node.Raw(sql, params.map { Values.held(it, "raw") }))
 
         /**
          * One comparison, `where`'s three arguments as a condition. Its value
@@ -87,7 +95,7 @@ class Computed private constructor(
                 is Number -> true
                 else -> false
             }
-            if (!finite) throw refuse("inc() takes a number: ${Json.write(by)}")
+            if (!finite) throw refuse("inc() takes a number: ${Builder.shown(by)}")
             return Computed(by, null, emptyList())
         }
 
@@ -216,7 +224,9 @@ internal object Builder {
         "<=" to "<=", "lte" to "<=", "le" to "<=",
         ">" to ">", "gt" to ">",
         ">=" to ">=", "gte" to ">=", "ge" to ">=",
-        "~" to "~", "like" to "~", "contains" to "~",
+        // `like` is SQL's pattern, `%` and `_`, as FennecQL reads the word;
+        // `contains` finds the text anywhere, whatever the case.
+        "~" to "~", "contains" to "~", "like" to "like",
         "has" to "has",
         "in" to "in",
     )
@@ -313,24 +323,34 @@ internal object Builder {
         else -> throw refuse("a group key is a name or an expression, and inc() is neither")
     }
 
-    /** A select item or a group key as text, an expression's values bound. */
-    fun columnText(c: Any, bind: Binder): String {
+    /** A select item, a group key or an order's as text, an expression's values bound; [what] names one refused. */
+    fun columnText(c: Any, bind: Binder, what: String = "select"): String {
         if (c !is Computed) return c as String
-        val text = exprText(c, bind)
+        val text = exprText(c, bind, what)
         return c.name?.let { "$text as $it" } ?: text
     }
 
     /** An expression's text, each `?` bound to the next of its parameters. */
-    private fun exprText(v: Computed, bind: Binder): String {
+    private fun exprText(v: Computed, bind: Binder, what: String): String {
         val pieces = v.sql!!.split('?')
         val out = StringBuilder()
         for (i in 0 until pieces.size - 1) {
             if (i >= v.params.size) throw refuse("expr(): more `?` placeholders than parameters")
-            out.append(pieces[i]).append(bind.bind(v.params[i]))
+            out.append(pieces[i]).append(bind.bind(v.params[i], what))
         }
         if (pieces.size - 1 != v.params.size) throw refuse("expr(): too many parameters given")
-        return out.append(pieces.last()).toString()
+        return ended(out.append(pieces.last()).toString())
     }
+
+    /** The fields a user may see, none of them, were every one. */
+    const val NO_FIELD = "select names the fields it answers, one at least: '*' is every one"
+
+    /**
+     * A raw's or an expr's text, a comment at its end closed with its line:
+     * over what the builder writes after it, it took an update's `require`,
+     * and the parenthesis a raw stands in.
+     */
+    private fun ended(text: String) = if ("--" in text || '#' in text) text + "\n" else text
 
     fun direction(dir: String): Boolean = when (dir.lowercase()) {
         "asc" -> true
@@ -445,7 +465,7 @@ internal object Builder {
             val k = key.toString()
             if (k == "from") continue
             val op = ops[k]
-            if (op == null || op == "in" || op == "has" || op == "~" || held(v) !is Number) {
+            if (op == null || op == "in" || op == "has" || op == "~" || op == "like" || held(v) !is Number) {
                 throw refuse("distance compares metres with lt, lte, gt, gte, eq or ne: $k (field: $field)")
             }
             items.add(Node.Distance(field, from, op, v))
@@ -474,7 +494,7 @@ internal object Builder {
         return Node.In(field, list)
     }
 
-    /** `= null` is never true in FennecQL; what is meant is `is null`. */
+    /** `= null` and `is null` find the same rows in FennecQL; SQL's `= null` finds none, so the text says the one both read alike. */
     private fun cmp(field: String, op: String, value: Any?): Node = when {
         value != null -> Node.Cmp(field, op, value)
         op == "=" -> Node.Null(field, false)
@@ -500,16 +520,16 @@ internal object Builder {
         }
         is Node.Not -> "not (${render(c.item, bind)})"
         is Node.Null -> "${c.field} is ${if (c.negated) "not " else ""}null"
-        is Node.In -> "${c.field} in [${c.values.joinToString(", ") { bind.bind(it) }}]"
+        is Node.In -> "${c.field} in [${c.values.joinToString(", ") { bind.bind(it, c.field) }}]"
         // Its values are numbered where its text stands, after the outer
         // query's before it, and a param it shares with that query keeps its
         // one `$n`.
         is Node.Sub -> "${c.field} in (${c.query.inner(bind)})"
-        is Node.Cmp -> "${c.field} ${c.op} ${bind.bind(c.value)}"
-        is Node.Within -> "within(${c.field}, ${bind.bind(c.box)})"
+        is Node.Cmp -> "${c.field} ${c.op} ${bind.bind(c.value, c.field)}"
+        is Node.Within -> "within(${c.field}, ${bind.bind(c.box, c.field)})"
         is Node.Distance -> {
-            val point = bind.bind(c.from)
-            "distance(${c.field}, $point) ${c.op} ${bind.bind(c.metres)}"
+            val point = bind.bind(c.from, c.field)
+            "distance(${c.field}, $point) ${c.op} ${bind.bind(c.metres, c.field)}"
         }
         is Node.Raw -> {
             val pieces = c.sql.split('?')
@@ -519,7 +539,12 @@ internal object Builder {
                 out.append(pieces[i]).append(bind.bind(c.params[i]))
             }
             if (pieces.size - 1 != c.params.size) throw refuse("raw(): too many parameters given")
-            out.append(pieces.last()).toString()
+            val text = ended(out.append(pieces.last()).toString())
+            // Beside another condition it is one of its own: an `or` in it,
+            // bare, took the rows the other had left out -- `del docs where
+            // owner = $1 and x = $2 or x = $3` was every owner's -- and a
+            // clause in it is refused where the parenthesis closes.
+            if (parent == null) text else "($text)"
         }
     }
 
@@ -534,12 +559,12 @@ internal object Builder {
 
     /** A document's value: [Computed]'s text, or a parameter. */
     private fun value(key: String, v: Any?, bind: Binder, insert: Boolean): String {
-        if (v !is Computed) return bind.bind(v)
+        if (v !is Computed) return bind.bind(v, key)
         if (v.sql == null) {
             if (insert) throw refuse("inc() reads the row it changes: use it in update (field: $key)")
             return "coalesce($key, 0) + ${bind.bind(v.by)}"
         }
-        return exprText(v, bind)
+        return exprText(v, bind, key)
     }
 
     /**
@@ -568,14 +593,15 @@ internal class Binder {
     // Made at the first param, so a query with none pays for no map.
     private var once: java.util.IdentityHashMap<Param, String>? = null
 
-    fun bind(v: Any?): String {
+    /** [v] as the next parameter, [what] -- its field -- naming one refused. */
+    fun bind(v: Any?, what: String = "value"): String {
         if (v is Param) {
             val seen = once ?: java.util.IdentityHashMap<Param, String>().also { once = it }
             seen[v]?.let { return it }
-            params.add(Values.normalize(v.value))
+            params.add(Values.normalize(v.value, what))
             return "$${params.size}".also { seen[v] = it }
         }
-        params.add(Values.normalize(v))
+        params.add(Values.normalize(v, what))
         return "$${params.size}"
     }
 }
@@ -679,7 +705,8 @@ class Query private constructor(private val s: State) {
         }
 
     /**
-     * `select a, b`; none, or `"*"`, is every field. Aggregates go in the same
+     * `select a, b`; none, or `"*"`, is every field, and a list that holds
+     * none is refused. Aggregates go in the same
      * list as FennecQL spells them and answer under that name:
      * `select("status", "count(*)", "sum(total)").group("status")`. A column
      * is a name or an expression -- [Computed.expr], [Computed.bucket],
@@ -687,10 +714,11 @@ class Query private constructor(private val s: State) {
      * answers under the name its [Computed.alias] gives it:
      * `select("sym", Computed.expr("sum(px * qty) / sum(qty)").alias("vwap")).group("sym")`.
      */
-    fun select(vararg columns: Any): Query = select(columns.toList())
+    fun select(vararg columns: Any): Query = select(if (columns.isEmpty()) listOf("*") else columns.toList())
 
     fun select(columns: List<Any>): Query {
-        if (columns.isEmpty() || "*" in columns) return Query(s.copy(project = null, aggregate = false))
+        if (columns.isEmpty()) throw refuse(Builder.NO_FIELD)
+        if ("*" in columns) return Query(s.copy(project = null, aggregate = false))
         val cs = columns.map { Builder.column(it) }
         return Query(s.copy(project = cs.map { it.first }, aggregate = cs.any { it.second }))
     }
@@ -712,7 +740,8 @@ class Query private constructor(private val s: State) {
      * `field op value`, joined to the conditions before with `and`. The op is
      * a symbol or its word: `=`, `!=`, `<`, `<=`, `>`, `>=`, `~`, `has`, `in`
      * (a list, or a [Query] selecting one column), or `eq`, `ne`, `lt`, `gte`,
-     * `like`, `contains` ... A null with `=` or `!=` is `is null` and
+     * `contains` (`~`, the text anywhere whatever its case), `like` (SQL's
+     * pattern, `%` and `_`) ... A null with `=` or `!=` is `is null` and
      * `is not null`.
      *
      * An inner query runs once, before the one around it, its one column the
@@ -860,6 +889,7 @@ class Query private constructor(private val s: State) {
         if ((child.size > 1 || parentKey != null) && parent.size != child.size) {
             throw refuse("lookup pairs ${child.size} child fields with ${parent.size} parent fields")
         }
+        if (select != null && select.isEmpty()) throw refuse(Builder.NO_FIELD)
         val cs = if (select == null || "*" in select) null else select.map { Builder.column(it) }
         val aggregate = cs?.any { it.second } ?: false
         val keys = group?.let { g ->
@@ -1107,7 +1137,7 @@ class Query private constructor(private val s: State) {
         s.group?.let { g -> sql.append(" group ").append(g.joinToString(", ") { Builder.columnText(it, bind) }) }
         fun nearText() {
             val n = s.near ?: return
-            sql.append(" near ${n.field} ${bind.bind(n.vector)}")
+            sql.append(" near ${n.field} ${bind.bind(n.vector, n.field)}")
             n.n?.let { sql.append(" ef $it") }
             if (n.exact) sql.append(" exact")
         }
@@ -1121,7 +1151,7 @@ class Query private constructor(private val s: State) {
         }
         if (matchFirst) nearText()
         s.rerank?.let { r ->
-            sql.append(" rerank ${r.field} ${bind.bind(r.vector)}")
+            sql.append(" rerank ${r.field} ${bind.bind(r.vector, r.field)}")
             r.n?.let { sql.append(" candidates $it") }
         }
         s.fuse?.let { (k, c) ->
@@ -1165,7 +1195,7 @@ class Query private constructor(private val s: State) {
     // its text stands.
     private fun appendOrder(sql: StringBuilder, keys: List<Key>, bind: Binder) {
         keys.forEachIndexed { i, k ->
-            sql.append(if (i == 0) " order " else ", ").append(if (k.expr != null) Builder.columnText(k.expr, bind) else k.field)
+            sql.append(if (i == 0) " order " else ", ").append(if (k.expr != null) Builder.columnText(k.expr, bind, "order") else k.field)
             k.collate?.let { sql.append(" collate ").append(it) }
             sql.append(if (k.asc) " asc" else " desc")
         }
@@ -1414,8 +1444,11 @@ class Query private constructor(private val s: State) {
      */
     suspend fun answer(): Answer = run(toFennecQL(), read = true)
 
-    /** The first row with `limit 1`, or null. */
-    suspend fun first(): Row? = limit(1).rows().firstOrNull()
+    /** The first row with `limit 1`, or null; an ungrouped aggregate's one row as it is. */
+    // A limit over an ungrouped aggregate picks the rows it folds --
+    // `select("count(*)")` under `limit 1` counted one -- so its one row is
+    // asked for as it is.
+    suspend fun first(): Row? = (if (s.aggregate && s.group == null) this else limit(1)).rows().firstOrNull()
 
     /** How many rows match: `get ... count`, no row decoded. */
     suspend fun count(): Long = Query(s.copy(count = true)).rows().firstOrNull()?.long("count") ?: 0
@@ -1682,7 +1715,7 @@ class Call private constructor(
         @Suppress("UNCHECKED_CAST")
         private fun given(v: Any?, what: String): Map<String, Any?>? = when (v) {
             null -> null
-            is Map<*, *> -> Values.normalize(v) as Map<String, Any?>
+            is Map<*, *> -> Values.normalize(v, what.removeSuffix("s")) as Map<String, Any?>
             else -> throw refuse("a call's $what are an object of values by name")
         }
     }

@@ -42,7 +42,10 @@ test('two-argument where is equality', () => {
 
 test('word operators match the symbols', () => {
   assert.equal(q().where('year', 'gte', 1).toFennecQL()[0], q().where('year', '>=', 1).toFennecQL()[0]);
-  assert.equal(q().where('b', 'like', 'x').toFennecQL()[0], 'get articles where b ~ $1');
+  assert.equal(q().where('b', 'contains', 'x').toFennecQL()[0], 'get articles where b ~ $1');
+  // SQL's pattern and its case: `old%` is what begins with `old`, and was
+  // sent as the text to find.
+  assert.deepEqual(q().where('b', 'like', 'old%').toDelete(), ['del articles where b like $1', ['old%']]);
 });
 
 test('an object condition joins with and', () => {
@@ -624,6 +627,50 @@ test('a value that says how it is written goes as that', () => {
   refused(() => q().toInsert({ at: new (class { toJSON() { return 1; } })() }), 'this object cannot be used as a fennecdb value (at)');
 });
 
+// Each is a part of the statement's text: inside a json field `inc(1)` was
+// stored as `{"by":1}` and an `or` as its nodes, and `where(inc(1))` read
+// `by = 1`.
+const NOT_TEXT = [
+  [expr('now()'), 'an expr() where a plain value goes'],
+  [distance('loc', [1, 2]).as('m'), 'an expr() where a plain value goes'],
+  [inc(1), 'an inc() where a plain value goes'],
+  [raw('a = 1'), 'a condition where a plain value goes'],
+  [or({ a: 1 }), 'a condition where a plain value goes'],
+  [param(1), 'a param() inside a value'],
+].map(([v, what]) => [v, `this object cannot be used as a fennecdb value (${what})`]);
+
+test('what is the statement\'s text is refused where a plain value goes', () => {
+  for (const [v, words] of NOT_TEXT) {
+    refused(() => q().toInsert({ meta: [v] }), words);
+    refused(() => q().where('id', 1).toUpdate({ meta: { a: { b: v } } }), words);
+    refused(() => q().where('tags', 'has', [v]).toFennecQL(), words);
+    refused(() => q().where(raw('a = ?', [v])).toDelete(), words);
+    refused(() => call('stamp', { at: [v] }).toCall(), words);
+  }
+  refused(() => q().where('at', '>=', expr('now()')).toDelete(), NOT_TEXT[0][1]);
+  refused(() => q().where(inc(1)).toDelete(), NOT_TEXT[2][1]);
+  // A condition is no expression either, its text a field's own value would be.
+  refused(() => q().where('id', 1).toUpdate({ n: raw('n + 1') }), NOT_TEXT[3][1]);
+  refused(() => call('stamp', or({ a: 1 })), NOT_TEXT[4][1]);
+  // Where each goes, and what a caller's own object may hold.
+  assert.deepEqual(q().where(raw('n < ?', 3)).toUpdate({ n: inc(1), at: expr('now()'), meta: { by: 1, t: 'or' } }), [
+    'set articles {n: coalesce(n, 0) + $1, at: now(), meta: $2} where n < $3',
+    [1, { by: 1, t: 'or' }, 3],
+  ]);
+});
+
+// A comment is to its line's end, and the builder writes one line: it took
+// the `require` after it, and a delete of one row was of every row's.
+test('a comment at the end of a raw or an expr ends there', () => {
+  assert.deepEqual(q().where(raw('n > ? -- the open ones', 3)).toDelete({ require: 1 }), [
+    'del articles where n > $1 -- the open ones\n require 1',
+    [3],
+  ]);
+  assert.equal(q().where('a', 1).where(raw('b = 2 # two')).limit(5).toFennecQL()[0], 'get articles where a = $1 and (b = 2 # two\n) limit $2');
+  assert.equal(q().order(expr('n * 2 -- twice'), 'desc').toFennecQL()[0], 'get articles order n * 2 -- twice\n desc');
+  assert.equal(q().where(raw('b = 2')).toFennecQL()[0], 'get articles where b = 2');
+});
+
 test('write statements do not accept near/offset; an update and a delete pick with order/limit', async () => {
   const exec = () => ({ count: 0 });
   await assert.rejects(() => q().near('embed', [1]).bind(exec).delete({ all: true }), FennecError);
@@ -972,6 +1019,25 @@ test('first over an ungrouped aggregate is the one row it answers', { skip: wasm
     // Grouped, and with no aggregate, the first row of several.
     assert.deepEqual(await db.from('orders').select('at', 'count(*)').group('at').order('at', 'desc').first(), { at: 3, count: 1 });
     assert.equal((await db.from('orders').order('km').first()).km, 5);
+  } finally {
+    db.close();
+  }
+});
+
+// Bare, the `or` in it took the rows the other condition had left out: a
+// delete of one owner's took everyone's.
+test('a raw beside another condition narrows it, whatever it holds', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  try {
+    db.run('create collection docs (owner text, x int)');
+    db.run('put docs [{id: 1, owner: "ada", x: 2}, {id: 2, owner: "bo", x: 2}, {id: 3, owner: "bo", x: 3}, {id: 4, owner: "ada", x: 4}]');
+    const ada = db.from('docs').where('owner', 'ada').where(raw('x = ? or x = ?', 2, 3));
+    assert.deepEqual((await ada.select('id').rows()).map((r) => r.id), [1]);
+    assert.equal(await ada.delete(), 1);
+    assert.deepEqual(db.rows('get docs select id order id').map((r) => r.id), [2, 3, 4]);
+    // A clause is no condition: refused where it ended the statement unread.
+    await assert.rejects(() => db.from('docs').where('owner', 'bo').where(raw('x > 0 limit 1')).rows(), /expected `\)`/);
   } finally {
     db.close();
   }
@@ -1564,6 +1630,11 @@ test("the page's run refuses what would go to the module as a null nobody wrote"
       ['set docs {meta: $1} where id = 1', [Promise.resolve({ a: 1 })], 'expected an object of fields as a value, not a Promise: await it first'],
       // A server is sent its numbers; here it was stored as `{"0":1,"1":2}`.
       ['put docs $1', [[{ id: 1, meta: { v: Float32Array.of(1, 2) } }]], 'v is a Float32Array, which JSON writes as an object -- did you mean Array.from(..)?'],
+      // The builder's own, stored as the object each is.
+      ...NOT_TEXT.flatMap(([v, words]) => [
+        ['put docs $1', [[{ id: 1, meta: [v] }]], words],
+        ['set docs {meta: $1} where id = 1', [v], words],
+      ]),
     ];
     for (const [text, params, words] of cases) {
       refused(() => db.run(text, params), words);

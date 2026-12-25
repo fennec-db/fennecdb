@@ -617,7 +617,7 @@ public final class Fennec: @unchecked Sendable {
             }
         }
         var t = text
-        var p = Value.array(json).json
+        var p = try Value.array(json).sent()
         let out = try t.withUTF8 { tb in
             try p.withUTF8 { pb in
                 try vectors.withUnsafeBufferPointer { vb in
@@ -652,7 +652,8 @@ public final class Fennec: @unchecked Sendable {
     /// a `Float` holds is (`0.5`) -- where `0.1` and 16777217 are not.
     private static func vector(_ v: Value) -> ([Float], Bool)? {
         switch v {
-        case .floats(let f) where !f.isEmpty: return (f, true)
+        // One holding a NaN or an infinity stays, for `sent` to refuse.
+        case .floats(let f) where !f.isEmpty: return v.unsendable == nil ? (f, true) : nil
         case .array(let a) where !a.isEmpty:
             var out: [Float] = []
             out.reserveCapacity(a.count)

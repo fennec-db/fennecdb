@@ -564,6 +564,11 @@ test('run, batch and call are held to how a statement is sent', async () => {
   // What a caller sends as raw parameters, by the way its values go.
   await assert.rejects(db.run('del docs where owner != $1', [() => 'ada']), { message: 'value is a function -- did you mean to call it?' });
   await assert.rejects(db.run('put docs $1', [[{ id: 1, price: NaN }]]), { message: "price is NaN, a number JSON cannot carry -- did you mean 'null'?" });
+  for (const [v, what] of [[client.inc(1), 'an inc()'], [client.expr('now()'), 'an expr()'], [client.or({ a: 1 }), 'a condition']]) {
+    const words = `this object cannot be used as a fennecdb value (${what} where a plain value goes)`;
+    await assert.rejects(db.run('put docs $1', [[{ id: 1, meta: [v] }]]), { message: words });
+    await assert.rejects(db.batch([['set docs {meta: $1}', [v]]]), { message: words });
+  }
   await assert.rejects(db.batch([['put docs {v: $1}', [Float32Array.of(1, Infinity)]]]), { message: 'value[1] is Infinity, a number JSON cannot carry' });
   await assert.rejects(db.run('put docs {j: $1}', [[1, , 2]]), { message: 'value[1] is undefined' });
   await assert.rejects(db.run('put docs {j: $1, k: $2}', [, 2]), { message: "value is undefined -- did you mean 'null'?" });

@@ -603,7 +603,7 @@ func TestDocsBuilderTabs(t *testing.T) {
 			Where("t", ">=", "2026-01-01").
 			WhereCond(fennecdb.Raw("t < now()")).
 			Rows(ctx)
-		sent(t, err, "get events where t >= $1 and t < now()", "[\"2026-01-01\"]")
+		sent(t, err, "get events where t >= $1 and (t < now())", "[\"2026-01-01\"]")
 	})
 
 	t.Run("docs: people in the root collation", func(t *testing.T) {
@@ -1084,7 +1084,7 @@ func TestDocsBuilderTabs(t *testing.T) {
 			Limit(1).
 			Require(1, fennecdb.Reason("coupon used up")).
 			Rows(ctx)
-		sent(t, err, "get coupons where code = $1 and uses < max_uses limit $2 require 1 else 'coupon used up'", "[\"X1\", 1]")
+		sent(t, err, "get coupons where code = $1 and (uses < max_uses) limit $2 require 1 else 'coupon used up'", "[\"X1\", 1]")
 	})
 
 	t.Run("docs: a product that must be there at its price", func(t *testing.T) {
@@ -1106,7 +1106,7 @@ func TestDocsBuilderTabs(t *testing.T) {
 			Limit(1).
 			Require(1).
 			Rows(ctx)
-		sent(t, err, "get coupons where code = $1 and uses < max_uses limit $2 require 1", "[\"X1\", 1]")
+		sent(t, err, "get coupons where code = $1 and (uses < max_uses) limit $2 require 1", "[\"X1\", 1]")
 	})
 
 	t.Run("docs: no hold that must be there", func(t *testing.T) {

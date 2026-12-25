@@ -91,6 +91,7 @@ export function flag(v, what) {
  * one who asks for keys, and read as `{}` they answered every row.
  */
 export function fieldsOf(v, what) {
+  notText(v);
   const fields = Object.entries(v);
   if (typeof v !== 'object' || Array.isArray(v) || (!fields.length && !plain(v))) {
     throw new FennecError(`expected an object of fields as ${what}, not ${kindOf(v)}${typeof v.then === 'function' ? ': await it first' : ''}`);
@@ -216,7 +217,9 @@ const OPS = {
   '<=': '<=', lte: '<=', le: '<=',
   '>': '>', gt: '>',
   '>=': '>=', gte: '>=', ge: '>=',
-  '~': '~', like: '~', contains: '~',
+  // `like` is SQL's pattern, `%` and `_`, as FennecQL reads the word;
+  // `contains` finds the text anywhere, whatever the case.
+  '~': '~', contains: '~', like: 'like',
   has: 'has',
   in: 'in',
 };
@@ -302,7 +305,7 @@ const AGGREGATE = new RegExp(
 const AGGREGATE_CALL = /\b(count|sum|avg|min|max|first|last)\s*\(/i;
 
 function column(name) {
-  if (name !== null && typeof name === 'object' && name[EXPR] === 'expr') {
+  if (name !== null && typeof name === 'object' && name[TEXT] === 'an expr()') {
     return { node: name, aggregate: AGGREGATE_CALL.test(name.sql) };
   }
   const m = typeof name === 'string' ? AGGREGATE.exec(name.trim()) : null;
@@ -318,7 +321,7 @@ function column(name) {
 /** `group`'s keys: a field or a path, a name the list gives, or an expression. */
 function keysOf(flat) {
   if (flat.length === 0) throw new FennecError('group takes at least one key');
-  return flat.map((k) => (k !== null && typeof k === 'object' && k[EXPR] === 'expr'
+  return flat.map((k) => (k !== null && typeof k === 'object' && k[TEXT] === 'an expr()'
     ? { node: k }
     : { text: path(k) }));
 }
@@ -387,10 +390,6 @@ export function itself(v, what = 'value') {
  */
 export function normalize(v, what = 'value') {
   if (v === null || typeof v !== 'object') return sent(v, what);
-  // A param is bound where a whole value stands, never from inside a list
-  // or a json value, where it would go as its own object; every builder
-  // refuses it in these words (builder-golden.json).
-  if (v instanceof Param) throw new FennecError('this object cannot be used as a fennecdb value (a param() inside a value)');
   if (v instanceof Date) return v.toISOString();
   if (ArrayBuffer.isView(v) && !(v instanceof DataView)) {
     const list = Array.from(v);
@@ -409,7 +408,7 @@ export function normalize(v, what = 'value') {
   }
   // A plain object is a json field's value, each member as a value is.
   const proto = Object.getPrototypeOf(v);
-  if (proto === Object.prototype || proto === null) {
+  if ((proto === Object.prototype || proto === null) && !v[TEXT]) {
     if (typeof v.toJSON === 'function') return normalize(itself(v, what), what);
     const out = {};
     for (const [k, x] of Object.entries(v)) {
@@ -417,7 +416,20 @@ export function normalize(v, what = 'value') {
     }
     return out;
   }
+  notText(v);
   throw new FennecError(`this object cannot be used as a fennecdb value (${what})`);
+}
+
+/**
+ * Refuses, where a plain value goes, what is a part of the statement's
+ * text: inside a json field `inc(1)` was stored as `{"by":1}`, a condition
+ * as its nodes. A param is bound where a whole value stands, never from
+ * inside a list or a json value, where it would go as its own object. Every
+ * builder refuses each in these words (builder-golden.json).
+ */
+export function notText(v) {
+  const is = v instanceof Param ? 'a param() inside a value' : v[TEXT] && `${v[TEXT]} where a plain value goes`;
+  if (is) throw new FennecError(`this object cannot be used as a fennecdb value (${is})`);
 }
 
 /**
@@ -457,7 +469,7 @@ function counted(v, seen, what, at) {
     return out;
   }
   const proto = Object.getPrototypeOf(v);
-  if (proto === Object.prototype || proto === null) {
+  if ((proto === Object.prototype || proto === null) && !v[TEXT]) {
     if (typeof v.toJSON === 'function') return counted(itself(v, what), seen, what);
     const out = {};
     for (const [k, x] of Object.entries(v)) {
@@ -562,13 +574,14 @@ const valueOf = (v) => (v instanceof Param ? v.value : v);
 
 // ---------------------------------------------------------- condition tree
 
-// What `or`, `and`, `not` and `raw` make carries this mark, which no object
-// written by hand can: told apart by its `t` alone, `where({ t: 'or' })` --
-// a field called `t` -- was taken for a node and failed with a TypeError.
-const NODE = Symbol('fennec.condition');
+// What `or`, `and`, `not` and `raw` make carries this mark, as what `inc` and
+// `expr` make does, which no object written by hand can: told apart by its `t`
+// alone, `where({ t: 'or' })` -- a field called `t` -- was taken for a node
+// and failed with a TypeError. It says what the object is, in `notText`'s words.
+const TEXT = Symbol('fennec.text');
 
 function marked(node) {
-  node[NODE] = true;
+  node[TEXT] = 'a condition';
   return node;
 }
 
@@ -602,6 +615,7 @@ export function not(cond, other) {
  *
  * Every `?` in the fragment counts as a placeholder: if you need a literal
  * one, bind it as a parameter too (`raw('title ~ ?', "?")`), do not quote it.
+ * It is one condition, in parentheses beside another, and never a clause.
  * The text is trusted FennecQL, as `expr`'s is: never a value from a user.
  */
 export function raw(sql, ...params) {
@@ -609,12 +623,16 @@ export function raw(sql, ...params) {
   return marked({ t: 'raw', sql, params });
 }
 
+// A `raw`'s or an `expr`'s text, a comment at its end closed with its line:
+// over what the builder writes after it, it took an update's `require`, and
+// the parenthesis a `raw` stands in.
+const ended = (text) => (/--|#/.test(text) ? `${text}\n` : text);
+
 // ------------------------------------------------------- values that compute
 
 // What `inc` and `expr` make: a value worked out over the row a `set`
 // writes, rendered as FennecQL with its values as parameters. Marked as a
 // condition node is, so a json field's object value is never taken for one.
-const EXPR = Symbol('fennec.expr');
 
 /**
  * What `expr()`, `bucket()`, `countDistinct()`, `first()` and `last()`
@@ -623,7 +641,7 @@ const EXPR = Symbol('fennec.expr');
  */
 class Computed {
   constructor(sql, params, name) {
-    this[EXPR] = 'expr';
+    this[TEXT] = 'an expr()';
     this.sql = sql;
     this.params = params;
     if (name !== undefined) this.name = name;
@@ -644,7 +662,7 @@ export function inc(by = 1) {
   if (typeof by !== 'number' || !Number.isFinite(by)) {
     throw new FennecError(`inc() takes a number: ${JSON.stringify(by)}`);
   }
-  return { [EXPR]: 'inc', by };
+  return { [TEXT]: 'an inc()', by };
 }
 
 /**
@@ -725,8 +743,9 @@ function pick(fn, field, by) {
 
 /** A document's value: `inc`'s and `expr`'s text, or a parameter. */
 function value(k, v, bind, write) {
-  if (!(v !== null && typeof v === 'object' && v[EXPR])) return bind(v, k);
-  if (v[EXPR] === 'inc') {
+  const is = v !== null && typeof v === 'object' && v[TEXT];
+  if (!is || is === 'a condition') return bind(v, k);
+  if (is === 'an inc()') {
     if (write === 'insert') {
       throw new FennecError(`inc() reads the row it changes: use it in update (field: ${k})`);
     }
@@ -740,11 +759,11 @@ function value(k, v, bind, write) {
     return bind(v.params[i++], k);
   });
   if (i !== v.params.length) throw new FennecError('expr(): too many parameters given');
-  return out;
+  return ended(out);
 }
 
 function toCond(x) {
-  if (isSpec(x) && x[NODE]) return x;
+  if (isSpec(x) && x[TEXT] === 'a condition') return x;
   if (isSpec(x)) return objectCond(x);
   throw new FennecError(`expected an object as a condition: ${JSON.stringify(x)}`);
 }
@@ -807,7 +826,7 @@ function distanceCond(field, spec) {
   for (const [k, v] of Object.entries(spec)) {
     if (k === 'from') continue;
     const op = OPS[k];
-    if (!op || op === 'in' || op === 'has' || op === '~' || typeof valueOf(v) !== 'number') {
+    if (!op || ['in', 'has', '~', 'like'].includes(op) || typeof valueOf(v) !== 'number') {
       throw new FennecError(`distance compares metres with lt, lte, gt, gte, eq or ne: ${k} (field: ${field})`);
     }
     items.push({ t: 'dist', field, from: spec.from, op, value: v });
@@ -832,8 +851,8 @@ function inCond(field, values) {
   return { t: 'in', field, values };
 }
 
-// `= null` is always false in FennecQL; the intent is `is null`. Rather than
-// silently returning an empty result, we generate the right expression.
+// `= null` and `is null` find the same rows in FennecQL; SQL's `= null` finds
+// none, so the text says the one both read alike.
 function cmp(field, op, value) {
   if (value === null) {
     if (op === '=') return { t: 'null', field, negated: false };
@@ -889,16 +908,20 @@ export function render(c, bind, parent = null) {
       return `distance(${c.field}, ${bind(c.from, c.field)}) ${c.op} ${bind(c.value, c.field)}`;
     case 'raw': {
       let i = 0;
-      const out = c.sql.replace(/\?/g, () => {
+      const out = ended(c.sql.replace(/\?/g, () => {
         if (i >= c.params.length) {
           throw new FennecError('raw(): more `?` placeholders than parameters');
         }
         return bind(c.params[i++], 'raw');
-      });
+      }));
       if (i !== c.params.length) {
         throw new FennecError('raw(): too many parameters given');
       }
-      return out;
+      // Beside another condition it is one of its own: an `or` in it, bare,
+      // took the rows the other had left out -- `del docs where owner = $1
+      // and x = $2 or x = $3` was every owner's -- and a clause in it is
+      // refused where the parenthesis closes.
+      return parent ? `(${out})` : out;
     }
     default:
       throw new FennecError(`unknown condition node \`${c.t}\``);

@@ -1265,13 +1265,13 @@ types take <code>'meta.lang'</code> as a path of it.</p>
 <table>
 <tbody>
 <tr><td><b>Operators</b></td><td><code>=</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>~</code> <code>has</code> <code>in</code></td></tr>
-<tr><td><b>Word forms</b></td><td><code>eq</code> <code>ne</code> <code>lt</code> <code>lte</code> <code>gt</code> <code>gte</code> <code>like</code> <code>has</code> <code>in</code></td></tr>
+<tr><td><b>Word forms</b></td><td><code>eq</code> <code>ne</code> <code>lt</code> <code>lte</code> <code>gt</code> <code>gte</code> <code>contains</code> <code>has</code> <code>in</code>, <code>contains</code> being <code>~</code>, the text anywhere whatever its case; <code>like</code> is FennecQL's own, SQL's pattern with <code>%</code> and <code>_</code></td></tr>
 <tr><td><b>Null</b></td><td><code>{ summary: null }</code> becomes <code>is null</code>; <code>{ summary: { not: null } }</code> becomes <code>is not null</code></td></tr>
 <tr><td><b>Combining</b></td><td><code>or(...)</code> <code>not(...)</code> <code>and(...)</code> — <code>where</code> already <code>and</code>s; <code>or</code> takes one condition at least, so <code>or(...teams.map((t) =&gt; ({ team: t })))</code> of no team is refused and never every row; <code>not</code> takes one, and for several an <code>or(...)</code> or an <code>and(...)</code> of them</td></tr>
 <tr><td><b>Values</b></td><td>what JSON carries, a <code>Date</code> as its ISO text and a <code>Float32Array</code> as its numbers; a NaN, an infinity, a function, a symbol and a hole in a list, which JSON would write as a <code>null</code> nobody meant, are refused; an object with a <code>toJSON</code> goes as what that answers; <code>undefined</code> is refused in a filter, and a document's or an update's field that is <code>undefined</code> is left out</td></tr>
 <tr><td><b>Inner queries</b></td><td><code>where('customer', 'in', db.from('customers').select('id').where({ country: 'TR' }))</code> — <code>customer in (get customers select id where country = $1)</code>, run once before the query, its one column the list (<a href="fennecql-lookup.html#subqueries">Subqueries</a>)</td></tr>
 <tr><td><b>One value twice</b></td><td><code>const amount = param(300)</code>, then <code>amount</code> wherever a value goes: every use writes the same <code>$n</code> — <code>balance - $1 … balance &gt;= $1</code> — where a value given twice is two parameters</td></tr>
-<tr><td><b>Escape hatch</b></td><td><code>raw('cosine(embed, ?) > ?', vector, 0.5)</code>, a condition and never a clause</td></tr>
+<tr><td><b>Escape hatch</b></td><td><code>raw('cosine(embed, ?) > ?', vector, 0.5)</code>, a condition and never a clause, in parentheses beside another</td></tr>
 <tr><td><b>Ordering</b></td><td><code>order('year','desc').order('title')</code> — successive calls add keys; a key may be an expression, <code>order(expr('n * 2'), 'desc')</code> or <code>order(distance('loc', point))</code> (<a href="fennecql-reading.html#order-by-expression">Ordering by an expression</a>); <code>order('name', 'asc', { collate: 'und' })</code> puts text in Unicode's order for every language, <code>{ collate: 'tr' }</code> in Turkish order (<a href="fennecql-schema.html#collation">Collation</a>)</td></tr>
 <tr><td><b>Ranking</b></td><td><code>near('embed', v, { ef, exact })</code>, <code>match('body', text, { fuzzy, prefix })</code> (<code>fuzzy: true</code> is FennecQL's <code>fuzzy</code>, a number its edits), <code>rerank('embed', v, { candidates })</code> after a <code>match</code>, and <code>match(...).near(...).fuse({ k, candidates })</code> to rank by both, the two written in the order called (<a href="fennecql-search.html#hybrid">Hybrid search</a>); <code>near</code> and <code>match</code> refuse any other option, a filter being <code>where(...)</code></td></tr>
 <tr><td><b>Relations</b></td><td><code>lookup('reviews', { on: 'product_id', limit: 3 })</code> — children per row, chainable</td></tr>
@@ -1359,16 +1359,17 @@ explicitly and the parenthesising is left to the builder:</p>
 
 db.from('articles')
   .where('year', '>=', 2024)
-  .where(or({ tags: { has: 'rust' } }, { title: { like: 'rust' } }))
+  .where(or({ tags: { has: 'rust' } }, { title: { contains: 'rust' } }))
 // get articles where year >= $1 and (tags has $2 or title ~ $3)
 </pre>
 
 <p><code>raw</code> covers what the builder cannot express, which in practice
 today means function calls. Its <code>?</code> placeholders bind to parameters
 in order, so the escape hatch does not become string concatenation either.
-It is a condition, standing among the others the builder joins, and holds no
-clause: a <code>where</code>, an <code>order</code> or a <code>limit</code>
-is a step of its own.</p>
+It is a condition, in parentheses beside another, so an <code>or</code> in
+it lets in no row the others keep out, and it holds no clause: a
+<code>where</code>, an <code>order</code> or a <code>limit</code> is a step
+of its own.</p>
 </details>
 
 <h2 id="search">A search page</h2>
