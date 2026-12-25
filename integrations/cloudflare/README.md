@@ -204,7 +204,10 @@ An object has no policy that grants a statement by name, as a server's
 `--http-policy` does, so **a user may call every statement the database
 holds**. A statement says for itself whom it answers, by `where owner =
 $jwt.sub` or `check $jwt.role = 'admin'`; one that reads no claim answers every
-user alike. A question only the token's holder may ask is not given a name.
+user alike. A question only the token's holder may ask is not given a name. Nor
+does an object count a user's requests, which a server holds to
+`--request-rate`: where that matters, `claims` is the place to ask Cloudflare's
+rate limiting binding.
 
 `origins` are the pages that may call, none unless named. Whoever holds the
 Durable Object's binding is asked for no token: `front` is the door.
@@ -261,8 +264,9 @@ export class Tenant extends FennecObject {
 }
 ```
 
-`fn` may await, but not on the object's own `use` or `fetch`. A subclass that
-sets its own `alarm` or `fetch` calls `super`'s.
+`fn` may await, but not on the object's own `use` or `fetch`. `memory` and
+`data` hold what it writes; `answer`, `body` and `rows` are a request's alone.
+A subclass that sets its own `alarm` or `fetch` calls `super`'s.
 
 `front` alone, for a Worker whose objects are another script's, is
 `@fennecdb/cloudflare/front`: no module comes with it. `object` may be a

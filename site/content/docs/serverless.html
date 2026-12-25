@@ -163,7 +163,10 @@ has no policy that grants one by name, as a server's <code>--http-policy</code>
 does, so a statement says for itself whom it answers: <code>where owner =
 $jwt.sub</code>, <code>check $jwt.role = 'admin'</code>. One that reads no
 claim answers every user alike, and a question only the token's holder may ask
-is not given a name.</p>
+is not given a name. Nor does an object count a user's requests, which a server
+holds to <a href="/docs/http-access#request-rate"><code>--request-rate</code></a>: where
+that matters, <code>claims</code> is the place to ask Cloudflare's rate limiting
+binding.</p>
 
 <h3 id="http-limits">What it is held to</h3>
 
@@ -223,7 +226,9 @@ what keeps one tenant's writes from ending another's requests.</p>
 
 <details class="deep"><summary>A method of its own, and the Worker by itself</summary>
 <p><code>use(fn)</code> hands a method of the class the database as a request
-holds it, and resolves once what <code>fn</code> wrote is stored:</p>
+holds it, and resolves once what <code>fn</code> wrote is stored.
+<code>memory</code> and <code>data</code> hold its writes; the other limits are
+a request's alone.</p>
 
 <pre data-lang="ts">export class Tenant extends FennecObject&lt;Env&gt; {
   /** From a Worker: `env.TENANT.getByName('acme').signup(email)`. */

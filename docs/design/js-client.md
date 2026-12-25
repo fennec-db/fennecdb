@@ -1437,7 +1437,9 @@ happens at once, and at the end each write answered as made is there once, each
 refused as not made is not, and each unknown one is there once or not at all:
 1 500 seeds were 55 845, 515 and 4 383 writes over 3 123 resets and 14 620
 openings. Each rule here was then broken in a scratch copy, one at a time, and
-a test failed for every one. `object.worker.test.js` runs both under
+a test failed for every one but `release` before the close, which is the
+library's way of letting go and nothing a test can tell here: every holder's
+flush has settled by then. `object.worker.test.js` runs both under
 `wrangler dev`: the JavaScript and the Python client, unchanged, answered call
 by call as by a server; the object reset by `ctx.abort` as its answer was to go
 and as its write was handed over; 480 writes by eight writers through resets
