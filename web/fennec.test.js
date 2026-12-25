@@ -572,6 +572,8 @@ test('what is the statement\'s text is refused where a plain value goes', () => 
   }
   refused(() => q().where('at', '>=', expr('now()')).toDelete(), NOT_TEXT[0][1]);
   refused(() => q().where(inc(1)).toDelete(), NOT_TEXT[2][1]);
+  // A condition is no expression either, its text a field's own value would be.
+  refused(() => q().where('id', 1).toUpdate({ n: raw('n + 1') }), NOT_TEXT[3][1]);
   refused(() => call('stamp', or({ a: 1 })), NOT_TEXT[4][1]);
   // Where each goes, and what a caller's own object may hold.
   assert.deepEqual(q().where(raw('n < ?', 3)).toUpdate({ n: inc(1), at: expr('now()'), meta: { by: 1, t: 'or' } }), [

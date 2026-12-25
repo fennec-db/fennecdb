@@ -279,7 +279,7 @@ const AGGREGATE = new RegExp(
 const AGGREGATE_CALL = /\b(count|sum|avg|min|max|first|last)\s*\(/i;
 
 function column(name) {
-  if (name !== null && typeof name === 'object' && name[EXPR] === 'expr') {
+  if (name !== null && typeof name === 'object' && name[TEXT] === 'an expr()') {
     return { node: name, aggregate: AGGREGATE_CALL.test(name.sql) };
   }
   const m = typeof name === 'string' ? AGGREGATE.exec(name.trim()) : null;
@@ -295,7 +295,7 @@ function column(name) {
 /** `group`'s keys: a field or a path, a name the list gives, or an expression. */
 function keysOf(flat) {
   if (flat.length === 0) throw new FennecError('group takes at least one key');
-  return flat.map((k) => (k !== null && typeof k === 'object' && k[EXPR] === 'expr'
+  return flat.map((k) => (k !== null && typeof k === 'object' && k[TEXT] === 'an expr()'
     ? { node: k }
     : { text: path(k) }));
 }
@@ -354,16 +354,16 @@ export function normalize(v, what = 'value') {
   }
   // A vector's numbers, asked here rather than each by a call.
   if (Array.isArray(v)) return v.map((x) => (typeof x === 'number' && x - x === 0 ? x : normalize(x, what)));
-  notText(v);
   // A plain object is a json field's value, each member as a value is.
   const proto = Object.getPrototypeOf(v);
-  if (proto === Object.prototype || proto === null) {
+  if ((proto === Object.prototype || proto === null) && !v[TEXT]) {
     const out = {};
     for (const [k, x] of Object.entries(v)) {
       if (x !== undefined) out[k] = normalize(x, what);
     }
     return out;
   }
+  notText(v);
   throw new FennecError(`this object cannot be used as a fennecdb value (${what})`);
 }
 
@@ -375,9 +375,7 @@ export function normalize(v, what = 'value') {
  * builder refuses each in these words (builder-golden.json).
  */
 export function notText(v) {
-  const is = v instanceof Param ? 'a param() inside a value'
-    : v[EXPR] ? `an ${v[EXPR]}() where a plain value goes`
-      : v[NODE] && 'a condition where a plain value goes';
+  const is = v instanceof Param ? 'a param() inside a value' : v[TEXT] && `${v[TEXT]} where a plain value goes`;
   if (is) throw new FennecError(`this object cannot be used as a fennecdb value (${is})`);
 }
 
@@ -408,8 +406,7 @@ function counted(v, seen, what) {
   if (Array.isArray(v)) return v.map((x) => (typeof x === 'number' && Math.abs(x) < 2 ** 53 ? x : counted(x, seen, what)));
   if (v !== null && typeof v === 'object') {
     const proto = Object.getPrototypeOf(v);
-    if (proto === Object.prototype || proto === null) {
-      notText(v);
+    if ((proto === Object.prototype || proto === null) && !v[TEXT]) {
       const out = {};
       for (const [k, x] of Object.entries(v)) {
         if (x !== undefined) out[k] = counted(x, seen, k);
@@ -514,13 +511,14 @@ const valueOf = (v) => (v instanceof Param ? v.value : v);
 
 // ---------------------------------------------------------- condition tree
 
-// What `or`, `and`, `not` and `raw` make carries this mark, which no object
-// written by hand can: told apart by its `t` alone, `where({ t: 'or' })` --
-// a field called `t` -- was taken for a node and failed with a TypeError.
-const NODE = Symbol('fennec.condition');
+// What `or`, `and`, `not` and `raw` make carries this mark, as what `inc` and
+// `expr` make does, which no object written by hand can: told apart by its `t`
+// alone, `where({ t: 'or' })` -- a field called `t` -- was taken for a node
+// and failed with a TypeError. It says what the object is, in `notText`'s words.
+const TEXT = Symbol('fennec.text');
 
 function marked(node) {
-  node[NODE] = true;
+  node[TEXT] = 'a condition';
   return node;
 }
 
@@ -569,7 +567,6 @@ const ended = (text) => (/--|#/.test(text) ? `${text}\n` : text);
 // What `inc` and `expr` make: a value worked out over the row a `set`
 // writes, rendered as FennecQL with its values as parameters. Marked as a
 // condition node is, so a json field's object value is never taken for one.
-const EXPR = Symbol('fennec.expr');
 
 /**
  * What `expr()`, `bucket()`, `countDistinct()`, `first()` and `last()`
@@ -578,7 +575,7 @@ const EXPR = Symbol('fennec.expr');
  */
 class Computed {
   constructor(sql, params, name) {
-    this[EXPR] = 'expr';
+    this[TEXT] = 'an expr()';
     this.sql = sql;
     this.params = params;
     if (name !== undefined) this.name = name;
@@ -599,7 +596,7 @@ export function inc(by = 1) {
   if (typeof by !== 'number' || !Number.isFinite(by)) {
     throw new FennecError(`inc() takes a number: ${JSON.stringify(by)}`);
   }
-  return { [EXPR]: 'inc', by };
+  return { [TEXT]: 'an inc()', by };
 }
 
 /**
@@ -680,8 +677,9 @@ function pick(fn, field, by) {
 
 /** A document's value: `inc`'s and `expr`'s text, or a parameter. */
 function value(k, v, bind, write) {
-  if (!(v !== null && typeof v === 'object' && v[EXPR])) return bind(v, k);
-  if (v[EXPR] === 'inc') {
+  const is = v !== null && typeof v === 'object' && v[TEXT];
+  if (!is || is === 'a condition') return bind(v, k);
+  if (is === 'an inc()') {
     if (write === 'insert') {
       throw new FennecError(`inc() reads the row it changes: use it in update (field: ${k})`);
     }
@@ -699,7 +697,7 @@ function value(k, v, bind, write) {
 }
 
 function toCond(x) {
-  if (isSpec(x) && x[NODE]) return x;
+  if (isSpec(x) && x[TEXT] === 'a condition') return x;
   if (isSpec(x)) return objectCond(x);
   throw new FennecError(`expected an object as a condition: ${JSON.stringify(x)}`);
 }
