@@ -1191,7 +1191,10 @@ pub mod freed {
             (1..=MOST).contains(&secret.len()),
             "a secret of 1 to 64 bytes"
         );
-        let stands = |s: &&str| s.as_bytes().windows(secret.len()).any(|w| w == secret);
+        let stands = |s: &&str| {
+            let mut at = s.as_bytes().windows(secret.len());
+            at.any(|w| super::ct_eq(w, secret))
+        };
         assert!(
             !SOURCES.iter().any(stands),
             "a source file holds what this look seeks: write a byte of it as an escape"
