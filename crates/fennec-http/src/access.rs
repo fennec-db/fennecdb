@@ -1194,6 +1194,7 @@ impl Access {
     /// mints no token it would refuse.
     pub fn mint(&self, claims: &str) -> std::result::Result<String, String> {
         let parsed = fennec_core::json::parse_object(claims).map_err(|e| e.to_string())?;
+        numbered(&parsed)?;
         let mut more = String::new();
         let mut stamp = |name: &str, value: &str| {
             if !parsed.iter().any(|(k, _)| k == name) {
@@ -1485,18 +1486,7 @@ impl Access {
         // asked against. After the signature, so a token no key signed is
         // told nothing of what this server takes.
         self.demands.whom(&claims)?;
-        // RFC 7519 has each a number, and as anything else -- a text, a
-        // `null` -- it was no `nbf` and no `exp` at all: the token was taken
-        // before the time its issuer named, or after.
-        for (name, why) in [
-            ("exp", "the token's exp is not a number"),
-            ("nbf", "the token's nbf is not a number"),
-        ] {
-            let held = claims.iter().find(|(k, _)| k == name);
-            if held.is_some_and(|(_, v)| !matches!(v, Value::Int(_) | Value::Float(_))) {
-                return Err(why);
-            }
-        }
+        numbered(&claims)?;
         #[cfg(test)]
         held::at(token);
         let mut kept = self.verified[shard(token)]
@@ -1522,6 +1512,22 @@ impl Access {
         }
         Ok(claims)
     }
+}
+
+/// Refuses `claims` whose `exp` or `nbf` is no number, as RFC 7519 has each:
+/// as anything else -- a text, a `null` -- it was no such claim at all, and
+/// the token was taken before the time its issuer named, or after.
+fn numbered(claims: &[(String, Value)]) -> std::result::Result<(), &'static str> {
+    for (name, why) in [
+        ("exp", "the token's exp is not a number"),
+        ("nbf", "the token's nbf is not a number"),
+    ] {
+        let held = claims.iter().find(|(k, _)| k == name);
+        if held.is_some_and(|(_, v)| !matches!(v, Value::Int(_) | Value::Float(_))) {
+            return Err(why);
+        }
+    }
+    Ok(())
 }
 
 /// One line of a policy: `<collection|*> <grants> [where <filter>] [for
@@ -5542,7 +5548,8 @@ mod tests {
 
     /// A token's `exp` and `nbf` are numbers (RFC 7519): as anything else
     /// each was no such claim, and the token was taken before the time its
-    /// issuer named or, where none is asked for, after it.
+    /// issuer named or, where none is asked for, after it. No such token is
+    /// minted.
     #[test]
     fn a_token_s_times_are_numbers() {
         let a = access("").demanding(Demands {
@@ -5554,9 +5561,10 @@ mod tests {
             ("nbf", "the token's nbf is not a number"),
         ] {
             for given in ["\"5000\"", "\"1970-01-02\"", "[5000]", "true", "null", "{}"] {
-                let token = signed(&format!(r#"{{"sub":"alice","{name}":{given}}}"#));
-                let said = a.verify(&token, 1_000);
+                let claims = format!(r#"{{"sub":"alice","{name}":{given}}}"#);
+                let said = a.verify(&signed(&claims), 1_000);
                 assert_eq!(said.unwrap_err(), why, "{name}: {given}");
+                assert_eq!(a.mint(&claims).unwrap_err(), why, "{name}: {given}");
             }
         }
         // By default too, where a token is asked for an `exp`.

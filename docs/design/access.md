@@ -1410,8 +1410,9 @@ number`. A text, a list or a `null` there was read as no such claim, so a
 token whose `nbf` was an hour ahead as a text was taken now, and one whose
 `exp` had passed as a text for good under `--jwt-require-exp off`,
 `--jwt-max-age` with it (by default it was refused as one with no `exp`). A
-look at two claims, once a token, before it is kept
-(`a_token_s_times_are_numbers`).
+look at two claims, once a token, before it is kept (`numbered`,
+`a_token_s_times_are_numbers`); `--mint-token` asks it of the claims it is
+given, and prints no such token.
 
 Where the flags are needed and where they are not enough, the docs say by
 issuer, and the server says one: `--jwt-keys` with no `--jwt-issuer` is a
