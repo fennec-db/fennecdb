@@ -87,7 +87,7 @@ defended](#not-defended).
 | 6 | [Whom a token is for](#whom-a-token-is-for) | another app's token from the same keys | `crates/fennec-http/src/access.rs::Demands::whom`, `crates/fennec-http/src/access.rs::Access::check` | `crates/fennec-http/src/access.rs::whom_a_token_is_for_is_asked_where_told`, `crates/fennec-http/tests/providers.rs::a_token_for_another_issuer_or_audience_is_refused_on_every_route` |
 | 7 | [Expiry](#expiry) | a stale token's holder | `crates/fennec-http/src/access.rs::Access::verify`, `crates/fennec-http/src/access.rs::refusal_code`, `crates/fennec-http/src/access.rs::Access::scope`, `crates/fennec-http/src/sse.rs::EXPIRED` | `crates/fennec-http/src/access.rs::only_an_expired_token_is_told_by_its_code`, `crates/fennec-http/src/access.rs::an_exp_past_the_range_ends_nothing_early`, `crates/fennec-http/tests/access.rs::a_subscription_ends_when_its_token_expires` |
 | 8 | [A token's signature](#a-tokens-signature) | a forger | `crates/fennec-http/src/access.rs::Access::check`, `crates/fennec-http/src/access.rs::read_jwks`, `crates/fennec-http/src/crypto.rs::RsaKey::new`, `crates/fennec-http/src/crypto.rs::RsaKey::verify_sha256`, `crates/fennec-http/src/crypto/p256.rs::P256Key::verify_sha256` | `crates/fennec-http/src/access.rs::a_forged_or_stale_token_is_refused`, `crates/fennec-http/src/access.rs::an_identity_providers_keys_verify_its_tokens`, `crates/fennec-http/src/access.rs::a_jwks_read_half_written_is_read_again_once_whole`, `crates/fennec-http/tests/wycheproof.rs::rsa_pkcs1_sha256_wycheproof_2048`, `crates/fennec-http/src/crypto.rs::rs256_at_each_end_of_the_keys_it_takes`, `crates/fennec-http/tests/es256.rs::every_wycheproof_p256_sha256_case`, `crates/fennec-http/tests/es256.rs::a_jwks_takes_p256_keys_and_passes_over_other_curves`, `crates/fennec-http/tests/es256.rs::a_server_takes_es256_tokens_and_refuses_them_changed` |
-| 9 | [Empty and short tokens](#empty-and-short-tokens) | a network peer | `crates/fennec-server/src/main.rs::env_secret`, `crates/fennec-http/src/lib.rs::Config::settled`, `crates/fennec-http/src/lib.rs::short_token`, `crates/fennec-http/src/lib.rs::TOKEN_MIN` | `crates/fennec-http/tests/empty_tokens.rs::an_empty_admin_token_leaves_admin_off`, `crates/fennec-shard/tests/tokens.rs::a_token_set_empty_is_no_token`, `crates/fennec-http/src/lib.rs::a_token_past_loopback_is_32_bytes_at_least`, `crates/fennec-server/tests/tokens.rs::a_short_token_is_refused_outside_loopback` |
+| 9 | [Empty and short tokens](#empty-and-short-tokens) | a network peer | `crates/fennec-abi/src/given.rs::secret`, `crates/fennec-abi/src/given.rs::carried`, `crates/fennec-http/src/lib.rs::Config::settled`, `crates/fennec-http/src/lib.rs::short_token`, `crates/fennec-http/src/lib.rs::TOKEN_MIN` | `crates/fennec-http/tests/empty_tokens.rs::an_empty_admin_token_leaves_admin_off`, `crates/fennec-shard/tests/tokens.rs::a_token_set_empty_is_no_token`, `crates/fennec-server/tests/tokens.rs::a_variable_that_is_not_text_is_refused`, `crates/fennec-http/src/lib.rs::a_token_past_loopback_is_32_bytes_at_least`, `crates/fennec-server/tests/tokens.rs::a_short_token_is_refused_outside_loopback` |
 | 10 | [Guessing a token](#guessing-a-token) | a network peer; a scoped caller | `crates/fennec-http/src/crypto.rs::ct_eq`, `crates/fennec-http/src/lib.rs::authenticate`, `crates/fennec-http/src/audit.rs::failed_as`, `crates/fennec-http/src/audit.rs::verified_jwt` | `crates/fennec-http/tests/audit.rs::refusals_wait_and_schema_changes_and_refusals_are_logged`, `crates/fennec-http/tests/audit.rs::a_good_jwt_clears_no_count_of_guesses_at_a_servers_token`; no test of `ct_eq`'s time, which `tools/secret_eq_check.py` holds by its callers alone |
 | 11 | [A server that asks for no token](#a-server-that-asks-for-no-token) | a page; a network peer | `crates/fennec-http/src/lib.rs::open_refusal`, `crates/fennec-http/src/cors.rs::foreign`, `crates/fennec-http/src/cors.rs::local_host`, `crates/fennec-http/src/lib.rs::exposed`, `crates/fennec-http/src/audit.rs::routed_past_loopback`, `crates/fennec-shard/src/lib.rs::Router::open_node` | `crates/fennec-http/tests/open_servers.rs::a_rebound_name_is_refused_a_read_included`, `crates/fennec-http/tests/open_servers.rs::another_origins_post_is_refused_before_it_runs`, `crates/fennec-server/tests/start.rs::an_open_endpoint_without_a_token_is_refused_before_the_open`, `crates/fennec-shard/tests/cors.rs::a_router_past_loopback_reaches_no_node_that_takes_no_token`, `crates/fennec-shard/tests/cors.rs::a_router_past_loopback_asks_a_node_from_before_whether_it_is_open` |
 | 12 | [CORS](#cors) | a page | `crates/fennec-http/src/cors.rs::allows`, `crates/fennec-http/src/cors.rs::vouched`, `crates/fennec-http/src/cors.rs::is_cors_header`, `crates/fennec-shard/src/lib.rs::forwarded_headers` | `crates/fennec-http/tests/api.rs::a_preflight_is_answered_before_the_token_is_asked_for`, `crates/fennec-shard/tests/cors.rs::a_forwarded_answer_tells_the_routers_rule_once`, `crates/fennec-shard/tests/cors.rs::a_router_answers_for_the_origins_it_lets_in_to_an_open_node`, `crates/fennec-shard/tests/cors.rs::a_token_router_tells_an_open_node_the_name_its_client_reached_it_by` |
@@ -305,14 +305,15 @@ whole -- and before 1.0 a 0.x change, no break of the 1.x surfaces
 ### Empty and short tokens
 
 *Protects* the server's, the admin's and the replication tokens. *Against*
-an unset variable read as a token of no length, and a short token guessed
-online past loopback. *Enforced* by fennec-server's `env_secret` (a
-variable set empty is unset; fennec-shard's `env` does the same),
-`Config::settled` (a library's empty token is none), and `short_token`,
-refusing at the start a token shorter than `TOKEN_MIN` (32 bytes) where
-its listener binds past loopback. *Not defended*: any length on loopback,
-warned of once through a proxy. [access.md](access.md#empty-tokens),
-[access.md](access.md#short-tokens).
+an unset variable read as a token of no length, one of raw bytes read as
+none, and a short token guessed online past loopback. *Enforced* by
+`fennec_abi::given` in the three binaries (`secret`: a variable set empty is
+unset, one that is not text refused; `carried`: a token no request can send
+refused), `Config::settled` (a library's empty token is none), and
+`short_token`, refusing at the start a token shorter than `TOKEN_MIN` (32
+bytes) where its listener binds past loopback. *Not defended*: any length on
+loopback, warned of once through a proxy.
+[access.md](access.md#empty-tokens), [access.md](access.md#short-tokens).
 
 ### Guessing a token
 

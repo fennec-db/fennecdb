@@ -118,6 +118,23 @@ as a break:</p>
     HTTP client sends one <code>Host</code>; a script writing requests by
     hand names one (<a href="http-reference.html#heads">Request
     heads</a>).</li>
+  <li><b>A command line is read as it is written.</b> v0.2.0 took a second
+    <code>--policy</code>, <code>--hooks</code>, <code>--jwt-keys</code>,
+    <code>--audit</code>, <code>--http-cors</code>,
+    <code>--studio-connect</code> or <code>--tls-ca</code> and dropped one of
+    the two without a word; the flag after a value left out as that value
+    (<code>--http-token $TOKEN --http-read-only</code> with
+    <code>TOKEN</code> unset; the shell's <a
+    href="shell.html#flags-twice"><code>-c</code></a> still does); a variable
+    of raw bytes as one not set, so a server given such a token asked for
+    none; <code>:memory:</code> as a file of that name, and a statement after
+    the shell's file as the file (<code>fennec app.fennec 'get docs'</code>);
+    an editor's byte order mark as part of the secret in a file;
+    <code>--sync always</code> with no file to sync; and a number past its
+    range as another, an <code>--idempotency-ttl</code> of 0 among them. Now
+    <code>fennec-server</code>, <code>fennec-shard</code> and
+    <code>fennec</code> refuse each at the start (exit 2), saying what to
+    write instead (<a href="server.html#flags-twice">Flags</a>).</li>
   <li><b>An escaped emoji is the emoji.</b> Python's <code>json.dumps</code>
     and .NET's <code>System.Text.Json</code> write a character past the
     Basic Multilingual Plane as a pair of <code>\u</code> escapes,
@@ -223,6 +240,15 @@ replicas or standbys, then primaries
   <li>A node holding both primaries and replicas cannot be upgraded before
     every primary: in such a fleet, use no feature that moves the format until
     every node runs the release.</li>
+  <li>Restart no v0.2.0 or v1.0.0-rc.1 node with a <a
+    href="sharding-tenants.html#moving-a-tenant">move</a> left in its middle
+    (<code>fennec_router_tenants_moving</code> above 0): it keeps the freeze
+    of a move's source in memory, and started again takes writes the move's
+    target lacks, until the router's next look, 10 seconds after its last or
+    later, has it freeze again. A later node keeps the freeze beside the
+    tenant's file. One that goes back to either passes over it, so leave no
+    move then either, and remove <code>*.frozen</code> from its directory
+    before upgrading it again.</li>
 </ul>
 
 <ul>

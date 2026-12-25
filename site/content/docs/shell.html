@@ -65,6 +65,10 @@ fennec scratch.fennec &lt; seed.fennecql           # a script
 fennec --read-only notes.fennec              # a server's file, read beside it
 fennec --version                             # fennec &lt;version&gt;, and nothing opened</pre>
 
+<p>With no file, <code>fennec</code> opens a database in memory, gone when it
+ends. <code>fennec :memory:</code> is refused: it would open a file of that
+name.</p>
+
 <p><code>--version</code>, or <code>-V</code>, prints the shell's version on
 stdout and exits 0 without opening a file; <code>fennec version</code>, with no
 dashes, opens a file named <code>version</code>, as any other word does.
@@ -248,6 +252,17 @@ prompt. <code>fennec --help</code> lists each, and <code>fennec &lt;command&gt;
   <li><b><code>fennec mcp</code></b> serves a file, or a server, to an agent
     over stdio: <a href="mcp.html">Agents and MCP</a>.</li>
 </ul>
+
+<p id="flags-twice">A flag given twice takes its last value, unless it adds
+one more, as <code>fennec import</code>'s <code>--index</code>,
+<code>--vector</code> and <code>--cast</code> do, or holds one thing, as the
+shell's <code>-c</code> and the others' <code>--tls-ca</code> do, and is refused
+a second time, the refusal saying why. One of a command's own flags standing
+where another's value was left out (<code>--file $OUT --dry-run</code> with
+<code>OUT</code> unset) is refused too, never taken for the value -- but by
+<code>-c</code>, whose text may begin with a dash: quote a variable given it,
+<code>-c "$SQL"</code>, or with <code>SQL</code> unset the flag after it is read
+as the statement.</p>
 
 <p id="exit-codes">Each command reads its own flags alone: one it does not
 read — another command's among them — is refused, as is a flag missing its

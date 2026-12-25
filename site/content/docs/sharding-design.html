@@ -371,7 +371,8 @@ router now fails the dead node over 2.1 to 3.3 s after its kill at a lease
 of 2 s, and the region's other tenants never pause more than 19 ms. And a
 repair that finds no node to keep a tenant's replica holds nothing of the
 tenant while it looks, so a delete, a move or a quota of it meanwhile is
-never refused for it (409, another operation in progress).</p>
+never refused for it (409, another operation in progress); one that comes as
+the router undoes a failed move of the tenant waits for that instead.</p>
 
 <h3 id="lease-measured">Measured</h3>
 

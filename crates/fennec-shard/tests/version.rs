@@ -59,16 +59,25 @@ fn a_version_among_the_flags_opens_no_directory() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// `--token $ROOT --insecure` with ROOT unset handed the token the flag after
+/// it. A flag where a value was left out is refused, neither taken for the
+/// value nor read as the flag: `--token -V` prints no version. A token may
+/// begin with a dash, and one that is no flag of the router's goes on to the
+/// start, here refused by the flag after.
 #[test]
-fn a_flags_value_is_not_the_flag() {
-    // `--token -V` is a token that reads "-V", not a version asked for: the
-    // router goes on to its start, here refused by the flag after.
-    let out = shard(&["--token", "-V", "--no-such-flag"]);
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "");
-    assert!(
-        text(&out.stderr).contains("unknown option: --no-such-flag"),
-        "{}",
-        text(&out.stderr)
-    );
+fn a_flag_is_no_other_flags_value() {
+    for (given, whole) in [
+        (
+            "--insecure",
+            "--token was given `--insecure`, a flag of fennec-shard -- a variable given it unset?",
+        ),
+        ("-V", "--token was given `-V`, a flag of fennec-shard"),
+        ("-x", "unknown option: --no-such-flag"),
+    ] {
+        let out = shard(&["--token", given, "--no-such-flag"]);
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{given}: {said}");
+        assert_eq!(text(&out.stdout), "", "{given}");
+        assert!(said.contains(whole), "{given}: {said}");
+    }
 }

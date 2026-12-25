@@ -283,6 +283,77 @@ fn a_session_over_a_server_carries_the_token_from_the_environment() {
     assert_eq!(plain(&url, Some("s3cret")), 0);
 }
 
+/// A session's options are read as written or refused at its start (2), the
+/// file never made. `--max-rows 50000` was 10 000 until a call was refused;
+/// `--memory _mem` offered `remember`, refused at every call, the collection
+/// being the server's own; and a token of raw bytes, or with a line's end
+/// after it, left the session without one or sent none the server knows.
+#[test]
+fn an_option_that_cannot_hold_is_refused() {
+    let file = scratch("refused.fennec");
+    let p = file.to_str().unwrap();
+    let refused = |cmd: &mut Command, why: &str| {
+        let out = cmd.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{why}: {said}");
+        assert!(said.contains(&format!("fennec mcp: {why}")), "{said}");
+    };
+    let over = |args: &[&str]| {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["mcp", "--file", p]).args(args);
+        cmd
+    };
+    for (args, why) in [
+        (
+            ["--max-rows", "50000"],
+            "--max-rows expects rows, 1 to 10000, got `50000`",
+        ),
+        (
+            ["--max-rows", "0"],
+            "--max-rows expects rows, 1 to 10000, got `0`",
+        ),
+        (
+            ["--max-bytes", "0"],
+            "--max-bytes expects a size above 0 (64K, 2M, bytes), got `0`",
+        ),
+        (
+            ["--memory", "_mem"],
+            "--memory names an app's collection, and `_mem`, starting with `_`, is the \
+             server's own",
+        ),
+        (
+            ["--memory", "my memories"],
+            "--memory names a collection, and `my memories` is not a name",
+        ),
+        (
+            ["--memory", "--write"],
+            "--memory was given `--write`, a flag of fennec mcp -- a variable given it unset?",
+        ),
+    ] {
+        refused(&mut over(&args), why);
+        assert!(!file.exists(), "{args:?} made the file");
+    }
+    let mut s = Session::start(&["--file", p, "--max-rows", "10000"], &[]);
+    assert!(s.ask(INIT).contains("\"serverInfo\""));
+    assert_eq!(s.end().0, 0);
+
+    let bridge = |token: &std::ffi::OsStr| {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["mcp", "--url", "http://127.0.0.1:9/_mcp"])
+            .env("FENNEC_TOKEN", token);
+        cmd
+    };
+    refused(
+        &mut bridge("s3cret\n".as_ref()),
+        "FENNEC_TOKEN ends in white space, which no request can send",
+    );
+    #[cfg(unix)]
+    refused(
+        &mut bridge(std::os::unix::ffi::OsStrExt::from_bytes(b"\xff\xfe")),
+        "FENNEC_TOKEN is set and is not text (UTF-8)",
+    );
+}
+
 /// A local session lists the file's statements as tools of their own and
 /// calls them under the lock -- a write in a block held to `--max-rows`
 /// before it lands, put back past it -- and a read-only one calls the ones

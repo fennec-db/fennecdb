@@ -3,7 +3,7 @@
 // whose queries run on a server loads this and not the module
 // (`@fennecdb/web/client`).
 
-import { BUILT, FennecError, Query, bodyOf, call, checked, declared, fieldsOf, flag, ident, nameOf, only, rowsOf, schemaOf, statementOf, whole } from './builder.js';
+import { BUILT, FennecError, Query, bodyOf, call, checked, declared, flag, ident, kindOf, nameOf, namedIn, only, rowsOf, schemaOf, statementOf, whole } from './builder.js';
 
 // ----------------------------------------------------------- HTTP endpoint
 //
@@ -12,11 +12,30 @@ import { BUILT, FennecError, Query, bodyOf, call, checked, declared, fieldsOf, f
 // wasm and HTTP unchanged. The REST surface (`GET /<name>?year=gte.2024`)
 // is for driverless clients; the builder does not use it.
 
-// What `run`, `batch` and `call` take (`only`): how a statement is sent. A
-// builder's `{ require: 1 }` beside a text was passed over, and two rows
-// deleted where one was to be.
-const RUN = ['idempotencyKey', 'signal', 'wait', 'read', 'after'];
-const SAID = ': the statement itself says the rest, `... require 1`';
+// What `run`, `batch` and `call` take (`only`): how a statement is sent, in
+// the page too (`fennec.js`). A builder's `{ require: 1 }` beside a text was
+// passed over, and two rows deleted where one was to be.
+export const RUN = ['idempotencyKey', 'signal', 'wait', 'read', 'after'];
+const INSIDE = ': the statement itself says it, `... require 1`';
+/** Where a builder's own options are written instead (`only`), and what a key is called. */
+export const SAID = {
+  ifAbsent: INSIDE,
+  all: INSIDE,
+  require: INSIDE,
+  reason: INSIDE,
+  returning: INSIDE,
+  key: ' -- did you mean `idempotencyKey`?',
+};
+
+/**
+ * An `Idempotency-Key`: a text, or a number an order has for one. A `false`
+ * of `cond && key`, a `0` and a NaN went as no key, in silence.
+ */
+function keyed(key) {
+  if ((typeof key === 'string' && key) || typeof key === 'bigint' || Number.isFinite(key)) return String(key);
+  const what = typeof key === 'string' ? '' : `, not ${typeof key === 'number' ? key : kindOf(key)}`;
+  throw new FennecError(`an Idempotency-Key is 1 to 255 bytes${what}`);
+}
 
 /** `Fennec-Wait` for `{ wait }`: milliseconds from 0, 30 000 at most at the server. */
 function held(ms) {
@@ -301,8 +320,7 @@ export class FennecHttp {
     if (this.#token) headers.authorization = `Bearer ${this.#token}`;
     // Empty, as an unset variable or a form's field gives it, it left the
     // write bare, to be made twice by a retry its caller believed safe.
-    if (key === '') throw new FennecError('an Idempotency-Key is 1 to 255 bytes');
-    if (key) headers['idempotency-key'] = key;
+    if (key !== undefined && key !== null) headers['idempotency-key'] = keyed(key);
     if (wait !== undefined && wait !== null) headers['fennec-wait'] = String(held(wait));
     // A read near: marked for the tenant's read replica in the router's
     // region, after the furthest position home named to this client, which
@@ -335,7 +353,7 @@ export class FennecHttp {
     // every server runs read-only (`Fennec-Read`), and a write under a key.
     // The caller's `read` is a claim nothing checks at home: a call it names
     // may have been made to write since.
-    const ask = () => this.#ask(`${this.#url}${path}`, init, !!(built || key || headers['fennec-read']));
+    const ask = () => this.#ask(`${this.#url}${path}`, init, !!(built || headers['idempotency-key'] || headers['fennec-read']));
     let { res, text } = await ask();
     // 504: no copy holds that write in the wait -- home had none either,
     // lost in a failover. Home says where it stands, which the client
@@ -610,10 +628,16 @@ export class FennecHttp {
     if (typeof onEvent !== 'function') throw new FennecError('subscribe(collection, shape, onEvent): onEvent must be a function');
     const c = ident(collection, 'collection');
     const q = new URLSearchParams();
-    for (const [k, v] of fieldsOf(shape ?? {}, 'the shape of a subscription')) {
+    for (const [k, v] of namedIn(shape ?? {}, 'the shape of a subscription')) {
       if (k === 'since') throw new FennecError('subscribe: each stream seeds; `since` is not taken');
       // Joined by commas, two conditions were one text no row holds.
       if (Array.isArray(v) && k !== 'select') throw new FennecError(`subscribe: ${k} takes one condition; a list is select's`);
+      // Written as text whatever it was, the builder's `{ eq: 'ada' }` was
+      // the row whose field is '[object Object]', an `undefined` that of
+      // 'undefined'.
+      if (!Array.isArray(v) && !['string', 'number', 'boolean'].includes(typeof v)) {
+        throw new FennecError(`subscribe: ${k} is a text, { ${k}: 'eq.ada' }, not ${kindOf(v)}`);
+      }
       q.append(k, Array.isArray(v) ? v.join(',') : String(v));
     }
     const qs = q.toString();

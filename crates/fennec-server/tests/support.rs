@@ -247,9 +247,13 @@ pub fn try_start_with(args: &[&str], env: &[(&str, &str)], stdin: Stdio) -> Resu
     if !args.contains(&"--http") {
         cmd.args(["--http", "127.0.0.1:0"]);
     }
+    try_listen(cmd.args(args).stdin(stdin))
+}
+
+/// Runs `cmd`, a server or what becomes one, and waits for its HTTP
+/// listener; what the server logged where it ended without one.
+pub fn try_listen(cmd: &mut Command) -> Result<Server, String> {
     let mut child = cmd
-        .args(args)
-        .stdin(stdin)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

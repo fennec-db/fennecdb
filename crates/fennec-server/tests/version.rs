@@ -89,16 +89,43 @@ fn a_version_among_the_flags_opens_and_binds_nothing() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// `--http-token $TOKEN --http-read-only` with TOKEN unset handed the token
+/// the flag after it: a server whose token was `--http-read-only`, and which
+/// took writes. A flag where a value was left out is refused, neither taken
+/// for the value nor read as the flag -- `--http-token -V` prints no
+/// version. Only a word that is one of the server's flags whole: a token may
+/// begin with a dash.
 #[test]
-fn a_flags_value_is_not_the_flag() {
-    // `--http-token -V` is a token that reads "-V", not a version asked
-    // for: the server goes on to its start, here refused by the flag after.
-    let out = server(&["--http-token", "-V", "--no-such-flag"]);
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "");
-    assert!(
-        text(&out.stderr).contains("unknown option: --no-such-flag"),
-        "{}",
-        text(&out.stderr)
-    );
+fn a_flag_is_no_other_flags_value() {
+    let dir = Dir::new("value");
+    let file = dir.0.join("data.fennec");
+    let refused = |flag: &str, given: &str, whole: &str| {
+        let out = server(&[
+            "--file",
+            file.to_str().unwrap(),
+            flag,
+            given,
+            "--no-such-flag",
+        ]);
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{flag} {given}: {said}");
+        assert_eq!(text(&out.stdout), "", "{flag} {given}");
+        assert!(said.contains(whole), "{flag} {given}: {said}");
+    };
+    for (flag, given) in [
+        ("--http-token", "--http-read-only"),
+        ("--http-token", "-V"),
+        ("--audit", "--http-read-only"),
+        ("--follow-where", "--follow-batch"),
+    ] {
+        let why = format!(
+            "{flag} was given `{given}`, a flag of fennec-server -- a variable given it unset?"
+        );
+        refused(flag, given, &why);
+    }
+    for taken in ["-x", "-", "--http-read", "--keep"] {
+        refused("--http-token", taken, "unknown option: --no-such-flag");
+    }
+    let left: Vec<_> = std::fs::read_dir(&dir.0).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
 }

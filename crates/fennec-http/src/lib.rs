@@ -48,6 +48,9 @@ macro_rules! log {
 /// server's binary to install before it opens its file.
 pub use fennec_ql::install as install_statement_reader;
 
+/// How a variable is read, for fennec-wire's connection string.
+pub use fennec_abi::given;
+
 pub mod accept;
 pub mod access;
 pub mod admin;
@@ -552,10 +555,11 @@ impl Server {
                 "fennec-http {} listening on: {scheme}://{}  [{}{}]",
                 fennec_core::VERSION,
                 listener.local_addr()?,
-                if self.cfg.token.is_some() {
-                    "token"
-                } else {
-                    "no auth"
+                match (&self.cfg.token, &self.cfg.access) {
+                    (Some(_), _) => "token",
+                    // Tokens it verifies itself, and no open door.
+                    (None, Some(_)) => "jwt",
+                    (None, None) => "no auth",
                 },
                 if self.cfg.read_only {
                     ", read only"
@@ -954,6 +958,19 @@ impl Listen {
     /// bind's, and so exposes nothing.
     pub fn binds_past_loopback(&self) -> bool {
         (self.looked.as_ref()).is_ok_and(|addrs| addrs.iter().any(|a| !a.ip().is_loopback()))
+    }
+
+    /// Why the address is none, no lookup asked of it -- no port, or one
+    /// that is no number: `flag`'s own fault, refused with the line rather
+    /// than at the bind, which comes after the open.
+    pub fn malformed(&self, flag: &str) -> Option<String> {
+        let e = self.looked.as_ref().err()?;
+        (e.kind() == std::io::ErrorKind::InvalidInput).then(|| {
+            format!(
+                "{flag} {}: {e}: give <host>:<port>, as 127.0.0.1:8080",
+                self.given
+            )
+        })
     }
 
     /// The listener, on the addresses judged, each tried in turn as a

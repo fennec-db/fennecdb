@@ -186,7 +186,7 @@ const column = (type, kind = type) => {
 };
 
 const dimensions = (opts, what) => {
-  const n = only(opts, what, ['dimensions'], ": its index names the metric, t.col.op('vector_l2_ops')").dimensions;
+  const n = only(opts, what, ['dimensions'], { metric: ": its index names the metric, t.col.op('vector_l2_ops')" }).dimensions;
   if (!Number.isInteger(n) || n <= 0) throw new FennecError(`${what}({ dimensions }) takes a whole number past zero`);
   return n;
 };
@@ -573,7 +573,8 @@ export function defineRelations(tables, fn) {
 }
 
 function relation(target, kind, spec) {
-  const { from, to } = only(spec, 'a relation', ['from', 'to'], ': a where and a limit are the lookup\'s');
+  const own = ": a where and a limit are the lookup's";
+  const { from, to } = only(spec, 'a relation', ['from', 'to'], { where: own, limit: own });
   const [froms, tos] = [[from].flat(), [to].flat()];
   if (!tos.length || froms.length !== tos.length || ![...froms, ...tos].every((c) => c?.table)) {
     throw new FennecError('a relation is { from: r.a.col, to: r.b.col }, or a column of each side a part: { from: [r.a.x, r.a.y], to: [r.b.x, r.b.y] }');
