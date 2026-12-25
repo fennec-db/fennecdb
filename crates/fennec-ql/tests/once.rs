@@ -227,6 +227,17 @@ fn the_refusal_says_where_the_second_goes() {
             "`order` is written once: what it names goes in one list, `<a>, <b>`",
         ),
         ("get t limit 5 limit 10", "`limit` is written once"),
+        // Two statements on two lines, mostly.
+        (
+            "get t select a\nselect id from u",
+            "`select` is written once: its names go in one list, and a `;` ends a statement \
+             before the next",
+        ),
+        // Inside a bracket of SQL's list, whose `from` is past it.
+        (
+            "select a in (get u where c = 1 where d = 2 select b) as z from t",
+            "`where` is written once: its conditions go together, `<a> and <b>`",
+        ),
     ] {
         assert_eq!(refused(text).1, says, "{text}");
     }
@@ -280,37 +291,44 @@ fn a_stored_definition_reads_the_last_as_it_did() {
 
 /// A document's fields, an insert's columns and an `update`'s names: the
 /// last stood for all of them, so of two increments of one field one was
-/// lost. A path into a field beside the field is the same twice.
+/// lost, and a path before its field was.
 #[test]
 fn a_field_of_a_document_is_written_once() {
-    for (text, field, second) in [
-        ("put t {a: 7, a: 8}", "a", 13),
-        ("insert t {a: 1}, {b: 2, c: 3, b: 4}", "b", 30),
-        ("set t {w: w + 1, w: w + 5} where id = 1", "w", 17),
-        ("put t {id: 9, \"id\": 10}", "id", 14),
-        ("put t {j.k: 1, j.k: 2}", "j.k", 15),
-        ("put t {j.k: 1, j: {k: 2}}", "j", 15),
-        ("put t {j: {k: 2}, j.k: 1}", "j.k", 18),
-        ("set t {j.k.l: 1, a: 1, j.k: null}", "j.k", 23),
-        ("insert t {a: 1} if absent else set {b: 1, b: 2}", "b", 42),
-        ("update t set a = 1, b = 2, a = 3", "a", 27),
-        ("update t set j.k = 1, j = null", "j", 22),
-        ("insert into t (a, b, a) values (1, 2, 3)", "a", 21),
+    let twice = "was given twice";
+    let after = "goes before a path into it";
+    for (text, field, second, says) in [
+        ("put t {a: 7, a: 8}", "a", 13, twice),
+        ("insert t {a: 1}, {b: 2, c: 3, b: 4}", "b", 30, twice),
+        ("set t {w: w + 1, w: w + 5} where id = 1", "w", 17, twice),
+        ("put t {id: 9, \"id\": 10}", "id", 14, twice),
+        ("put t {j.k: 1, j.k: 2}", "j.k", 15, twice),
+        ("put t {j.k: 1, j: {k: 2}}", "j", 15, after),
+        ("set t {j.k.l: 1, a: 1, j.k: null}", "j.k", 23, after),
+        (
+            "insert t {a: 1} if absent else set {b: 1, b: 2}",
+            "b",
+            42,
+            twice,
+        ),
+        ("update t set a = 1, b = 2, a = 3", "a", 27, twice),
+        ("update t set j.k = 1, j = null", "j", 22, after),
+        ("insert into t (a, b, a) values (1, 2, 3)", "a", 21, twice),
         (
             "insert into t (a) values (1) on conflict (a) do update set b = 1, b = excluded.b",
             "b",
             66,
+            twice,
         ),
-        ("insert into t values {a: 1, a: 2}", "a", 28),
+        ("insert into t values {a: 1, a: 2}", "a", 28, twice),
     ] {
         assert_eq!(
             refused(text),
-            (second, format!("field `{field}` was given twice")),
+            (second, format!("field `{field}` {says}")),
             "{text}"
         );
     }
-    // Another document's, a name another begins with, an inner object's.
     for text in [
+        // Another document's, a name another begins with, an inner object's.
         "put t {a: 1}, {a: 2}",
         "put t {a: 1, ab: 2, a_b: 3, A: 4}",
         "put t {j.k: 1, j.l: 2, jk: 3, j.kk: 4}",
@@ -318,14 +336,17 @@ fn a_field_of_a_document_is_written_once() {
         // An object's own: its members' names, a `.` in one no path.
         "put t {j: {\"a.b\": 1, a: 2}}",
         "insert into t (a, b) values (1, 2), (3, 4)",
+        // A path writes into what its field was given before it: the one
+        // way a key takes an expression in a new object.
+        "set t {j: {}, j.at: now(), j.n: n + 1} where id = 1",
+        "update t set j = null, j.k.l = 1, j.k.m = 2",
     ] {
         parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));
     }
 }
 
 /// However many fields there are, and wherever the two stand: past those
-/// read one by one all are sorted, a path right after its field whatever
-/// else begins with its letters.
+/// read one by one a set is asked for all.
 #[test]
 fn a_wide_document_is_held_to_it_too() {
     let of = |names: &[String]| {
@@ -334,27 +355,64 @@ fn a_wide_document_is_held_to_it_too() {
     };
     let wide: Vec<String> = (0..300).map(|i| format!("f{i}")).collect();
     parse(&of(&wide)).unwrap();
-    for (n, m) in [(0, 299), (31, 32), (33, 34), (298, 299), (40, 250)] {
-        for (first, second) in [("x", "x"), ("x", "x.y"), ("x.y.z", "x"), ("x.y", "x.y.z")] {
+    for (n, m) in [(0, 299), (15, 16), (16, 17), (298, 299), (40, 250)] {
+        for (first, second, lost) in [
+            ("x", "x", true),
+            ("x.y.z", "x", true),
+            ("x.y.z", "x.y", true),
+            ("x", "x.y", false),
+            ("x.y", "x.y.z", false),
+            ("x.y", "x.z", false),
+        ] {
             let mut names = wide.clone();
             names.extend(["x-a", "xa", "x0"].map(|n| format!("\"{n}\"")));
             names[n] = first.into();
             names[m] = second.into();
-            let e = parse(&of(&names)).unwrap_err().to_string();
-            assert!(
-                e.contains("was given twice"),
-                "{n} {m} {first} {second}: {e}"
-            );
+            let read = parse(&of(&names));
+            assert_eq!(read.is_err(), lost, "{n} {m} {first} {second}: {read:?}");
+            if let Err(e) = read {
+                let e = e.to_string();
+                assert!(e.contains(&format!("field `{second}` ")), "{e}");
+            }
         }
     }
-    // A text of a hundred thousand fields is read in one pass and a sort,
-    // not each beside every other: hours, were it so for ten times as many.
+    // A text of a hundred thousand fields is read in one pass, not each
+    // beside every other: hours, were it so for ten times as many.
     let many: Vec<String> = (0..100_000).map(|i| format!("g{i}")).collect();
     parse(&of(&many)).unwrap();
 }
 
-/// SQL's `create table`: its `id` once, one collation a column, and `null`
-/// not beside `not null`, as PostgreSQL reads one.
+/// An aggregate folds one value, under a `filter` too, whose `case` was
+/// written round the last of two and the first passed over.
+#[test]
+fn a_filtered_aggregate_folds_one_value() {
+    for (call, why) in [
+        ("sum(a, b)", "an aggregate takes one value"),
+        ("avg(a, b)", "an aggregate takes one value"),
+        ("max(a, b)", "`min` and `max` fold one value over the rows"),
+        // Refused as it is read.
+        ("count(a, b)", "expected `)`, found `b`"),
+        ("count(distinct a, b)", "expected `)`, found `,`"),
+    ] {
+        for text in [
+            format!("get t select {call} as x"),
+            format!("get t select {call} filter (where c = 1) as x"),
+            format!("get t group c select c, {call} filter (where a > 0) as x"),
+        ] {
+            let e = parse(&text).expect_err(&text).to_string();
+            assert!(e.contains(why), "{text}: {e}");
+        }
+    }
+    for text in [
+        "get t select count(*) filter (where c = 1) as n",
+        "get t select count(distinct a) filter (where c = 1) as n, sum(a + b) filter (where c) as s",
+    ] {
+        parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+    }
+}
+
+/// SQL's `create table`: its `id` once, one order a column, its case fold
+/// beside it, and `null` not beside `not null`, as PostgreSQL reads one.
 #[test]
 fn a_table_says_each_thing_once() {
     for (text, says) in [
@@ -364,6 +422,14 @@ fn a_table_says_each_thing_once() {
         ),
         (
             "create table t (a text collate und collate tr)",
+            "`collate` is written once",
+        ),
+        (
+            "create table t (a text collate tr nocase)",
+            "expected `)`, found `nocase`",
+        ),
+        (
+            "create table t (a text collate tr collate \"C\")",
             "`collate` is written once",
         ),
         (
@@ -378,4 +444,9 @@ fn a_table_says_each_thing_once() {
         assert_eq!(refused(text).1, says, "{text}");
     }
     parse("create table t (id int primary key, a int null, b text collate tr not null)").unwrap();
+    let both = "create table t (a text collate nocase collate tr)";
+    assert_eq!(
+        parse(both).unwrap(),
+        parse("create table t (a citext collate tr)").unwrap()
+    );
 }
