@@ -35,17 +35,20 @@ source
                                        the process list
 
 options
-  -t, --table <name>      source table (required)
+  -t, --table <name>      source table (required), one an import
   --into <name>           target collection (default: the --table value)
   -f, --file <path>       target fennec file (default: <into>.fennec)
-  --vector <field>:<N>    take a bytes or array field as vector<N>
+  --vector <field>:<N>    take a bytes or array column as vector<N>
   --index <field>@hnsw(metric, m=.., ef_construction=.., ef_search=.., quant=int8|bit)
   --index <field>@hash    builds the index once the load finishes
   --cast <field>=<type>   force the type mapping (int, float, text, bytes,
-                          bool, timestamp, vector<N>, [type])
-  --id <column>|none      source of the document id (default: automatic)
-  --where <expr>          FennecQL filter; applied on both sources before the
-                          row is written. Field names are the target schema's.
+                          bool, timestamp, vector<N>, [type]). A column
+                          takes one type, by --cast or by --vector
+  --id <column>|none      source of the document id (default: automatic):
+                          whole numbers from 1, none twice
+  --where <expr>          FennecQL filter, a condition alone and given once;
+                          applied on both sources before the row is written.
+                          Field names are the target schema's.
   --source-where <SQL>    postgres: applies the filter on the server, so the
                           rows never stream. It is SQL, not FennecQL.
   --limit <N>             at most N rows
@@ -107,8 +110,21 @@ pub fn main(args: &[String]) -> Code {
     };
     while i < args.len() {
         match args[i].as_str() {
+            // The last of two was copied, and the first said nowhere.
+            "--table" | "-t" if table.is_some() => {
+                fail("--table a second time: one import copies one table")
+            }
             "--table" | "-t" => table = Some(next(&mut i, "--table")),
-            "--into" => into = Some(next(&mut i, "--into")),
+            // Taken, it named a collection no `get` can say, in a file
+            // named `.fennec`. Any other the engine takes is taken: a
+            // table is named `_prisma_migrations`.
+            "--into" => match next(&mut i, "--into") {
+                name if name.is_empty() => fail(
+                    "--into is empty -- a variable given it unset? Give it a value, or leave the \
+                     flag out",
+                ),
+                name => into = Some(name),
+            },
             "--file" | "-f" => file = Some(next(&mut i, "--file")),
             // fennec-import's list, which fennec-server takes as
             // `--follow-<name>`: the dump test holds each to this help.

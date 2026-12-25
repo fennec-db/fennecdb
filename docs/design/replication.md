@@ -5393,7 +5393,15 @@ changing it. The slot is made before the copy is read, so the stream starts
 with changes the copy may already hold; the same idempotence converges them.
 A `_follow` collection in the file records whether a collection's copy
 finished: a copy cut short is made again rather than streamed on top of,
-which would lose the rows it never reached. An update arrives without its
+which would lose the rows it never reached. The copy lands its rows as an insert,
+as an import without `--follow` does (`load::flush`): an id met twice stops
+it, naming the id, the rows of its batch and what to do (`load::repeated`).
+Put as they came, a later row was written over the earlier while the count
+said that every row had come -- a table keyed by `(tenant, id)` kept one
+row of each id two tenants shared -- and so was a row that had taken the
+next free id for a NULL one. A row that comes on the stream under an id
+another row holds is written over it still, a put being what makes a replay
+harmless: the key has to be one row's alone, as import.html says. An update arrives without its
 TOASTed columns -- a `vector(768)` is 3 KB, past the threshold -- so the
 follower takes them from its pending writes or the collection; flushing
 before each such read cost the batching, 5 900 rows/s against 17 100. The
@@ -5410,7 +5418,13 @@ same follower on a thread of the server's, over the database it serves, so
 the mirror is served over HTTP and subscriptions with no second process
 over the file -- two corrupt it (`fennec-server/src/mirror.rs`). The
 importer's options come as `--follow-index` and the rest
-(`fennec_import::args`, which `fennec import` reads its own with too). The
+(`fennec_import::args`, which `fennec import` reads its own with too), and
+one that would be passed over is refused there for both: a second
+`--where`, and whatever the parser read past its condition, the parsed `get`
+held to one that holds a filter alone (`args::parse_where`), so that a clause
+the language gains is refused as `match` and `lookup` now are; and, as the
+plan is made, a `--cast` or a `--vector` that names no column, gives one a
+second type or names the ids' own (`map::typed_once`). The
 collection takes no write but the follower thread's (a write hook, 403):
 the next change from PostgreSQL would write over one, or a copy made again
 forget it. The follower stops at the server's shutdown flag, and the

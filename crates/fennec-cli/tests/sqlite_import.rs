@@ -11,10 +11,10 @@ const BIN: &str = env!("CARGO_BIN_EXE_fennec");
 struct Dir(PathBuf);
 
 impl Dir {
-    /// One holding a copy of `sqlite`, fennec-import's.
-    fn with(sqlite: &str) -> Dir {
+    /// `tag`'s, holding a copy of `sqlite`, fennec-import's.
+    fn with(tag: &str, sqlite: &str) -> Dir {
         let dir = Dir(std::env::temp_dir().join(format!(
-            "fennec-cli-sqlite-import-{sqlite}-{}",
+            "fennec-cli-sqlite-import-{tag}-{}",
             std::process::id()
         )));
         let _ = std::fs::remove_dir_all(&dir.0);
@@ -55,7 +55,7 @@ impl Drop for Dir {
 /// a later row holds. Under ids of fennecdb's own every row comes.
 #[test]
 fn a_table_whose_ids_repeat_is_refused_and_leaves_no_file() {
-    let dir = Dir::with("repeated.sqlite");
+    let dir = Dir::with("ids", "repeated.sqlite");
     let import = |table: &str, more: &[&str]| {
         let mut args = vec![
             "import",
@@ -101,6 +101,101 @@ fn a_table_whose_ids_repeat_is_refused_and_leaves_no_file() {
     assert!(rows.contains("(3 rows"), "{rows}");
 }
 
+/// A flag that says what to copy is refused where it would be passed over:
+/// with the line (2), or once the source's columns are read (1), nothing
+/// made. Of two `--table`s or `--where`s the last alone was taken, of two
+/// types for a column the first; a clause after the condition, a column
+/// misspelt and a cast of the ids' own did nothing; and an unset `--into`
+/// made `.fennec`, a collection of no name in it.
+#[test]
+fn a_flag_that_would_be_passed_over_is_refused_and_leaves_no_file() {
+    let dir = Dir::with("flags", "repeated.sqlite");
+    let import = |more: &[&str]| {
+        let mut args = vec!["import", "repeated.sqlite"];
+        args.extend_from_slice(more);
+        dir.fennec(&args)
+    };
+    for (flags, code, says) in [
+        (
+            &["--table", "t", "-t", "gaps"][..],
+            2,
+            "--table a second time: one import copies one table",
+        ),
+        (
+            &["--where", "tenant = 1", "--where", "who = \"b\""],
+            2,
+            "--where a second time: join the conditions with `and`",
+        ),
+        (
+            &["--table", "t", "--where", "tenant = 1 match who \"b\""],
+            2,
+            "--where only takes a condition expression",
+        ),
+        (
+            &["--table", "t", "--into", ""],
+            2,
+            "--into is empty -- a variable given it unset?",
+        ),
+        (
+            &["--table", "t", "--id", "none", "--cast", "woh=bytes"],
+            1,
+            "the source has no `woh` column (--cast)",
+        ),
+        (
+            &["--table", "t", "--id", "none", "--vector", "woh:4"],
+            1,
+            "the source has no `woh` column (--vector)",
+        ),
+        (
+            &[
+                "--table",
+                "t",
+                "--cast",
+                "who=text",
+                "--cast",
+                "who=bytes",
+                "--id",
+                "none",
+            ],
+            1,
+            "`who` is given a type twice",
+        ),
+        (
+            &["--table", "t", "--cast", "id=text"],
+            1,
+            "`id` is the document id",
+        ),
+    ] {
+        let (got, stdout, stderr) = import(flags);
+        assert_eq!(got, Some(code), "{flags:?}: {stdout}\n{stderr}");
+        assert!(stderr.contains(says), "{flags:?}: {stderr}");
+    }
+    let left: Vec<_> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["repeated.sqlite"]);
+    // One condition, one type a column, and a name the engine takes.
+    let (code, stdout, stderr) = import(&[
+        "--table",
+        "t",
+        "--into",
+        "_t",
+        "--cast",
+        "tenant=text",
+        "--cast",
+        "id=text",
+        "--id",
+        "none",
+        "--where",
+        "tenant = \"2\" and who = \"b\"",
+    ]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let get = "get _t select tenant, source_id, who";
+    let (_, rows, _) = dir.fennec(&["_t.fennec", "-c", get]);
+    assert!(rows.contains("(1 rows"), "{rows}");
+}
+
 /// `escapes.sqlite`, whose table `t` has a VIRTUAL column named `ESC[31mred
 /// BEL` and a column added later, named `ESC]0;title BEL U+202E`, whose
 /// default `(-'ESC[2J')` no import reads (SQLite reads it by the text's
@@ -111,7 +206,7 @@ fn a_table_whose_ids_repeat_is_refused_and_leaves_no_file() {
 /// retitled the terminal and an `ESC [ 2 J` cleared it.
 #[test]
 fn a_sqlite_files_names_reach_the_terminal_escaped() {
-    let dir = Dir::with("escapes.sqlite");
+    let dir = Dir::with("escapes", "escapes.sqlite");
     let (code, stdout, stderr) = dir.fennec(&[
         "import",
         "escapes.sqlite",

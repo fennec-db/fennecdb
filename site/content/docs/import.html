@@ -10,7 +10,8 @@ following the table's changes.</p>
 
 <h2>Import a table</h2>
 
-<p>Name the source, the table and the collection to make. The schema is worked
+<p>Name the source, the table and the collection to make: one import copies one
+table, and a second <code>--table</code> is refused. The schema is worked
 out from the table's columns, and each index you name is built once the rows
 are in.</p>
 
@@ -235,7 +236,11 @@ is the public store, taken only by <code>verify-full</code>, and
 <code>verify-ca</code> takes a file: with every public CA trusted and no
 name checked, any certificate a public CA signed would pass.
 <code>PGSSLMODE</code> and <code>PGSSLROOTCERT</code> are read where the
-string names neither. <code>allow</code>, client certificates
+string names neither, as <code>PGUSER</code> and <code>PGPASSWORD</code> are
+for the sign-in, and no other of libpq's variables is:
+<code>PGCHANNELBINDING=require</code> does nothing here, and
+<code>channel_binding=require</code> goes in the string
+(<a href="#signing-in">Signing in</a>). <code>allow</code>, client certificates
 (<code>sslcert</code>, <code>sslkey</code>) and every other parameter are
 refused rather than passed over.</p>
 
@@ -343,7 +348,11 @@ match are refused until you say what to do with <code>--cast</code>.</p>
 
 <details class="deep"><summary>Types with no equivalent, and --cast</summary>
 <p>Types without an equivalent are not silently rounded: say what you want with
-<code>--cast &lt;field&gt;=&lt;type&gt;</code>. On PostgreSQL,
+<code>--cast &lt;field&gt;=&lt;type&gt;</code>. It names a column of the source,
+as <code>--vector</code> does, and a column takes one type, from one of the
+two: a name the source has not, a second type for a column, and one for the
+column the document ids come from (<code>--id none</code> makes that one a
+field, <code>source_id</code>) are refused. On PostgreSQL,
 <code>--cast price=text</code> preserves a decimal exactly. In SQLite a
 <code>decimal</code> is already stored as an <code>int</code> or a
 <code>float</code> at the source, so the exact value is gone before the import
@@ -361,6 +370,9 @@ sources.</p>
 </pre>
 
 <ul>
+  <li><b>It is one condition.</b> A second <code>--where</code> is refused, as
+    is anything after the condition — a <code>match</code>, a
+    <code>limit</code>: join conditions with <code>and</code>.</li>
   <li><b><code>--source-where</code></b> (PostgreSQL only) filters on the
     server in SQL, so skipped rows never travel.</li>
   <li><b><code>--limit</code></b> counts rows that pass the filter.</li>

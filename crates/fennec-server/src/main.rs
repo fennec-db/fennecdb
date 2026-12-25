@@ -1102,6 +1102,10 @@ fn main() {
             }
             "--studio-connect" => studio_connect = Some(next(&mut i, "--studio-connect")),
             "--follow" => follow_url = Some(next(&mut i, "--follow")),
+            // The last of two was mirrored, and the first said nowhere.
+            "--follow-table" if follow_table.is_some() => {
+                fail("--follow-table a second time: a server mirrors one table")
+            }
             "--follow-table" => follow_table = Some(next(&mut i, "--follow-table")),
             "--follow-into" => follow_into = Some(next(&mut i, "--follow-into")),
             "--follow-slot" => follow_slot = Some(next(&mut i, "--follow-slot")),

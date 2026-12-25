@@ -47,6 +47,7 @@ pub fn plan(columns: &[Column], opts: &Options) -> Result<Plan> {
     }
     let mut warnings = Vec::new();
     let id_col = pick_id(columns, opts, &mut warnings)?;
+    typed_once(columns, opts, id_col)?;
 
     let mut fields: Vec<Field> = Vec::with_capacity(columns.len());
     let mut targets: Vec<Target> = Vec::with_capacity(columns.len());
@@ -155,7 +156,36 @@ fn pick_id(
     }
 }
 
-/// The target type of a column: `--cast` first, then `--vector`, then inference.
+/// Holds each `--cast` and `--vector` to a column of the source that is a
+/// field, given its type once. A name no column has was passed over, the
+/// column meant keeping the type found for it; of two types for one column
+/// the first was taken, a `--cast` over a `--vector`; and one for the
+/// document id went unused.
+fn typed_once(columns: &[Column], opts: &Options, id_col: Option<usize>) -> Result<()> {
+    let casts = opts.casts.iter().map(|(name, _)| ("--cast", name));
+    let vectors = opts.vectors.iter().map(|(name, _)| ("--vector", name));
+    let mut typed = Vec::new();
+    for (flag, name) in casts.chain(vectors) {
+        let Some(at) = columns.iter().position(|c| &c.name == name) else {
+            return Err(Error::NotFound(format!(
+                "the source has no `{name}` column ({flag})"
+            )));
+        };
+        if Some(at) == id_col {
+            return Err(Error::Type(format!(
+                "`{name}` is the document id, an integer {flag} does not change: with --id none \
+                 it is a field"
+            )));
+        }
+        if typed.contains(&at) {
+            return Err(Error::Type(format!("`{name}` is given a type twice")));
+        }
+        typed.push(at);
+    }
+    Ok(())
+}
+
+/// The target type of a column: `--cast` or `--vector`, or inference.
 fn resolve_type(c: &Column, opts: &Options, warnings: &mut Vec<String>) -> Result<DataType> {
     if let Some((_, ty)) = opts.casts.iter().find(|(n, _)| *n == c.name) {
         return Ok(ty.clone());
@@ -313,6 +343,57 @@ mod tests {
         o.casts.push(("price".into(), DataType::Int));
         let p = plan(&c, &o).unwrap();
         assert_eq!(p.schema.field("price").unwrap().ty, DataType::Int);
+    }
+
+    /// `--cast` and `--vector` name a column of the source, each column
+    /// once, and never the one the ids come from: passed over, a name
+    /// misspelt left its column the type found for it; of two types the
+    /// first was taken; and the document id stayed an integer unsaid.
+    #[test]
+    fn a_type_is_given_a_column_once() {
+        let given = |flags: &[(&str, &str)], id: IdSource| {
+            let mut o = Options::new("m");
+            o.id = id;
+            for (flag, value) in flags {
+                crate::args::option(&mut o, flag, value).unwrap().unwrap();
+            }
+            plan(&cols(), &o)
+                .map(|p| p.schema)
+                .map_err(|e| e.to_string())
+        };
+        for (flags, says) in [
+            (
+                &[("--cast", "tilte=bytes")][..],
+                "not found: the source has no `tilte` column (--cast)",
+            ),
+            (
+                &[("--vector", "embd:8")],
+                "not found: the source has no `embd` column (--vector)",
+            ),
+            (
+                &[("--cast", "title=text"), ("--cast", "title=bytes")],
+                "type error: `title` is given a type twice",
+            ),
+            (
+                &[("--vector", "embed:8"), ("--vector", "embed:2")],
+                "type error: `embed` is given a type twice",
+            ),
+            (
+                &[("--vector", "embed:8"), ("--cast", "embed=bytes")],
+                "type error: `embed` is given a type twice",
+            ),
+            (
+                &[("--cast", "id=text")],
+                "type error: `id` is the document id, an integer --cast does not change: with \
+                 --id none it is a field",
+            ),
+        ] {
+            assert_eq!(given(flags, IdSource::Auto).unwrap_err(), says, "{flags:?}");
+        }
+        let both = [("--cast", "title=bytes"), ("--vector", "embed:8")];
+        assert!(given(&both, IdSource::Auto).is_ok());
+        let s = given(&[("--cast", "id=text")], IdSource::Generated).unwrap();
+        assert_eq!(s.field(RENAMED_ID).unwrap().ty, DataType::Text);
     }
 
     #[test]
