@@ -5,9 +5,9 @@
 //
 //   CHROME_PATH  Chrome or Chromium, when it is not where Lighthouse looks
 //   LHCI_RUNS    runs a page (2)
-//   LHCI_REFERENCE_INDEX  the benchmarkIndex the budgets were measured at
-//                (speed.mjs): the runner's own is measured first and the CPU
-//                slowdown scaled by it; the index goes in the summary
+//   LHCI_REFERENCE_INDEX  the benchmarkIndex under which the CPU slowdown is
+//                scaled (speed.mjs has it; 0 for never): the runner's own is
+//                measured first and goes in the summary
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';

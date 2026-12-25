@@ -11,8 +11,8 @@
 // of 9 minutes for 1.6, TBT 220 to 3 130 ms where 149 green runs read 0 to
 // 126, performance 0.63 to 0.97), and a job that fails and passes on a
 // rerun is a bug (docs/design/conventions.md, "Reruns"). So the index is
-// measured first and the multiplier scaled by it, against the index the
-// budgets were measured at (REFERENCE_INDEX):
+// measured first and the multiplier scaled by it where it is under that of
+// the slowest ordinary runner, whose pages pass at 4 (REFERENCE_INDEX):
 //
 //   multiplier = min(4, 4 * index / reference)
 //
@@ -23,11 +23,10 @@
 // (performance, LCP, TBT) less firmly: a page that got slower can pass one
 // it is near. The multiplier printed says which kind of run it was.
 //
-// Where the multiplier would be under 2, a runner more than twice as slow
-// (GitHub's ordinary ones are less than that apart, 2 350 to 4 410 in the
-// shop's file), the timed budgets are not judged, which run.mjs says in a
-// warning, while the rest (accessibility, best practices, SEO, bytes, CLS)
-// still are. The simulation would take any multiplier, but much of such a
+// Where the multiplier would be under 2, a runner more than twice as slow as
+// the slowest ordinary one, the timed budgets are not judged, which run.mjs
+// says in a warning, while the rest (accessibility, best practices, SEO,
+// bytes, CLS) still are. The simulation would take any multiplier, but much of such a
 // host stays in: the Speed Index in the performance score is mostly read
 // off its own frames, which none scales, and it holds some tasks up far
 // longer than others, all scaled alike. On an M1's efficiency cores, a
@@ -42,14 +41,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// The benchmarkIndex of the runner the budgets were measured on, 0 while it
-// is not known: scaling is off then (multiplier 4, every budget judged) and
-// the index is only printed. Not read off any run's log or report, which
-// hold none; set it from the index this job prints in its next green runs
-// on `ubuntu-latest` (their median), `LHCI_REFERENCE_INDEX` overriding it
-// to try one. Write the runner image and the Chrome they ran on beside it:
-// the loops time V8 as much as the machine, and the image updates Chrome by
-// itself.
+// The benchmarkIndex of the slowest of GitHub's ordinary runners, rounded
+// down: sixteen `ubuntu-latest` ones read 1 929 to 4 137 on 2026-12-25 (the
+// median of three launches each, their own median 2 689), and this job's
+// green runs all passed on such runners at 4. So every ordinary runner is
+// judged at 4 as before and only a slower one is scaled; against their
+// median the one at 1 929 would be judged at 2.87, held to less than it
+// passes. The loops time V8 as much as the machine, so what they ran on
+// belongs to the number: runner image 20261214.36.1 (ubuntu-26.04), Chrome
+// 159.0.8154.58, which the image updates by itself. `LHCI_REFERENCE_INDEX`
+// tries another; 0 never scales.
 //
 // It is part of the timed budgets. Raised, it lowers the multiplier of
 // every runner under it, loosening all three without one being edited:
@@ -57,7 +58,7 @@ import { fileURLToPath } from 'node:url';
 // it stays where GitHub's runners get faster, a faster one being judged at
 // 4 as it is, and is raised only together with tighter timed budgets, in
 // the same pull request.
-export const REFERENCE_INDEX = 0;
+export const REFERENCE_INDEX = 1900;
 export const DEFAULT_MULTIPLIER = 4;
 // Under it no timing is judged.
 export const MIN_MULTIPLIER = 2;
