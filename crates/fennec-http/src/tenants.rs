@@ -2971,20 +2971,49 @@ impl Tenants {
         name: &str,
         of: Option<u64>,
     ) -> std::result::Result<Option<u64>, Refused> {
+        self.frozen_as(name, of, false)
+    }
+
+    /// [`Self::freeze_as`], but a freeze of another's standing is left as it
+    /// is: a router's for the source of a move it may not end by itself,
+    /// asked again at each of its looks (`fennec-shard`'s `hold_source`).
+    /// Taken over by that move's name, a hand's freeze, or one of a move
+    /// another router makes, ended with that move's thaw.
+    pub fn hold_as(
+        &self,
+        name: &str,
+        of: Option<u64>,
+    ) -> std::result::Result<Option<u64>, Refused> {
+        self.frozen_as(name, of, true)
+    }
+
+    fn frozen_as(
+        &self,
+        name: &str,
+        of: Option<u64>,
+        hold: bool,
+    ) -> std::result::Result<Option<u64>, Refused> {
         let ended = || {
             let why =
                 format!("tenant `{name}` is not frozen: its move was undone before this came");
             Err(Refused(409, why))
         };
         let t = self.get(name)?;
-        {
+        let anothers = {
             // One step with a thaw's, whose look at whose freeze stands and
             // its end no other's lands between.
             let _turn = t.fence.noting();
             if of.is_some_and(|id| self.undone().contains(&id)) {
                 return ended();
             }
-            t.fence.freeze(of.unwrap_or(0));
+            let anothers = t.is_frozen() && t.fence.frozen_by() != of;
+            if !(hold && anothers) {
+                t.fence.freeze(of.unwrap_or(0));
+            }
+            anothers
+        };
+        if hold && anothers {
+            return Ok(self.identity(name, true));
         }
         // The turn let go through this, which waits for a request as long as
         // one takes: a thaw meanwhile ends the freeze rather than wait.

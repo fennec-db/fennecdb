@@ -65,11 +65,11 @@ image or the source's very rows (`never_flipped`), an operator's otherwise:
 never two copies taking writes, nor the image, failed over off its source,
 noted by its identity, the live file's own. Its source is asked to freeze
 again at every look, a node of 0.2.0 keeping no freeze (`hold_source`): only
-the file the directory names, never beside the thaw that ends the move, nor
-by a router superseded. A move is an operator's on its nodes' answers alone (`JUDGED`),
-by its id: a call unanswered is asked again at the next look. A
-directory change is one block: a placement with what goes beside it, its
-file's identity, lineage, quota and hook set -- a promotion's too
+the file the directory names, over no other's freeze (`hold_as`), never beside
+the thaw that ends the move, nor by a router superseded. A move is an
+operator's on its nodes' answers alone (`JUDGED`), by its id: a call
+unanswered is asked again at the next look. A directory change is one block:
+a placement with what goes beside it, its file's identity, lineage, quota and hook set -- a promotion's too
 (`place_promoted`), a create dropping what its name kept -- and a tenant
 forgotten with all of them (`Directory::place_with`, `remove_tenant`),
 never a statement synced apart, after which a crash or a refusal leaves a

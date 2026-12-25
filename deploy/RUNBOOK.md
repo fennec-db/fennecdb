@@ -521,6 +521,9 @@ curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $RO
    ```sh
    curl -X POST http://eu-a:8080/_admin/tenants/acme/thaw -H "Authorization: Bearer $NODE_ADMIN"
    ```
+
+   A router promoted since may find a write there before it looks, and names
+   the move as in 3: the source's copy is then the one to keep.
 6. **A router of 0.2.0** left it so: `GET /_shard/tenants/acme` says
    `"state":"moving"`, a repair names no such move, and the log says it at
    the router's start alone (`moving it again clears the state`), not as a

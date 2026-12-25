@@ -3267,37 +3267,48 @@ fn a_global_routers_thaw_undoes_the_regions_own_move_by_its_rule() {
 /// or a router of 0.2.0 that moved the tenant meanwhile, whose freezes name
 /// no move -- is not thawed by the router, which cannot tell it from an
 /// export's: a repair says so, and once it is thawed by hand, naming none
-/// (`deploy/RUNBOOK.md`), the move is undone.
+/// (`deploy/RUNBOOK.md`), the move is undone. Nor by one promoted since,
+/// which holds the source of the move at each look: the hold taking the
+/// other freeze's place, the thaw that followed it ended that one.
 #[test]
 fn a_freeze_of_another_is_said_and_thawed_by_hand() {
-    let (n1, n2) = (node("fo1"), node("fo2"));
-    let dir = Directory::in_memory();
-    let db = Arc::clone(dir.db());
-    let (before, stopped) = router_over(dir, false);
-    put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), "fo1", "");
-    put_node(before, "n2", &format!("127.0.0.1:{}", n2.port), "fo2", "");
-    create_acme(before);
-    stopped.stop_moves_at("installed");
-    assert_eq!(move_acme(before, "n2").0, 500);
-    let hand = |what: &str| {
-        let target = format!("/_admin/tenants/acme/{what}");
-        assert_eq!(by_hand(n1.port, "POST", &target, "fo1", b"").0, 200);
-    };
-    hand("freeze");
-    let (after, _) = router_over(Directory::load(db).unwrap(), false);
-    until("the other freeze was never named", || {
-        let (_, body) = repair(after);
-        assert!(frozen(&n1), "{body}");
-        body.contains("`n1` holds it frozen, and not by this move")
-    });
-    assert!(n2.holds("acme"));
-    hand("thaw");
-    until_written(after, "two");
-    // Gone, or the replica a repair asked for: not the image.
-    until("n2 kept the image", || {
-        let shown = call(after, "GET", "/_shard/tenants/acme", "").1;
-        shown.contains(r#""state":"active""#) && files_left(after) == 0
-    });
+    for (tag, promoted) in [("fo", false), ("fp", true)] {
+        let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
+        let (n1, n2) = (node(&t1), node(&t2));
+        let dir = Directory::in_memory();
+        let db = Arc::clone(dir.db());
+        let (before, stopped) = router_over(dir, false);
+        put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), &t1, "");
+        put_node(before, "n2", &format!("127.0.0.1:{}", n2.port), &t2, "");
+        create_acme(before);
+        stopped.stop_moves_at("installed");
+        assert_eq!(move_acme(before, "n2").0, 500);
+        let hand = |what: &str| {
+            let target = format!("/_admin/tenants/acme/{what}");
+            assert_eq!(by_hand(n1.port, "POST", &target, &t1, b"").0, 200);
+        };
+        hand("freeze");
+        if promoted {
+            db.write().unwrap().fork(0xa2).unwrap();
+        }
+        let (after, _) = router_over(Directory::load(db).unwrap(), false);
+        until("the other freeze was never named", || {
+            let (_, body) = repair(after);
+            assert!(frozen(&n1), "{tag}: {body}");
+            body.contains("`n1` holds it frozen, and not by this move")
+        });
+        assert!(n2.holds("acme"));
+        hand("thaw");
+        // Gone, or the replica a repair asked for: not the image. Undone
+        // before a write lands, which a promoted router finds in one copy
+        // of two, an operator's to judge.
+        until("n2 kept the image", || {
+            repair(after);
+            let shown = call(after, "GET", "/_shard/tenants/acme", "").1;
+            shown.contains(r#""state":"active""#) && files_left(after) == 0
+        });
+        until_written(after, "two");
+    }
 }
 
 /// A tenant a stopped router left in the middle of a move, deleted or

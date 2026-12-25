@@ -518,6 +518,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A hold leaves the freeze it meets as it is, a hand's or that of a
+    /// move another router makes, for whoever made it to end: taken over by
+    /// the held move's name, that one ended with the held move's thaw, a
+    /// source taking writes in the middle of its move. Where none stands it
+    /// is a freeze as any, kept, and refused once its move ended.
+    #[test]
+    fn a_hold_leaves_anothers_freeze_as_it_is() {
+        let (dir, reg) = made("frozen-held");
+        for (of, other) in [(0xa1, None), (0xa2, Some(0xb2))] {
+            reg.freeze_as("t", other).unwrap();
+            assert!(reg.hold_as("t", Some(of)).unwrap().is_some());
+            let left = if other.is_some() { FROZEN } else { FREE };
+            assert_eq!(restarted(&dir), left, "{other:?}: by the held move");
+            assert!(reg.thaw_as("t", Some(of)).unwrap(), "{other:?}: ended");
+            assert!(!reg.thaw_as("t", other).unwrap());
+            let late = reg.hold_as("t", Some(of));
+            assert!(matches!(late, Err(Refused(409, _))), "{late:?}");
+            assert!(!reg.get("t").unwrap().is_frozen(), "{other:?}");
+        }
+        for _ in 0..2 {
+            assert!(reg.hold_as("t", Some(0xa3)).unwrap().is_some());
+            assert_eq!(restarted(&dir), FROZEN);
+        }
+        assert!(!reg.thaw_as("t", Some(0xa3)).unwrap());
+        assert_eq!(restarted(&dir), FREE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A file put in a frozen one's place by hand while its node is down, or
     /// by a `fennec restore`, is held by no freeze of the one before, whether
     /// its sidecar was left there or removed with it; and a tenant made

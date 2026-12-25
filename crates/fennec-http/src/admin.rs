@@ -24,7 +24,9 @@
 //!                                      move `Fennec-Instance` names, 409
 //!                                      once a thaw named it, and kept
 //!                                      beside its file until one does: a
-//!                                      restart ends one naming none
+//!                                      restart ends one naming none. Sent
+//!                                      {"hold": true}, another's freeze is
+//!                                      left as it is
 //! POST   /_admin/tenants/<t>/thaw      {frozen}: true, another move's
 //!                                      freeze left, where it names one
 //! GET    /_admin/tenants/<t>/digest    {version, lineage, seq, collections:
@@ -399,7 +401,10 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
         // would hold the tenant for a move that router's directory alone has.
         (Method::Post, ["tenants", t, "freeze"]) => superseded(tenants, req)
             .and_then(|_| proposed(req))
-            .and_then(|of| tenants.freeze_as(t, of))
+            .and_then(|of| match holds(&req.body) {
+                true => tenants.hold_as(t, of),
+                false => tenants.freeze_as(t, of),
+            })
             .map(|id| {
                 Response::json(
                     200,
@@ -533,6 +538,15 @@ fn proposed(req: &Request) -> Result<Option<u64>, Refused> {
             .map(Some)
             .ok_or_else(|| Refused(400, format!("{} is 16 hex digits", instance::HEADER))),
     }
+}
+
+/// Whether a freeze's body asks it to leave another's freeze as it is
+/// (`"hold": true`, [`Tenants::hold_as`]). A body was read by none before
+/// and is refused by none: whatever it says, a freeze is one.
+fn holds(body: &[u8]) -> bool {
+    let fields = fennec_core::json::parse_object(&String::from_utf8_lossy(body));
+    let held = |(k, v)| k == "hold" && v == fennec_core::prelude::Value::Bool(true);
+    fields.is_ok_and(|f| f.into_iter().any(held))
 }
 
 /// A reclaim's or a follow's refusal: the node's judgment that the file is

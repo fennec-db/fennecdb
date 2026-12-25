@@ -1366,10 +1366,14 @@ frozen by the move's name; a node of this release, frozen still, writes
 nothing. A look is ten seconds after the last, so over a 0.2.0 node restarted
 the source takes writes for as long at most from when it answers: 29 at
 twenty a second in 1.8 s, in one run over its own binaries, and none over this
-release's. Three rules keep the asking safe. It is sent only where the file
+release's. Four rules keep the asking safe. It is sent only where the file
 there is the one the directory names: a node says which in its `lineage`, one
 of 0.2.0 where it is asked to take back a file of an identity none has. It
-never crosses the thaw that ends the move (`Router::holding`): a 0.2.0 node
+leaves another's freeze as it is (`{"hold": true}`, `Tenants::hold_as`), a
+hand's or that of a move another router makes: taken over by this move's name,
+as a freeze takes one over, it ended with this move's thaw, the tenant an
+operator held taking writes (`a_freeze_of_another_is_said_and_thawed_by_hand`).
+It never crosses the thaw that ends the move (`Router::holding`): a 0.2.0 node
 takes a freeze that lands after it, with nobody to end it. And a node refuses
 one from a router another superseded (`admin::superseded`), as it refuses its
 promotion: a stale directory would otherwise hold a tenant its successor
@@ -1388,6 +1392,9 @@ Rejected:
   router thinks of one move.
 - *The router refusing the tenant's requests itself.* It parses none, and
   cannot tell a write from a read.
+- *The router asking who is frozen first* (`GET /_admin/open`). A look later
+  than the answer would take over what froze it between, and the answer reads
+  every open tenant's lock and the whole directory.
 
 What is left open:
 

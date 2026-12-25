@@ -7591,6 +7591,10 @@ impl Router {
     /// holding acknowledged writes the other lacks. Asked at every look, it
     /// takes them until the next, no longer.
     ///
+    /// Another's freeze is left as it is (`Tenants::hold_as`), a hand's or
+    /// that of a move another router makes: taken over by this move's name,
+    /// it ended with this one's thaw.
+    ///
     /// Only the file the directory names, as its node says which it holds --
     /// one of 0.2.0 where it is asked to take a file back, saying so in its
     /// log. Another is one an operator put in the source's place
@@ -7631,7 +7635,8 @@ impl Router {
             },
         };
         if there.is_empty() || placed.is_none_or(|id| there.contains(&id)) {
-            let _ = self.as_holder(&n, "POST", &format!("{base}/freeze"), Some(m.id), b"");
+            let hold = br#"{"hold":true}"#;
+            let _ = self.as_holder(&n, "POST", &format!("{base}/freeze"), Some(m.id), hold);
         }
     }
 
