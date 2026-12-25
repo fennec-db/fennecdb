@@ -452,6 +452,13 @@ curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $RO
    otherwise. One restarted takes the tenant's writes again until the router's
    next look has it frozen, ten seconds at most.
 
+   A failover of `eu-a` ends it whatever its release, by hand or, under
+   `--auto-failover`, where its node is down past the lease: the tenant's
+   replica takes its writes, without those the target alone holds, and the
+   target's file is kept as one left, for an operator (`it may hold writes no
+   other copy does`, [Files left on nodes](#files-left-on-nodes)). Settle this
+   before `eu-a` is stopped for that long.
+
    So where `eu-a` ran 0.2.0 at any moment since the move began, or its log
    says the freeze is `in this process's memory alone` (its disk would not
    keep it), first ask whether it is frozen, and since when it runs:

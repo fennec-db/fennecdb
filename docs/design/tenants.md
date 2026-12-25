@@ -1402,6 +1402,12 @@ What is left open:
   across regions, for as long as the finish waits, since the name its freeze
   carried is in no directory. No node of 0.2.0 is restarted with a move left
   (`fennec_router_tenants_moving`, `deploy/RUNBOOK.md`).
+- A source failed over while its move is an operator's, by hand or as its node
+  is down past the lease: the tenant's replica holds no freeze and takes its
+  writes, the target's copy kept and named
+  (`a_failover_behind_a_moves_flip_keeps_the_targets_writes`). A node lost is
+  what its copies are for, and a lease tells it from one started again by the
+  time alone.
 - A router promoted behind even the mark knows of no move, and the freeze that
   a restart ended is kept: an operator thaws the tenant or moves it again, as
   the log says at each start of its node.
