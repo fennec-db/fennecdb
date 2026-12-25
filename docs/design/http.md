@@ -1958,6 +1958,20 @@ Held by fennec-http's `tests/api.rs` (`a_write_by_a_filter_takes_no_clause`,
 stays taken beside what is refused; and by `tests/openapi.rs`, which sends
 each body the document closes a member it does not know.
 
+*What it costs.* A compare where a name was read already, and no second
+walk. One call of `handle_for` stepped in both builds (`tools/instr/trace.py`,
+the program's own code, the allocator's share left out as the binary's
+draw): a read by id through `/query` 8 555 -> 8 564 instructions, a `put`
+11 441 -> 11 474, `GET /t?id=eq.<id>` 7 855 -> 7 891, a `PATCH` by the same
+filter 9 688 -> 9 737, a `POST` of a row 9 529 -> 9 610. Whole, over eight
+identities of each build (`tools/instr/compare.py`), the five moved by
+-0.02, +0.32, +0.18, -0.01 and +0.13%, each inside two standard errors; a
+`/batch` of 100 `put`s by +0.25% (1 957 007 -> 1 961 808), one of 100 reads
+by +0.06% and a page of 20 rows asked with five clauses by +0.08%.
+`fennec-server`'s release binary grew 7 971 056 -> 7 987 632 bytes on
+aarch64 macOS: 6 720 of code, 8 192 of the document's and the refusals'
+text, for refusals the API could not add once it is frozen.
+
 ## JSON from stored rows
 
 **A plain `get` is written as JSON from the stored documents**
