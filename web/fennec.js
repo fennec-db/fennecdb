@@ -2181,7 +2181,7 @@ function shapeParams(where) {
       if (!Array.isArray(v) || v.length === 0) {
         throw new FennecError(`\`in\` expects a non-empty array (field: ${field})`);
       }
-      return `in.(${v.map((x) => listedValue(restValue(x, field))).join(',') || '""'})`;
+      return `in.(${listed(v.map((x) => restValue(x, field)))})`;
     }
     // FennecQL's pattern, which has no escape: shape.rs says why.
     const text = restValue(v, field);
@@ -2200,12 +2200,21 @@ function restValue(v, field) {
   return String(v);
 }
 
-/** A listed value, quoted where the server would read another: fennec-abi's sync/shape.rs says why. */
-function listedValue(v) {
-  let open = 0;
-  for (const c of v) if (open >= 0) open += (c === '(') - (c === ')');
-  if (!open && !/,|^["(\s\u0085]|[\s\u0085]$/.test(v)) return v;
-  return `"${v.replace(/["\\]/g, '\\$&')}"`;
+/** The texts of a shape's `in`, each quoted where a server would read another: fennec-abi's sync/shape.rs says which. */
+function listed(texts) {
+  const last = texts.length - 1;
+  const quoted = (v, i) => /,|^["\p{space}]|\p{space}$/u.test(v) || (!i && v[0] === '(')
+    || (i === last && v.endsWith(')')) || (!last && !v);
+  // How many more brackets a text opens than it closes, and whether any has no pair in it.
+  const brackets = (v) => {
+    let open = 0;
+    let odd = false;
+    for (const c of v) if ((open += (c === '(') - (c === ')')) < 0) odd = true;
+    return [open, odd || open];
+  };
+  const even = !texts.reduce((n, v, i) => n + (quoted(v, i) ? 0 : brackets(v)[0]), 0);
+  return texts.map((v, i) => (quoted(v, i) || (even && brackets(v)[1])
+    ? `"${v.replace(/["\\]/g, '\\$&')}"` : v)).join();
 }
 
 /**

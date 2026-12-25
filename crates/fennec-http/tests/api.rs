@@ -906,7 +906,7 @@ fn an_operator_of_postgrest_s_is_no_text() {
 
 /// The people `in.(..)` is asked of below, by their ids: names a list
 /// holds as they are, and names that take quotes in one.
-const PEOPLE: [&str; 9] = [
+const PEOPLE: [&str; 11] = [
     "old",
     "new",
     "Doe, Jane",
@@ -916,6 +916,8 @@ const PEOPLE: [&str; 9] = [
     r#"say "hi""#,
     r"C:\x",
     "Smith (Jr)",
+    "a) first",
+    "last (of",
 ];
 
 fn people() -> Harness {
@@ -972,11 +974,19 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
         ("name=in.(old, Smith (Jr) )", vec![0, 8]),
         ("name=in.(Smith (Jr))", vec![8]),
         ("name=in.((one),old)", vec![0, 3]),
-        (r#"name=not.in.("old","new")"#, vec![2, 3, 4, 5, 6, 7, 8]),
+        // And one of no pair, where it can only be the value's.
+        ("name=in.(a) first,old)", vec![0, 9]),
+        ("name=in.(old,last (of)", vec![0, 10]),
+        ("name=in.(a) first)", vec![9]),
+        (r#"name=in.("a) first","last (of",old)"#, vec![0, 9, 10]),
+        (
+            r#"name=not.in.("old","new")"#,
+            vec![2, 3, 4, 5, 6, 7, 8, 9, 10],
+        ),
         (r#"n=in.(1,"2")"#, vec![1, 2]),
         // Between quotes a json value is a text, and without them a number.
         (r#"meta.k=in.("5")"#, vec![0]),
-        ("meta.k=in.(5)", vec![1, 2, 3, 4, 5, 6, 7, 8]),
+        ("meta.k=in.(5)", vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
     ] {
         assert_eq!(ids(filter), want, "{filter}");
     }
@@ -986,7 +996,6 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
         ("in.", "no bracket opens it"),
         ("in.(old,new", "no bracket closes it"),
         ("in.(", "no bracket closes it"),
-        ("in.(old (new)", "no bracket closes it"),
         (r#"in.("old","new""#, "no bracket closes it"),
         ("in.()", "the list is empty (`\"\"` is the empty text)"),
         ("in.( )", "the list is empty (`\"\"` is the empty text)"),
@@ -1000,14 +1009,17 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
             r#"in.("old"new)"#,
             "a comma or the bracket comes after a closing quote",
         ),
-        // A list bracketed twice is no list of one text in brackets, nor
-        // a comma between brackets one apart from it.
+        // Brackets that read two ways: a list bracketed twice or a text in
+        // brackets, one bracketed once too often, a comma between two or a
+        // text's own, two lists or two texts.
         ("in.((old))", BRACKET),
         ("in.((old,new))", BRACKET),
-        ("in.(old (a,b),new)", BRACKET),
+        ("in.((old,new)", BRACKET),
+        ("in.(old,new))", BRACKET),
         ("in.(old))", BRACKET),
+        ("in.(old (a,b),new)", BRACKET),
         ("in.(old),(new)", BRACKET),
-        ("in.(old)new)", BRACKET),
+        ("in.(a) first,last (of)", BRACKET),
     ] {
         for op in [op.to_string(), format!("not.{op}")] {
             let r = call(
@@ -1021,7 +1033,7 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
             assert_eq!(why(r), words, "{op}");
         }
     }
-    assert_eq!(get(h.port, "/people?count").body, "{\"count\":9}");
+    assert_eq!(get(h.port, "/people?count").body, "{\"count\":11}");
 }
 
 const BRACKET: &str = "a value holding a bracket goes in double quotes";

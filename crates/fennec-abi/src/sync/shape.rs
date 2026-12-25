@@ -158,43 +158,52 @@ fn op(k: &str, v: &Value, field: &str) -> Result<String> {
             "`in` expects a non-empty array (field: {field})"
         )));
     }
-    let parts: Result<Vec<String>> = (items.iter())
-        .map(|x| scalar(x, field).map(listed))
-        .collect();
-    // The empty text alone is quoted: `in.()` lists nothing. Beside others
-    // it goes bare, which every server reads as itself.
-    let list = parts?.join(",");
-    Ok(match list.is_empty() {
-        true => "in.(\"\")".into(),
-        false => format!("in.({list})"),
-    })
+    let texts: Result<Vec<String>> = items.iter().map(|x| scalar(x, field)).collect();
+    Ok(format!("in.({})", listed(&texts?)))
 }
 
-/// A value as the list of `in.(..)` holds it: as it is, or, where the
-/// server would read it as something else -- a comma in it, a bracket it
-/// does not both open and close, a bracket or a quote before it, a blank at
-/// an end -- in double quotes, a `\` before each quote and backslash
-/// (fennec-http's `api::listed`).
-/// Bare, `Doe, Jane` was the two values `Doe` and `Jane`: a replica followed
-/// the wrong rows, and said nothing. Quoted only there, so that a server
-/// from before the quotes, which looks for the text with them on, reads
-/// every other list as it did, `Smith (Jr)` among them. As
-/// `web/fennec.js` quotes it: a blank is what either's `trim` takes.
-fn listed(v: String) -> String {
-    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
-    let mut open = 0i64;
-    let paired = v.bytes().all(|b| {
-        open += (b == b'(') as i64 - (b == b')') as i64;
-        open >= 0
-    }) && open == 0;
-    let bare = paired
-        && !v.contains(',')
-        && !v.starts_with(|c| c == '"' || c == '(' || blank(c))
-        && !v.ends_with(blank);
-    match bare {
-        true => v,
-        false => format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"")),
-    }
+/// The texts of a shape's `in` as the list of `in.(..)` holds them: each as
+/// it is, or, where a server would read another of it, in double quotes, a
+/// `\` before each quote and backslash (fennec-http's `api::listed`). Bare,
+/// `Doe, Jane` was the two texts `Doe` and `Jane`: a replica followed the
+/// wrong rows, and said nothing.
+///
+/// Quoted only there, and so by its place too: a server from before the
+/// quotes looks for a text with them on, and reads every other as it did.
+/// It split the list at its commas, took the blanks off each text and cut
+/// every bracket the list began or ended with. Beside those, this release's
+/// reads another of a text that begins with a quote and of the empty one
+/// alone, `in.()`, a list of nothing, and refuses texts whose brackets do
+/// not pair where as many open as close in all: they read two ways. As
+/// `web/fennec.js` quotes them.
+fn listed(texts: &[String]) -> String {
+    let last = texts.len().saturating_sub(1);
+    let quoted = |i: usize, t: &str| {
+        t.contains(',')
+            || t.starts_with(|c: char| c == '"' || c.is_whitespace())
+            || t.ends_with(char::is_whitespace)
+            || (i == 0 && t.starts_with('('))
+            || (i == last && t.ends_with(')'))
+            || (last == 0 && t.is_empty())
+    };
+    // How many more brackets a text opens than it closes, and whether they
+    // pair in it.
+    let brackets = |t: &str| {
+        let (mut open, mut pair) = (0i64, true);
+        for b in t.bytes() {
+            open += i64::from(b == b'(') - i64::from(b == b')');
+            pair &= open >= 0;
+        }
+        (open, pair && open == 0)
+    };
+    let bare = (texts.iter().enumerate()).filter(|(i, t)| !quoted(*i, t));
+    let even = bare.map(|(_, t)| brackets(t).0).sum::<i64>() == 0;
+    let written = |(i, t): (usize, &String)| match quoted(i, t) || (even && !brackets(t).1) {
+        true => format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\"")),
+        false => t.clone(),
+    };
+    let each: Vec<String> = texts.iter().enumerate().map(written).collect();
+    each.join(",")
 }
 
 fn scalar(v: &Value, field: &str) -> Result<String> {
@@ -320,56 +329,61 @@ mod tests {
         }
     }
 
-    /// A listed text the server would read as something else goes in
-    /// quotes, and no other: a server from before the quotes reads the
+    /// A listed text a server would read as another goes in quotes, by its
+    /// place too, and no other: a server from before the quotes reads the
     /// rest as it did.
     #[test]
     fn a_listed_text_is_quoted_where_it_needs_it() {
-        for (text, listed) in [
-            ("Doe, Jane", r#""Doe, Jane""#),
-            ("(one)", r#""(one)""#),
-            ("one)", r#""one)""#),
-            ("(one", r#""(one""#),
-            ("one (two", r#""one (two""#),
-            ("one) (two", r#""one) (two""#),
-            ("f(a,b)", r#""f(a,b)""#),
-            // Brackets a text opens and closes read bare, before the
-            // quotes too.
-            ("Smith (Jr)", "Smith (Jr)"),
-            ("f(g(a)) (b)", "f(g(a)) (b)"),
-            (" padded", r#"" padded""#),
-            ("padded\u{85}", "\"padded\u{85}\""),
-            ("\u{feff}x", "\"\u{feff}x\""),
-            (r#""quoted""#, r#""\"quoted\"""#),
-            (r"C:\a,b", r#""C:\\a,b""#),
-            ("plain", "plain"),
-            ("two words", "two words"),
-            (r#"5" pipe"#, r#"5" pipe"#),
-            (r"C:\a", r"C:\a"),
-            ("a.b", "a.b"),
-        ] {
+        let sent = |texts: &[&str]| {
+            let list = texts.iter().map(|t| Value::Text(t.to_string())).collect();
+            let list = json::to_string(&Value::List(list));
             let shape = format!(
-                r#"{{"collection":"t","where":{{"s":{{"in":[{},"x"]}},"n":{{"not":{{"in":[{0}]}}}}}}}}"#,
-                json::to_string(&Value::Text(text.into())),
+                r#"{{"collection":"t","where":{{"n":{{"not":{{"in":{list}}}}},"s":{{"in":{list}}}}}}}"#
             );
-            assert_eq!(
-                params(&shape),
-                [
-                    ("n".to_string(), format!("not.in.({listed})")),
-                    ("s".to_string(), format!("in.({listed},x)")),
-                ],
-                "{text:?}"
-            );
+            let of = params(&shape);
+            let sent = (of[1].1.strip_prefix("in.")).unwrap().to_string();
+            assert_eq!(of[0].1, format!("not.in.{sent}"));
+            sent
+        };
+        // Alone, before another and after one.
+        for (text, alone, before, after) in [
+            ("Doe, Jane", true, true, true),
+            ("f(a,b)", true, true, true),
+            (" padded", true, true, true),
+            ("padded\u{85}", true, true, true),
+            (r#""quoted""#, true, true, true),
+            (r"C:\a,b", true, true, true),
+            ("(one)", true, true, true),
+            ("(one", true, true, false),
+            ("one)", true, false, true),
+            ("Smith (Jr)", true, false, true),
+            ("", true, false, false),
+            // A bracket of no pair is read as the text's own by every server.
+            ("one (two", false, false, false),
+            ("one) two", false, false, false),
+            ("\u{feff}x", false, false, false),
+            ("plain", false, false, false),
+            ("two words", false, false, false),
+            (r#"5" pipe"#, false, false, false),
+            (r"C:\a", false, false, false),
+            ("a.b", false, false, false),
+        ] {
+            let quotes = format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+            let held = |quoted: bool| if quoted { &quotes } else { text };
+            assert_eq!(sent(&[text]), format!("({})", held(alone)));
+            assert_eq!(sent(&[text, "x"]), format!("({},x)", held(before)));
+            assert_eq!(sent(&["x", text]), format!("(x,{})", held(after)));
         }
-        // The empty text goes bare beside another, and alone in quotes.
-        let shape = r#"{"collection":"t","where":{"a":{"in":["","x"]},"b":{"in":[""]}}}"#;
+        // Between two, brackets that pair are a text's own.
+        assert_eq!(sent(&["x", "(one)", "y"]), "(x,(one),y)");
+        // As many open as close, and not in each: `x) a,b (y` is one text or
+        // two, so each such goes in quotes; but for one more of either, bare.
+        let both = r#"("x) a","b (y","(z)",w)"#;
         assert_eq!(
-            params(shape),
-            [
-                ("a".to_string(), "in.(,x)".to_string()),
-                ("b".to_string(), "in.(\"\")".to_string()),
-            ]
+            sent(&["x) a", "b (y", "(z)", "w"]),
+            both.replace(r#""(z)""#, "(z)")
         );
+        assert_eq!(sent(&["x) a", "b (y", "c (z"]), "(x) a,b (y,c (z)");
     }
 
     /// `like` is SQL's pattern and `contains` what `~` is, as in FennecQL. A

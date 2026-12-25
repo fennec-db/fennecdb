@@ -1082,20 +1082,19 @@ fn boxed(v: Value) -> Box<Expr> {
 /// Jane` followed the rows of `Doe` and of `Jane`, until both sync clients
 /// quoted it (`fennec_abi::sync::shape`, `web/fennec.js`).
 ///
-/// A bracket a bare value opens and closes is its own: `Smith (Jr)`, which
-/// the replicas of 0.2.0 and 1.0.0-rc.1 send so, their whole subscription
-/// stopped where it is refused. A comma between the two is refused, and so
-/// is a list of one value that begins with a bracket: `not.in.((old))`, a
-/// list bracketed twice, was read as the list and would be every row.
+/// The list's brackets are its first and its last, and one in a bare value
+/// is the value's, `Smith (Jr)` or `a) first`: the replicas of 0.2.0 and
+/// 1.0.0-rc.1 quote nothing, and a list refused ends their whole
+/// subscription. Refused is what reads two ways ([`Brackets`]).
 fn listed(raw: &str, ty: &DataType, name: &str) -> Result<Vec<Expr>> {
     let bad = |why: &str| {
         Error::Query(format!(
             "`in` takes a list in brackets, `in.(a,\"b,c\")`: {why} (field: {name})"
         ))
     };
-    const BRACKET: &str = "a value holding a bracket goes in double quotes";
-    let open = "no bracket closes it";
-    let mut rest = (raw.trim().strip_prefix('(')).ok_or_else(|| bad("no bracket opens it"))?;
+    let held = (raw.trim().strip_prefix('(')).ok_or_else(|| bad("no bracket opens it"))?;
+    let mut rest = (held.strip_suffix(')')).ok_or_else(|| bad("no bracket closes it"))?;
+    let mut brackets = Brackets::default();
     let mut out = Vec::new();
     loop {
         rest = rest.trim_start();
@@ -1111,36 +1110,74 @@ fn listed(raw: &str, ty: &DataType, name: &str) -> Result<Vec<Expr>> {
                 after.trim_start()
             }
             None => {
-                let mut within = 0usize;
+                let mut bracket = false;
                 let ends = |b: u8| {
-                    match b {
-                        b'(' => within += 1,
-                        b')' if within > 0 => within -= 1,
-                        b',' | b')' => return true,
-                        _ => {}
-                    }
-                    false
+                    bracket |= matches!(b, b'(' | b')');
+                    b == b','
                 };
-                let end = rest.bytes().position(ends).ok_or_else(|| bad(open))?;
+                let end = rest.bytes().position(ends).unwrap_or(rest.len());
                 let (item, after) = rest.split_at(end);
-                let alone = out.is_empty() && after.starts_with(')');
-                if alone && item.is_empty() {
+                let (first, last) = (out.is_empty(), after.is_empty());
+                let item = item.trim_end();
+                if first && last && item.is_empty() {
                     return Err(bad("the list is empty (`\"\"` is the empty text)"));
                 }
-                if within > 0 || (alone && item.starts_with('(')) {
-                    return Err(bad(BRACKET));
+                if bracket {
+                    brackets.read(item, first, last);
                 }
-                out.push(Expr::Lit(lit(item.trim_end(), ty, name)?));
+                out.push(Expr::Lit(lit(item, ty, name)?));
                 after
             }
         };
-        rest = match after.chars().next() {
-            Some(',') => &after[1..],
-            Some(')') if after[1..].trim().is_empty() => return Ok(out),
-            Some('(' | ')') => return Err(bad(BRACKET)),
-            Some(_) => return Err(bad("a comma or the bracket comes after a closing quote")),
-            None => return Err(bad(open)),
-        };
+        match after.strip_prefix(',') {
+            Some(next) => rest = next,
+            None if !after.is_empty() => {
+                return Err(bad("a comma or the bracket comes after a closing quote"))
+            }
+            None if brackets.read_two_ways() => {
+                return Err(bad("a value holding a bracket goes in double quotes"))
+            }
+            None => return Ok(out),
+        }
+    }
+}
+
+/// The brackets of a list's bare values, for whose they are ([`listed`]).
+#[derive(Default)]
+struct Brackets {
+    /// How many more open than close, over every value.
+    open: i64,
+    /// A value's do not pair in it.
+    unpaired: bool,
+    /// The first value begins with one, or the last ends with one.
+    at_an_end: bool,
+}
+
+impl Brackets {
+    #[cold]
+    fn read(&mut self, value: &str, first: bool, last: bool) {
+        let begins = first && value.starts_with('(');
+        let mut open = 0;
+        for b in value.bytes() {
+            open += i64::from(b == b'(') - i64::from(b == b')');
+            self.unpaired |= open < 0;
+        }
+        // A list of one value that begins with one is as often a list
+        // bracketed twice: `not.in.((old))` was read as the list, and as
+        // the text `(old)` would be every row.
+        self.unpaired |= open != 0 || (begins && last);
+        self.at_an_end |= begins || (last && value.ends_with(')'));
+        self.open += open;
+    }
+
+    /// Whether they read two ways. Where each value's pair in it, they are
+    /// the value's. Where one's do not and as many open as close in all,
+    /// they pair across a comma, `f(a,b)` one text or two, and
+    /// `in.(old),(new)` a list and another; and at an end of the list the
+    /// one may be the list's, written twice. Any other a server from before
+    /// the quotes read as its value's, and so does this one.
+    fn read_two_ways(&self) -> bool {
+        self.unpaired && (self.open == 0 || self.at_an_end)
     }
 }
 
@@ -3056,6 +3093,113 @@ mod tests {
         ] {
             assert_eq!(parse_query(body).unwrap().params.len(), n, "{body}");
         }
+    }
+
+    /// A shape's `in` between this release and v0.2.0 and 1.0.0-rc.1, whose
+    /// replicas quote no text of it: over every list of up to three of these
+    /// texts, an older replica's is read here as its own server read it
+    /// wherever that was right, and refused only where its brackets read two
+    /// ways, or it is the empty text alone; and this release's replica's is
+    /// read right always, going as an older one's goes wherever both servers
+    /// read that right.
+    #[test]
+    fn a_shapes_list_goes_between_the_releases() {
+        const TEXTS: [&str; 21] = [
+            "a",
+            "",
+            "b c",
+            "(",
+            ")",
+            "()",
+            "(a)",
+            "a (b)",
+            "f(g(a)) (b)",
+            "a (b",
+            "a) b",
+            "b) (a",
+            ")(",
+            " a",
+            "a\u{a0}",
+            "\u{feff}a",
+            "\"a\"",
+            "a\"b",
+            "a,b",
+            "f(a,b)",
+            "C:\\a\\",
+        ];
+        let here = |held: &str| -> Option<Vec<String>> {
+            let values = listed(held, &DataType::Text, "t").ok()?;
+            let text = |e| match e {
+                Expr::Lit(Value::Text(t)) => t,
+                e => panic!("{held}: {e:?}"),
+            };
+            Some(values.into_iter().map(text).collect())
+        };
+        let before = |held: &str| -> Vec<String> {
+            let held = held.trim().trim_start_matches('(').trim_end_matches(')');
+            held.split(',').map(|v| v.trim().to_string()).collect()
+        };
+        let pairs = |text: &str| {
+            let mut open = 0;
+            text.chars().all(|c| {
+                open += i32::from(c == '(') - i32::from(c == ')');
+                open >= 0
+            }) && open == 0
+        };
+        let one = TEXTS.map(|t| vec![t.to_string()]).to_vec();
+        let longer = |lists: &[Vec<String>]| -> Vec<Vec<String>> {
+            (lists.iter())
+                .flat_map(|l| one.iter().map(move |t| [l.as_slice(), t].concat()))
+                .collect()
+        };
+        let two = longer(&one);
+        let (mut kept, mut two_ways) = (0, 0);
+        for list in [&one, &two, &longer(&two)].into_iter().flatten() {
+            // An older replica's, which only a quote at a text's start makes
+            // another list of.
+            let bare = format!("({})", list.join(","));
+            let right = before(&bare) == *list;
+            if !list.iter().any(|t| t.starts_with('"')) {
+                let all = list.concat();
+                let even = all.matches('(').count() == all.matches(')').count();
+                let read = here(&bare);
+                if right && (list.concat().is_empty() && list.len() == 1) {
+                    assert_eq!(read, None, "{bare}");
+                } else if right && even && !list.iter().all(|t| pairs(t)) {
+                    assert_eq!(read, None, "{bare}");
+                    two_ways += 1;
+                } else if right {
+                    assert_eq!(read.as_ref(), Some(list), "{bare}");
+                    kept += 1;
+                } else if list.iter().all(|t| !t.contains(',') && t.trim() == t) {
+                    // A server of before cut a bracket at an end of it.
+                    assert!(read.is_none() || read.as_ref() == Some(list), "{bare}");
+                }
+            }
+            let shape = Value::Object(vec![
+                ("collection".into(), Value::Text("t".into())),
+                (
+                    "where".into(),
+                    Value::Object(vec![(
+                        "t".into(),
+                        Value::Object(vec![(
+                            "in".into(),
+                            Value::List(list.iter().cloned().map(Value::Text).collect()),
+                        )]),
+                    )]),
+                ),
+            ]);
+            let spec = fennec_abi::sync::shape::spec(&shape).unwrap();
+            let sent = spec.params[0].1.strip_prefix("in.").unwrap();
+            assert_eq!(here(sent).as_ref(), Some(list), "{sent}");
+            if right && here(&bare).as_ref() == Some(list) {
+                assert_eq!(sent, bare);
+            }
+        }
+        assert!(
+            kept > 1_000 && two_ways > 10,
+            "{kept} kept, {two_ways} read two ways"
+        );
     }
 
     /// A list read at once as the hint asks, its `f32`s the integers

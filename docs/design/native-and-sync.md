@@ -792,22 +792,26 @@ other. `fennec.js` grew 113.3 -> 132.5 KB, 31.1 -> 35.8 KB brotli -- 3.1 KB
 of it code, the rest the comments -- and the browser module did not change
 by a byte.
 
-*A shape's list quotes a text the server would read as another*
-(`sync::shape::listed`, `web/fennec.js`'s `listedValue`). A shape's `in`
-goes as `in.(open,new)`, which the server split at every comma: `in: ['Doe,
-Jane']` followed the rows of `Doe` and of `Jane` and none of its own, in
-both runners alike. A text holding a comma or a bracket of no pair,
-beginning with a bracket or a quote, or with a blank at an end goes in
-double quotes, `\` before each
-quote and backslash in it, which the server reads as PostgREST does
-([http.md](http.md#what-a-route-takes)); so does the empty text where it is
-all the list holds, `in.()` being a list of nothing, and beside another it
-goes bare. No other text is quoted, `Smith (Jr)` among them: a server from
-before the quotes reads a
-quote as part of the text, and an app's clients meet it until it is
-upgraded. A blank is what either language's
-trimming takes, so both quote the same texts, one scenario holding every
-kind of them and `web/fennec.sync.test.js` a replica of a live server.
+*A shape's list quotes a text a server would read as another*
+(`sync::shape::listed`, `web/fennec.js`'s `listed`). A shape's `in` goes as
+`in.(open,new)`, which the server split at every comma: `in: ['Doe, Jane']`
+followed the rows of `Doe` and of `Jane` and none of its own, in both
+runners alike. Such a text goes in double quotes, `\` before each quote and
+backslash in it, which the server reads as PostgREST does
+([http.md](http.md#what-a-route-takes)). A server from before the quotes
+looks for a text with them on, and an app's clients meet it until it is
+upgraded, so a text is quoted only where that server read another of it
+anyway: one that holds a comma, one with a blank at an end, and the list's
+first where it begins with a bracket or its last where it ends with one,
+which that server cut off. This server reads another of three more, which
+are quoted for it: a text that begins with a quote; the empty text where it
+is all the list holds, `in.()` being a list of nothing; and the texts whose
+brackets do not pair in them where as many open as close in all, which it
+refuses. Every other goes bare, `Smith (Jr)` before another text and `a)
+first` wherever it stands. fennec-http's
+`a_shapes_list_goes_between_the_releases` holds each release's lists to each
+release's reading, one scenario both runners to the same quotes, and
+`web/fennec.sync.test.js` a replica of a live server.
 
 *A shape's `like` is SQL's pattern, its `contains` and `~` a text anywhere*,
 as the query string's are, where all three were contains. The pattern is

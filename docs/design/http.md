@@ -1997,13 +1997,22 @@ scenarios](native-and-sync.md#sync-scenarios)). A backslash before any other
 character is refused, since PostgREST reads it as that character and JSON as
 an escape. An empty item beside others, `in.(a,,b)`, is the empty text still,
 which is how every sync client sends one; alone it is refused, being a list
-of nothing as often. Brackets a bare value both opens and closes are its
-own: the replicas of 0.2.0 and 1.0.0-rc.1 send `Smith (Jr)` bare, their
-servers read it but at the list's end, and refused here it ended their whole
-subscription, every other name's rows with it. A comma between two brackets
-is refused, and so is a list of one value that begins with one: a template
-that brackets a list twice, `not.in.((old,new))`, was read as the list
-within, and read as the one text it would be every row.
+of nothing as often.
+
+*A bracket in a bare value is the value's, where that can be told*
+(`Brackets`). The list's own are its first and its last. The replicas of
+0.2.0 and 1.0.0-rc.1 quote nothing: they send `Smith (Jr)` and `a) first` as
+they are, their servers split at the commas and cut whatever brackets the
+list began or ended with, and a list refused here ends such a replica's
+whole subscription, every other name's rows with it. So what those servers
+read rightly is read so still, and `Smith (Jr)` at the list's end, which
+they cut, as itself. Refused is what reads two ways: where a value's
+brackets do not pair in it but as many open as close in all, they pair
+across a comma -- `in.(f(a,b),c)` two texts or three, `in.(old),(new)` a
+list and another -- and at an end of the list one may be the list's own,
+written twice, `in.(old,new))`. So is a list of one value that begins with
+one: a template that brackets a list twice, `not.in.((old))`, was read as
+the list within, and read as the one text it would be every row.
 
 Held by fennec-http's `tests/api.rs` (`a_write_by_a_filter_takes_no_clause`,
 `a_where_holds_no_clause_past_its_condition`,

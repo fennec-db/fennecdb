@@ -56,11 +56,11 @@
       ]
     },
     {
-      "name": "a listed text goes in quotes where the server would read it as another",
-      "covers": "sync.html#shapes: in, a comma, a bracket it does not both open and close, a bracket or a quote before it or a blank at an end of what it lists",
-      "shapes": [{"collection": "tasks", "where": {"key": {"in": [""]}, "status": {"in": ["open", "Doe,Jane", "(one)", "Smith(Jr)", "one)", "f(a,b)", "", "\"said\"", "C:\\a,b", "\tx", "C:\\d"]}, "title": {"not": {"in": ["a,b"]}}}}],
+      "name": "a listed text goes in quotes where a server would read it as another",
+      "covers": "sync.html#shapes: in, a comma, a quote before or a blank at an end of what it lists, a bracket at an end of the list, and two that pair across texts",
+      "shapes": [{"collection": "tasks", "where": {"key": {"in": [""], "not": {"in": ["(one)", "two", "Smith(Jr)"]}}, "status": {"in": ["open", "Doe,Jane", "(one)", "Smith(Jr)", "one)two", "f(a,b)", "", "\"said\"", "C:\\a,b", "\tx", "\ufeffy", "C:\\d"]}, "title": {"in": ["x)a", "b(y", "w"], "not": {"in": ["a,b"]}}}}],
       "steps": [
-        {"do": "start", "expect": {"streams": [{"path": "/tasks/changes?key=in.%28%22%22%29&status=in.%28open%2C%22Doe%2CJane%22%2C%22%28one%29%22%2CSmith%28Jr%29%2C%22one%29%22%2C%22f%28a%2Cb%29%22%2C%2C%22%5C%22said%5C%22%22%2C%22C%3A%5C%5Ca%2Cb%22%2C%22%09x%22%2CC%3A%5Cd%29&title=not.in.%28%22a%2Cb%22%29"}]}}
+        {"do": "start", "expect": {"streams": [{"path": "/tasks/changes?key=in.%28%22%22%29&key=not.in.%28%22%28one%29%22%2Ctwo%2C%22Smith%28Jr%29%22%29&status=in.%28open%2C%22Doe%2CJane%22%2C%28one%29%2CSmith%28Jr%29%2Cone%29two%2C%22f%28a%2Cb%29%22%2C%2C%22%5C%22said%5C%22%22%2C%22C%3A%5C%5Ca%2Cb%22%2C%22%09x%22%2C%EF%BB%BFy%2CC%3A%5Cd%29&title=in.%28%22x%29a%22%2C%22b%28y%22%2Cw%29&title=not.in.%28%22a%2Cb%22%29"}]}}
       ]
     },
     {

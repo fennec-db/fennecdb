@@ -641,8 +641,13 @@ test("a shape's in follows the texts it lists, whatever they hold", opts, async 
   const s = await server();
   const docs = [...listed, ...others].map((title) => ({ title, status: 'named' }));
   await s.run('put tasks $1', [docs]);
+  // A text is quoted by its place in the list, and by the brackets of the others.
+  const uneven = listed.filter((title) => title !== '(three');
+  const lists = [listed, uneven, ['(one)'], ['Smith (Jr)'], ['two)', 'plain'], ['plain', '(three'], ['']];
   try {
-    assert.deepEqual(await followed(s.url, { in: listed }), [...listed].sort());
+    for (const list of lists) {
+      assert.deepEqual(await followed(s.url, { in: list }), [...list].sort(), JSON.stringify(list));
+    }
     assert.deepEqual(await followed(s.url, { not: { in: listed } }), [...others].sort());
   } finally {
     s.close();
