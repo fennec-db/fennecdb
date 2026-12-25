@@ -1419,13 +1419,14 @@ delete, whose one more unlink finds nothing, stayed at 13-16 and 0.6 (release
 builds, four turns a side at loads of 2.5 to 3.7, medians of 60 and 40). A
 tenant's open pays a map's look, and a request nothing: its fence is asked as
 before. `fennec-server`'s release binary grew 16 544 bytes (7 954.5 -> 7 971.1
-KB, aarch64-apple-darwin), its code 19.3 KB; `fennec-shard`'s 16 bytes, its
-code 4.3 KB. The browser module and the native library hold none of it.
+KB, aarch64-apple-darwin), its code 20.0 KB; `fennec-shard`'s 16 bytes, its
+code 4.2 KB. The browser module and the native library hold none of it.
 
 *Held by* `tenants/frozen.rs`'s tests, a node killed at each step of a freeze,
 a thaw and a delete, the note over a stop with a graph, a compact, a file put
-there by hand, a disk that refuses each step, a rollback and a line that does
-not read; `a_move_holds_its_source_over_a_restart_of_the_node`,
+there by hand, a disk that refuses each step, a rollback, a line that does
+not read and a freeze laid over it by a hand or a hold;
+`a_move_holds_its_source_over_a_restart_of_the_node`,
 `a_superseded_routers_freeze_is_refused` and
 `a_frozen_tenant_refuses_the_admins_schema` (`tests/tenants.rs`) and
 `a_move_s_source_runs_nothing_once_its_node_started_again`
@@ -1433,6 +1434,7 @@ not read; `a_move_holds_its_source_over_a_restart_of_the_node`,
 `a_judged_moves_source_takes_no_write_once_its_node_started_again`, over
 nodes of this release and ones that keep no freeze,
 `a_look_holding_a_source_is_over_before_the_thaw_that_ends_its_move`,
+`a_freeze_of_another_is_said_and_thawed_by_hand`,
 `a_moves_source_started_again_is_thawed_by_the_router_that_undoes_it`
 (`tests/replica_retries.rs`) and
 `a_source_started_again_takes_no_write_the_finish_of_its_move_would_drop`
