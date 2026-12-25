@@ -46,9 +46,16 @@ public struct Cond: Sendable, ExpressibleByDictionaryLiteral {
     /// none answered every row -- and the step taking it throws.
     public static func or(_ conds: Cond...) -> Cond { Cond(.or(conds)) }
 
+    /// `or` of a list's conditions, refused of an empty one as `or` of none is:
+    /// `.or(teams.map { ["team": .string($0)] })`.
+    public static func or(_ conds: [Cond]) -> Cond { Cond(.or(conds)) }
+
     /// Joins conditions with `and`: `where` already ands, so this is only
     /// needed inside `or`.
     public static func and(_ conds: Cond...) -> Cond { Cond(.and(conds)) }
+
+    /// `and` of a list's conditions.
+    public static func and(_ conds: [Cond]) -> Cond { Cond(.and(conds)) }
 
     /// Negates a condition.
     public static func not(_ cond: Cond) -> Cond { Cond(.not(cond)) }

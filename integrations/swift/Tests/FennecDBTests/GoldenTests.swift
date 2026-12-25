@@ -85,8 +85,8 @@ import Testing
     }
 
     static func cond(_ v: Value) throws -> Cond {
-        if let or = v["$or"]?.array { return Cond(.or(try or.map(cond))) }
-        if let and = v["$and"]?.array { return Cond(.and(try and.map(cond))) }
+        if let or = v["$or"]?.array { return .or(try or.map(cond)) }
+        if let and = v["$and"]?.array { return .and(try and.map(cond)) }
         if let not = v["$not"] { return .not(try cond(not)) }
         if let raw = v["$raw"]?.array {
             return Cond(.raw(raw[0].string!, raw.dropFirst().map { value($0) as any FennecValue }))
@@ -395,6 +395,23 @@ import Testing
         }
         #expect(try await jobs.where("n", 1).where("owner", "w1").delete(require: 1) == 1)
         try await db.close()
+    }
+
+    /// An `or` of a list the code makes, as one of a user's teams is: a
+    /// variadic alone took no list, and a fold from `.or()` holds one of none.
+    @Test func orAndAndTakeAList() throws {
+        let docs = try Query.from("docs").where("owner", "ada")
+        func seen(_ teams: [String]) throws -> (text: String, params: [Value]) {
+            try docs.where(.or(teams.map { ["team": .string($0)] })).toFennecQL()
+        }
+        #expect(try seen(["a", "b"]).text == "get docs where owner = $1 and (team = $2 or team = $3)")
+        #expect(try seen(["a"]).params == ["ada", "a"])
+        for none in [{ try seen([]) }, { try docs.where(.or()).toFennecQL() }, { try docs.where(.or([])).toDelete() }] {
+            #expect(throws: FennecError.builder("`or` takes at least one condition")) { _ = try none() }
+        }
+        #expect(try docs.where(.and([.cmp("a", ">", 1), .raw("b = 2")])).toFennecQL().text == "get docs where owner = $1 and a > $2 and (b = 2)")
+        // Of none, `and` is no condition.
+        #expect(try docs.where(.and([])).toFennecQL().text == "get docs where owner = $1")
     }
 
     @Test func aQueryIsAValueToBranchFrom() throws {
