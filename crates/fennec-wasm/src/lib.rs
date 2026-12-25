@@ -301,8 +301,14 @@ const RESERVE_LEN: usize = 4 << 20;
 
 /// The module's memory from which it holds a reserve: below, the reserve
 /// would be most of what the module takes, and no browser stops a module
-/// so small.
-const RESERVE_FROM: usize = 16 << 20;
+/// so small. A Durable Object's holds one from its first call: under 16 MiB
+/// when a read began, it took none, and one `group` over a database of 5.5
+/// MB grew from there to the end of 64 in that call and stopped it, at every
+/// opening again.
+const RESERVE_FROM: usize = match cfg!(feature = "object") {
+    true => 64 << 10,
+    false => 16 << 20,
+};
 
 /// [`RESERVE_LEN`]'s layout.
 const RESERVE_LAYOUT: Layout = match Layout::from_size_align(RESERVE_LEN, 16) {
@@ -366,6 +372,24 @@ impl<A: GlobalAlloc> Reserve<A> {
         }
         if !self.held.load(Relaxed).is_null() {
             fennec_core::engine::set_short(false);
+        }
+    }
+
+    /// Whether the memory has `n` bytes in one piece beside the reserve,
+    /// which asking gives up nothing of: made and let go of.
+    #[cfg(feature = "object")]
+    pub(crate) fn beside(&self, n: usize) -> bool {
+        let Ok(layout) = Layout::from_size_align(n.max(1), 16) else {
+            return false;
+        };
+        // SAFETY: `layout` is not of size 0, and what `inner` hands out for
+        // it is given back once, as it was made.
+        unsafe {
+            let p = self.inner.alloc(layout);
+            if !p.is_null() {
+                self.inner.dealloc(p, layout);
+            }
+            !p.is_null()
         }
     }
 
@@ -580,13 +604,17 @@ fn no_handle(handle: u32) -> String {
 #[no_mangle]
 pub extern "C" fn fennec_open() -> u32 {
     let h = table();
+    #[cfg_attr(not(feature = "object"), allow(unused_mut))]
+    let mut db = Database::new();
+    #[cfg(feature = "object")]
+    let held = object::opened(&mut db);
     h.push(Some(Box::new(Slot {
-        db: Database::new(),
+        db,
         journal: None,
         loaded: 0,
         chunks: Chunks::default(),
         #[cfg(feature = "object")]
-        held: object::opened(),
+        held,
     })));
     (h.len() - 1) as u32
 }

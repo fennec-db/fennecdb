@@ -4968,6 +4968,18 @@ impl Collection {
         out
     }
 
+    /// Lets go of a text index a write left short of a word, or holding one
+    /// too many, for want of memory: the next read builds it again, or is
+    /// refused.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    fn texts_whole(&mut self) {
+        for t in self.texts.values_mut() {
+            if t.get_mut().is_some_and(TextIndex::missed) {
+                *t = Derived::unbuilt();
+            }
+        }
+    }
+
     /// Hash, text, ordered and sparse indexes; vectors are left to the batch
     /// path. A field `old` held as it is, `unindex_doc` left in place, and
     /// it is left here too.
@@ -5097,9 +5109,14 @@ impl Collection {
             if let Some(Value::Text(t)) = doc.get(name).filter(|_| !kept(name)) {
                 #[cfg(test)]
                 panic_in('-', &format!("{name}@text"));
+                // What a refused write left out goes with its document.
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                ix.missed();
                 ix.remove(doc.id, t);
             }
         }
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.texts_whole();
         for (name, ix) in self.sorted.iter_mut() {
             let Some(ix) = ix.get_mut() else { continue };
             if !kept(name) {
@@ -9385,6 +9402,8 @@ impl Database {
         by_id: &mut ById,
         restored: &mut Vec<(String, String, usize)>,
     ) -> Result<()> {
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::reads_on()?;
         if kind == REC_STATEMENT {
             return self.take_statement(body, false);
         }
@@ -9556,6 +9575,8 @@ impl Database {
         index: Option<&[u8]>,
         replay: &mut Replay<'_>,
     ) -> Result<u64> {
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::reads_on()?;
         // The name borrowed from `by_id`, which the load holds apart from
         // the collections: copied, it was an allocation and a free a record,
         // 306 instructions of `file-open`'s 1 551 a record on x86_64 musl.
@@ -11549,6 +11570,8 @@ impl Database {
                         }
                         #[cfg(not(target_pointer_width = "64"))]
                         c.index_doc(before, now.as_ref());
+                        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                        c.texts_whole();
                     }
                 }
                 // Everything after it was put back before it, so its name is
@@ -11847,6 +11870,8 @@ impl Database {
     pub fn query(&self, stmt: &Statement, params: &[Value]) -> Result<Response> {
         self.refuse_inexact(stmt, params)?;
         let stmt = self.answered(stmt, params)?;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.lists(&stmt)?;
         match &*stmt {
             Statement::Select(sel) => read_required(sel, self.select(sel, params)?),
             Statement::Explain(sel) => Ok(Response::Rows(self.explain(sel, params)?)),
@@ -12142,6 +12167,8 @@ impl Database {
     fn execute_inner(&mut self, stmt: &Statement, params: &[Value]) -> Result<Response> {
         self.refuse_inexact(stmt, params)?;
         let answered = self.answered(stmt, params)?;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.lists(&answered)?;
         match &*answered {
             Statement::CreateCollection {
                 schema,
@@ -12770,6 +12797,8 @@ impl Database {
                     continue;
                 }
             }
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::one_more(&mut items)?;
             items.push(Expr::Lit(v));
             if items.len() > MAX_SUBQUERY_VALUES {
                 if seen.is_some() || at.is_none() {
@@ -13760,6 +13789,8 @@ impl Database {
                     #[cfg(target_arch = "wasm32")]
                     let frame = c.store.append(OP_PUT, doc.id, &payload);
                     c.index_scalar(&doc, old.as_ref());
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    room::room_for(collection)?;
                     #[cfg(not(target_arch = "wasm32"))]
                     if let Some(frame) = frame {
                         self.wal(REC_DATA, cid, &frame)?;
@@ -16531,7 +16562,17 @@ impl Database {
         } else {
             let (ids, counted) =
                 self.page_ids(c, sel, params, &ctx, wants_facets, all, required)?;
-            scored = ids.into_iter().map(|id| (id, None)).collect();
+            #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
+            {
+                scored = ids.into_iter().map(|id| (id, None)).collect();
+            }
+            // Listed at once, 16 bytes a row, whatever the page asks for.
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            {
+                let mut page = room::holding!(ids.len());
+                page.extend(ids.into_iter().map(|id| (id, None)));
+                scored = page;
+            }
             if counted.is_some() {
                 facet_ids = counted;
             }
@@ -17849,6 +17890,8 @@ impl Database {
         let frame = c.store.append(OP_PUT, id, &payload);
         let grown = c.store.live_bytes().saturating_sub(was);
         c.index_doc(&doc, Some(&old));
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::room_for(collection)?;
         self.wal(REC_DATA, cid, &frame)?;
         self.note(cid, id);
         for h in hooks {
@@ -18361,6 +18404,8 @@ fn text_of(store: &Store, pos: usize, spec: crate::schema::TextIndexSpec) -> Res
             ix.insert(id, &t);
         }
     }
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    stops()?;
     ix.shrink_to_fit();
     Ok(ix)
 }
@@ -18710,6 +18755,8 @@ fn test_each<const HELD: bool>(
         }
         tested += 1;
         if test.matches(id, ctx)? {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::one_more(out)?;
             out.push(id);
             if !every && out.len() >= want {
                 break;

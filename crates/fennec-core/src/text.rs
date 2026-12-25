@@ -755,6 +755,13 @@ impl TextIndex {
         }
     }
 
+    /// Whether a write since this was asked last left a word of its document
+    /// out, or in, for want of memory ([`terms`]).
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn missed(&mut self) -> bool {
+        self.postings.missed()
+    }
+
     /// Each term's documents and counts, the length of each of `ids` it
     /// holds, how many it holds and their terms: the same for two indexes
     /// holding the same rows, however each was grown. The sorted words,

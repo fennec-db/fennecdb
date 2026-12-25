@@ -223,8 +223,9 @@ Durable Object's binding is asked for no token: `front` is the door.
 
 | `limits` | unless set | past it |
 | --- | ---: | --- |
-| `memory` | 64 MiB | what the module's memory may grow to, 20 MiB at least: a write it has no room for is refused, and reads go on |
-| `data` | 10 000 000 bytes of live records | a write that adds is a 507; reads, deletes and drops go on |
+| `memory` | 64 MiB | what the module's memory may grow to, 24 MiB at least: a write it has no room for is refused, 8 MiB short of the end so that the database opens again in it, and reads go on |
+| `data` | 10 000 000 bytes of live records, a collection counted 1 KiB and 128 bytes a field, a statement 1 KiB and its text five times | a write that adds is a 507; reads, deletes and drops go on |
+| a quarter of `data`, beside it | 2 500 000 bytes of `Idempotency-Key`s, each kept a day: some 19 000 | a write under a key is a 507; without one it is made |
 | `answer` | 1 000 000 bytes | 413 |
 | `body` | 1 000 000 bytes | 413 |
 | `rows` | 1 000 000 examined by one request | 400 |

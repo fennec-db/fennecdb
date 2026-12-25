@@ -110,7 +110,7 @@ async function pair(opts = {}) {
     const said = `${kind} ${key === undefined ? '' : `under ${key} `}${typeof body === 'string' ? body : `${body.length} bytes`}`;
     const want = await asked(server, kind, body, { key, token });
     const before = db.changeSeq;
-    const { wrote, ...got } = db.request(kind, body, { key, claims });
+    const { wrote, ...got } = db.request(kind, body, claims ? { key, claims } : { key });
     same(text(got.body), text(want.body), said);
     assert.deepEqual([got.status, got.seq, got.replayed], [want.status, want.seq, want.replayed], said);
     if (db.changeSeq !== before) assert.ok(wrote, said);
@@ -655,13 +655,14 @@ const STATEMENTS = [
   'create statement mine() claims (sub text) as get accounts select id, owner, balance where owner = $jwt.sub',
   'create statement ours($n int = 5) claims (org int) as get accounts select id, owner where org = $jwt.org limit $n',
   "create statement take($n int) claims (sub text) check $n > 0 as begin get accounts select id where owner = $jwt.sub limit 1 require 1 else 'no account'; set accounts {balance: balance - $n} where owner = $jwt.sub and balance >= $n require 1 else 'insufficient funds' returning balance end",
+  'create statement give() claims (sub text, org int) as set accounts {balance: balance + 1} where owner = $jwt.sub and org = $jwt.org returning balance',
   'create statement guarded() claims (sub text) as set accounts {balance: 0} where owner = $jwt.sub require 2',
   'create statement signup($email text) claims (sub text) as insert profiles {email: $email, owner: $jwt.sub} returning id',
   'create statement wrong($n int) claims (sub text) as get accounts select id, substring(owner, 1, $n) as o where owner = $jwt.sub',
   'create statement rich($min int) as get accounts select owner where owner = "u2" and balance >= $min',
 ];
 const POLICY = `accounts  read
-mine, ours, take, guarded, signup, wrong, rich, nothing  call
+mine, ours, take, give, guarded, signup, wrong, rich, nothing  call
 `;
 
 describe('a caller with claims', { skip }, () => {
@@ -781,7 +782,7 @@ describe('a caller with claims', { skip }, () => {
     for (const body of [line('call mine'), `${line('call mine')}\n${line('call mine')}`, '', 'nope']) refused('batch', body);
     assert.equal(p.db.changeSeq, held);
     // What is no claims stops here, before anything runs as the server's own.
-    for (const opts of [{ claims: null }, { claims: 'u1' }, { claims: [] }, { claim: { sub: 'u1' } }, { Claims: { sub: 'u1' } }, { key: 5 }]) {
+    for (const opts of [{ claims: undefined }, { claims: { toJSON() {} } }, { claims: { toJSON: () => ['u1'] } }, { claims: null }, { claims: 'u1' }, { claims: [] }, { claim: { sub: 'u1' } }, { Claims: { sub: 'u1' } }, { key: 5 }]) {
       assert.throws(() => p.db.request('query', line('get accounts'), opts), /request.*(claims|takes|text)/, JSON.stringify(opts));
     }
   });
@@ -795,6 +796,8 @@ describe('a caller with claims', { skip }, () => {
     const again = await as({ ...u1, exp: 4102444800, iat: 1 }, take, { key: 'k' });
     assert.deepEqual([again.text, again.replayed, again.wrote], [first.text, true, false]);
     assert.equal((await as(u1, line('call take $1', '[{"n": 2}]'), { key: 'k' })).status, 422);
+    // Another statement under it, one that reads other claims too.
+    assert.equal((await as(u1, line('call give'), { key: 'k' })).status, 422);
     // Another's of the same key, and one of another issuer: their own.
     assert.equal((await as(u2, take, { key: 'k' })).replayed, false);
     assert.equal((await as({ ...u1, iss: 'b' }, take, { key: 'k' })).replayed, false);
@@ -976,6 +979,30 @@ describe('what a database is held to', { skip }, () => {
     db.hold({ data: 1 });
     db.load(image);
     assert.equal(q('insert t {a: 1}').status, 507);
+    // What is declared takes of them: collections and statements.
+    for (const declare of [(i) => `create collection c${i} (a int, b text)`, (i) => `create statement s${i}() as get t select id where a = ${i}`]) {
+      db.hold({ data: 200_000 });
+      let made = 0;
+      let last;
+      while (made < 1000 && (last = q(declare(made))).status === 200) made++;
+      assert.ok(made > 50 && made < 200, `${made} times ${declare(0)}`);
+      assert.equal(JSON.parse(last.text).quota, 'bytes');
+      assert.equal(q(declare(0).replace(/^create (\w+) (\w+).*/, 'drop $1 $2')).status, 200);
+      assert.equal(q(declare(0)).status, 200);
+      db.load(image);
+    }
+    // Keys are counted apart, to a quarter as many: a user's calls that
+    // change nothing fill neither the database nor its owner's way to it.
+    db.hold({ data: 400_000 });
+    q('create statement none($a int) claims (sub text) as del t where a = $a and $jwt.sub = "no one"');
+    const call = (i) => q('call none $1', `[{"a": ${i}}]`, { key: `${i} ${'k'.repeat(200)}`, claims: { sub: 'u' } });
+    let calls = 0;
+    while (calls < 2000 && call(calls).status === 200) calls++;
+    assert.ok(calls > 200 && calls < 500, `${calls} keys of some 250 bytes`);
+    const full = JSON.parse(call(calls).text);
+    assert.deepEqual([full.quota, /keeps 100000 bytes of Idempotency-Keys/.test(full.error)], ['bytes', true], full.error);
+    assert.equal(call(0).replayed, true);
+    for (let i = 0; i < 100; i++) assert.equal(put(i).status, 200, 'the rows have their bytes');
     // Not numbers that hold anything.
     for (const limits of [{ data: 0 }, { data: -1 }, { data: 1.5 }, { data: NaN }, { data: '5' }, { rows: null }, { bytes: 5 }]) {
       assert.throws(() => db.hold(limits), /hold/, JSON.stringify(limits));
@@ -1091,23 +1118,79 @@ test("near the memory's end", { skip }, async () => {
   assert.equal(fill(half), null);
   const stored = [...db.snapshotChunks()];
   const length = stored.reduce((n, c) => n + c.length, 0);
-  let stops = 0;
   for (const query of ['get t', 'get t order s', 'get t select s, count(*) group s', 'set t {s: "z"} where id > 0 returning *', 'get t select a, count(distinct s) as n group a', 'create index on t (s) @sorted', 'del t where id > 0 returning s']) {
-    try {
-      const a = q(query);
-      assert.ok(a.status === 200 || a.status === 507, `${query}: ${a.text.slice(0, 200)}`);
-      if (a.status === 507) assert.equal(q('get t count').text, `[{"count":${rows}}]`, query);
-    } catch (e) {
-      stops++;
-      assert.match(e.message, /^the module stopped \(/, query);
-      assert.throws(() => q('get t count'), /^FennecError: the module stopped|the module stopped/, query);
-      assert.throws(() => db.snapshot(), /the module stopped/, query);
-    }
+    const a = q(query);
+    assert.ok(a.status === 200 || a.status === 507, `${query}: ${a.text.slice(0, 200)}`);
+    if (a.status === 507) assert.equal(q('get t count').text, `[{"count":${rows}}]`, query);
     db = await open();
     await db.loadParts(length, () => stored);
     assert.equal(q('get t count').text, `[{"count":${rows}}]`, query);
   }
-  assert.ok(stops < 7, 'some of them are answered');
+});
+
+// A read asked first of a database just opened, its module's memory small yet:
+// it held nothing aside under 16 MiB, and grew from there to the end of 64 in
+// one call.
+test('a heavy read as the first request of a database just opened', { skip }, async () => {
+  for (const [rows, width, ...queries] of [
+    [343, 16_000, 'get t select s, upper(s) as u, lower(s) as l, count(*) as n group s, u, l limit 5'],
+    [126_000, 30, 'get t select s, count(*) as n group s having count(*) > 0 order n, s limit 100000', 'get t where s in (get t select s where a < 90000) limit 1'],
+  ]) {
+    let db = await Fennec.open(wasm, { memory: 64 << 20 });
+    db.run('create collection t (a int @hash, s text)');
+    for (let n = 0, by = Math.min(1000, Math.ceil(800_000 / width)); n < rows; n += by) {
+      db.run('insert t $1', [Array.from({ length: Math.min(by, rows - n) }, (_, i) => ({ a: n + i, s: `${n + i} ${'x'.repeat(width)}` }))]);
+    }
+    const image = db.snapshot();
+    for (const query of queries) {
+      db = await Fennec.open(wasm, { memory: 64 << 20 });
+      db.load(image);
+      const a = db.request('query', line(query));
+      assert.ok(a.status === 200 || a.status === 507, `${query}: ${text(a.body).slice(0, 200)}`);
+      assert.equal(text(db.request('query', line('get t count')).body), `[{"count":${rows}}]`, query);
+    }
+  }
+});
+
+// Each write answered 200 is in what is stored, so what is stored opens in the
+// memory it was written in, whatever filled it: rows of no weight, which are
+// lists by their number, collections, words of an index. And it goes on: what
+// is asked next is answered, or refused in words, never the module stopped.
+test('a database filled until it is refused opens again in as much memory', { skip }, async () => {
+  const word = (i) => i.toString(36);
+  for (const [name, schema, fill] of [
+    ['rows of an int', 'create collection t (a int)', (i) => ['insert t $1', [Array.from({ length: 1000 }, (_, j) => ({ a: i * 1000 + j }))]]],
+    ['rows of nothing', 'create collection t (a int)', () => ['insert t $1', [Array.from({ length: 1000 }, () => ({}))]]],
+    ['keys', 'create collection t (a int @unique, s text)', (i) => ['insert t $1', [Array.from({ length: 1000 }, (_, j) => ({ a: i * 1000 + j }))]]],
+    ['collections', 'create collection t (a int)', (i) => [`create collection c${i} (${Array.from({ length: 200 }, (_, j) => `f${j} int`).join(', ')})`]],
+    ['statements', 'create collection t (s text)', (i) => [`create statement s${i}() as get t select id where s = "${'x'.repeat(60_000)}"`]],
+    ['words', 'create collection t (s text @text)', (i) => ['insert t $1', [Array.from({ length: 500 }, (_, j) => ({ s: `${word(i * 500 + j)}a ${word(i * 500 + j)}b common` }))]]],
+    ['one word a row', 'create collection t (s text @text)', (i) => ['insert t $1', [Array.from({ length: 1000 }, () => ({ s: 'common' }))]]],
+  ]) {
+    const memory = 32 << 20;
+    const db = await Fennec.open(wasm, { memory });
+    db.request('query', line(schema));
+    const stored = [db.snapshot()];
+    db.journal();
+    db.drain();
+    let last;
+    for (let i = 0; ; i++) {
+      const [query, params] = fill(i);
+      assert.doesNotThrow(() => (last = db.request('query', line(query, params && JSON.stringify(params)))), `${name}, the ${i}th`);
+      if (last.status !== 200) break;
+      stored.push(db.drain().bytes);
+    }
+    assert.equal(last.status, 507, `${name}: ${text(last.body)}`);
+    const length = stored.reduce((n, b) => n + b.length, 0);
+    const again = await Fennec.open(wasm, { memory });
+    await again.loadParts(length, () => stored).catch((e) => assert.fail(`${name}, ${length} bytes stored: ${e.message}`));
+    assert.equal(again.changeSeq, db.changeSeq, name);
+    for (const query of ['get t count', ...(schema.includes('@text') ? ['get t select id match s "common" limit 1'] : []), ...(schema.includes('(s') ? ['insert t {s: "one more"}'] : ['insert t {a: -1}']), 'get t count', 'del t where id < 1000', 'collections']) {
+      let a;
+      assert.doesNotThrow(() => (a = again.request('query', line(query))), `${name}, ${query}`);
+      assert.ok(a.status === 200 || a.status === 507, `${name}, ${query}: ${text(a.body).slice(0, 200)}`);
+    }
+  }
 });
 
 // Many small rows, and rows whose texts are most of them: what a read makes

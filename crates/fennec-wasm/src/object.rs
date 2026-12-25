@@ -38,11 +38,11 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    /// The bytes held over blocks landing on `db`, from as it stands: at
-    /// `fennec_hold`, and again after a load, whose database is another.
+    /// The limits held over blocks landing on `db`, from as it stands: as it
+    /// opens, at `fennec_hold`, and again after a load, whose database is
+    /// another.
     pub(crate) fn on(&self, db: &mut Database) {
-        let limit = (self.data > 0).then(|| live_limit(self.data, db.live_bytes()));
-        db.set_limit(limit);
+        db.set_limit(Some(live_limit(self.data, db)));
     }
 
     /// The most a read's answer may be.
@@ -52,18 +52,58 @@ impl Held {
             n => n,
         }
     }
+
+    /// The most the keys kept may take, beside the bytes the database is held
+    /// to: a quarter of them, some 19 000 keys at 10 MB.
+    fn keys(&self) -> u64 {
+        match self.data {
+            0 => u64::MAX,
+            n => (n / 4).max(64 << 10),
+        }
+    }
 }
 
-/// A block that leaves the live records past `most` bytes refused, but one
-/// that only takes away ([`Landing::grows`]) or leaves them no more than they
-/// were, `live` at first: a database past its limit -- one restored over it,
-/// one whose keys (`_idempotency`) took it there -- is deleted from, dropped
-/// from and set to less, its way back under.
-fn live_limit(most: u64, live: u64) -> Limit {
-    let last = AtomicU64::new(live);
+/// What the memory has room for beside a block that adds, for the database to
+/// open again in as much. A load holds what is stored whole as it makes the
+/// rest, and doubles its lists with all of it there, where the writes doubled
+/// them with half: filled to the memory's end by writes each answered 200, a
+/// database of 2 097 000 small rows did not open in the 64 MiB it was
+/// written in.
+const TO_OPEN: usize = 8 << 20;
+
+/// The bytes kept keys take (`_idempotency`).
+fn keys_bytes(db: &Database) -> u64 {
+    db.collection(KEYS)
+        .map_or(0, |c| c.store.live_bytes() as u64)
+}
+
+/// The refusal of a block the memory has no room for, in the words a [`Limit`]
+/// refuses with.
+fn no_room_to_open() -> String {
+    words(&engine::refused()).to_string()
+}
+
+/// A block that leaves the database past `most` bytes refused -- its live
+/// records', its schemas' and its statements', 0 for no limit -- or its memory
+/// without room to open it again ([`TO_OPEN`]), but one that only takes away
+/// ([`Landing::grows`]); and one that leaves no more bytes than there were is
+/// not past them: a database over its limit, as one restored so, is deleted
+/// from, dropped from and set to less, its way back under. The keys are counted apart
+/// ([`Held::keys`]): counted here, a user's calls that changed nothing, each
+/// under a key of its own, filled the database, and its owner, with no row to
+/// delete, could write none for a day.
+fn live_limit(most: u64, db: &Database) -> Limit {
+    let rows = |db: &Database| db.live_bytes().saturating_sub(keys_bytes(db));
+    let declared = AtomicU64::new(db.declared_bytes());
+    let last = AtomicU64::new(rows(db) + declared.load(Relaxed));
     Arc::new(move |db: &Database, landing: &Landing| {
-        let live = db.live_bytes();
-        if landing.grows && live > most && live > last.load(Relaxed) {
+        // Counted again only where one changed: a walk of every field.
+        let now = match declares(landing) {
+            true => db.declared_bytes(),
+            false => declared.load(Relaxed),
+        };
+        let live = rows(db) + now;
+        if landing.grows && most > 0 && live > most && live > last.load(Relaxed) {
             // A quota's refusal names its kind before its words, which a
             // server answers apart (`fennec_http::quota::split`).
             return Err(format!(
@@ -71,9 +111,25 @@ fn live_limit(most: u64, live: u64) -> Limit {
                  delete rows, or raise the limit"
             ));
         }
+        if landing.grows && !RESERVE.beside(TO_OPEN) {
+            return Err(no_room_to_open());
+        }
+        declared.store(now, Relaxed);
         last.store(live, Relaxed);
         Ok(())
     })
+}
+
+/// Whether a block changed what is declared.
+fn declares(landing: &Landing) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return landing.declares;
+    // Natively the tests' alone, whose blocks do not say.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = landing;
+        true
+    }
 }
 
 /// How the engine's refusal of a block past the bytes begins.
@@ -100,10 +156,12 @@ pub extern "C" fn fennec_hold(handle: u32, answer: f64, rows: f64, data: f64) {
 
 /// What a database opened in this module begins with: held to nothing, the
 /// reader of its stored statements installed, which an open and a definition
-/// read them with.
-pub(crate) fn opened() -> Held {
+/// read them with. `db`'s blocks are asked of the memory from the first.
+pub(crate) fn opened(db: &mut Database) -> Held {
     fennec_ql::install();
-    Held::default()
+    let held = Held::default();
+    held.on(db);
+    held
 }
 
 // ------------------------------------------------------------ the answer
@@ -592,7 +650,7 @@ fn query(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
         let a = r.and_then(|r| written(rendered(&r, usize::MAX), usize::MAX));
         return (a.map_or_else(|e| refusal(&e), Answer::at_change), compacted);
     }
-    let a = landed(db, key.as_ref(), |db| {
+    let a = landed(db, held, key.as_ref(), |db| {
         if let (Statement::Call(c), true) = (&asked.stmt, caller.is_some()) {
             judged(db, c, &asked.params, true)?;
         }
@@ -612,13 +670,14 @@ fn query(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
 /// or put back whole.
 fn landed(
     db: &mut Database,
+    held: &Held,
     key: Option<&Key>,
     run: impl FnOnce(&mut Database) -> Result<Answer>,
 ) -> Result<Answer> {
     db.begin()?;
     let r = run(db).and_then(|a| {
         if let Some(k) = key {
-            k.keep(db, &a)?;
+            k.keep(db, held, &a)?;
         }
         db.commit()?;
         Ok(a)
@@ -758,7 +817,7 @@ fn batch(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
     let a = out.answer(lines.len());
     if block {
         let kept = match &key {
-            Some(k) => k.keep(db, &a),
+            Some(k) => k.keep(db, held, &a),
             None => Ok(()),
         };
         if let Err(e) = kept.and_then(|_| db.commit()) {
@@ -929,11 +988,15 @@ impl Sent {
     }
 }
 
-/// A caller with claims as its keys are kept for: its issuer, its subject and
-/// the claims the statement reads, in words no two callers share.
+/// A caller with claims as its keys are kept for: its issuer and its subject,
+/// in words no two callers share, and the claims its statement reads, which
+/// are the request's as its body is: under one name with them, one key of one
+/// caller ran two statements that read different claims, each a 200, where a
+/// server answers the second 422.
 struct Caller {
     subject: std::result::Result<(), &'static str>,
     name: String,
+    reads: String,
 }
 
 /// `stmt` bound to `claims`, or its refusal: a caller with claims sends one
@@ -954,23 +1017,27 @@ fn bound(
         return Err(Answer::refused(403, ONE_CALL));
     }
     let held = |name: &str| claims.iter().find(|(k, _)| k == name).map(|(_, v)| v);
-    let mut names = vec!["iss", "sub"];
-    let read = db.statements().get(&c.name).and_then(|s| s.tree.clone());
-    names.extend(read.iter().flat_map(|d| d.claims.iter().map(|c| c.claim())));
-    names.sort_unstable();
-    names.dedup();
-    let mut name = String::new();
-    for n in names {
-        json::escape_into(&mut name, n);
-        match held(n) {
-            Some(v) => {
-                name.push('=');
-                json::value_into(&mut name, v);
+    let said = |mut names: Vec<&str>| {
+        names.sort_unstable();
+        names.dedup();
+        let mut out = String::new();
+        for n in names {
+            json::escape_into(&mut out, n);
+            match held(n) {
+                Some(v) => {
+                    out.push('=');
+                    json::value_into(&mut out, v);
+                }
+                None => out.push('!'),
             }
-            None => name.push('!'),
+            out.push('\n');
         }
-        name.push('\n');
-    }
+        out
+    };
+    let name = said(vec!["iss", "sub"]);
+    let read = db.statements().get(&c.name).and_then(|s| s.tree.clone());
+    let read = read.iter().flat_map(|d| d.claims.iter().map(|c| c.claim()));
+    let reads = said(read.collect());
     let subject = match held("sub") {
         Some(Value::Text(_)) => Ok(()),
         Some(Value::Null) | None => Err(NO_SUBJECT),
@@ -979,7 +1046,11 @@ fn bound(
     let claims = claims.iter();
     let claims = claims.map(|(k, v)| (k.clone(), Expr::Lit(v.clone())));
     c.claims = Some(Args::Named(claims.collect()));
-    Ok(Caller { subject, name })
+    Ok(Caller {
+        subject,
+        name,
+        reads,
+    })
 }
 
 /// What a caller with claims is refused for anything but a call.
@@ -1087,9 +1158,11 @@ impl Key {
             }
         }
         name.extend_from_slice(given.as_bytes());
-        // FNV-1a over the request, as a server hashes it.
+        // FNV-1a over the request, as a server hashes it, and over the claims
+        // its statement reads.
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for part in ["POST", target, body] {
+        let reads = caller.map(|c| c.reads.as_str());
+        for part in ["POST", target, body].into_iter().chain(reads) {
             for b in part.bytes().chain([0xff]) {
                 h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
             }
@@ -1128,8 +1201,10 @@ impl Key {
         Some(a)
     }
 
-    /// `a` kept as the key's answer, in the block its write is in.
-    fn keep(&self, db: &mut Database, a: &Answer) -> Result<()> {
+    /// `a` kept as the key's answer, in the block its write is in, or the
+    /// write refused with it where the keys take all they may ([`Held::keys`])
+    /// or the memory all it has.
+    fn keep(&self, db: &mut Database, held: &Held, a: &Answer) -> Result<()> {
         ensure(db)?;
         let body = a.body.get(HEAD..).unwrap_or_default();
         let row = [
@@ -1148,7 +1223,17 @@ impl Key {
         // One past its time that a sweep has not reached is written over.
         db.execute_with(stmt(1), &row[..1])?;
         db.execute_with(stmt(2), &row)?;
-        Ok(())
+        let most = held.keys();
+        if keys_bytes(db) > most {
+            return Err(Error::Quota(format!(
+                "{BYTES}the database keeps {most} bytes of Idempotency-Keys, each for a day, and \
+                 has no room for this one: send the write without a key, or raise the limit"
+            )));
+        }
+        match RESERVE.beside(TO_OPEN) {
+            true => Ok(()),
+            false => Err(engine::refused()),
+        }
     }
 }
 
@@ -1391,7 +1476,8 @@ mod tests {
                 200
             );
         }
-        fennec_hold(h, 0.0, 0.0, 200.0);
+        // The collection's own beside 200 of rows.
+        fennec_hold(h, 0.0, 0.0, 200.0 + 1024.0 + 2.0 * 129.0);
         assert_eq!(q("insert t {a: 20, s: 'x'}"), 507);
         assert_eq!(
             q("set t {s: 'longer than the twenty bytes it was'} where a = 1"),

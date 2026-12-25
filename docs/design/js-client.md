@@ -1356,10 +1356,12 @@ a writing one has to say `public` to be defined so.
 `_idempotency`, laid out as a server's, so a file moved to a server goes on
 replaying what was made here: a key of the server's own token, behind `0xff`.
 A caller's with claims is kept behind `0xfe` and the caller itself -- its
-issuer, its subject and the claims the statement reads -- ended by a byte no
-text holds, where a server writes sixteen bytes of a digest of the claims its
-policy names: an object has no policy, and a caller past a move to one sends a
-new key.
+issuer and its subject -- ended by a byte no text holds, where a server writes
+sixteen bytes of a digest of the claims its policy names: an object has no
+policy, and a caller past a move to one sends a new key. The claims the
+statement reads are the request's, as its body is, and hashed with it: named by
+them, one key of one caller ran `take`, which reads `sub`, and then `give`,
+which reads `org` too, each a 200, where a server answers the second 422.
 
 *What nothing here would run is refused as it is defined*: a statement bound to
 writes, one the clock runs, a webhook consumer. A file a server left holding
@@ -1370,18 +1372,39 @@ the rest go on.
 `rows` its 400; `data`, the live records' bytes, a 507 in the shape of a
 tenant's quota, asked as a block lands. A block that only takes away lands
 whatever the bytes, as under a quota (`Landing::grows`), and so does one that
-leaves no more than there was: a database restored over its limit, or taken
-there by its keys, is emptied by the same requests as any other.
+leaves no more than there was: a database restored over its limit is emptied by
+the same requests as any other.
+
+What is declared counts as the memory it takes, near enough: a collection 1 KiB
+and 128 bytes a field beside its name, a statement 1 KiB and its text five times
+(`Database::declared_bytes`), added up again by a block that changes one. Left
+out, 2 299 collections of 200 fields filled 64 MiB with `data` at 10 MB, and the
+database did not open again. The keys kept are counted apart, to a quarter as
+many bytes (`Held::keys`), some 19 000 a day at 10 MB: counted with the rows, a
+user's 62 551 calls that changed nothing, each under a key of its own, filled the
+database, and its owner, with no row to delete and `_idempotency` the database's
+own, could write nothing for a day. Past the quarter a write under a key is
+refused in words, and one without is made.
 
 *Its memory.* A Worker's isolate holds 128 MB, the module's memory among them,
 which grows and never gives back, and one past it ends every object beside it.
 Bounded, the module meets its own end first. It refuses what it can in words,
 from 4 MiB it holds aside ([browser-module.md](browser-module.md#past-the-memory)),
-and stops where one allocation asks for more than that at once. It holds the
-4 MiB once it takes 16, and grows by some a call, so `memory` is 24 MiB at the
-least: filled until it was refused and then asked what an application asks, 42
-ways, under 20 MiB it stopped 24 times, one filling it, and under 24 only where
-every row was then deleted at once.
+and stops where one allocation asks for more than that at once. It holds them
+from its first call, where the page's module does once it takes 16 MiB: taken so
+here, a database of 5.5 MB opened under that, and its first heavy read grew from
+there to the end of 64 in one call and stopped it, at every opening again.
+`memory` is 24 MiB at the least: filled until it was refused and then asked what
+an application asks, 42 ways, under 20 MiB it stopped 24 times, one filling it.
+
+*What is stored opens again in the memory it was written in.* A block that adds
+is refused 8 MiB short of the end (`TO_OPEN`, `Reserve::beside`): a load holds
+the image whole as it makes the rest, and doubles its lists beside all of it,
+where the writes doubled them beside half. Filled to the end by writes each
+answered 200, a database of 2 097 000 rows of an int, 19.9 MB, stopped the module
+that loaded it. A load is asked at each record as well (`room::reads_on`), and
+refused in words where it has no room. `parity.test.js` fills 32 MiB seven ways,
+each opened again from its journal.
 
 A read met the end more often than a write. Each block that adds asks before it
 grows, while a read held what it made of its rows unasked: 65 798 orders, each
@@ -1432,18 +1455,17 @@ is refused or not: `set` of every order's text took 17 s of processor to its
 refusal under 64 MiB and 11 to its answer under 96, a `del` of them all 10 s
 under either, where a `set` of a field with no index took half a second.
 
-*What still stops it*, met by filling and asking, each left as it is:
+A write into a `@text` field asks as its words go in (`Shard::takes`,
+`takes_doc`), only where a list is full: the table of words doubles whole, 2.4 MB
+to 4.7 at 393 000 words, and the lists of the words every row holds all at one
+row. With 262 000 rows of three words, 6.4 MB stored, each insert had stopped the
+module, and after each opening the first one did again. A word left out for want
+of room refuses its write, whose document leaves the index whole; where putting a
+row back, or taking one away, finds no room, the index is let go of and built
+again by the next search (`Collection::texts_whole`).
 
-- *A write into a `@text` field at the memory's end.* The index's table of
-  words doubles whole, 2.4 MB to 4.7 at 393 000 words -- 196 000 rows of two
-  words of their own each, 62.6 MiB of 64 -- and so do the lists of the words
-  a row holds, all at that row where every row holds them: 131 072 rows of two
-  common words, under 24 MiB. What each word of a text would grow is known only
-  once the text is read, and asked of every write it would be an application's
-  commonest path.
-- *A `lookup` for every row of a collection of some 262 144 or more*, with no
-  `limit`, `in` or filter to bring them under it: `select` lists the page at
-  once, 16 bytes a row, 8 MB of 524 000 rows of an int under 24 MiB.
+*What still stops it*, met by filling and asking, left as it is:
+
 - *A body of some 9 MB*, a text, a row or a million numbers, read at 35 MiB of
   64: past the 1 MB an object reads (`body`), so no caller of one can send it.
 

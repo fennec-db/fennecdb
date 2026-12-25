@@ -180,8 +180,9 @@ binding.</p>
 <table>
 <thead><tr><th><code>limits</code></th><th class="n">unless set</th><th>past it</th></tr></thead>
 <tbody>
-<tr><td><code>memory</code>, the module's, 20 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is refused, and reads go on</td></tr>
-<tr><td><code>data</code>, the live records</td><td class="n">10 000 000 bytes</td><td>a write that adds is a 507; reads, deletes and drops go on</td></tr>
+<tr><td><code>memory</code>, the module's, 24 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is refused, 8 MiB short of the end so that the database opens again in it, and reads go on</td></tr>
+<tr><td><code>data</code>, the live records; a collection counts 1 KiB and 128 bytes a field, a named statement 1 KiB and its text five times</td><td class="n">10 000 000 bytes</td><td>a write that adds is a 507; reads, deletes and drops go on</td></tr>
+<tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it</td><td class="n">2 500 000 bytes, some 19 000</td><td>a write under a key is a 507; without one it is made</td></tr>
 <tr><td><code>answer</code></td><td class="n">1 000 000 bytes</td><td>413</td></tr>
 <tr><td><code>body</code>, a request's</td><td class="n">1 000 000 bytes</td><td>413</td></tr>
 <tr><td><code>rows</code> examined by one request</td><td class="n">1 000 000</td><td>400</td></tr>

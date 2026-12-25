@@ -371,6 +371,16 @@ pub(super) fn holds_more() -> Result<()> {
     }
 }
 
+/// Whether a load reads on, asked at each record: refused once the module is
+/// short, what it makes next having no reserve to come from.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(super) fn reads_on() -> Result<()> {
+    match short() {
+        true => Err(refused()),
+        false => Ok(()),
+    }
+}
+
 /// What a `del` keeps of each row it takes away, asked before the row while
 /// the module is short: it goes on through the reserve, as what only takes
 /// away does, and is put back once that has no room for a row either.
@@ -450,12 +460,12 @@ pub(super) fn counts(
         && last.try_reserve(1).is_ok()
 }
 
-/// Room in a read's `rows` for one more, doubled here where they are full, and
-/// for what it holds. 65 798 orders read for their shop's items doubled past
+/// Room in a read's `rows`, or in the ids it found, for one more, doubled here
+/// where they are full, and for what it holds. 65 798 orders read for their shop's items doubled past
 /// the reserve, given up a few texts before, under 48 MiB and less.
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 #[inline(always)]
-pub(super) fn one_more(rows: &mut Vec<Row>) -> Result<()> {
+pub(super) fn one_more<T>(rows: &mut Vec<T>) -> Result<()> {
     holds_more()?;
     rows.try_reserve(1).map_err(|_| no_room_to_read())
 }
@@ -679,6 +689,18 @@ pub(super) fn batch_holds(c: &mut Collection, docs: &[Document]) -> Result<()> {
 }
 
 impl Database {
+    /// Room for the schemas `collections` copies, and for their JSON as it
+    /// doubles, where `stmt` is one: at the memory's end, 700 collections of
+    /// 200 fields stopped the module as they were listed.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(super) fn lists(&self, stmt: &Statement) -> Result<()> {
+        if let Statement::ListCollections = stmt {
+            let room = held::<u8>((self.declared_bytes() as usize).saturating_mul(3))?;
+            std::hint::black_box(&room);
+        }
+        Ok(())
+    }
+
     /// Room for what the block keeps of each of the `n` rows a statement in a
     /// Durable Object's module is about to set or take away, to put it back
     /// and to say it was written: refused where the memory has none. Grown a

@@ -1579,7 +1579,9 @@ export interface ObjectLimits {
   rows?: number;
   /**
    * The bytes of the live records, past which a write that adds is a 507
-   * while a delete, a drop and a read go on.
+   * while a delete, a drop and a read go on: a collection counts 1 KiB and
+   * 128 bytes a field, a named statement 1 KiB and its text five times. The
+   * keys kept (`Idempotency-Key`) are held to a quarter as many, apart.
    */
   data?: number;
 }

@@ -25,8 +25,9 @@
 //! Not the browser module's, as the fence is not: a page has no server
 //! holding it to a quota, and the module carries none of it. A Durable
 //! Object's module (fennec-wasm's `object`) holds its database to the bytes of
-//! its live records so ([`Database::live_bytes`]), which its host may count
-//! ahead, where the bytes of a file it does not keep are nothing to it.
+//! its live records so ([`Database::live_bytes`], [`Database::declared_bytes`]),
+//! which its host may count ahead, where the bytes of a file it does not keep
+//! are nothing to it.
 
 use super::*;
 
@@ -45,6 +46,10 @@ pub struct Landing {
     /// put or deleted, a schema changed -- the server's own rows left out:
     /// what a quota of rows written a second charges.
     pub writes: u64,
+    /// Whether the block changes a schema or a named statement, so that what
+    /// they take is counted again ([`Database::declared_bytes`]).
+    #[cfg(target_arch = "wasm32")]
+    pub declares: bool,
 }
 
 /// What a block of writes is held to as it lands: asked with the database
@@ -91,19 +96,42 @@ impl Database {
             .sum()
     }
 
+    /// What the schemas and the named statements take of the memory, near
+    /// enough to hold a database to: a collection 1 KiB and a field 128 bytes
+    /// beside its name, a statement 1 KiB and its text five times, itself and
+    /// the tree it is read into. Counted by their records instead, 2 299
+    /// collections of 200 fields were 4 MB of a Durable Object's 10 and
+    /// filled its module's 64, and the database could not be opened again.
+    pub fn declared_bytes(&self) -> u64 {
+        let schemas = self.collections.values().map(|c| {
+            let fields = c.schema.fields.iter();
+            1024 + fields.map(|f| 128 + f.name.len()).sum::<usize>()
+        });
+        let statements = self.statements.iter().map(|s| 1024 + 5 * s.text.len());
+        (schemas.sum::<usize>() + statements.sum::<usize>()) as u64
+    }
+
     /// An object's block asked of its limit as it lands, its documents in the
     /// stores: the one check a module makes, which spills nothing and charges
     /// no rate.
     #[cfg(target_arch = "wasm32")]
     pub(super) fn held_live(&self, b: &Block) -> Result<()> {
-        match self.limit.is_some() {
-            true => self.limited(self.grows(b, 0), b.frames.len() as u64, 0),
-            false => Ok(()),
-        }
+        let Some(limit) = &self.limit else {
+            return Ok(());
+        };
+        let landing = Landing {
+            file: self.appended.load(Relaxed),
+            adds: b.frames.len() as u64,
+            grows: self.grows(b, 0),
+            writes: 0,
+            declares: b.heads.iter().any(|h| h.0 != REC_DATA),
+        };
+        limit(self, &landing).map_err(Error::Quota)
     }
 
     /// The limit's answer to `adds` more bytes holding `writes` writes,
     /// where one is set.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn limited(&self, grows: bool, adds: u64, writes: u64) -> Result<()> {
         let Some(limit) = &self.limit else {
             return Ok(());
