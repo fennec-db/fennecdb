@@ -78,6 +78,7 @@ use crate::Prepared;
 use fennec_core::json;
 use fennec_core::prelude::*;
 use fennec_core::query::{eval, EvalCtx, Require, RowAccess};
+use fennec_ql::lexer::Tok;
 use std::collections::{HashMap, HashSet};
 
 /// Where the temporary ids of optimistic rows start: far from a server's,
@@ -913,15 +914,15 @@ fn render_put(
 const GUARDED: &str = "a `get ... require` counts the replica's rows and is not sent: a write \
                        guarded by a read goes to the server itself";
 
-/// A write with `require` that reaches a row whose insert the server has not
-/// answered: refused before anything is applied, as the browser's sync
-/// refuses it (`integrations/sync-scenarios.json`).
 /// An upsert into a synced collection whose documents do not each name
 /// the shape's key or an id, refused before anything is applied, as the
 /// browser's sync refuses it (`integrations/sync-scenarios.json`).
 const UPSERT_KEY: &str = "an upsert into a synced collection names each document's key or id: \
                           the replica finds the row by it, and the server's copy is matched by it";
 
+/// A write with `require` naming, by its temporary id, a row whose insert
+/// the server has not answered: refused before anything is applied, as the
+/// browser's sync refuses it (`integrations/sync-scenarios.json`).
 const REQUIRE_UNANSWERED: &str =
     "a write with `require` cannot reach a row whose insert the server has not answered yet";
 
@@ -2905,7 +2906,8 @@ impl Sync {
     ///   passed over is taken back once it answers ([`Sync::if_absent`]).
     /// - An update or a delete works by the filter, the rows it reaches read
     ///   first: putting them back is the undo. A row of an insert the server
-    ///   has not answered is reached on the server by its key.
+    ///   has not answered is reached there by its key where the write names
+    ///   the temporary id it is shown under ([`by_temporary`]).
     pub fn write(&mut self, db: &mut Database, p: &Prepared, sql: &str) -> Result<Response> {
         let spans = fennec_ql::spans(sql)?;
         let apart = || Error::Query("the text's statements could not be told apart".into());
@@ -3450,10 +3452,12 @@ impl Sync {
                     Statement::Update { set, .. } => Some(set),
                     _ => None,
                 };
+                let filter = s.filter_clone();
+                let named = by_temporary(filter.as_ref(), params);
                 let before = match db.execute_with(
                     &Statement::Select(Select {
                         collection: c.clone(),
-                        filter: s.filter_clone(),
+                        filter,
                         ..Default::default()
                     }),
                     params,
@@ -3461,11 +3465,27 @@ impl Sync {
                     Response::Rows(rs) => rs,
                     _ => ResultSet::default(),
                 };
+                // A row of an insert the server has not answered has a
+                // temporary id the server never saw: a write that names it
+                // reaches the row there by its key, in a line after its own.
+                // Any other reaches it as it is written, once the insert
+                // before it landed. By its key too, an increment landed
+                // twice, and behind an insert the server passed over or
+                // refused, a delete took the row of whoever holds the key.
+                let keys: Vec<Value> = match key {
+                    Some(_) if named => self
+                        .temps
+                        .iter()
+                        .filter(|t| {
+                            t.collection == c && before.rows.iter().any(|r| r.id as i64 == t.temp)
+                        })
+                        .map(|t| Value::Text(t.key.clone()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 // `require` counts the rows the server's copy of the write
-                // finds, and a row of an insert it has not answered is
-                // reached there by a second line, its key: the count would
-                // be split between two statements, and the first, naming a
-                // temporary id the server never saw, would find none.
+                // finds: with a second line the count would be split between
+                // two statements, the first of which finds none.
                 let required = matches!(
                     s,
                     Statement::Update {
@@ -3476,12 +3496,7 @@ impl Sync {
                         ..
                     }
                 );
-                if required
-                    && key.is_some()
-                    && self.temps.iter().any(|t| {
-                        t.collection == c && before.rows.iter().any(|r| r.id as i64 == t.temp)
-                    })
-                {
+                if required && !keys.is_empty() {
                     return Err(Error::Query(REQUIRE_UNANSWERED.into()));
                 }
                 let response = db.execute_with(s, params)?;
@@ -3489,26 +3504,19 @@ impl Sync {
                 json::escape_into(&mut undo, &rows_json(&before));
                 undo.push('}');
                 let mut lines = vec![(text.to_string(), params.to_vec())];
-                // A row of an insert the server has not answered has a
-                // temporary id the server never saw: it is reached there by
-                // its key, after the insert in the queue's order.
                 if let Some(k) = &key {
-                    let keys: Vec<Value> = self
-                        .temps
-                        .iter()
-                        .filter(|t| {
-                            t.collection == c && before.rows.iter().any(|r| r.id as i64 == t.temp)
-                        })
-                        .map(|t| Value::Text(t.key.clone()))
-                        .collect();
                     if !keys.is_empty() {
                         let mut lp = Vec::new();
                         let mut text = match set {
                             Some(pairs) => match self.values(db, pairs, params) {
                                 Ok(vals) => format!("set {c} {}", render_doc(&vals, &mut lp)),
-                                // A patch that reads the row: as the filter
-                                // reaches it alone.
-                                Err(_) => String::new(),
+                                // A patch that reads the row, `n + 1`: as it
+                                // is written, its parameters in their places.
+                                // Left to the first line it was lost there.
+                                Err(_) => {
+                                    lp = params.to_vec();
+                                    unfiltered(text).unwrap_or_default().to_string()
+                                }
                             },
                             None => format!("del {c}"),
                         };
@@ -3578,6 +3586,53 @@ impl FilterOf for Statement {
     }
 }
 
+/// Whether `filter` asks for rows by a temporary id: it reads `id`, and
+/// holds a number from [`TEMP_BASE`] on, written or a parameter's. The
+/// browser's rule too (`byTemporary`).
+fn by_temporary(filter: Option<&Expr>, params: &[Value]) -> bool {
+    fn temporary(v: &Value) -> bool {
+        match v {
+            Value::Int(n) => *n >= TEMP_BASE,
+            Value::Float(n) => *n >= TEMP_BASE as f64,
+            Value::List(items) => items.iter().any(temporary),
+            _ => false,
+        }
+    }
+    fn look(e: &Expr, params: &[Value], id: &mut bool, temp: &mut bool) {
+        match e {
+            Expr::Field(f) => *id |= f == "id",
+            Expr::Lit(v) => *temp |= temporary(v),
+            Expr::Param(i) | Expr::InParam(_, i) => *temp |= params.get(*i).is_some_and(temporary),
+            _ => {}
+        }
+        e.each_child(&mut |e| look(e, params, id, temp));
+    }
+    let (mut id, mut temp) = (false, false);
+    if let Some(e) = filter {
+        look(e, params, &mut id, &mut temp);
+    }
+    id && temp
+}
+
+/// The text of a `set` up to its filter: past its verb and its collection,
+/// whose name may be any, to the first `where` in no bracket.
+fn unfiltered(text: &str) -> Option<&str> {
+    let mut open = 0i32;
+    for t in fennec_ql::lexer::tokenize(text).ok()?.iter().skip(2) {
+        match &t.tok {
+            Tok::LBrace | Tok::LParen | Tok::LBracket => open += 1,
+            Tok::RBrace | Tok::RParen | Tok::RBracket => open -= 1,
+            Tok::Ident(w) if open == 0 && w.eq_ignore_ascii_case("where") => {
+                // A token's place counts characters.
+                let at = text.char_indices().nth(t.pos)?.0;
+                return text.get(..at).map(str::trim_end);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3612,6 +3667,72 @@ mod tests {
             }
         }
         panic!("the core never settled");
+    }
+
+    /// The line by key a patch reading its row goes by: the text's own up to
+    /// its filter, however it is spelled, and still one the server reads.
+    #[test]
+    fn a_patch_is_cut_at_its_own_filter() {
+        for (text, cut) in [
+            ("set t {n: n + $1} where id = $2", "set t {n: n + $1}"),
+            ("SET t {n: n + 1}  Where id = 1", "SET t {n: n + 1}"),
+            (
+                "update t set n = n + 1, s = 'where it is' where id = $1",
+                "update t set n = n + 1, s = 'where it is'",
+            ),
+            // A place in characters, past letters of two bytes and four.
+            (
+                "set t {s: s + \"ğş\u{1F98A} where \"} where id in $1 and n > 1",
+                "set t {s: s + \"ğş\u{1F98A} where \"}",
+            ),
+            // A collection of that name, and brackets inside brackets.
+            (
+                "set where {n: (n + 1), l: [1, 2]} where id = 1",
+                "set where {n: (n + 1), l: [1, 2]}",
+            ),
+        ] {
+            assert_eq!(unfiltered(text), Some(cut));
+            fennec_ql::parse_one(&format!("{cut} where key in [$9]")).unwrap();
+        }
+        assert_eq!(unfiltered("set t {n: n + 1}"), None);
+    }
+
+    /// What names a temporary id: `id` beside a number from 2^52 on, in
+    /// whatever place, of the filter's own.
+    #[test]
+    fn a_temporary_id_is_named_by_the_filter() {
+        let temp = Value::Int(TEMP_BASE);
+        let named = |text: &str, params: &[Value]| {
+            let s = fennec_ql::parse_one(text).unwrap();
+            by_temporary(s.filter_clone().as_ref(), params)
+        };
+        let list = Value::List(vec![Value::Int(1), temp.clone()]);
+        for (text, params) in [
+            ("del t where id = $1", vec![temp.clone()]),
+            ("del t where id = 4503599627370497", vec![]),
+            ("del t where id = $1", vec![Value::Float(TEMP_BASE as f64)]),
+            (
+                "del t where s = 'a' and not id in [1, $1]",
+                vec![temp.clone()],
+            ),
+            ("del t where id in $1", vec![list]),
+            ("set t {n: 1} where abs(id) >= $1", vec![temp.clone()]),
+        ] {
+            assert!(named(text, &params), "{text}");
+        }
+        for (text, params) in [
+            ("del t", vec![]),
+            ("del t where id > 5", vec![]),
+            ("del t where n = $1", vec![temp.clone()]),
+            // A parameter of the patch's, or none of the filter's.
+            (
+                "set t {n: $1} where id = $2",
+                vec![temp.clone(), Value::Int(3)],
+            ),
+            ("del t where id = $2", vec![temp]),
+        ] {
+            assert!(!named(text, &params), "{text}");
+        }
     }
 
     /// H1 (docs/design/simulation.md): a reseed reaching the rows of a

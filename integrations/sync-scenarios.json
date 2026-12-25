@@ -656,7 +656,8 @@
     },
     {
       "name": "an update of an unanswered insert reaches the server's copy by its key",
-      "covers": "mobile.html#sync, formerly a browser bug: the temporary id is the replica's alone",
+      "covers": "mobile.html#sync, formerly a browser bug: the temporary id is the replica's alone; an increment by it, formerly lost on the server by the core",
+      "differs": "the text of a patch that reads the row: the page writes it again with parameters of its own, the core sends it as it came up to its filter, its parameters in their places",
       "steps": [
         {"do": "start"},
         {"do": "seed", "seq": 3, "rows": "@open"},
@@ -664,28 +665,48 @@
         {"do": "write", "write": {"update": "tasks", "set": {"title": "final"}, "where": {"id": 4503599627370496}}, "expect": {
           "requests": [], "pending": 2,
           "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "final"}]}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"priority": {"$inc": 2}}, "where": {"id": 4503599627370496}}, "expect": {
+          "requests": [], "pending": 3,
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "priority": 2, "title": "final"}]}}},
         {"do": "answer", "status": 200, "seq": 4, "expect": {
           "requests": [{"path": "/batch", "key": "<w2>", "lines": 2, "body": [
             {"query": "set tasks {title: $1} where id = $2", "params": ["final", 4503599627370496]},
             {"query": "set tasks {title: $1} where key in [$2]", "params": ["final", "<k1>"]}]}]}},
-        {"do": "answer", "status": 200, "seq": 5},
-        {"do": "change", "seq": 5, "puts": [{"id": 3, "key": "<k1>", "priority": null, "status": "open", "title": "final"}], "dels": [], "expect": {
-          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3, "title": "final"}]}, "pending": 0}}
+        {"do": "answer", "status": 200, "seq": 5,
+          "expect_js": {"requests": [{"path": "/batch", "key": "<w3>", "lines": 2, "body": [
+            {"query": "set tasks {priority: coalesce(priority, 0) + $1} where id = $2", "params": [2, 4503599627370496]},
+            {"query": "set tasks {priority: coalesce(priority, 0) + $1} where key in [$2]", "params": [2, "<k1>"]}]}]},
+          "expect_native": {"requests": [{"path": "/batch", "key": "<w3>", "lines": 2, "body": [
+            {"query": "set tasks {priority: coalesce(priority, 0) + $1} where id = $2", "params": [2, 4503599627370496]},
+            {"query": "set tasks {priority: coalesce(priority, 0) + $1} where key in [$3]", "params": [2, 4503599627370496, "<k1>"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 6},
+        {"do": "change", "seq": 6, "puts": [{"id": 3, "key": "<k1>", "priority": 2, "status": "open", "title": "final"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3, "priority": 2, "title": "final"}]}, "pending": 0}}
       ]
     },
     {
-      "name": "a delete of an unanswered insert reaches the server's copy by its key",
+      "name": "a write behind an unanswered insert goes once, as it is written, where it names no temporary id",
+      "covers": "sync.html#optimistic: sent by the row's key beside it, an increment landed twice, and behind an insert the server refused or passed over the write reached the row of whoever holds the key",
       "steps": [
         {"do": "start"},
         {"do": "seed", "seq": 3, "rows": "@open"},
         {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "open", "title": "draft"}]}, "expect": {"requests": [{"body": [{"params": ["open", "draft", "<k1>"]}]}]}},
-        {"do": "write", "write": {"delete": "tasks", "where": {"title": "draft"}}, "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}]}, "pending": 2}},
+        {"do": "write", "write": {"update": "tasks", "set": {"priority": {"$inc": 1}}, "where": {"title": "draft"}}, "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "priority": 1}]}, "pending": 2}},
+        {"do": "write", "write": {"delete": "tasks", "where": {"title": "draft"}}, "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}]}, "pending": 3}},
         {"do": "answer", "status": 200, "seq": 4, "expect": {
-          "requests": [{"path": "/batch", "body": [
-            {"query": "del tasks where title = $1", "params": ["draft"]},
-            {"query": "del tasks where key in [$1]", "params": ["<k1>"]}]}]}},
-        {"do": "answer", "status": 200, "seq": 5},
-        {"do": "change", "seq": 5, "puts": [], "dels": [3], "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}]}, "pending": 0}}
+          "requests": [{"path": "/query", "body": [
+            {"query": "set tasks {priority: coalesce(priority, 0) + $1} where title = $2", "params": [1, "draft"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {
+          "requests": [{"path": "/query", "body": [{"query": "del tasks where title = $1", "params": ["draft"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 6},
+        {"do": "change", "seq": 6, "puts": [], "dels": [3], "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}]}, "pending": 0}},
+        {"do": "write", "write": {"insert_new": "tasks", "docs": [{"key": "theirs", "status": "open", "title": "mine"}]}, "expect": {"pending": 1}},
+        {"do": "write", "write": {"delete": "tasks", "where": {"title": "mine"}}, "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}]}, "pending": 2}},
+        {"do": "answer", "status": 409, "body": {"error": "duplicate"}, "expect": {
+          "refused": [409], "pending": 1,
+          "requests": [{"path": "/query", "body": [{"query": "del tasks where title = $1", "params": ["mine"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 6, "expect": {"pending": 0, "rows": {"tasks": [{"id": 1}, {"id": 2}]}}}
       ]
     },
     {
@@ -695,9 +716,9 @@
         {"do": "seed", "seq": 3, "rows": "@open"},
         {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "open", "title": "draft"}]}, "expect": {"requests": [{"body": [{"params": ["open", "draft", "<k1>"]}]}]}},
         {"do": "answer", "status": 200, "seq": 4},
-        {"do": "write", "write": {"update": "tasks", "set": {"title": "final"}, "where": {"title": "draft"}}, "expect": {
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "final"}, "where": {"id": 4503599627370496}}, "expect": {
           "requests": [{"path": "/batch", "body": [
-            {"query": "set tasks {title: $1} where title = $2", "params": ["final", "draft"]},
+            {"query": "set tasks {title: $1} where id = $2", "params": ["final", 4503599627370496]},
             {"query": "set tasks {title: $1} where key in [$2]", "params": ["final", "<k1>"]}]}]}},
         {"do": "answer", "status": 200, "seq": 5},
         {"do": "change", "seq": 5, "puts": [{"id": 3, "key": "<k1>", "priority": null, "status": "open", "title": "final"}], "dels": [], "expect": {
@@ -806,8 +827,8 @@
       ]
     },
     {
-      "name": "an insert's require goes with it, and a require cannot reach a row the server has not answered",
-      "covers": "fennecql-writing.html#require: a row under a temporary id is reached on the server by its key in a second line, which would split the count",
+      "name": "an insert's require goes with it, and a require cannot name the temporary id of a row the server has not answered",
+      "covers": "fennecql-writing.html#require: a row named by its temporary id is reached on the server by its key in a second line, which would split the count; one named by anything else is counted by the one statement",
       "steps": [
         {"do": "start"},
         {"do": "seed", "seq": 3, "rows": "@open"},
@@ -815,10 +836,15 @@
           "requests": [{"path": "/query", "key": "<w1>", "body": [
             {"query": "put tasks {status: $1, title: $2, key: $3} require 1", "params": ["open", "new", "<k1>"]}]}],
           "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "key": "<k1>", "title": "new"}]}, "pending": 1}},
-        {"do": "write", "write": {"update": "tasks", "set": {"title": "Y"}, "where": {"title": "new"}, "require": 1}, "expect": {
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "Y"}, "where": {"id": 4503599627370496}, "require": 1}, "expect": {
           "error": "a write with `require` cannot reach a row whose insert the server has not answered yet", "requests": [], "pending": 1,
           "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "new"}]}}},
-        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 0}}
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "Y"}, "where": {"title": "new"}, "require": 1}, "expect": {
+          "requests": [], "pending": 2,
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "Y"}]}}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 1,
+          "requests": [{"path": "/query", "body": [{"query": "set tasks {title: $1} where title = $2 require 1", "params": ["Y", "new"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"affected": 1}, "expect": {"pending": 0}}
       ]
     },
     {

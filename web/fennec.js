@@ -25,6 +25,7 @@
 // without the engine, for a page whose queries run on a server.
 
 import {
+  BUILT,
   FennecError,
   Query,
   alike,
@@ -37,9 +38,11 @@ import {
   from,
   ident,
   isSpec,
+  itself,
   jsonOf,
   kindOf,
   nameOf,
+  namedIn,
   only,
   plain,
   rowsOf,
@@ -47,9 +50,10 @@ import {
   sent,
   servers,
   statementOf,
+  symbolOf,
   whole,
 } from './builder.js';
-import { ANSWER_MOST, ANSWER_PAST, FennecHttp, PROVED_MS, bounded, connect, heard, sseEvents, textOf } from './http.js';
+import { ANSWER_MOST, ANSWER_PAST, FennecHttp, PROVED_MS, RUN, SAID, bounded, connect, heard, sseEvents, textOf } from './http.js';
 
 export {
   FennecError, Query, Call, Param, from, call, or, and, not, raw, inc, expr, bucket, countDistinct, distance, first, last, param,
@@ -430,7 +434,7 @@ export class Fennec {
    * @returns {{kind:string, ...}} `{columns, rows}` for row results
    */
   run(sql, params = [], opts) {
-    servers(opts);
+    here(opts, 'run');
     return this.#run(sql, params, null, false, opts === PARSED);
   }
 
@@ -520,7 +524,7 @@ export class Fennec {
    * in the same text may have.
    */
   async query(sql, params = [], opts) {
-    servers(opts);
+    here(opts, 'query');
     return this.#fetching(sql, params, false, opts === PARSED);
   }
 
@@ -641,7 +645,7 @@ export class Fennec {
    * batch holding a `compact`, whose statements run on their own.
    */
   async batch(items, opts) {
-    servers(opts);
+    here(opts, 'batch');
     if (!Array.isArray(items) || items.length === 0) throw new FennecError('batch takes a list of statements');
     const list = items.map(statementOf);
     const whole = !list.some(([sql]) => COMPACT.test(sql));
@@ -717,7 +721,8 @@ export class Fennec {
    * `sync.remote.call(...)`. `{ wait }` and a key are a server's too (`servers`).
    */
   async call(name, args, opts) {
-    return this.query(...call(name, args, opts).toCall(), opts);
+    here(opts, 'call', [...RUN, 'claims']);
+    return this.query(...call(name, args, opts).toCall());
   }
 
   /**
@@ -1124,11 +1129,11 @@ function beside(src) {
  * it, so it copies nothing, and calls `odd` for no text, number or boolean
  * (docs/design/js-client.md#options weighs it).
  */
-function written(v, what) {
+function written(v, what, within) {
   if (Array.isArray(v)) {
     for (let i = 0; i < v.length; i++) {
       const x = v[i];
-      if (typeof x === 'number' ? x - x !== 0 : typeof x !== 'string' && typeof x !== 'boolean') odd(x, what);
+      if (typeof x === 'number' ? x - x !== 0 : typeof x !== 'string' && typeof x !== 'boolean') odd(x, what, within && i);
     }
     return;
   }
@@ -1138,9 +1143,10 @@ function written(v, what) {
   }
 }
 
-function odd(x, what) {
-  if (x === null || typeof x !== 'object') sent(x, what);
-  else if (Array.isArray(x)) written(x, what);
+/** One value `written` stops at; `at` its place in a list within a value (`sent`). */
+function odd(x, what, at) {
+  if (x === null || typeof x !== 'object') sent(x, what, at);
+  else if (Array.isArray(x)) written(x, what, true);
   else if (x instanceof Date) {
     if (Number.isNaN(x.getTime())) throw new FennecError(`${what} is an invalid Date -- did you mean 'null'?`);
   } else if (ArrayBuffer.isView(x)) {
@@ -1148,11 +1154,26 @@ function odd(x, what) {
   } else if (typeof x.toJSON !== 'function') {
     if (!plain(x)) fieldsOf(x, 'a value');
     written(x, what);
+  } else {
+    // What it wrote itself as in the JSON.
+    const y = itself(x, what);
+    if (typeof y === 'object') odd(y, what);
   }
 }
 
 /** The options of a run whose parameters `JSON.parse` made: a stream's rows, which hold nothing `written` looks for. */
 const PARSED = Object.freeze({});
+
+/**
+ * A page's `call`, held to the options a server's client takes and refused
+ * those a server alone keeps (`servers`): one component runs over both, and
+ * `{ require: 5 }`, refused over HTTP, was passed over here. A builder's
+ * read is not asked.
+ */
+function here(opts, call, takes = RUN) {
+  if (opts === undefined || opts === PARSED || opts?.[BUILT]) return;
+  servers(only(opts, call, takes, SAID));
+}
 
 // Whether this machine's typed arrays are little-endian, as the module
 // reads the vectors `vectorsApart` hands it. Every browser's are.
@@ -1537,7 +1558,14 @@ function named(name, call) {
  */
 function sealing(call, key, opts) {
   named(key, `${call}(db, key, { cryptoKey })`);
-  return only(opts, call, ['cryptoKey']).cryptoKey ?? null;
+  return sealed(only(opts, call, ['cryptoKey']).cryptoKey);
+}
+
+/** `cryptoKey` as it is given, null for none: the `''` of an unset variable and a `false` sealed nothing, and said nothing. */
+function sealed(ck) {
+  if (ck === undefined || ck === null) return null;
+  if (typeof ck === 'object' && typeof ck.then !== 'function') return ck;
+  throw new FennecError(`cryptoKey is a CryptoKey, not ${kindOf(ck)}${typeof ck === 'object' ? ': await it first' : ''}`);
 }
 
 /**
@@ -1644,8 +1672,9 @@ async function persistNow(fennec, key, ck, owner = null) {
   return (image ?? chunk).length;
 }
 
-/** Free-form state (cursors): next to the image, under a separate key. */
-export async function putState(key, value) {
+/** Free-form state (cursors): next to the image, under a separate key, and never sealed. */
+export async function putState(key, value, opts) {
+  only(opts, 'putState', [], { cryptoKey: ': it seals nothing, persist does' });
   await inStore('readwrite', (os) => {
     os.put(value, key);
   });
@@ -2058,7 +2087,8 @@ function copyLoads(fennec, copy, name) {
 export async function openFile(fennec, name = 'default.fennec', opts) {
   named(name, 'openFile(db, name, { dir })');
   // A `cryptoKey` passed over left a file any page of the origin reads.
-  const o = only(opts, 'openFile', ['dir', 'schema', 'migrations', 'relations'], ": it seals nothing, the file is fennec-server's own");
+  const plainly = ": it seals nothing, the file is fennec-server's own";
+  const o = only(opts, 'openFile', ['dir', 'schema', 'migrations', 'relations'], { cryptoKey: plainly, cryptokey: plainly, key: plainly });
   schemaOf(o);
   return inTurn(fennec, () => openFileNow(fennec, name, o), 'openFile');
 }
@@ -2163,6 +2193,13 @@ async function openFileNow(fennec, name, opts) {
 /// store -- the right trade for a handful of pending rows.
 const TEMP_BASE = 2 ** 52;
 
+/**
+ * Whether a filter, its text and parameters, asks for rows by a temporary
+ * id: it names `id`, and a number from `TEMP_BASE` on. Read from the text,
+ * as a `raw` fragment says either too; more than it means costs a line.
+ */
+const byTemporary = (text, params) => /\bid\b/i.test(text) && (params.flat().some((v) => v >= TEMP_BASE) || /\d{16}/.test(text));
+
 // A read's `require n` as the builder writes it: after its clauses, before
 // a `lookup`'s.
 const GUARDED_READ = /^get .* require \d+( |$)/;
@@ -2214,7 +2251,7 @@ function shapeParams(where) {
   const out = [];
   if (where == null) return out;
   if (!isSpec(where)) throw new FennecError('a shape condition must be an object');
-  for (const [field, spec] of fieldsOf(where, "a shape's condition")) {
+  for (const [field, spec] of namedIn(where, "a shape's condition")) {
     ident(field);
     if (spec === null) {
       out.push([field, 'is.null']);
@@ -2232,7 +2269,10 @@ function shapeParams(where) {
       }
       out.push([field, restOp([k, v], field)]);
     }
-    // As the builder refuses it: no condition was every row of the collection.
+    // As the builder refuses them: no condition was every row of the
+    // collection, and so was one named by a symbol.
+    const by = symbolOf(spec);
+    if (by) throw new FennecError(`unknown operator \`${String(by)}\` in shape (field: ${field})`);
     if (out.length === n) throw new FennecError(`empty condition object (field: ${field})`);
   }
   return out;
@@ -2453,6 +2493,8 @@ const BOUNDS = Symbol.for('fennecdb.sync.bounds');
 const TOKEN_EXPIRED = 'token_expired';
 /** `pushed()`'s refusal once the replica closed with writes unanswered. */
 const UNPUSHED = 'closed before its writes were answered';
+/** An insert `if absent` answered by a leader that does not say what the server wrote (`#passedOver`). */
+const UNSAID = 'the server answered, and the tab that leads, of an earlier version, did not say whether it wrote: load that tab again';
 
 /**
  * What an answer says beyond its words -- the tenant's quota and its wait,
@@ -2678,8 +2720,8 @@ export class FennecSync {
     this.#fetch = this.#fetch.bind(globalThis);
     this.#bounds = { ...SYNC_BOUNDS, ...opts[BOUNDS] };
     this.#remote = new FennecHttp(this.#url, { token: this.#token, fetch: this.#fetch });
-    this.#persistKey = opts.persist ?? null;
-    this.#cryptoKey = opts.cryptoKey ?? null;
+    this.#persistKey = named(opts.persist, "sync({ persist: 'todos', cryptoKey })") ?? null;
+    this.#cryptoKey = sealed(opts.cryptoKey);
     this.#onError = opts.onError ?? null;
     this.#onRefused = opts.onRefused ?? null;
     this.#tokenProvider = opts.tokenProvider ?? null;
@@ -2920,7 +2962,10 @@ export class FennecSync {
    * back -- whole. Resolves with the number of statements once the server
    * has them.
    */
-  async batch(fn) {
+  async batch(fn, opts) {
+    // A key here made nothing once: the batch twice was its writes twice.
+    servers(opts);
+    only(opts, "a replica's batch", []);
     if (this.#batch) throw new FennecError('nested batches are not supported');
     const b = [];
     this.#batch = b;
@@ -3020,8 +3065,11 @@ export class FennecSync {
    *   `ifAbsent` is `#applyAbsent`'s.
    * - An update or a delete works by the filter, the rows it reaches read
    *   first: putting them back is the undo. A row of an insert the server
-   *   has not answered has a temporary id the server never saw, so it is
-   *   reached there by its key too, in a second line after the first.
+   *   has not answered has a temporary id the server never saw: a write
+   *   that names it (`byTemporary`) reaches the row there by its key, in a
+   *   second line. Any other reaches it as it is written, once the insert
+   *   before it landed; by its key too, an increment landed twice, and a
+   *   delete of `owner = 'b'` took the lock whoever held the name had.
    */
   #apply(verb, q, arg, opts) {
     const c = q.collection;
@@ -3076,13 +3124,18 @@ export class FennecSync {
     if (verb === 'upsert') return this.#applyUpsert(c, base, key, arg, opts);
     const stmt = verb === 'update' ? base.toUpdate(arg, opts) : base.toDelete(opts);
     // `select()` drops the projection: writing back needs every field.
-    const before = this.#local.run(...base.select().toFennecQL()).rows ?? [];
-    const ids = new Set(before.map((r) => r.id));
-    const keys = key ? this.#temps.filter((t) => t.collection === c && ids.has(t.temp)).map((t) => t.key) : [];
-    // `require` counts the rows the server's copy finds, and a row of an
-    // insert it has not answered is reached there by a second line, its
-    // key: the count would be split between two statements, the first
-    // naming a temporary id the server never saw.
+    const [read, held] = base.select().toFennecQL();
+    const before = this.#local.run(read, held).rows ?? [];
+    let keys = [];
+    if (key && byTemporary(read, held)) {
+      const ids = new Set(before.map((r) => r.id));
+      // Those of the batch being gathered are not in `#temps` yet.
+      const made = (this.#batch ?? []).flatMap((a) => a.temps).map(([collection, k, temp]) => ({ collection, key: k, temp }));
+      keys = [...this.#temps, ...made].filter((t) => t.collection === c && ids.has(t.temp)).map((t) => t.key);
+    }
+    // `require` counts the rows the server's copy finds, and a row named by
+    // a temporary id is reached there by a second line, its key: the count
+    // would be split between two statements, the first of which finds none.
     if (keys.length && opts?.require != null) {
       throw new FennecError('a write with `require` cannot reach a row whose insert the server has not answered yet');
     }
@@ -3664,7 +3717,7 @@ export class FennecSync {
     const at = this.#queue.indexOf(op);
     if (at < 0) return;
     this.#queue.splice(at, 1);
-    const wrote = this.#passedOver(op, body);
+    const wrote = op.undo.includes('"line":') ? this.#passedOver(op, body) : op.count;
     this.#local.run('del _sync_queue where id = $1', [op.n]);
     for (const t of this.#temps) {
       if (t.op !== op.n) continue;
@@ -3676,28 +3729,30 @@ export class FennecSync {
     // not hold the row.
     for (const s of this.#shapes.values()) this.#dropPassed(s.collection, s.cursor);
     this.#settled(op, { t: 'ans', key: op.key, status: 200, seq, body });
-    op.done?.resolve(wrote ?? op.count);
+    if (wrote === null) op.done?.reject(new FennecError(UNSAID));
+    else op.done?.resolve(wrote);
   }
 
   /**
    * What the server passed over of `op`'s inserts `if absent`, by the
    * count its answer gives each one's line: the row made here for it is
    * taken back as a refused write's is, but where the server sent that id
-   * since. Answers how many the server wrote -- null for an op with no such
-   * line, or an answer that does not say (a tab of an earlier version
-   * leads).
+   * since. Answers how many the server wrote, null where the answer does
+   * not say -- one relayed by a leader of 1.0.0-rc.1, which relays no body:
+   * every row made here is taken back then, the stream bringing those the
+   * server holds, and the write rejects, never answering that a lock
+   * another holds is taken.
    */
   #passedOver(op, body) {
-    if (!op.undo.includes('"line":')) return null;
-    let results;
+    let results = null;
     try {
       const b = JSON.parse(body);
       results = b.results ?? [b];
     } catch {
-      return null;
+      /* it does not say */
     }
     const steps = JSON.parse(op.undo).filter((s) => s.line !== undefined);
-    const over = steps.filter((s) => results[s.line]?.affected === 0);
+    const over = results ? steps.filter((s) => results[s.line]?.affected === 0) : steps;
     if (over.length) {
       this.#undo(over);
       this.#rebase({ undo: JSON.stringify(over) });
@@ -3705,7 +3760,7 @@ export class FennecSync {
       this.#deleteLocal('_sync_temps', gone);
       this.#temps = this.#temps.filter((t) => !gone.includes(t.temp));
     }
-    return steps.length - over.length;
+    return results && steps.length - over.length;
   }
 
   /**
@@ -4933,7 +4988,7 @@ function normalizeShape(spec, url) {
   if (!isSpec(spec) || typeof nameOf(spec.collection) !== 'string' || spec instanceof Query) {
     throw new FennecError(`a shape must be \`{ collection, where?, select?, key? }\`${spec instanceof Query ? ', not a query' : ''}`);
   }
-  if (spec.select && !(Array.isArray(spec.select) && spec.select.length)) {
+  if (spec.select != null && !(Array.isArray(spec.select) && spec.select.length)) {
     throw new FennecError("a shape's `select` is a list of the fields it takes, one at least");
   }
   const collection = ident(nameOf(spec.collection), 'collection');
@@ -4942,7 +4997,7 @@ function normalizeShape(spec, url) {
   const params = shapeParams(spec.where);
   return {
     collection,
-    key: spec.key ? ident(spec.key) : null,
+    key: spec.key != null ? ident(spec.key) : null,
     select,
     params,
     // The server, the filter and the projection, as the native core writes

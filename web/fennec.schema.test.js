@@ -238,7 +238,7 @@ test('an option a column, an index or a relation does not take is refused', { sk
   const takes = 'a relation takes `from` and `to`, not';
   refused(() => relate({ where: { ok: true } }), `${takes} \`where\`: a where and a limit are the lookup's`);
   refused(() => relate({ limit: 5 }), `${takes} \`limit\`: a where and a limit are the lookup's`);
-  refused(() => relate({ form: 1 }), `${takes} \`form\`: a where and a limit are the lookup's`);
+  refused(() => relate({ form: 1 }), `${takes} \`form\``);
   assert.deepEqual(relate({ where: undefined }).products.reviews, { collection: 'reviews', on: 'product' });
 });
 

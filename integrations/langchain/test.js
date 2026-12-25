@@ -152,10 +152,16 @@ both('a filter that is no object of fields is refused, and a list is a list', as
   for (const mode of ['similarity', 'text', 'hybrid']) {
     await assert.rejects(store.search('database', 10, { mode, filters: { source: 'blog' } }), { message: 'search takes `mode` and `filter`, not `filters`' });
   }
+  // The filter, or the mode, where the options go.
+  for (const [options, what] of [[(d) => d.metadata.source === 'blog', 'a function'], [new Map([['filter', { source: 'blog' }]]), 'a Map'], [Promise.resolve({}), 'a Promise'], ['hybrid', 'a string'], [true, 'a boolean'], [[], 'a list']]) {
+    await assert.rejects(store.search('database', 10, options), { message: `search takes \`mode\` and \`filter\`, not ${what}` });
+  }
+  await assert.rejects(store.similaritySearch('database', 10, { [Symbol('source')]: 'blog' }), { message: 'Symbol(source) is not in metadataFields: only those can be filtered on' });
   await assert.rejects(store.similaritySearch('database', 10, { source: { $in: 'wiki' } }), { message: 'source: $in takes a list of values, not "wiki"' });
   await assert.rejects(store.similaritySearch('database', 10, { source: { $in: 5 } }), { message: 'source: $in takes a list of values, not 5' });
   // None given, and a set of values.
   for (const filter of [undefined, null, {}]) assert.equal((await store.similaritySearch('database', 10, filter)).length, 4);
+  for (const options of [undefined, null, {}, { mode: undefined }]) assert.equal((await store.search('database', 10, options)).length, 4);
   assert.equal((await store.similaritySearch('database', 10, { source: { $in: new Set(['blog', 'paper']) } })).length, 2);
 });
 
@@ -169,6 +175,11 @@ both('delete takes ids or deleteAll, and nothing else', async (client) => {
     [{ filter: { source: 'blog' } }, `${words} \`filter\``],
     [{ id: 'e' }, `${words} \`id\``],
     [['e'], `${words} a list`],
+    [new Set(['e']), `${words} a Set`],
+    ['e', `${words} a string`],
+    [5, `${words} a number`],
+    [() => ['e'], `${words} a function`],
+    [Promise.resolve({ ids: ['e'] }), `${words} a Promise`],
     [{ ids: ['e'], deleteAll: true }, 'delete takes ids or deleteAll, not both'],
     [{ ids: 'e' }, 'delete takes ids as a list'],
     [{ deleteAll: 'false' }, 'deleteAll is true or false: "false"'],
@@ -253,6 +264,7 @@ test('names and options that are not a store refuse to make one', () => {
   const takes = 'FennecVectorStore takes `client`, `collection`, `metric`, `metadataFields`, `quant` and `fullText`, not';
   assert.throws(() => new FennecVectorStore(embeddings, { client, collectionName: 'mine' }), { message: `${takes} \`collectionName\`` });
   assert.throws(() => new FennecVectorStore(embeddings, { client, metadata_fields: { tenant: 'text' } }), { message: `${takes} \`metadata_fields\`` });
+  assert.throws(() => new FennecVectorStore(embeddings, new Map([['client', client]])), { message: `${takes} a Map` });
   assert.equal(new FennecVectorStore(embeddings, { client, collection: undefined, collectionName: undefined }).collection, 'langchain');
   assert.throws(() => new FennecVectorStore(embeddings, { client, metric: 'hamming' }), /metric/);
   assert.throws(() => new FennecVectorStore(embeddings, { client, quant: 'bit', metric: 'l2' }), /cosine/);

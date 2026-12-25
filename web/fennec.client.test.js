@@ -552,19 +552,28 @@ test('run, batch and call are held to how a statement is sent', async () => {
   const { db, sent } = noted();
   const text = 'del docs where x = 9 limit 2';
   const takes = '`idempotencyKey`, `signal`, `wait`, `read` and `after`';
-  const says = ': the statement itself says the rest, `... require 1`';
+  const says = ': the statement itself says it, `... require 1`';
   for (const name of ['require', 'reason', 'returning', 'all', 'ifAbsent']) {
     await assert.rejects(db.run(text, [], { [name]: 1 }), { message: `run takes ${takes}, not \`${name}\`${says}` });
     await assert.rejects(db.batch([text], { [name]: 5 }), { message: `batch takes ${takes}, not \`${name}\`${says}` });
   }
-  await assert.rejects(db.run(text, [], { idempotencykey: 'k' }), /not `idempotencykey` -- did you mean `idempotencyKey`\?$/);
+  for (const name of ['timeout', 'headers']) await assert.rejects(db.run(text, [], { [name]: 1 }), { message: `run takes ${takes}, not \`${name}\`` });
+  for (const name of ['idempotencykey', 'key']) await assert.rejects(db.run(text, [], { [name]: 'k' }), { message: `run takes ${takes}, not \`${name}\` -- did you mean \`idempotencyKey\`?` });
   await assert.rejects(db.call('stamp', {}, { claim: { sub: 'a' } }), /call takes .* and `claims`, not `claim` -- did you mean `claims`\?$/);
   await assert.rejects(db.run(text, [], 'k'), { message: 'run takes its options as an object, { idempotencyKey, signal, wait, read, after }, not a string' });
   // What a caller sends as raw parameters, by the way its values go.
   await assert.rejects(db.run('del docs where owner != $1', [() => 'ada']), { message: 'value is a function -- did you mean to call it?' });
   await assert.rejects(db.run('put docs $1', [[{ id: 1, price: NaN }]]), { message: "price is NaN, a number JSON cannot carry -- did you mean 'null'?" });
-  await assert.rejects(db.batch([['put docs {v: $1}', [Float32Array.of(1, Infinity)]]]), /value is Infinity, a number JSON cannot carry/);
+  await assert.rejects(db.batch([['put docs {v: $1}', [Float32Array.of(1, Infinity)]]]), { message: 'value[1] is Infinity, a number JSON cannot carry' });
+  await assert.rejects(db.run('put docs {j: $1}', [[1, , 2]]), { message: 'value[1] is undefined' });
+  await assert.rejects(db.run('put docs {j: $1, k: $2}', [, 2]), { message: "value is undefined -- did you mean 'null'?" });
+  for (const [v, what] of [['ada', 'a string'], [{ 0: 'ada' }, 'an Object'], [null, 'null']]) {
+    await assert.rejects(db.run('get docs where owner = $1', v), { message: `the parameters are a list, $1 first, not ${what}` });
+  }
   assert.deepEqual(sent, []);
+  // One that says how it is written goes as that (dinero.js's money).
+  await db.run('put docs $1', [[{ id: 1, price: { getAmount: () => 5, toJSON: () => ({ amount: 5, wide: 2 ** 60 }) } }]]);
+  assert.equal(sent.pop().body, '{"query":"put docs $1","params":[[{"id":1,"price":{"amount":5,"wide":1152921504606846976}}]]}');
   const signal = new AbortController().signal;
   await db.run(text, [], { idempotencyKey: 'k', signal, wait: 100, read: false, after: { seq: 1, history: null } });
   await db.batch([text], { idempotencyKey: 'k', wait: undefined });
@@ -582,7 +591,19 @@ test('an empty idempotency key is refused before anything is sent', async () => 
   await assert.rejects(db.call('stamp', {}, { idempotencyKey: '' }), words);
   const all = noted({ idempotencyKey: '' });
   await assert.rejects(all.db.from('docs').insert({ n: 1 }), words);
+  // `cond && key`, a NaN and an object went under no key, or as their text.
+  for (const [v, what] of [[false, 'a boolean'], [true, 'a boolean'], [NaN, 'NaN'], [Infinity, 'Infinity'], [{}, 'an Object'], [() => 'k', 'a function'], [Promise.resolve('k'), 'a Promise']]) {
+    const not = { message: `an Idempotency-Key is 1 to 255 bytes, not ${what}` };
+    await assert.rejects(db.run('put docs {n: 1}', [], { idempotencyKey: v }), not);
+    await assert.rejects(db.batch(['put docs {n: 1}'], { idempotencyKey: v }), not);
+    await assert.rejects(db.from('docs').insert({ n: 1 }, { idempotencyKey: v }), not);
+  }
   assert.deepEqual([...sent, ...all.sent], []);
+  // An order's number is its key, the first one's too.
+  for (const v of [0, 7, 10n]) {
+    await db.run('put docs {n: 1}', [], { idempotencyKey: v });
+    assert.equal(sent.pop().headers['idempotency-key'], String(v));
+  }
 });
 
 // `owner=eq.ada,eq.bo` was one equality with a text no row holds, a stream
@@ -600,9 +621,15 @@ test('subscribe takes one condition a field, and a plain object of them', () => 
     ['owner=eq.ada', 'string'],
     [['owner=eq.ada'], 'list'],
   ]) words(() => db.subscribe('docs', v, () => {}), not(what));
+  words(() => db.subscribe('docs', { [Symbol('owner')]: 'eq.ada' }, () => {}), "expected an object of fields as the shape of a subscription: Symbol(owner) is no field's name");
+  // Written as its text, each was a wrong filter: the row whose owner is
+  // '[object Object]', 'undefined' or 'null'.
+  for (const [v, what] of [[{ eq: 'ada' }, 'an Object'], [undefined, 'undefined'], [null, 'null'], [() => 'eq.ada', 'a function'], [Promise.resolve('eq.ada'), 'a Promise'], [new Date(0), 'a Date']]) {
+    words(() => db.subscribe('docs', { owner: v }, () => {}), `subscribe: owner is a text, { owner: 'eq.ada' }, not ${what}`);
+  }
   assert.equal(server.streams.length, 0);
-  const stops = [undefined, null, {}, { owner: 'in.(ada,bo)', select: ['id', 'owner'] }].map((v) => db.subscribe('docs', v, () => {}));
-  assert.deepEqual(server.streams.map((s) => decodeURIComponent(s.search)), ['', '', '', '?owner=in.(ada,bo)&select=id,owner']);
+  const stops = [undefined, null, {}, { owner: 'in.(ada,bo)', select: ['id', 'owner'] }, { where: false, select: 'id' }].map((v) => db.subscribe('docs', v, () => {}));
+  assert.deepEqual(server.streams.map((s) => decodeURIComponent(s.search)), ['', '', '', '?owner=in.(ada,bo)&select=id,owner', '?where=false&select=id']);
   for (const stop of stops) stop();
 });
 

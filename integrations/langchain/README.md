@@ -39,7 +39,8 @@ from JavaScript:
   list of ids or of metadatas holds one for each document.
 - What the store does not read, it refuses: an option of another name
   (`collectionName`), a filter that is a function, as LangChain's store in
-  memory takes, a text for `$in`, and a `k` that is no whole number.
+  memory takes, given as a filter or where `search`'s options go, a text for
+  `$in`, and a `k` that is no whole number.
 - `metric`, `quant` and `metadataFields` make the collection. A store opened
   with another `metric` or `quant` over one that stands searches and scores
   by the collection's own.

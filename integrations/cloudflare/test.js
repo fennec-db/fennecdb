@@ -92,6 +92,9 @@ each('options nobody reads are refused before anything is stored', async (make) 
     await refused({ Key: 'mine' }, `${names} \`Key\``);
     await refused('mine', 'fennecdb: the options are an object, { key: \'mine\' }: "mine"');
     await refused(null, "fennecdb: the options are an object, { key: 'mine' }: null");
+    for (const [v, what] of [[new Map([['key', 'b']]), 'Map'], [Promise.resolve({ key: 'b' }), 'Promise'], [() => ({ key: 'b' }), 'function'], [['b'], 'list']]) {
+      await refused(v, `fennecdb: the options are an object, { key: 'mine' }: a ${what}`);
+    }
     for (const [piece, said] of [['x', '"x"'], [NaN, 'NaN'], [0, '0'], [-5, '-5'], [1.5, '1.5']]) {
       await refused({ piece }, `fennecdb: piece is a whole number of bytes from 1: ${said}`);
     }
@@ -109,6 +112,9 @@ each('options nobody reads are refused before anything is stored', async (make) 
   assert.equal((await maintain(db, storage, options)).swept, 0);
   assert.deepEqual(rows(await back(storage, options)), rows(db));
   assert.deepEqual(rows(await back(storage)), rows(kept));
+  // An instance of a class of the app's, holding its options, is one too.
+  await persist(db, storage, new (class { key = 'theirs'; })());
+  assert.deepEqual(rows(await back(storage, Object.assign(Object.create(null), { key: 'theirs' }))), rows(db));
 });
 
 each('a write is one row, and a new image its rows', async (make, kind) => {

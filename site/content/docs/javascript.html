@@ -153,9 +153,10 @@ held, each later part adds its rows, and <code>more</code> is false on the
 last. A part 0 coming again is the seed begun again. The shape is the REST surface's: a field's filter,
 <code>where</code> and <code>select</code>. A field takes one condition,
 <code>in.(a,b)</code> for several values: a list is <code>select</code>'s
-alone, and is refused elsewhere. So is a shape that is no plain object of
-them — a <code>URLSearchParams</code>, a promise not awaited — which read as
-no filter was every row.</p>
+alone, and is refused elsewhere, as is a value that is no text: the
+builder's <code>{ eq: 'design' }</code>, an <code>undefined</code>. So is a
+shape that is no plain object of them — a <code>URLSearchParams</code>, a
+promise not awaited — which read as no filter was every row.</p>
 
 <pre data-lang="ts">import { connect } from '@fennecdb/web/client';
 
@@ -250,8 +251,10 @@ const stop = db.live(stock.select('available').where('sku', 'TENT-1'), (rows) =>
     and a signal among its own options, an <code>update</code> or a
     <code>delete</code> a <code>wait</code> too, and
     <code>db.withIdempotencyKey(key)</code> is a copy of the client whose
-    every write goes under the key. An empty key, as an unset variable gives
-    one, is refused: sent bare, the write was made at every try.</li>
+    every write goes under the key. A key is a text or a number; an empty
+    one, as an unset variable gives it, and the <code>false</code> of
+    <code>ready &amp;&amp; key</code> are refused: sent bare, the write was
+    made at every try.</li>
   <li><b>A write answers where it left the database,</b>
     <code>seq</code>, and the client keeps the last as <code>db.seq</code>.</li>
   <li><b>A request goes again only where that is safe.</b> One the server
@@ -284,7 +287,9 @@ const stop = db.live(stock.select('available').where('sku', 'TENT-1'), (rows) =>
     <code>run</code> and <code>batch</code>, and <code>{ signal }</code>
     gives it up (<a href="/docs/queues#wait">Waiting for a job</a>). A
     database in the page and a synced replica refuse it, and an
-    <code>idempotencyKey</code> with it: a server keeps both.</li>
+    <code>idempotencyKey</code> with it: a server keeps both. Any other
+    option the page holds as the client does, and a call whose
+    <code>signal</code> is aborted runs nothing there either.</li>
   <li><b><code>connect(url, { reads: 'nearest' })</code> reads near:</b>
     the builder's reads, and a <code>run</code> or <code>batch</code> given
     <code>{ read: true }</code>, are answered by the tenant's read replica in
@@ -613,8 +618,9 @@ is measured <a href="#in-a-page">below</a>, by a harness of its own.</p>
 stores; <code>restore</code> then needs the same key. Where the key comes
 from is up to the page — never keep it in IndexedDB beside the data. Given
 under another name (<code>cryptokey</code>), or in place of the options, the
-key is refused before anything is stored: passed over, the database went
-into IndexedDB in the clear. <code>openFile</code> takes none, and says
+key is refused before anything is stored, and so is what is no key, a text or
+a <code>false</code>: passed over, the database went into IndexedDB in the
+clear. <code>openFile</code> and <code>putState</code> take none, and say
 so.</p>
 
 <pre data-lang="ts">import { persist, restore } from './fennec.js';
@@ -1243,7 +1249,9 @@ articles.where('meta.lang', '=', 'tr');                      // a path into a js
 
 <p>A filter is a plain object of fields, and <code>{}</code> is no filter.
 What shows no fields of its own is refused rather than read as that: a
-promise not awaited, a <code>Map</code>, a <code>URLSearchParams</code>.</p>
+promise not awaited, a <code>Map</code>, a <code>URLSearchParams</code>. So is
+one named by a symbol, as Sequelize writes <code>{ [Op.or]: [...] }</code>:
+here it is <code>or(...)</code>.</p>
 
 <p>A path into a <a href="fennecql-schema.html#json"><code>json</code> field</a>
 goes wherever a field does — <code>where</code>, <code>select</code>,
@@ -1259,8 +1267,8 @@ types take <code>'meta.lang'</code> as a path of it.</p>
 <tr><td><b>Operators</b></td><td><code>=</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>~</code> <code>has</code> <code>in</code></td></tr>
 <tr><td><b>Word forms</b></td><td><code>eq</code> <code>ne</code> <code>lt</code> <code>lte</code> <code>gt</code> <code>gte</code> <code>like</code> <code>has</code> <code>in</code></td></tr>
 <tr><td><b>Null</b></td><td><code>{ summary: null }</code> becomes <code>is null</code>; <code>{ summary: { not: null } }</code> becomes <code>is not null</code></td></tr>
-<tr><td><b>Combining</b></td><td><code>or(...)</code> <code>not(...)</code> <code>and(...)</code> — <code>where</code> already <code>and</code>s; <code>or</code> takes one condition at least, so <code>or(...teams.map((t) =&gt; ({ team: t })))</code> of no team is refused and never every row</td></tr>
-<tr><td><b>Values</b></td><td>what JSON carries, a <code>Date</code> as its ISO text and a <code>Float32Array</code> as its numbers; a NaN, an infinity, a function and a symbol, which JSON would write as a <code>null</code> nobody meant, are refused; <code>undefined</code> is refused in a filter, and a document's or an update's field that is <code>undefined</code> is left out</td></tr>
+<tr><td><b>Combining</b></td><td><code>or(...)</code> <code>not(...)</code> <code>and(...)</code> — <code>where</code> already <code>and</code>s; <code>or</code> takes one condition at least, so <code>or(...teams.map((t) =&gt; ({ team: t })))</code> of no team is refused and never every row; <code>not</code> takes one, and for several an <code>or(...)</code> or an <code>and(...)</code> of them</td></tr>
+<tr><td><b>Values</b></td><td>what JSON carries, a <code>Date</code> as its ISO text and a <code>Float32Array</code> as its numbers; a NaN, an infinity, a function, a symbol and a hole in a list, which JSON would write as a <code>null</code> nobody meant, are refused; an object with a <code>toJSON</code> goes as what that answers; <code>undefined</code> is refused in a filter, and a document's or an update's field that is <code>undefined</code> is left out</td></tr>
 <tr><td><b>Inner queries</b></td><td><code>where('customer', 'in', db.from('customers').select('id').where({ country: 'TR' }))</code> — <code>customer in (get customers select id where country = $1)</code>, run once before the query, its one column the list (<a href="fennecql-lookup.html#subqueries">Subqueries</a>)</td></tr>
 <tr><td><b>One value twice</b></td><td><code>const amount = param(300)</code>, then <code>amount</code> wherever a value goes: every use writes the same <code>$n</code> — <code>balance - $1 … balance &gt;= $1</code> — where a value given twice is two parameters</td></tr>
 <tr><td><b>Escape hatch</b></td><td><code>raw('cosine(embed, ?) > ?', vector, 0.5)</code>, a condition and never a clause</td></tr>
@@ -1654,7 +1662,10 @@ easy to get wrong.</p>
     keep. Every write, <code>lookup</code>, <code>near</code> and
     <code>match</code> say what they take, and which name looks meant.
     TypeScript refuses a misspelt literal; this holds in JavaScript too, and
-    for options held in a variable.</li>
+    for options held in a variable. A list of no fields given to
+    <code>select</code> is refused too: of the fields a user may see, an
+    empty one showed them all, which <code>select()</code> and
+    <code>'*'</code> ask for.</li>
   <li><b><code>near</code>, <code>match</code>, <code>offset</code>,
     <code>select</code> and <code>lookup</code> error out on a write.</b>
     FennecQL has none of them on <code>set</code> or <code>del</code>, and

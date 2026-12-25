@@ -28,13 +28,34 @@ const RESERVED = new Set(['id', 'lc_id', 'content', 'metadata', 'embedding']);
 const METRICS = new Set(['cosine', 'l2', 'dot']);
 const QUANT = new Set([undefined, null, 'int8', 'bit']);
 
+/** What stands where an object was meant, in a refusal's words: its kind, never its value. */
+function kindOf(v) {
+  const k = typeof v !== 'object' ? typeof v : Array.isArray(v) ? 'list' : (v.constructor?.name ?? 'object');
+  return `${/^[AEIO]/i.test(k) ? 'an' : 'a'} ${k}`;
+}
+
+/**
+ * The names an object holds, null for what is none of names: a text, a
+ * list, a function, or a Set and a promise, which show none and read as
+ * `{}`. A plain `{}`, of any realm, is one of none.
+ */
+function namesIn(v) {
+  if (typeof v !== 'object' || Array.isArray(v)) return null;
+  const names = Object.keys(v);
+  const proto = Object.getPrototypeOf(v);
+  return names.length || proto === null || Object.getPrototypeOf(proto) === null ? names : null;
+}
+
 /**
  * Refuses an option nobody reads: a `collectionName` wrote to the
  * collection every store without a name shares, a `filters` answered every
- * tenant's documents, and a `delete({ filter })` deleted none of them.
+ * tenant's documents, and a `delete({ filter })` deleted none of them -- as
+ * did a function where `search`'s options go, and a Set of ids.
  */
 function only(opts, takes, words) {
-  const k = Object.keys(opts ?? {}).find((n) => !takes.includes(n) && opts[n] !== undefined);
+  const names = namesIn(opts ?? {});
+  if (!names) throw new Error(`${words}, not ${kindOf(opts)}`);
+  const k = names.find((n) => !takes.includes(n) && opts[n] !== undefined);
   if (k !== undefined) throw new Error(`${words}, not \`${k}\``);
 }
 
@@ -133,7 +154,6 @@ export class FennecVectorStore extends VectorStore {
 
   /** Deletes these ids, or with `deleteAll: true` every document. */
   async delete(args = {}) {
-    if (Array.isArray(args)) throw new Error('delete takes { ids } or { deleteAll: true }, not a list');
     only(args, ['ids', 'deleteAll'], 'delete takes { ids } or { deleteAll: true }');
     const { ids, deleteAll } = args ?? {};
     // The text 'false' is true to JavaScript, and emptied the store.
@@ -187,9 +207,9 @@ export class FennecVectorStore extends VectorStore {
    * own depth and fuses the rankings. The scores are BM25's, or the
    * fusion's. `'similarity'` is `similaritySearchWithScore`.
    */
-  async search(query, k = 4, options = {}) {
+  async search(query, k = 4, options) {
     only(options, ['mode', 'filter'], 'search takes `mode` and `filter`');
-    const { mode = 'similarity', filter } = options;
+    const { mode = 'similarity', filter } = options ?? {};
     if (mode === 'similarity') return this.similaritySearchWithScore(query, k, filter);
     if (!this.fullText) throw new Error(`mode ${mode} needs the store made with fullText`);
     let rank;
@@ -261,15 +281,13 @@ export class FennecVectorStore extends VectorStore {
     if (filter === undefined || filter === null) return ['', []];
     // LangChain.js's store in memory takes a function, and code moved here
     // from it showed every tenant's documents: it has no keys to read.
-    const names = typeof filter === 'object' ? Object.keys(filter) : [];
-    if (!names.length) {
-      const proto = typeof filter === 'object' ? Object.getPrototypeOf(filter) : undefined;
-      if (proto === null || (proto && Object.getPrototypeOf(proto) === null)) return ['', []];
+    const names = namesIn(filter);
+    if (!names) throw new Error(`filter is an object of metadataFields, { tenant: 'a' }, not ${kindOf(filter)}`);
+    // Nor does any walk of its keys meet a name that is a symbol.
+    for (const k of Object.getOwnPropertySymbols(filter)) {
+      if (Object.prototype.propertyIsEnumerable.call(filter, k)) throw new Error(`${String(k)} is not in metadataFields: only those can be filtered on`);
     }
-    if (!names.length || Array.isArray(filter)) {
-      const what = typeof filter !== 'object' ? typeof filter : Array.isArray(filter) ? 'list' : filter.constructor?.name;
-      throw new Error(`filter is an object of metadataFields, { tenant: 'a' }, not a ${what}`);
-    }
+    if (!names.length) return ['', []];
     const terms = [];
     const params = [];
     for (let [name, want] of Object.entries(filter)) {

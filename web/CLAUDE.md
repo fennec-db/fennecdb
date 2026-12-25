@@ -18,7 +18,8 @@ before anything is read or written
 ([options](../docs/design/js-client.md#options)): an option gained goes in
 its call's list, in `fennec.d.ts` and on its page. A filter, a replica's
 document and a call's arguments are an object of fields (`fieldsOf`), never
-one that shows none, which read as `{}` was every row.
+one that shows none, which read as `{}` was every row, nor a filter one named
+by a symbol (`namedIn`).
 
 **[A Durable Object keeps a database as a file
 would.](../docs/design/js-client.md#durable-objects)** `persist` writes an
@@ -169,7 +170,9 @@ write's promise means the server's answer -- an insert `if absent` a line a
 document, so that the answer says which the server passed over, their rows
 taken back
 ([js-client.md](../docs/design/js-client.md#an-insert-if-absent-on-a-replica),
-`#passedOver`). `web/fennec.sync.test.js` holds each branch.
+`#passedOver`). A write goes by the row's key too only where it names a
+temporary id (`byTemporary`, the core's `by_temporary`): beside any other,
+an increment lands twice. `web/fennec.sync.test.js` holds each branch.
 
 **[A number from 2^53 on goes out as every
 digit.](../docs/design/indexes.md#sorted)** Whatever sends values to a

@@ -187,8 +187,9 @@ as a break:</p>
     href="javascript.html#what-the-builder-will-not-do">What the builder will
     not do</a>). So are a NaN, an infinity and a function among the values,
     which were stored as <code>null</code>, <code>or()</code> of no
-    condition, and an option nobody reads in the LangChain.js and Cloudflare
-    packages. And what is taken is done: a builder's write goes under its
+    condition, <code>not(a, b)</code>, which was <code>not(a)</code>, a
+    <code>select</code> of an empty list, which was every field, and an
+    option nobody reads in the LangChain.js and Cloudflare packages. And what is taken is done: a builder's write goes under its
     <code>idempotencyKey</code>, which was typed and never sent,
     <code>insert(doc, { ifAbsent: true })</code> on a synced replica keeps
     the row that is there, and <code>first()</code> over a total answers the

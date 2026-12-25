@@ -101,11 +101,16 @@ const OPTIONS = ['key', 'piece', 'min', 'every', 'quiet', 'grace', 'sweep'];
  * would have passed over them: a `{ name: 'b' }`, or the key as text -- as
  * the browser's own `persist` takes it -- kept the database under the
  * default key, over the one there, and a `piece` of `'x'` stored what no
- * restore reads.
+ * restore reads. So did a Map, a promise and a function, which show no
+ * option to one who asks an object for its names.
  */
 function given(options) {
-  if (Object(options) !== options) {
-    throw new Error(`fennecdb: the options are an object, { key: 'mine' }: ${JSON.stringify(options)}`);
+  const none = Object(options) !== options;
+  const proto = none ? undefined : Object.getPrototypeOf(options);
+  const plain = proto === null || (proto && Object.getPrototypeOf(proto) === null);
+  if (none || typeof options !== 'object' || Array.isArray(options) || !(plain || Object.keys(options).length)) {
+    const kind = none ? JSON.stringify(options) : `a ${Array.isArray(options) ? 'list' : typeof options !== 'object' ? typeof options : (options.constructor?.name ?? 'object')}`;
+    throw new Error(`fennecdb: the options are an object, { key: 'mine' }: ${kind}`);
   }
   const stray = Object.keys(options).find((k) => !OPTIONS.includes(k) && options[k] !== undefined);
   if (stray !== undefined) {
