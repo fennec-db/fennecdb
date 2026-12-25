@@ -50,6 +50,7 @@ const READ_ONLY_REFUSAL: &str = "opened --read-only, the shell writes nothing: w
      HTTP to the server that has the file open, or open it without --read-only once nothing has";
 
 const USAGE: &str = r#"usage: fennec [file.fennec] [-c, --command "<query>"]
+                                        no file: a database in memory
        fennec --read-only <file.fennec> the file as it stood at the open, beside
                                         a server writing it: no lock, no write
        fennec -V, --version             prints `fennec <version>` and exits
@@ -170,7 +171,10 @@ Shell commands
 
 fn main() {
     fennec_ql::install();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = fennec_abi::given::arguments().unwrap_or_else(|why| {
+        eprintln!("{why}");
+        exit::now(Code::Refused)
+    });
 
     // The subcommand has to be caught before the positional path: the arm
     // below treats anything not starting with a dash as a file path.
@@ -224,6 +228,15 @@ fn main() {
             "-c" | "--command" => {
                 i += 1;
                 match args.get(i) {
+                    // The last of two was the one run, a write in the first
+                    // dropped without a word.
+                    Some(_) if command.is_some() => {
+                        eprintln!(
+                            "{} a second time: one text holds several statements, `;` between them",
+                            args[i - 1]
+                        );
+                        exit::now(Code::Refused);
+                    }
                     Some(text) => command = Some(text.clone()),
                     None => {
                         eprintln!("{} expects a statement", args[i - 1]);
@@ -246,7 +259,33 @@ fn main() {
                 println!("fennec {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
-            other if !other.starts_with('-') => path = Some(other.to_string()),
+            other if !other.starts_with('-') => {
+                let named = match (&path, other) {
+                    // The last word was the file: `fennec app.fennec 'get
+                    // docs'`, as sqlite3 is asked, made a file named `get
+                    // docs`, answered nothing and exited 0.
+                    (Some(file), _) => Err(format!(
+                        "extra argument: {other}: the file is {file}, and a statement goes after -c \
+                         (fennec <file> -c \"<statement>\")"
+                    )),
+                    // `fennec "$DATA"` with DATA unset: refused at its open, a
+                    // file named `.lock` made first.
+                    (None, "") => Err(
+                        "the file's name is empty -- a variable given it unset? Name a file, or \
+                         none for a database in memory"
+                            .to_string(),
+                    ),
+                    (None, name) => {
+                        let instead = "name no file for a database in memory";
+                        fennec_abi::given::on_disk("fennec", name, instead)
+                    }
+                };
+                if let Err(why) = named {
+                    eprintln!("{why}");
+                    exit::now(Code::Refused);
+                }
+                path = Some(other.to_string());
+            }
             other => {
                 eprintln!("unknown option: {other}");
                 exit::now(Code::Refused);

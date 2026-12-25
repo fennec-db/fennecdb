@@ -21,6 +21,7 @@
 //! a database is named in a comment and typed no further.
 
 use crate::exit::Code;
+use fennec_abi::given;
 use fennec_core::prelude::*;
 use fennec_core::schema::{Quant, TextIndexSpec, VectorIndexSpec};
 use fennec_core::value::VecPrec;
@@ -65,6 +66,18 @@ pub fn main(args: &[String]) -> Code {
 
     let mut i = 0;
     while i < args.len() {
+        // What each flag below that takes a value says of one missing is its
+        // own; one given a flag of this command's is refused for them all.
+        let wants = matches!(
+            args[i].as_str(),
+            "--lang" | "--import" | "-o" | "--out" | "--name"
+        );
+        if wants && i + 1 < args.len() {
+            let own = |word: &str| given::lists(USAGE, word);
+            if let Err(why) = given::value(args, i + 1, &args[i], "fennec types", own) {
+                return fail(&why);
+            }
+        }
         match args[i].as_str() {
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -107,7 +120,12 @@ pub fn main(args: &[String]) -> Code {
                     None => return fail("--name expects a name"),
                 }
             }
-            other if !other.starts_with('-') => path = Some(other),
+            other if !other.starts_with('-') => {
+                if path.is_some() {
+                    return fail(&format!("extra argument: {other}"));
+                }
+                path = Some(other);
+            }
             other => return fail(&format!("unknown option: {other}")),
         }
         i += 1;

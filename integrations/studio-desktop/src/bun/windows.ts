@@ -12,7 +12,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BrowserView, BrowserWindow, PATHS, Session } from "electrobun/main";
 import type { Notice } from "../shared/rpc.ts";
-import { loadAgainIfDropped } from "./firstload.ts";
+import { loadAgainIfDropped, loadAgainIfMoved } from "./firstload.ts";
+import { loadAgainIfLost, lostFilePreload } from "./lostfile.ts";
 import { LINK_OUT, linkOut, newWindowPreload, openLink } from "./opener.ts";
 import { sessionPreload, type StudioSession } from "./session.ts";
 import { goesWithWindow, inUse, removeStoreFolder, storeClosed, storeOpened, sweepStores, webview2Root } from "./stores.ts";
@@ -217,7 +218,7 @@ export async function openStudioWindow(opts: { key: string; title: string; sessi
 	});
 	const view = new BrowserView({
 		url: `${origin}/_studio/`,
-		preload: sessionPreload(opts.session) + newWindowPreload() + extra,
+		preload: sessionPreload(opts.session) + lostFilePreload(origin) + newWindowPreload() + extra,
 		sandbox: true,
 		partition: opts.partition,
 		windowId: win.id,
@@ -232,6 +233,10 @@ export async function openStudioWindow(opts: { key: string; title: string; sessi
 	holdTo(view, `${origin}/*`);
 	// Linux: a first load WebKitGTK dropped before anything committed is loaded again (firstload.ts).
 	loadAgainIfDropped(view as any, `${origin}/_studio/`, __TESTABLE__ ? (tries) => hooks?.report("load-again", { key: opts.key, tries }) : undefined);
+	// Windows: a first load an address of the machine changed under, which ends it unsaid, is loaded again (firstload.ts).
+	loadAgainIfMoved(view as any, `${origin}/_studio/`, __TESTABLE__ ? (tries) => hooks?.report("load-again", { key: opts.key, tries, moved: true }) : undefined);
+	// Windows: a page that lost its script or its stylesheet as it loaded is loaded again (lostfile.ts).
+	loadAgainIfLost(view as any, __TESTABLE__ ? (tries, file) => hooks?.report("load-again", { key: opts.key, tries, file }) : undefined);
 	const last = { at: 0 };
 	(view as any).on("new-window-open", (e: any) => {
 		const d = detailOf(e);

@@ -7,28 +7,13 @@ mod bucket;
 
 use crate::exit::{self, Code};
 use crate::stop::{on_signals, STOP};
+use fennec_abi::given;
 use fennec_archive::archive::{self, Archive, Target};
 use fennec_archive::node_archive::{self, NodeArchive};
 use fennec_archive::seal::Key;
 use fennec_http::replication::Upstream;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-/// `90s`, `30m`, `6h`, `7d`.
-fn duration(v: &str) -> Option<Duration> {
-    let (n, unit) = v.split_at(v.len().checked_sub(1)?);
-    let n: u64 = n.parse().ok().filter(|&n| n > 0)?;
-    let secs = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86_400,
-        _ => return None,
-    };
-    // 36 500 days at most: past it `Instant::now() + d` overflows -- a panic
-    // a supervisor restarts into -- long before `u64` seconds do.
-    Some(Duration::from_secs(n.checked_mul(secs)?)).filter(|d| d.as_secs() <= 36_500 * 86_400)
-}
 
 // Each command's help, made of the parts below that it reads: a command's
 // `--help` names the flags it takes alone, as its dump in
@@ -203,9 +188,9 @@ const TENANTS_RESTORE: &str = r#"
 const BUCKET: &str = r#"
   s3://bucket/prefix is an S3-compatible bucket: AWS S3, Cloudflare R2,
   MinIO, SeaweedFS. --s3-endpoint <url> names a store other than AWS
-  (else AWS_ENDPOINT_URL_S3, then AWS_ENDPOINT_URL), reached path-style,
-  https:// or, said once, plain http:// -- never with a session token to
-  another machine. The key pair is AWS_ACCESS_KEY_ID and
+  (else, or where it is empty, AWS_ENDPOINT_URL_S3, then AWS_ENDPOINT_URL),
+  reached path-style, https:// or, said once, plain http:// -- never with a
+  session token to another machine. The key pair is AWS_ACCESS_KEY_ID and
   AWS_SECRET_ACCESS_KEY (AWS_SESSION_TOKEN with it), else the container's
   (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI or _FULL_URI, on ECS, Fargate
   and EKS Pod Identity); the region AWS_REGION or AWS_DEFAULT_REGION. A
@@ -332,11 +317,7 @@ fn first_of(path: &str) -> std::io::Result<Vec<u8>> {
 /// writes over with `--force` alone, is asked about under its lock.
 pub fn main(command: &str, args: &[String]) -> Code {
     let mut positional = Vec::new();
-    // Set and empty is unset, as an environment file leaves a line it does
-    // not use: the primary's ask for its token is then said here.
-    let mut token = std::env::var("FENNEC_REPLICATION_TOKEN")
-        .ok()
-        .filter(|t| !t.is_empty());
+    let mut token: Option<String> = None;
     let mut target = Target::End;
     // The flag that gave it.
     let mut moment: Option<&str> = None;
@@ -345,7 +326,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
     let mut put_every: Option<Duration> = None;
     let mut node_moved = false;
     let mut keep: Option<Duration> = None;
-    let mut key_file = std::env::var("FENNEC_KEY_FILE").ok();
+    let mut key_file: Option<String> = None;
     // Asked for by the flag, which says the file named is sealed: the
     // variable, which a machine sets for its archives, says nothing of one.
     let mut key_asked = false;
@@ -358,15 +339,16 @@ pub fn main(command: &str, args: &[String]) -> Code {
     let mut i = 0;
     let next = |i: &mut usize, flag: &str| -> String {
         *i += 1;
-        match args.get(*i) {
-            Some(v) => v.clone(),
-            None => fail(&format!("{flag} expects a value")),
-        }
+        let whose = format!("fennec {command}");
+        given::value(args, *i, flag, &whose, |w| reads(command, w)).unwrap_or_else(|e| fail(&e))
     };
     while i < args.len() {
         let flag = args[i].as_str();
         if flag.starts_with('-') && !reads(command, flag) {
             fail(&format!("unknown option: {flag}\n{}", usage(command)));
+        }
+        if let Some(refused) = given::again(args, i, &[given::ONE_CA]) {
+            fail(&refused);
         }
         match flag {
             "--token" => token = Some(next(&mut i, "--token")),
@@ -414,34 +396,42 @@ pub fn main(command: &str, args: &[String]) -> Code {
             }
             "--image-every" => {
                 let v = next(&mut i, "--image-every");
-                every = duration(&v).unwrap_or_else(|| {
-                    fail(&format!(
-                        "--image-every expects a duration like 1h, got `{v}`"
-                    ))
-                });
+                every = given::duration("--image-every", "1h", &v).unwrap_or_else(|e| fail(&e));
             }
             "--archive-every" => {
                 let v = next(&mut i, "--archive-every");
-                put_every = Some(duration(&v).unwrap_or_else(|| {
-                    fail(&format!(
-                        "--archive-every expects a duration like 1s or 10s, got `{v}`"
-                    ))
-                }));
+                let d = given::duration("--archive-every", "1s or 10s", &v);
+                put_every = Some(d.unwrap_or_else(|e| fail(&e)));
             }
             "--keep" => {
                 let v = next(&mut i, "--keep");
-                keep = Some(duration(&v).unwrap_or_else(|| {
-                    fail(&format!("--keep expects a duration like 7d, got `{v}`"))
-                }));
+                let d = given::duration("--keep", "7d", &v);
+                keep = Some(d.unwrap_or_else(|e| fail(&e)));
             }
             "-h" | "--help" => {
                 println!("{}", usage(command));
                 return Code::Ok;
             }
+            // `"$DIR"` with DIR unset: an archive into it was asked for again
+            // for ever, `connecting again` its only word.
+            "" => fail(&format!(
+                "an argument of `fennec {command}` is empty -- a variable given it unset?"
+            )),
             other if other.starts_with('-') => unreachable!("{other}: refused above"),
             other => positional.push(other.to_string()),
         }
         i += 1;
+    }
+    // The variables, where the command reads the flag and was given none. Set
+    // and empty the token's is unset, as an environment file leaves a line it
+    // does not use: the primary's ask for its token is then said here.
+    if reads(command, "--token") {
+        token =
+            token.or_else(|| given::token("FENNEC_REPLICATION_TOKEN").unwrap_or_else(|e| fail(&e)));
+    }
+    if reads(command, "--key-file") {
+        key_file =
+            key_file.or_else(|| given::variable("FENNEC_KEY_FILE").unwrap_or_else(|e| fail(&e)));
     }
     // `restore --tenants` writes no tenant's file over one there already,
     // forced or not.
@@ -536,8 +526,12 @@ pub fn main(command: &str, args: &[String]) -> Code {
         );
     }
     // `--token "$REPL"` with REPL unset: refused, not sent as a token.
-    if token.as_deref() == Some("") {
-        fail("--token is empty: give the primary's replication token, or leave the flag out");
+    match token.as_deref() {
+        Some("") => {
+            fail("--token is empty: give the primary's replication token, or leave the flag out")
+        }
+        Some(t) => given::carried("--token", t).unwrap_or_else(|e| fail(&e)),
+        None => {}
     }
     // An empty key file is refused, from the environment too, never taken
     // for none: none writes the archive or the backup in the clear, and an

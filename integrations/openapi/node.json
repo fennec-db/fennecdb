@@ -1498,6 +1498,16 @@
       "admin": []
      }
     ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Freeze"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
       "description": "Done",
@@ -4889,6 +4899,16 @@
     "properties": {
      "instances": {
       "$ref": "#/components/schemas/Instances"
+     }
+    }
+   },
+   "Freeze": {
+    "type": "object",
+    "description": "Left out, a freeze whatever stands.",
+    "properties": {
+     "hold": {
+      "type": "boolean",
+      "description": "Leave a freeze that stands and is not the named move's as it is."
      }
     }
    },

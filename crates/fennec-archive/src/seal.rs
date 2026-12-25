@@ -140,8 +140,10 @@ impl Key {
     /// seals files that open as theirs.
     pub fn from_file(path: &Path) -> io::Result<Key> {
         let mut text = std::fs::read_to_string(path)?;
+        let marked = fennec_abi::given::unmarked(text.as_bytes());
         let key = Key::from_hex(text.trim());
         crypto::wipe_text(&mut text);
+        marked.map_err(|why| corrupt(&format!("{} {why}", path.display())))?;
         let key = key.ok_or_else(|| {
             corrupt(&format!(
                 "{}: a key is 64 hexadecimal digits (`fennec key` writes one)",
@@ -1608,6 +1610,29 @@ mod tests {
                 best[1] / best[0]
             );
         }
+    }
+
+    /// A key saved by an editor that puts a byte order mark before it is
+    /// refused naming the file and the mark: `a key is 64 hexadecimal
+    /// digits` was said of a file that shows 64.
+    #[test]
+    fn a_key_file_behind_a_byte_order_mark_is_told_so() {
+        let path = std::env::temp_dir().join(format!(
+            "fennec-seal-marked-{}-{}",
+            std::process::id(),
+            crypto::id_u64()
+        ));
+        let hex = "ab".repeat(32);
+        std::fs::write(&path, format!("\u{feff}{hex}\n")).unwrap();
+        let said = Key::from_file(&path).err().unwrap().to_string();
+        let want = format!(
+            "{} begins with a byte order mark: save it as UTF-8 without one",
+            path.display()
+        );
+        assert_eq!(said, want);
+        std::fs::write(&path, format!("{hex}\n")).unwrap();
+        assert!(Key::from_file(&path).is_ok());
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A key file another user, or its group, can read is warned of by

@@ -1226,7 +1226,8 @@ accounts) are not read; EKS Pod Identity's container credentials are. On a machi
 the variables. The region is <code>AWS_REGION</code>, else
 <code>AWS_DEFAULT_REGION</code>; with a store of its own and neither,
 <code>us-east-1</code>, which R2 reads as <code>auto</code>. The store is
-<code>--s3-endpoint</code>, else <code>AWS_ENDPOINT_URL_S3</code>, else
+<code>--s3-endpoint</code>; without it, or with an empty one,
+<code>AWS_ENDPOINT_URL_S3</code>, else
 <code>AWS_ENDPOINT_URL</code>, else AWS. A store of its own is reached as
 written and path-style — <code>&lt;endpoint&gt;/&lt;bucket&gt;/&lt;key&gt;</code>
 — <code>https://</code> held to Mozilla's roots or <code>--tls-ca</code>'s,

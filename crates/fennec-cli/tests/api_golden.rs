@@ -611,6 +611,77 @@ fn every_refusal_comes_before_a_file_a_flag_names() {
     }
 }
 
+/// A line that names nothing, or something malformed, where a file or an
+/// address goes is refused (2) with nothing made: an archive into `""` --
+/// `"$DIR"` with DIR unset -- was asked for again for ever, an import's
+/// `--file ""` left `.lock`, and a PostgreSQL's address with no port in it
+/// ended 1, the import's own failure.
+#[test]
+fn a_line_naming_no_file_or_address_is_refused() {
+    let scratch = api_dump::Scratch::new(
+        std::env::temp_dir().join(format!("fennec-cli-names-none-{}", std::process::id())),
+    );
+    let cwd = scratch.0.as_path();
+    let node = "http://127.0.0.1:1";
+    let empty = "is empty -- a variable given it unset?";
+    let memory = ":memory: would be a file of that name: ";
+    let source = ["import", "x.sqlite", "--table", "t", "--file"];
+    for (args, refusal) in [
+        (&["archive", node, "", "--token", "t"][..], empty),
+        (&["backup", node, "", "--token", "t"], empty),
+        (&["restore", "archive", ""], empty),
+        (&["restore", "", "out.fennec"], empty),
+        (&["verify", ""], empty),
+        (&["prune", "", "--keep", "1d"], empty),
+        (&["key", ""], empty),
+        (&[&source[..], &[""]].concat(), "--file is empty -- a"),
+        (&[&source[..], &[":memory:"]].concat(), memory),
+        (&["mcp", "--file", ""], "--file is empty -- a variable"),
+        (&["mcp", "--file", ":memory:"], memory),
+        (
+            &["mcp", "--url", "http://127.0.0.1:1/_mcp", "--token-env", ""],
+            "--token-env is empty -- a variable",
+        ),
+        (
+            &["import", "postgres://app@127.0.0.1:x/db", "--table", "t"],
+            "port is not a number",
+        ),
+        (
+            &[
+                "import",
+                "postgres://app@127.0.0.1:x/db",
+                "--table",
+                "t",
+                "--follow",
+            ],
+            "port is not a number",
+        ),
+    ] {
+        let (code, said) = fennec_clean(args, cwd);
+        assert_eq!(code, 2, "{args:?}: {said}");
+        assert!(said.contains(refusal), "{args:?}: {said}");
+        api_dump::touched_nothing(args, cwd, &said);
+    }
+}
+
+/// `--tls-ca` a second time is refused by every command that takes it, as
+/// the servers refuse it: the first file's CAs were trusted by no dial.
+#[test]
+fn a_second_ca_file_is_refused() {
+    let scratch = api_dump::Scratch::new(
+        std::env::temp_dir().join(format!("fennec-cli-two-cas-{}", std::process::id())),
+    );
+    let cwd = scratch.0.as_path();
+    for command in ["backup", "archive", "mcp"] {
+        let args = [command, "--tls-ca", "a.pem", "--tls-ca", "b.pem"];
+        let (code, said) = fennec_clean(&args, cwd);
+        assert_eq!(code, 2, "{args:?}: {said}");
+        let refusal = "--tls-ca a second time: one file holds every CA";
+        assert!(said.contains(refusal), "{args:?}: {said}");
+        api_dump::touched_nothing(&args, cwd, &said);
+    }
+}
+
 /// A sealed backup restored without its key is refused (2) before
 /// `<out>.lock` is taken: taken first, the refusal left the lock file made
 /// beside a database that was never written.
