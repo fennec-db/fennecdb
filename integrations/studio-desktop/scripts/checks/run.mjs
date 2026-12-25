@@ -51,6 +51,7 @@ const CHECKS = [
       win32: 'Linux alone: the one system a first load WebKit dropped was seen on; Electrobun drops a WebView2 navigation that failed, raising no event',
     },
   },
+  { name: 'lostfile' },
   { name: 'pages' },
   { name: 'storage' },
   { name: 'environment' },
