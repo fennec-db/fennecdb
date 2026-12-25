@@ -120,7 +120,11 @@ as a break:</p>
     <code>red</code>, <code>like.red%25</code> those beginning with it, and
     <code>contains.red</code> what <code>like.red</code> found.
     <code>ilike.</code> is new, the pattern whatever the case
-    (<a href="http-reference.html#filters">Filters</a>).</li>
+    (<a href="http-reference.html#filters">Filters</a>). An app built with
+    v0.2.0 or 1.0.0-rc.1 sends a shape's <code>contains</code>, or
+    <code>~</code>, as <code>like.</code>: beside this server such a shape
+    follows only the rows equal to its text, until the app is built with
+    this client.</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a
