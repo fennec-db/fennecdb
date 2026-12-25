@@ -569,13 +569,15 @@ internal object Values {
         is Double -> if (v.isFinite()) v else throw Json.unsendable(v, what ?: member)
         is Float -> if (v.isFinite()) v else throw Json.unsendable(v.toDouble(), what ?: member)
         is Number -> v
-        is FloatArray -> v.also { for (x in v) if (!x.isFinite()) throw Json.unsendable(x.toDouble(), what ?: member) }
+        is FloatArray ->
+            if (finite(v)) v else throw Json.unsendable(v.first { !it.isFinite() }.toDouble(), what ?: member)
         is DoubleArray -> v.also { for (x in v) if (!x.isFinite()) throw Json.unsendable(x, what ?: member) }
         is java.util.Date -> Json.iso(v.time)
         is Map<*, *> -> LinkedHashMap<String, Any?>().also { m ->
             v.forEach { (k, x) -> k.toString().let { m[it] = normalize(x, what, it) } }
         }
-        is List<*> -> v.map { normalize(it, what, member) }
+        // A list of numbers is a vector's, hundreds of them.
+        is List<*> -> v.map { if (it is Double && it.isFinite()) it else normalize(it, what, member) }
         is Array<*> -> v.map { normalize(it, what, member) }
         is CharSequence -> v.toString()
         // A param is bound where a whole value stands, never from inside a
@@ -593,6 +595,17 @@ internal object Values {
             FennecException.Code.BUILDER,
             "this object cannot be used as a fennecdb value: ${v.javaClass.name}",
         )
+    }
+
+    /**
+     * Whether a vector holds finite numbers alone: one past the greatest
+     * finite magnitude's bits leaves `over` negative. With no branch a
+     * number, since a builder's vector is asked twice on its way.
+     */
+    private fun finite(v: FloatArray): Boolean {
+        var over = 0
+        for (x in v) over = over or (0x7f7fffff - (x.toRawBits() and 0x7fffffff))
+        return over >= 0
     }
 
     /**

@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.DoubleAdder
 import java.util.concurrent.atomic.LongAccumulator
 import java.util.concurrent.atomic.LongAdder
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
@@ -183,6 +184,22 @@ class NumbersTest {
         assertEquals(1, docs.where("id", 1).update(mapOf("x" to 1e300, "xs" to listOf(-0.0), "meta" to null)))
         assertEquals(1, docs.where("x", null).count())
         db.close()
+    }
+
+    @Test
+    fun aNaNIsFoundWhereverItStandsInAVector() {
+        val docs = Query.from("docs")
+        for (at in 0 until 9) {
+            val v = FloatArray(9) { if (it % 2 == 0) Float.MAX_VALUE else -Float.MAX_VALUE }
+            assertContentEquals(v, docs.near("v", v).toFennecQL().params.single() as FloatArray)
+            for (n in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+                v[at] = n
+                for (given in listOf(v, DoubleArray(9) { v[it].toDouble() }, v.map { it.toDouble() }, v.toList())) {
+                    val e = assertFailsWith<FennecException> { docs.near("v", given).toFennecQL() }
+                    assertEquals("v is ${n.toDouble()}, a number JSON cannot carry -- did you mean 'null'?", e.message, "$n at $at")
+                }
+            }
+        }
     }
 
     /** A refusal that names a value names an integer past 64 bits too, by its text, and says what was wrong with the call. */
