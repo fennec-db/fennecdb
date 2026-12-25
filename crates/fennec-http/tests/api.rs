@@ -164,6 +164,26 @@ fn rows(body: &str) -> usize {
     }
 }
 
+/// What `r`, a 400, says it was refused for.
+#[track_caller]
+fn why(r: Res) -> String {
+    assert_eq!(r.status, 400, "{}", r.body);
+    match fennec_core::json::parse_object(&r.body).unwrap().remove(0) {
+        (k, Value::Text(why)) if k == "error" => why,
+        other => panic!("no error: {other:?}"),
+    }
+}
+
+/// `text` as a query string holds it.
+fn enc(text: &str) -> String {
+    (text.bytes())
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' => (b as char).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------- reading
 
 #[test]
@@ -534,6 +554,275 @@ fn count_and_free_where() {
     assert_eq!(get(h.port, "/articles?count&limit=2").status, 400);
 }
 
+/// `where=` holds a condition and nothing past it wherever it is taken --
+/// a read's, a write's, a `lookup` level's, `/near`'s body's (a stream's
+/// shape in `tests/changes.rs`) -- the whole select read compared with one
+/// of a condition alone. Its clauses were named one by one, and those left
+/// out were dropped: `where=stars > 0 require 1` deleted every row.
+#[test]
+fn a_where_holds_no_clause_past_its_condition() {
+    let h = start(Config::default());
+    for clause in [
+        "limit 1",
+        "offset 1",
+        "order stars",
+        "count",
+        "require 1",
+        "require 1 else 'gone'",
+        "facet stars",
+        "lookup others on id",
+        "match body \"solid\"",
+        "near embed [1, 0, 0]",
+    ] {
+        let words = "`where` takes only a condition, no clauses";
+        let held = enc(&format!("stars > 0 {clause}"));
+        for (method, target, body) in [
+            ("GET", format!("/remarks?where={held}"), None),
+            ("DELETE", format!("/remarks?where={held}"), None),
+            (
+                "PATCH",
+                format!("/remarks?where={held}"),
+                Some(r#"{"stars":9}"#),
+            ),
+            (
+                "GET",
+                format!("/articles?lookup=remarks&remarks.on=article_id&remarks.where={held}"),
+                None,
+            ),
+        ] {
+            let r = call(h.port, method, &target, body);
+            assert_eq!(why(r), words, "{method} {target}");
+        }
+        let clause = clause.replace('"', "\\\"");
+        let near = format!(r#"{{"vector":[1,0,0],"where":"year > 0 {clause}"}}"#);
+        let r = call(h.port, "POST", "/articles/near", Some(&near));
+        assert_eq!(why(r), words, "{near}");
+    }
+    let r = get(
+        h.port,
+        &format!("/remarks?count&where={}", enc("stars <= 5")),
+    );
+    assert_eq!(r.body, "{\"count\":3}", "nothing was written");
+}
+
+/// A clause is given once, as FennecQL's is: of two the last was read, or
+/// the first, and nothing said so -- `limit=1&limit=3` answered three rows,
+/// `order=stars&order=id` the order of one. The filters and `where=` may
+/// come again, each an `and`.
+#[test]
+fn a_clause_of_the_query_string_is_given_once() {
+    let h = start(Config::default());
+    let lookup = "lookup=remarks&remarks.on=article_id";
+    for (pairs, words) in [
+        ("limit=1&limit=3", "`limit` is given twice"),
+        ("offset=1&offset=1", "`offset` is given twice"),
+        ("count&count=false", "`count` is given twice"),
+        (
+            "select=id&select=year",
+            "`select` is given twice: write `select=a,b`",
+        ),
+        (
+            "order=year&order=id",
+            "`order` is given twice: write `order=a,b`",
+        ),
+        (
+            "facet=year&facet=title",
+            "`facet` is given twice: write `facet=a,b`",
+        ),
+        (
+            "select=count(*)&group=year&group=title",
+            "`group` is given twice: write `group=a,b`",
+        ),
+        (
+            &format!("{lookup}&lookup=nosuch"),
+            "`lookup` is given twice",
+        ),
+        (
+            &format!("{lookup}&remarks.limit=1&remarks.limit=2"),
+            "`remarks.limit` is given twice",
+        ),
+        (
+            &format!("{lookup}&remarks.on=stars"),
+            "`remarks.on` is given twice: write `remarks.on=a,b`",
+        ),
+    ] {
+        assert_eq!(why(get(h.port, &format!("/articles?{pairs}"))), words);
+    }
+    for (pairs, n) in [
+        ("year=gte.2000&year=lt.2024", 1),
+        ("where=year%20%3E%202000&where=year%20%3C%202024", 1),
+        (
+            &format!("{lookup}&remarks.required=1&remarks.stars=gt.2&remarks.stars=lt.5"),
+            1,
+        ),
+    ] {
+        assert_eq!(rows(&get(h.port, &format!("/articles?{pairs}")).body), n);
+    }
+}
+
+/// `count` and a level's `required` are on, off, or refused: another word
+/// was read as off, so `remarks.required=on`, what a form's checkbox sends,
+/// kept the articles without a remark, and `count=estimated` answered rows.
+#[test]
+fn a_flag_of_the_query_string_is_on_or_off() {
+    let h = start(Config::default());
+    let lookup = "/articles?select=title&lookup=remarks&remarks.on=article_id&remarks.required";
+    // Two of the three articles have a remark.
+    let kept = |flag: &str| {
+        let r = get(h.port, &format!("{lookup}{flag}"));
+        r.body.matches("\"title\":").count()
+    };
+    for on in ["", "=", "=true", "=1", "=yes", "=TRUE", "=exact"] {
+        let r = get(h.port, &format!("/articles?count{on}"));
+        assert_eq!(r.body, "{\"count\":3}", "count{on}");
+        assert_eq!(kept(on), 2, "required{on}");
+    }
+    for off in ["=false", "=0", "=no", "=False"] {
+        let r = get(h.port, &format!("/articles?count{off}"));
+        assert_eq!(rows(&r.body), 3, "count{off}");
+        assert_eq!(kept(off), 3, "required{off}");
+    }
+    for word in ["on", "banana", "estimated", "2"] {
+        assert_eq!(
+            why(get(h.port, &format!("/articles?count={word}"))),
+            format!("`count` is true or false, not `{word}`")
+        );
+        assert_eq!(
+            why(get(h.port, &format!("{lookup}={word}"))),
+            format!("`remarks.required` is true or false, not `{word}`")
+        );
+    }
+}
+
+/// A list is looked into by `has`: a whole list equals no one element, so
+/// `in` was true of no row and `not.in` of every one.
+#[test]
+fn a_list_field_is_filtered_by_has() {
+    let h = start(Config::default());
+    for op in ["in.(rust)", "not.in.(rust)", "eq.rust", "neq.rust"] {
+        let words = "`tags` is a list: use `tags=has.<value>` to look for an element";
+        for method in ["GET", "DELETE"] {
+            let r = call(h.port, method, &format!("/articles?tags={op}"), None);
+            assert_eq!(why(r), words, "{method} {op}");
+        }
+    }
+    for (op, n) in [("has.rust", 2), ("not.has.rust", 1), ("not.is.null", 3)] {
+        assert_eq!(rows(&get(h.port, &format!("/articles?tags={op}")).body), n);
+    }
+}
+
+/// The people `in.(..)` is asked of below, by their ids: names a list
+/// holds as they are, and names that take quotes in one.
+const PEOPLE: [&str; 8] = [
+    "old",
+    "new",
+    "Doe, Jane",
+    "(one)",
+    " padded",
+    "",
+    r#"say "hi""#,
+    r"C:\x",
+];
+
+fn people() -> Harness {
+    let mut db = Database::new();
+    let make = "create collection people (name text, n int, meta json)";
+    db.execute(&fennec_ql::parse_one(make).unwrap()).unwrap();
+    for (n, name) in PEOPLE.iter().enumerate() {
+        let put = fennec_ql::parse_one("put people {name: $1, n: $2, meta: $3}").unwrap();
+        let meta = match n {
+            0 => Value::Text("5".into()),
+            _ => Value::Int(5),
+        };
+        let meta = Value::Object(vec![("k".into(), meta)]);
+        db.execute_with(
+            &put,
+            &[Value::Text(name.to_string()), Value::Int(n as i64), meta],
+        )
+        .unwrap();
+    }
+    start_with(Config::default(), db)
+}
+
+/// `in.(..)` is PostgREST's list: a value in double quotes is the text
+/// between them, a comma, a bracket or a blank its own, `\"` a quote and
+/// `\\` a backslash. Taken for its quotes too, `not.in.("old","new")` was
+/// every row, and a comma in a name made two names of it.
+#[test]
+fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
+    let h = people();
+    let ids = |filter: &str| -> Vec<usize> {
+        let (field, op) = filter.split_once('=').unwrap();
+        let target = format!("/people?select=n&order=n&{field}={}", enc(op));
+        let r = get(h.port, &target);
+        assert_eq!(r.status, 200, "{filter}: {}", r.body);
+        (r.body.split(|c: char| !c.is_ascii_digit()))
+            .filter_map(|n| n.parse().ok())
+            .collect()
+    };
+    for (filter, want) in [
+        ("name=in.(old,new)", vec![0, 1]),
+        ("name=in.( old , new )", vec![0, 1]),
+        (r#"name=in.("old","new")"#, vec![0, 1]),
+        (r#"name=in.( "old" , new )"#, vec![0, 1]),
+        (r#"name=in.("Doe, Jane","(one)")"#, vec![2, 3]),
+        (r#"name=in.(" padded",old)"#, vec![0, 4]),
+        (r#"name=in.("")"#, vec![5]),
+        ("name=in.(,old)", vec![0, 5]),
+        (r#"name=in.("say \"hi\"","C:\\x")"#, vec![6, 7]),
+        // A quote past a value's start is its own, as a backslash is.
+        (r#"name=in.(say "hi",C:\x)"#, vec![6, 7]),
+        (r#"name=not.in.("old","new")"#, vec![2, 3, 4, 5, 6, 7]),
+        (r#"n=in.(1,"2")"#, vec![1, 2]),
+        // Between quotes a json value is a text, and without them a number.
+        (r#"meta.k=in.("5")"#, vec![0]),
+        ("meta.k=in.(5)", vec![1, 2, 3, 4, 5, 6, 7]),
+    ] {
+        assert_eq!(ids(filter), want, "{filter}");
+    }
+    for (op, why_not) in [
+        ("in.old,new", "no bracket opens it"),
+        ("in.progress", "no bracket opens it"),
+        ("in.", "no bracket opens it"),
+        ("in.(old,new", "no bracket closes it"),
+        ("in.(", "no bracket closes it"),
+        (r#"in.("old","new""#, "no bracket closes it"),
+        ("in.()", "the list is empty (`\"\"` is the empty text)"),
+        ("in.( )", "the list is empty (`\"\"` is the empty text)"),
+        (r#"in.("old,new)"#, "a quote is not closed"),
+        (r#"in.("old\")"#, "a quote is not closed"),
+        (
+            r#"in.("C:\x")"#,
+            "in quotes a backslash goes before `\"` or `\\`",
+        ),
+        (
+            r#"in.("old"new)"#,
+            "a comma or the bracket comes after a closing quote",
+        ),
+        (
+            "in.((old))",
+            "a value holding a bracket goes in double quotes",
+        ),
+        (
+            "in.(old))",
+            "a value holding a bracket goes in double quotes",
+        ),
+    ] {
+        for op in [op.to_string(), format!("not.{op}")] {
+            let r = call(
+                h.port,
+                "DELETE",
+                &format!("/people?name={}", enc(&op)),
+                None,
+            );
+            let words =
+                format!("`in` takes a list in brackets, `in.(a,\"b,c\")`: {why_not} (field: name)");
+            assert_eq!(why(r), words, "{op}");
+        }
+    }
+    assert_eq!(get(h.port, "/people?count").body, "{\"count\":8}");
+}
+
 /// `POST /<name>?returning=...` answers the documents it made, ids and
 /// all, where it otherwise answers their count -- `insert ... returning`.
 #[test]
@@ -566,6 +855,121 @@ fn a_post_answers_its_rows_when_asked() {
     // As `?select=nope` is: a field it has not got, and nothing written.
     assert_eq!(r.status, 404, "{}", r.body);
     assert_eq!(rows(&get(h.port, "/remarks").body), 7);
+}
+
+/// `POST /<name>` reads `returning` and nothing else of its query string:
+/// `on_conflict=year`, PostgREST's upsert, was passed over, and made a
+/// second row at every retry, and `dry_run=1` a row.
+#[test]
+fn a_post_of_rows_takes_returning_alone() {
+    let h = start(Config::default());
+    let doc = Some(r#"{"body": "x"}"#);
+    for name in [
+        "on_conflict",
+        "dry_run",
+        "select",
+        "where",
+        "stars",
+        "Returning",
+    ] {
+        for target in [
+            format!("/remarks?{name}=1"),
+            format!("/remarks?returning=id&{name}=1"),
+        ] {
+            assert_eq!(
+                why(call(h.port, "POST", &target, doc)),
+                format!("`POST /<name>` takes `returning` alone, not `{name}`"),
+                "{target}"
+            );
+        }
+    }
+    let twice = "/remarks?returning=id&returning=*";
+    assert_eq!(
+        why(call(h.port, "POST", twice, doc)),
+        "`returning` is given twice: write `returning=a,b`"
+    );
+    assert_eq!(get(h.port, "/remarks?count").body, "{\"count\":3}");
+}
+
+/// `/near` reads its body whole or refuses it: a member it does not know --
+/// `filter` and `top_k` are other vector databases' -- was passed over, and
+/// a dropped filter answered every owner's rows.
+#[test]
+fn a_near_s_body_is_read_whole_or_refused() {
+    let h = start(Config::default());
+    let near = |rest: &str, query: &str| {
+        let body = format!(r#"{{"vector":[1.0,0.0,0.0]{rest}}}"#);
+        call(
+            h.port,
+            "POST",
+            &format!("/articles/near{query}"),
+            Some(&body),
+        )
+    };
+    let held = "a near holds `vector`, `field`, `limit`, `offset`, `ef`, `exact`, `where`, \
+                `select`, `match`, `match_field`, `match_fuzzy`, `match_prefix`, `fuse_k` and \
+                `candidates`, not ";
+    for name in ["filter", "k", "top_k", "limt", "order", "Limit"] {
+        let r = near(&format!(r#","limit":1,"{name}":1"#), "");
+        assert_eq!(why(r), format!("{held}`{name}`"));
+    }
+    for (rest, words) in [
+        // An object is the filter other databases take.
+        (r#","where":{"year":2024}"#, "`where` must be text"),
+        (r#","where":["year = 2024"]"#, "`where` must be text"),
+        (r#","exact":"true""#, "`exact` must be true or false"),
+        (r#","exact":1"#, "`exact` must be true or false"),
+        (r#","ef":0"#, "`ef` is 1 to 4294967295, not 0"),
+        (
+            r#","ef":4294967296"#,
+            "`ef` is 1 to 4294967295, not 4294967296",
+        ),
+        (r#","ef":-1"#, "`ef` must be a non-negative integer"),
+        (r#","select":[]"#, "`select` is empty"),
+        (
+            r#","match_field":"title""#,
+            "`match_field` goes with a `match`",
+        ),
+        (r#","match_fuzzy":1"#, "`match_fuzzy` goes with a `match`"),
+        (
+            r#","match_prefix":true"#,
+            "`match_prefix` goes with a `match`",
+        ),
+        (
+            r#","match":null,"fuse_k":60"#,
+            "`fuse_k` goes with a `match`",
+        ),
+        (r#","candidates":50"#, "`candidates` goes with a `match`"),
+    ] {
+        assert_eq!(why(near(rest, "")), words, "{rest}");
+    }
+    // Its query string holds filters alone.
+    for (query, goes) in [
+        ("?limit=1", "`limit` goes in the body of /near"),
+        (
+            "?year=eq.2024&offset=1",
+            "`offset` goes in the body of /near",
+        ),
+        ("?select=title", "`select` goes in the body of /near"),
+        ("?order=year", "`order` is no clause of /near"),
+        ("?count", "`count` is no clause of /near"),
+        ("?lookup=remarks", "`lookup` is no clause of /near"),
+    ] {
+        let words = format!(
+            "{goes}: its query string takes filters alone (a field of that name is filtered in \
+             `where=`)"
+        );
+        assert_eq!(why(near("", query)), words, "{query}");
+    }
+    // What stays taken: every member it knows, and `null` for one not given.
+    let r = near(
+        r#","field":"embed","limit":5,"offset":0,"ef":4294967295,"exact":true,"where":"year > 0","select":["title"]"#,
+        "?year=lt.2024&where=year%20%3E%202000",
+    );
+    assert_eq!((r.status, rows(&r.body)), (200, 1), "{}", r.body);
+    let nulls = r#","where":null,"ef":null,"exact":null,"limit":null,"match":null,"fuse_k":null"#;
+    let r = near(nulls, "");
+    assert_eq!((r.status, rows(&r.body)), (200, 3), "{}", r.body);
 }
 
 #[test]
@@ -880,6 +1284,82 @@ fn unfiltered_writes_need_an_explicit_path() {
     let r = call(h.port, "DELETE", "/articles/all", None);
     assert_eq!(r.body.trim(), "{\"deleted\":3}");
     assert_eq!(get(h.port, "/articles?count").body.trim(), "{\"count\":0}");
+}
+
+/// A write by a filter takes filters alone: a read's clause beside them, or
+/// on `/all`, was dropped, so `limit=1` deleted every row the filter picked
+/// and a filter on a field named as a clause is, `order=eq.2`, every row of
+/// the others'. Such a field is filtered in `where=`.
+#[test]
+fn a_write_by_a_filter_takes_no_clause() {
+    let mut db = seeded();
+    for sql in [
+        "create collection lines (order int, n int)",
+        "put lines [{order: 1, n: 1}, {order: 2, n: 1}]",
+    ] {
+        db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+    }
+    let h = start_with(Config::default(), db);
+    let set = Some(r#"{"n":9}"#);
+    for word in [
+        "select", "order", "limit", "offset", "count", "lookup", "group", "facet",
+    ] {
+        let words = format!(
+            "`{word}` is a read's clause: a PATCH, a PUT or a DELETE takes filters alone \
+             (a field of that name is filtered in `where=`)"
+        );
+        for (method, body) in [("DELETE", None), ("PATCH", set), ("PUT", set)] {
+            for target in [
+                format!("/lines?n=eq.1&{word}=1"),
+                format!("/lines?{word}=eq.2&n=eq.1"),
+                format!("/lines?{word}"),
+                format!("/lines/all?{word}=1"),
+            ] {
+                let r = call(h.port, method, &target, body);
+                assert_eq!(why(r), words, "{method} {target}");
+            }
+        }
+    }
+    assert_eq!(get(h.port, "/lines?n=eq.1&count").body, "{\"count\":2}");
+    let named = "/lines?n=eq.1&where=order%20%3D%202";
+    assert_eq!(call(h.port, "PATCH", named, set).body, "{\"updated\":1}");
+    let r = call(h.port, "DELETE", "/lines?where=order%20%3D%202", None);
+    assert_eq!(r.body, "{\"deleted\":1}");
+}
+
+/// `not.` goes before an operator. Read as an equality where none stands
+/// there, `body=not.ilike.sol*` -- an operator there is none of -- was every
+/// row whose text is not that one, and a `DELETE` took them all.
+#[test]
+fn a_not_goes_before_an_operator() {
+    let h = start(Config::default());
+    for value in [
+        "not.ilike.sol*",
+        "not.solid",
+        "not.",
+        "not.not.solid",
+        "not.EQ.x",
+    ] {
+        for method in ["GET", "DELETE"] {
+            let r = call(h.port, method, &format!("/remarks?body={value}"), None);
+            assert_eq!(
+                why(r),
+                "`not.` goes before an operator, as in `body=not.eq.old`",
+                "{method} {value}"
+            );
+        }
+    }
+    // Alone, a word that is no operator is the text's own, and `not` a text.
+    for (value, n) in [
+        ("not.eq.solid", 2),
+        ("not.not.eq.solid", 1),
+        ("ilike.sol*", 0),
+        ("not", 0),
+        ("solid", 1),
+    ] {
+        let r = get(h.port, &format!("/remarks?body={value}"));
+        assert_eq!((r.status, rows(&r.body)), (200, n), "{value}: {}", r.body);
+    }
 }
 
 #[test]

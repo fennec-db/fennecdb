@@ -229,6 +229,121 @@ fn unrouted(req: &Request) -> Error {
     Error::NotFound(format!("path `{}`", req.path))
 }
 
+// ------------------------------------------------------ what a route takes
+//
+// A route reads what it is sent or refuses it (400), before anything is
+// written: a parameter of the query string or a member of the body it does
+// not know, or one given twice, is a condition, a limit or a name its
+// caller believes was read. `{"query": "del t where owner = 1",
+// "require": 1}` deleted every row of the owner, `?dry_run=true` beside it
+// too, and `?limit=1&limit=3` answered three rows. A route names what it
+// reads in one line, here (docs/design/http.md#what-a-route-takes).
+
+/// Holds `req`'s query string to the parameters `route` reads, `names`,
+/// each given once.
+pub fn parameters(req: &Request, route: &str, names: &[&str]) -> Result<()> {
+    for (i, (name, _)) in req.query.iter().enumerate() {
+        if !names.contains(&name.as_str()) {
+            return Err(Error::Query(format!(
+                "`{route}` takes {}, not `{name}`",
+                together(names)
+            )));
+        }
+        once(&req.query, i)?;
+    }
+    Ok(())
+}
+
+/// Whether `req` gives `route`'s one parameter, `name`, whose one value is
+/// `word`.
+pub fn one_word(req: &Request, route: &str, name: &str, word: &str) -> Result<bool> {
+    parameters(req, route, &[name])?;
+    match req.query.first() {
+        None => Ok(false),
+        Some((_, given)) if given == word => Ok(true),
+        Some((_, given)) => Err(Error::Query(format!("`{name}` is `{word}`, not `{given}`"))),
+    }
+}
+
+/// Refuses a query string on a route that reads none, in the words `why`.
+#[inline]
+pub fn no_parameters(req: &Request, why: &str) -> Result<()> {
+    match req.query.is_empty() {
+        true => Ok(()),
+        false => Err(Error::Query(why.into())),
+    }
+}
+
+/// The parameter at `i` of a query string, given once: of two, its route
+/// read the last, or the first, and said nothing of the other.
+fn once(query: &[(String, String)], i: usize) -> Result<()> {
+    let (name, _) = &query[i];
+    match query[..i].iter().any(|(before, _)| before == name) {
+        true => Err(twice(name)),
+        false => Ok(()),
+    }
+}
+
+/// The refusal of a parameter given twice: one that is a list says how the
+/// two are written as one.
+#[cold]
+fn twice(name: &str) -> Error {
+    const LISTS: [&str; 7] = [
+        "select",
+        "order",
+        "group",
+        "facet",
+        "returning",
+        "on",
+        "parent",
+    ];
+    // A `lookup` level's is its collection's name and a dot before it.
+    let clause = name.rsplit_once('.').map_or(name, |(_, clause)| clause);
+    Error::Query(match LISTS.contains(&clause) {
+        true => format!("`{name}` is given twice: write `{name}=a,b`"),
+        false => format!("`{name}` is given twice"),
+    })
+}
+
+/// `names` as a refusal lists them: `` `a` alone ``, `` `a`, `b` and `c` ``.
+#[cold]
+fn together(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    match quoted.as_slice() {
+        [one] => format!("{one} alone"),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        [] => "nothing".into(),
+    }
+}
+
+/// `POST /<name>` as a refusal names it.
+const POST_ROWS: &str = "POST /<name>";
+
+/// The refusal of a clause's word in the query string of a write by a
+/// filter: `DELETE /t?status=eq.old&limit=1` deleted every old row, and
+/// `count=eq.2` was a filter on a field of that name, dropped.
+#[cold]
+fn clause_of_a_write(word: &str) -> Error {
+    Error::Query(format!(
+        "`{word}` is a read's clause: a PATCH, a PUT or a DELETE takes filters alone \
+         (a field of that name is filtered in `where=`)"
+    ))
+}
+
+/// The refusal of a clause's word in `/near`'s query string, which holds
+/// filters alone.
+#[cold]
+fn clause_of_a_near(word: &str) -> Error {
+    let goes = match word {
+        "select" | "limit" | "offset" => "goes in the body of /near",
+        _ => "is no clause of /near",
+    };
+    Error::Query(format!(
+        "`{word}` {goes}: its query string takes filters alone \
+         (a field of that name is filtered in `where=`)"
+    ))
+}
+
 /// The id `/<name>/<id>` names: digits alone, as a row's id is written,
 /// else no path a route takes. The row is the route's whole answer, so a
 /// query string -- a `select`, a filter -- is refused rather than passed
@@ -243,11 +358,7 @@ fn row_id(req: &Request, raw: &str) -> Result<i64> {
     let Some(id) = id else {
         return Err(unrouted(req));
     };
-    if !req.query.is_empty() {
-        return Err(Error::Query(
-            "`/<name>/<id>` is the row: it takes no query string".into(),
-        ));
-    }
+    no_parameters(req, "`/<name>/<id>` is the row: it takes no query string")?;
     Ok(id)
 }
 
@@ -297,6 +408,18 @@ pub fn refusal_read(req: &Request, e: &Error) -> bool {
     if *e == unrouted(req) || past_values(e) {
         return false;
     }
+    // Refused by the names in its query string, whatever the collection
+    // holds: a clause's word on a write by a filter, or what a `POST` does
+    // not take.
+    let named = match req.method {
+        Method::Post => parameters(req, POST_ROWS, &["returning"]).err(),
+        _ => (req.query.iter().map(|(k, _)| k.as_str()))
+            .find(|k| RESERVED.contains(k) && *k != "where")
+            .map(clause_of_a_write),
+    };
+    if named.as_ref() == Some(e) {
+        return false;
+    }
     let refused = match body_str(req) {
         Ok(body) => json::parse_documents_json(body, &[]).err(),
         Err(not_text) => Some(not_text),
@@ -308,6 +431,7 @@ pub fn refusal_read(req: &Request, e: &Error) -> bool {
 /// read against `schema` alone -- the collection's, which a server asks
 /// for under the read lock and reads the body against with no lock held.
 pub fn route_put(schema: &Schema, req: &Request) -> Result<Routed> {
+    parameters(req, POST_ROWS, &["returning"])?;
     let mut statement = put_from_body(schema, req)?;
     // `?returning=id` or `?returning=*`: the documents made, ids and
     // all, rather than their count -- what `insert ... returning`
@@ -393,7 +517,7 @@ fn select_from_query(db: &Database, schema: &Schema, req: &Request) -> Result<Se
             "order" => sel.order = order(schema, v)?,
             "limit" => sel.limit = Some(Count::N(number(v, "limit")?)),
             "offset" => sel.offset = Count::N(number(v, "offset")?),
-            "count" => sel.count = truthy(v),
+            "count" => sel.count = flag(k, v)?,
             // `facet=brand top 5,color`: FennecQL's list, read by its parser.
             "facet" => {
                 sel.facets = fennec_ql::parse_facet_list(v)
@@ -515,7 +639,7 @@ fn lookup_level(
     };
     let (mut on, mut above) = (Vec::new(), Vec::new());
     let mut parts = AndChain::new(MAX_EXPR_DEPTH);
-    for (key, raw) in &req.query {
+    for (i, (key, raw)) in req.query.iter().enumerate() {
         let Some(k) = key.strip_prefix(&prefix) else {
             continue;
         };
@@ -550,13 +674,19 @@ fn lookup_level(
             "order" => l.order = order(child, raw)?,
             "limit" => l.limit = Some(Count::N(number(raw, "limit")?)),
             "offset" => l.offset = Count::N(number(raw, "offset")?),
-            "required" => l.required = truthy(raw),
-            "where" => parts.measured(parse_expr(child, raw)?)?,
+            "required" => l.required = flag(key, raw)?,
+            // The two that may come again, each an `and`.
+            "where" => {
+                parts.measured(parse_expr(child, raw)?)?;
+                continue;
+            }
             other => {
                 let (e, depth) = condition(child, other, raw)?;
-                parts.push(e, depth)?
+                parts.push(e, depth)?;
+                continue;
             }
         }
+        once(&req.query, i)?;
     }
     if on.is_empty() {
         return Err(Error::Query(format!(
@@ -669,19 +799,26 @@ fn number(raw: &str, what: &str) -> Result<usize> {
         .map_err(|_| Error::Query(format!("`{what}` expects a number, got `{raw}`")))
 }
 
-/// `?count`, `?count=true`, `?count=1` -- all of them mean on.
-fn truthy(raw: &str) -> bool {
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "" | "true" | "1" | "yes" | "exact"
-    )
+/// A flag of the query string, `count` or a level's `required`: `?count`,
+/// `?count=true`, `?count=1`, `?count=exact` mean on, `false`, `0` and `no`
+/// off. Another word is neither: read as off, `reviews.required=on` -- what
+/// a form's checkbox sends -- kept the rows with no review.
+fn flag(name: &str, raw: &str) -> Result<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "true" | "1" | "yes" | "exact" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        _ => Err(Error::Query(format!(
+            "`{name}` is true or false, not `{raw}`"
+        ))),
+    }
 }
 
 // ---------------------------------------------------------------- filter
 
-/// Joins every condition in the query string with `and`.
+/// Joins every condition in the query string of a write by a filter with
+/// `and`: it takes filters alone, a clause's word refused.
 fn filter_from_query(schema: &Schema, req: &Request) -> Result<Option<Expr>> {
-    filter_with(schema, req, &RESERVED, &[])
+    Ok(conditions(schema, req, &RESERVED, &[], Some(clause_of_a_write))?.done())
 }
 
 /// The query string's conditions, joined by `and` in the order they came:
@@ -690,20 +827,28 @@ fn filter_from_query(schema: &Schema, req: &Request) -> Result<Option<Expr>> {
 /// reading ended a connection's 8 MiB -- and refused in its words past it.
 /// No limit of its own: what a pair adds is the level its `and` makes, and
 /// its `not.`s theirs ([`condition`]).
+///
+/// A clause's word is the route's to read, given once ([`once`]; a filter
+/// and `where` may come again), or, on a route that reads none, refused in
+/// `off`'s words: found here, where the filters are told from it, and never
+/// by a walk of its own.
 fn conditions(
     schema: &Schema,
     req: &Request,
     reserved: &[&str],
     skip: &[String],
+    off: Option<fn(&str) -> Error>,
 ) -> Result<AndChain> {
     let mut parts = AndChain::new(MAX_EXPR_DEPTH);
-    for (key, raw) in &req.query {
+    for (i, (key, raw)) in req.query.iter().enumerate() {
         if skip.iter().any(|p| key.starts_with(p)) {
             continue;
         }
         if reserved.contains(&key.as_str()) {
-            if key == "where" {
-                parts.measured(parse_expr(schema, raw)?)?;
+            match (key.as_str(), off) {
+                ("where", _) => parts.measured(parse_expr(schema, raw)?)?,
+                (_, Some(refusal)) => return Err(refusal(key)),
+                (_, None) => once(&req.query, i)?,
             }
             continue;
         }
@@ -721,41 +866,46 @@ fn filter_with(
     reserved: &[&str],
     skip: &[String],
 ) -> Result<Option<Expr>> {
-    Ok(conditions(schema, req, reserved, skip)?.done())
+    Ok(conditions(schema, req, reserved, skip, None)?.done())
 }
 
 /// `where=` is a free FennecQL expression, so that conditions which do not fit
 /// the query-string pattern (function calls, `or` groups) can be expressed
-/// too. Only the condition part is taken; no other clause is accepted.
+/// too: a condition alone ([`lone_condition`]).
+fn parse_expr(schema: &Schema, raw: &str) -> Result<Expr> {
+    match lone_condition(schema, raw) {
+        Ok(Some(e)) => Ok(e),
+        Ok(None) => Err(Error::Query(
+            "`where` takes only a condition, no clauses".into(),
+        )),
+        Err(e) => Err(Error::Query(format!("`where` could not be parsed: {e}"))),
+    }
+}
+
+/// `raw` read as the condition of `get <collection> where <raw>`: `None`
+/// where what was read holds anything past it, the select compared whole
+/// with one holding a condition alone, so a clause the language gains is
+/// found too. Named one by one, a `require` in a `where=` went unread, and
+/// `DELETE /t?where=owner = 1 require 1` took every row of the owner. A
+/// request's `where` ([`parse_expr`]) and an agent's filter (`mcp::tools`)
+/// are read here, one way.
+///
 /// A list of numbers a json field's path is compared with is read as
 /// written (`exactly_for`), as a statement's text is.
-fn parse_expr(schema: &Schema, raw: &str) -> Result<Expr> {
+pub(crate) fn lone_condition(schema: &Schema, raw: &str) -> Result<Option<Expr>> {
     let text = format!("get {} where {raw}", schema.name);
-    let parsed = fennec_ql::parse_one(&text).and_then(|stmt| {
+    let stmt = fennec_ql::parse_one(&text).and_then(|stmt| {
         match stmt.reads_vectors() && fennec_core::engine::exactly_for(schema, &stmt).text {
             true => fennec_ql::parse_exact(&text).map(|mut s| s.remove(0)),
             false => Ok(stmt),
         }
-    });
-    let stmt = parsed.map_err(|e| Error::Query(format!("`where` could not be parsed: {e}")))?;
-    let Statement::Select(sel) = stmt else {
-        return Err(Error::Query(
-            "`where` must be a condition expression".into(),
-        ));
+    })?;
+    let Statement::Select(mut sel) = stmt else {
+        return Ok(None);
     };
-    if sel.project.is_some()
-        || sel.near.is_some()
-        || !sel.order.is_empty()
-        || sel.limit.is_some()
-        || !sel.offset.is_zero()
-        || sel.count
-    {
-        return Err(Error::Query(
-            "`where` takes only a condition, no clauses".into(),
-        ));
-    }
-    sel.filter
-        .ok_or_else(|| Error::Query("`where` is empty".into()))
+    let condition = sel.filter.take();
+    sel.collection.clear();
+    Ok(condition.filter(|_| sel == Select::default()))
 }
 
 /// `field=op.value` -- when the op is not recognised the whole value counts
@@ -764,16 +914,24 @@ fn parse_expr(schema: &Schema, raw: &str) -> Result<Expr> {
 /// `not.` before it a `not` over it, read in a loop -- read a call each,
 /// 14 000 of them in a request head under 64 KiB ended a connection's
 /// 8 MiB before its statement ran -- and held to [`MAX_EXPR_DEPTH`].
+///
+/// After a `not.` comes an operator, always: read as an equality there too,
+/// `status=not.ilike.old*` was every row whose status is not that text, and
+/// a `DELETE` took the whole collection.
 fn condition(schema: &Schema, name: &str, raw: &str) -> Result<(Expr, usize)> {
     let ty = field(schema, name)?;
-    let (mut op, mut rest) = split_op(raw);
+    let (mut op, mut rest) = split_op(raw).unwrap_or(("eq", raw));
     let mut nots = 0;
     while op == "not" {
         nots += 1;
         if nots >= MAX_EXPR_DEPTH {
             return Err(too_deep());
         }
-        (op, rest) = split_op(rest);
+        (op, rest) = split_op(rest).ok_or_else(|| {
+            Error::Query(format!(
+                "`not.` goes before an operator, as in `{name}=not.eq.old`"
+            ))
+        })?;
     }
     let mut e = test(name, ty, op, rest)?;
     for _ in 0..nots {
@@ -795,7 +953,9 @@ fn test(name: &str, ty: &DataType, op: &str, rest: &str) -> Result<Expr> {
         };
     }
 
-    if matches!(ty, DataType::List(_)) && !matches!(op, "has" | "in") {
+    // `in` too: a whole list equals no one element, so `in` was true of no
+    // row and `not.in` of every one.
+    if matches!(ty, DataType::List(_)) && op != "has" {
         return Err(Error::Query(format!(
             "`{name}` is a list: use `{name}=has.<value>` to look for an element"
         )));
@@ -810,17 +970,7 @@ fn test(name: &str, ty: &DataType, op: &str, rest: &str) -> Result<Expr> {
         "gte" | "ge" => Expr::Cmp(CmpOp::Ge, f(), boxed(lit(rest, ty, name)?)),
         "like" => Expr::Like(f(), Box::new(Expr::Lit(Value::Text(rest.to_string())))),
         "has" => Expr::Has(f(), boxed(lit(rest, ty, name)?)),
-        "in" => {
-            let items = rest.trim().trim_start_matches('(').trim_end_matches(')');
-            let mut out = Vec::new();
-            for item in items.split(',') {
-                out.push(Expr::Lit(lit(item.trim(), ty, name)?));
-            }
-            if out.is_empty() {
-                return Err(Error::Query(format!("`{name}=in.` empty list")));
-            }
-            Expr::In(f(), out)
-        }
+        "in" => Expr::In(f(), listed(rest, ty, name)?),
         other => {
             return Err(Error::Query(format!(
                 "unknown operator `{other}` (field: {name})"
@@ -833,18 +983,89 @@ fn boxed(v: Value) -> Box<Expr> {
     Box::new(Expr::Lit(v))
 }
 
+/// The values of `in.(a,"b,c")`, a list written as PostgREST writes one:
+/// in brackets, apart by commas, a blank around a value none of it. A value
+/// in double quotes is the text between them, a comma, a bracket or a blank
+/// in it its own, `\"` a quote and `\\` a backslash; the empty text is
+/// `""`. What is no such list is refused: read for what it held,
+/// `not.in.("old","new")` named the two texts with their quotes on, which no
+/// row holds, and a `DELETE` took every row -- as a shape's `in` of `Doe,
+/// Jane` followed the rows of `Doe` and of `Jane`, until both sync clients
+/// quoted it (`fennec_abi::sync::shape`, `web/fennec.js`).
+fn listed(raw: &str, ty: &DataType, name: &str) -> Result<Vec<Expr>> {
+    let bad = |why: &str| {
+        Error::Query(format!(
+            "`in` takes a list in brackets, `in.(a,\"b,c\")`: {why} (field: {name})"
+        ))
+    };
+    let open = "no bracket closes it";
+    let mut rest = (raw.trim().strip_prefix('(')).ok_or_else(|| bad("no bracket opens it"))?;
+    let mut out = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        let after = match rest.strip_prefix('"') {
+            Some(quoted) => {
+                let (text, after) = unquoted(quoted).map_err(bad)?;
+                // Between quotes it is a text, whatever JSON would read in
+                // it: a json path's `"5"` is no number.
+                out.push(Expr::Lit(match ty {
+                    DataType::Json => Value::Text(text),
+                    _ => lit(&text, ty, name)?,
+                }));
+                after.trim_start()
+            }
+            None => {
+                let end = rest.find([',', '(', ')']).ok_or_else(|| bad(open))?;
+                let (item, after) = rest.split_at(end);
+                if out.is_empty() && item.is_empty() && after.starts_with(')') {
+                    return Err(bad("the list is empty (`\"\"` is the empty text)"));
+                }
+                if !after.starts_with('(') {
+                    out.push(Expr::Lit(lit(item.trim_end(), ty, name)?));
+                }
+                after
+            }
+        };
+        rest = match after.chars().next() {
+            Some(',') => &after[1..],
+            Some(')') if after[1..].trim().is_empty() => return Ok(out),
+            Some('(' | ')') => return Err(bad("a value holding a bracket goes in double quotes")),
+            Some(_) => return Err(bad("a comma or the bracket comes after a closing quote")),
+            None => return Err(bad(open)),
+        };
+    }
+}
+
+/// The text up to the double quote that closes it, and what follows the
+/// quote, or why there is none to read. A backslash stands before a quote
+/// or a backslash alone: any other PostgREST reads as the character after
+/// it and JSON as an escape, so it is refused rather than read as either.
+fn unquoted(raw: &str) -> std::result::Result<(String, &str), &'static str> {
+    let mut text = String::new();
+    let mut chars = raw.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => return Ok((text, &raw[at + 1..])),
+            '\\' => match chars.next() {
+                Some((_, c @ ('"' | '\\'))) => text.push(c),
+                Some(_) => return Err("in quotes a backslash goes before `\"` or `\\`"),
+                None => break,
+            },
+            c => text.push(c),
+        }
+    }
+    Err("a quote is not closed")
+}
+
 const OPS: [&str; 13] = [
     "eq", "neq", "ne", "lt", "lte", "le", "gt", "gte", "ge", "like", "has", "in", "is",
 ];
 
-/// If the part up to the first dot is a recognised operator, it is split
-/// off; otherwise the operator is `eq` and the whole value is preserved.
-fn split_op(raw: &str) -> (&str, &str) {
-    match raw.split_once('.') {
-        Some(("not", rest)) => ("not", rest),
-        Some((head, rest)) if OPS.contains(&head) => (head, rest),
-        _ => ("eq", raw),
-    }
+/// The operator before the first dot, `not` among them, and what follows
+/// it; `None` where the part there is none ([`condition`] reads the value
+/// whole then, as an equality).
+fn split_op(raw: &str) -> Option<(&str, &str)> {
+    (raw.split_once('.')).filter(|(head, _)| *head == "not" || OPS.contains(head))
 }
 
 /// The query string is always text: the value is parsed according to the
@@ -991,8 +1212,34 @@ fn check_fields(schema: &Schema, doc: Vec<(String, Value)>) -> Result<Vec<(Strin
 
 // ------------------------------------------------------------------ near
 
+/// What `/near`'s body holds, the last five beside a `match`.
+const NEAR: [&str; 14] = [
+    "vector",
+    "field",
+    "limit",
+    "offset",
+    "ef",
+    "exact",
+    "where",
+    "select",
+    "match",
+    "match_field",
+    "match_fuzzy",
+    "match_prefix",
+    "fuse_k",
+    "candidates",
+];
+
 fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
     let quick = json::parse_object(body_str(req)?)?;
+    // `filter` and `top_k` are other vector databases' names: passed over,
+    // the first showed every owner's rows.
+    if let Some((name, _)) = quick.iter().find(|(k, _)| !NEAR.contains(&k.as_str())) {
+        return Err(Error::Query(format!(
+            "a near holds {}, not `{name}`",
+            together(&NEAR)
+        )));
+    }
     let field_name = match quick.iter().find(|(k, _)| k == "field").map(|(_, v)| v) {
         Some(Value::Text(s)) => s.clone(),
         Some(_) => return Err(Error::Query("`field` must be text".into())),
@@ -1043,13 +1290,24 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
         }
     };
 
+    // As FennecQL reads it: written or refused, never bent.
+    let ef = match as_usize("ef")? {
+        Some(n) if n == 0 || u32::try_from(n).is_err() => {
+            return Err(Error::Query(format!("`ef` is 1 to {}, not {n}", u32::MAX)))
+        }
+        ef => ef,
+    };
     let mut sel = Select {
         collection: schema.name.clone(),
         near: Some(Near {
             field: field_name,
             vector: Expr::Lit(vector),
-            ef: as_usize("ef")?,
-            exact: matches!(get("exact"), Some(Value::Bool(true))),
+            ef,
+            exact: match get("exact") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err(Error::Query("`exact` must be true or false".into())),
+            },
             metric: None,
         }),
         limit: as_usize("limit")?.map(Count::N),
@@ -1061,7 +1319,13 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
     // too, and the two rankings are fused. Flat keys, as the rest of the
     // body's are.
     match get("match") {
-        None | Some(Value::Null) => {}
+        None | Some(Value::Null) => {
+            let left = (NEAR.iter().skip_while(|n| **n != "match_field"))
+                .find(|n| get(n).is_some_and(|v| !matches!(v, Value::Null)));
+            if let Some(option) = left {
+                return Err(Error::Query(format!("`{option}` goes with a `match`")));
+            }
+        }
         Some(Value::Text(q)) => {
             let text_field = match get("match_field") {
                 Some(Value::Text(f)) => f.clone(),
@@ -1116,6 +1380,9 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
             Value::Text(s) => vec![s.clone()],
             _ => return Err(Error::Query("`select` must be an array of text".into())),
         };
+        if cols.is_empty() {
+            return Err(Error::Query("`select` is empty".into()));
+        }
         for c in &cols {
             field(schema, c)?;
         }
@@ -1125,9 +1392,13 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
     // The filter can come from two places: the `where` expression in the
     // body and the `?field=op.value` pairs in the query string. When both
     // are present they are `and`ed.
-    let mut filter = conditions(schema, req, &RESERVED, &[])?;
-    if let Some(Value::Text(expr)) = get("where") {
-        filter.measured(parse_expr(schema, expr)?)?;
+    let mut filter = conditions(schema, req, &RESERVED, &[], Some(clause_of_a_near))?;
+    match get("where") {
+        None | Some(Value::Null) => {}
+        Some(Value::Text(expr)) => filter.measured(parse_expr(schema, expr)?)?,
+        // An object is the filter other vector databases take: passed
+        // over, it answered the rows it was sent to leave out.
+        Some(_) => return Err(Error::Query("`where` must be text".into())),
     }
     sel.filter = filter.done();
     Ok(sel)
@@ -1173,7 +1444,8 @@ fn default_vector_field(schema: &Schema) -> Result<String> {
 /// `count` are deliberately rejected. A subscription like "the last 100
 /// rows" looks right but is not -- when a new row arrives the oldest has to
 /// drop out, and an incremental diff cannot say that. An explicit error
-/// beats a silently wrong stream.
+/// beats a silently wrong stream. So is `lookup`, which a stream does not
+/// nest yet.
 pub struct Subscription {
     pub collection: String,
     pub filter: Option<Expr>,
@@ -1218,6 +1490,13 @@ pub fn subscription(db: &Database, req: &Request) -> Result<Subscription> {
                 return Err(Error::Query(format!(
                     "`{k}` cannot be used on a subscription: the shape is a set, not a window"
                 )))
+            }
+            "lookup" => {
+                return Err(Error::Query(
+                    "`lookup` cannot be used on a subscription: a stream sends one \
+                     collection's rows"
+                        .into(),
+                ))
             }
             _ => {}
         }
@@ -2469,7 +2748,7 @@ mod tests {
                 {
                     db.execute(&s).unwrap();
                 }
-                let nots = |k: usize| format!("/a?n={}1", "not.".repeat(k));
+                let nots = |k: usize| format!("/a?n={}eq.1", "not.".repeat(k));
                 let pairs = |k: usize, pair: &str| format!("/a?{}", vec![pair; k].join("&"));
                 // The test and 511 `not`s, 512 levels; 512 pairs, 511 `and`s
                 // over their tests.

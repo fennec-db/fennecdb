@@ -875,36 +875,22 @@ fn fields(args: Args, schema: &Schema) -> Checked<Vec<String>> {
 /// A filter a model wrote, as the condition it is: parsed on its own, as
 /// `get <collection> where <filter>`, and refused unless what was parsed is
 /// a condition and nothing more -- no clause, no second statement, no
-/// parenthesis that closes on the statement around it. The condition goes
-/// into a statement built here, never its text, and its values are its own
-/// `$1`, `$2`: those of `params`, ahead of the ones the tool adds.
+/// parenthesis that closes on the statement around it -- as a request's
+/// `where` is ([`api::lone_condition`]). The condition goes into a statement
+/// built here, never its text, and its values are its own `$1`, `$2`: those
+/// of `params`, ahead of the ones the tool adds.
 fn filter(schema: &Schema, raw: Option<&str>, given: usize) -> Checked<Option<Expr>> {
     let Some(raw) = raw.map(str::trim).filter(|r| !r.is_empty()) else {
         return Ok(None);
     };
-    let text = format!("get {} where {raw}", schema.name);
-    let parsed = fennec_ql::parse_one(&text).and_then(|stmt| {
-        match stmt.reads_vectors() && fennec_core::engine::exactly_for(schema, &stmt).text {
-            true => fennec_ql::parse_exact(&text).map(|mut s| s.remove(0)),
-            false => Ok(stmt),
-        }
-    });
     let refused = |why: String| {
         Outcome::refused(
             400,
             format!("the filter is a condition alone, such as `year >= $1 and tags has $2`: {why}"),
         )
     };
-    let stmt = parsed.map_err(|e| refused(e.to_string()))?;
-    let Statement::Select(mut sel) = stmt else {
-        return Err(refused("it is not one".into()));
-    };
-    let cond = sel.filter.take();
-    let bare = Select {
-        collection: schema.name.clone(),
-        ..Select::default()
-    };
-    if sel != bare || cond.is_none() {
+    let cond = api::lone_condition(schema, raw).map_err(|e| refused(e.to_string()))?;
+    if cond.is_none() {
         return Err(refused("it holds a clause past the condition".into()));
     }
     let named = highest_param(raw);

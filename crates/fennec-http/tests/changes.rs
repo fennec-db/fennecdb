@@ -477,6 +477,39 @@ fn window_clauses_are_rejected() {
     }
 }
 
+/// A shape holds one collection's rows by a condition, and reads what it is
+/// sent or refuses it: a `lookup` was taken and no child ever sent, a
+/// `where=` with a clause past its condition was the condition, and of two
+/// `select`s or `since`s the last was read.
+#[test]
+fn a_shape_reads_what_it_is_sent_or_is_refused() {
+    let h = start(Config::default());
+    for (query, words) in [
+        (
+            "lookup=tasks&tasks.on=status",
+            "`lookup` cannot be used on a subscription: a stream sends one collection's rows",
+        ),
+        (
+            "where=status%20%3D%20'open'%20require%201",
+            "`where` takes only a condition, no clauses",
+        ),
+        (
+            "select=title&select=status",
+            "`select` is given twice: write `select=a,b`",
+        ),
+        ("since=1&since=2", "`since` is given twice"),
+        (
+            "status=not.open",
+            "`not.` goes before an operator, as in `status=not.eq.old`",
+        ),
+    ] {
+        let target = format!("/tasks/changes?{query}");
+        let (status, body) = call(h.port, "GET", &target, None, &[]);
+        assert_eq!(status, 400, "{query}: {body}");
+        assert_eq!(body, format!("{{\"error\":\"{words}\"}}"), "{query}");
+    }
+}
+
 #[test]
 fn unknown_collection_is_404() {
     let h = start(Config::default());
