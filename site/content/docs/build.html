@@ -98,6 +98,7 @@ target runs the tests and builds the module; the comments in the
 <tr><td><code>make test</code></td><td>Rust suite, then the JS suite</td></tr>
 <tr><td><code>make wasm</code></td><td>Build for wasm32 and copy to <code>web/fennec.wasm</code></td></tr>
 <tr><td><code>make wasm FEATURES="text sorted"</code></td><td>The same with those features alone (<a href="javascript.html#features">A smaller module</a>)</td></tr>
+<tr><td><code>make wasm-object</code></td><td>Build the module a Durable Object runs, which <code>@fennecdb/cloudflare</code> ships and no page loads, to <code>integrations/cloudflare/fennec.wasm</code>: the browser module, named statements, and a server's answer to a request's body. <code>make cloudflare-test</code> builds it and holds its answers to a <code>fennec-server</code>'s</td></tr>
 <tr><td><code>make serve</code></td><td>Build the wasm and serve the browser console on <code>http://localhost:8787</code> (<code>PORT=3000</code> for another)</td></tr>
 <tr><td><code>make server TOKEN=secret</code></td><td>Run the server over <code>./data.fennec</code> on <code>127.0.0.1:8080</code></td></tr>
 <tr><td><code>make site</code></td><td>Build this site into <code>site/dist</code> (<code>make site-serve</code> to read it on <code>http://localhost:8788</code>)</td></tr>

@@ -672,11 +672,12 @@ sim:
 sim-test:
 	$(SIM_ENV) $(CARGO) test --release -p fennec-sim --lib
 
-## PyPI's fennecdb and npm's @fennecdb/web and @fennecdb/react as a release
+## PyPI's fennecdb and npm's @fennecdb/web, @fennecdb/react and
+## @fennecdb/cloudflare, whose module is its own, as a release
 ## publishes them, installed into a project and a venv of their own and
 ## used (PYTHON=... picks the interpreter; it wants 3.10 or newer), and
 ## NuGet's FennecDb where the .NET SDK is installed.
-packages: wasm
+packages: wasm wasm-object
 	@integrations/packages.sh
 	@if command -v dotnet >/dev/null 2>&1; then integrations/dotnet/package.sh; \
 	else echo "dotnet not found: FennecDb (NuGet) not checked"; fi
@@ -1163,8 +1164,12 @@ ai-sdk-test:
 ## key-value backed object; then the example Worker under `wrangler dev`,
 ## stopped and started again (needs `make wasm`); then the global entry
 ## (entry/) under `wrangler dev` in front of two regions' fennec-shard
-## routers and fennec-server nodes, and in front of stand-ins
-cloudflare-test:
+## routers and fennec-server nodes, and in front of stand-ins. The object's
+## module is built first, its export's own tests run natively and its answers
+## held to a fennec-server's (parity.test.js; SEED and ROUNDS for another
+## list of random statements)
+cloudflare-test: wasm-object
+	$(CARGO) test -p fennec-wasm --features object --lib
 	$(CARGO) build -p fennec-server -p fennec-shard
 	cd integrations/cloudflare && npm ci --no-audit --no-fund --loglevel=error && npm test
 
@@ -1811,7 +1816,7 @@ site-deploy: site
 
 clean:
 	$(CARGO) clean
-	rm -f web/fennec.wasm web/fennec-lite.wasm web/fennec-min.wasm
+	rm -f web/fennec.wasm web/fennec-lite.wasm web/fennec-min.wasm integrations/cloudflare/fennec.wasm
 	rm -rf web/collate site/dist
 
 ## The Rust and JS suites ITER (20) times in `docker run --cpus=3` beside BUSY
