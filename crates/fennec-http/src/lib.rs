@@ -2263,11 +2263,10 @@ fn after(
             }
         },
     };
-    let wait = req
-        .header("fennec-wait")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map_or(AFTER_WAIT, Duration::from_millis)
-        .min(AFTER_LONGEST);
+    let wait = match waits::named(req) {
+        Ok(wait) => wait.unwrap_or(AFTER_WAIT).min(AFTER_LONGEST),
+        Err(why) => return Some(Response::error(400, why)),
+    };
     // Whether this copy holds the write, and whether it ever can: a
     // primary's history grows by its own writes alone, so one that holds
     // the write's history but not as its last -- or not at all -- never
@@ -3266,12 +3265,10 @@ fn handle_for(
     if wants_write(req) {
         // `If-Match` and `If-None-Match` hold a write to the row
         // `/<name>/<id>` names, and nothing else: a write a client sent
-        // as conditional is never made as one that is not.
-        if conditional::asked(req) && api::row_name(req).is_none() {
-            return Response::error(
-                400,
-                "If-Match and If-None-Match hold a write to one row: PATCH, PUT or DELETE /<name>/<id>",
-            );
+        // as conditional is never made as one that is not. Nor is one sent
+        // with `Fennec-Wait` made as one that waits for nothing.
+        if let Some(refused) = conditional::off_write(req) {
+            return refused;
         }
         metrics::wrote();
         // A tenant's write rates (`quota::within`), asked before the lock.

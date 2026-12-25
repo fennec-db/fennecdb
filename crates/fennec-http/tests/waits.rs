@@ -695,6 +695,69 @@ fn what_may_be_held() {
     );
 }
 
+/// A REST write is not held: sent with `Fennec-Wait` it was made at once,
+/// and a worker claiming its jobs by `PATCH` span, believing it waited.
+/// Refused, but beside `Fennec-After`, whose wait the header is, and for a
+/// wait of 0, which asks for none. What is no number of milliseconds is
+/// refused wherever it is read: beside `Fennec-After` it was the default 5
+/// seconds.
+#[test]
+fn a_rest_write_is_not_held() {
+    let node = start();
+    let port = node.port;
+    let send = |method: &str, target: &str, body: &str, headers: &[(&str, &str)]| {
+        let mut c = Conn::open(port);
+        let mut head = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n");
+        for (k, v) in headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        head.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+        c.w.write_all(head.as_bytes()).unwrap();
+        c.read()
+    };
+    let id = put(port, "mail", now_ms() - 1);
+    let row = format!("/jobs/{id}");
+    let set = r#"{"owner":"w"}"#;
+    for (method, target, body) in [
+        ("PATCH", "/jobs?kind=eq.mail", set),
+        ("PATCH", "/jobs/all", set),
+        ("PATCH", row.as_str(), set),
+        ("DELETE", "/jobs?kind=eq.mail", ""),
+        ("POST", "/jobs", r#"{"kind":"x"}"#),
+    ] {
+        let a = send(method, target, body, &[("Fennec-Wait", "5000")]);
+        let words = format!(
+            "{{\"error\":\"Fennec-Wait holds a `set` or a `del` of /query, /batch or /_call, \
+             never a {method}\"}}"
+        );
+        assert_eq!((a.status, a.body), (400, words), "{method} {target}");
+        for wait in ["soon", "-5", "1.5", ""] {
+            for after in [&[][..], &[("Fennec-After", "0")]] {
+                let mut headers = vec![("Fennec-Wait", wait)];
+                headers.extend(after);
+                let a = send(method, target, body, &headers);
+                assert_eq!(
+                    (a.status, a.body.as_str()),
+                    (400, "{\"error\":\"Fennec-Wait is milliseconds\"}"),
+                    "{method} {target} {headers:?}"
+                );
+            }
+        }
+    }
+    let read = [("Fennec-After", "0"), ("Fennec-Wait", "soon")];
+    let a = send("GET", "/jobs", "", &read);
+    assert_eq!(a.status, 400, "{}", a.body);
+    let a = send("GET", "/jobs?owner=eq.w&count", "", &[]);
+    assert_eq!(a.body, "{\"count\":0}", "nothing was written");
+    for headers in [
+        &[("Fennec-Wait", "0")][..],
+        &[("Fennec-After", "0"), ("Fennec-Wait", "5000")],
+    ] {
+        let a = send("PATCH", &row, set, headers);
+        assert_eq!((a.status, a.body.as_str()), (200, "{\"updated\":1}"));
+    }
+}
+
 /// A worker's token is woken for its own queue's jobs: another queue's,
 /// which its rules do not let it update, leave it held, as the look is its
 /// claim under its scope.
