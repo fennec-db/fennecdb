@@ -584,6 +584,13 @@ pub fn vouched_in(key: &Key, bytes: &[u8]) -> io::Result<Option<Binding>> {
     Ok(binding)
 }
 
+/// What the whole frames among a file's first bytes hold ([`FIRST_MAX`], or
+/// all it has), and what it says it is (version 3), vouched for by them: an
+/// image's front, read without the rest of it.
+pub fn open_front(key: &Key, front: &[u8]) -> io::Result<(Vec<u8>, Option<Binding>)> {
+    open_frames(key, front, None).map(|o| (o.plain, o.binding))
+}
+
 /// The file `bytes`' head names: what its frames are sealed with, what it
 /// is (version 3), and where its frames begin; a version this binary seals
 /// none of refused by its number.

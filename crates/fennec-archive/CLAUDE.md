@@ -18,7 +18,9 @@ the tag before it (the first's, the head) and its place; its head names
 what it is (`seal::Binding`: role, archive, tenant, its name's numbers),
 which every read holds it to (`Archive::held`), one read unopened
 vouched for by its first frame (`seal::vouched_in`), `began` held and
-`presence` sealed. A frame holds a mebibyte at most (`seal::FRAME`), its
+`presence` sealed. An archive is sealed whole or not at all: whatever is
+about to write one, an archiver or a backup, is held first to the kind of
+what is there (`Archive::history`, `alike`). A frame holds a mebibyte at most (`seal::FRAME`), its
 length checked, never cast, a longer batch going out in frames of whole
 records; a key file others can read is warned of (`seal::open_key`), never
 refused. Versions 1 (0.1.7 to 0.2.0) and 2 still open, an

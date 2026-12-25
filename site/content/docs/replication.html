@@ -646,6 +646,11 @@ fennec restore /backups/archive before.fennec --to-change 41873
     writes after it as the primary did, from an image taken before it too: a
     compact keeps every field's place (<a href="#upgrading-from-0-2-0">from
     0.2.0</a>).</li>
+  <li><b>An archive holds one database.</b> A backup into an archive's
+    directory is a base image that goes on from the archive's end: one of
+    another database, or of this one restored to an earlier moment and
+    written since, is refused, the archive as it was. Back it up into a
+    directory of its own.</li>
   <li><b>A backup is written to its file as it arrives</b>, sealed as it
     goes, and every record's checksum is checked on the way: a database
     damaged in transit is refused, its file never put in place, and a
@@ -676,8 +681,10 @@ fennec restore /backups/archive before.fennec --to-change 41873
     run again writes it anew and says so (<code>out.fennec.restoring: a
     restore's file, cut before it was done (… bytes): written anew</code>),
     with no <code>--force</code> where nothing else is beside the name. A
-    backup's file is written as <code>&lt;stem&gt;.tmp</code> and renamed:
-    cut there, run the backup again, or rename the <code>.tmp</code>.</li>
+    backup's file is written as <code>&lt;file&gt;.copying</code> and renamed:
+    cut there, run the backup again, or rename it yourself. A file at either
+    name with a lock file beside it is a database of its own: it stays, and
+    the backup or the restore is refused, naming it.</li>
   <li>On Linux and macOS a <b>backup, a restore and an archive</b> are their
     owner's alone: each file mode <code>0600</code>, an archive's directory
     <code>0700</code>, whatever the umask. A file replaced with
@@ -1424,8 +1431,14 @@ age. A backup names no database, so one backup file put in another's place
 opens as itself. Keep archives and backups in a bucket that keeps versions
 or locks objects for as long as you keep them.</p>
 
-<p>An archive is sealed or it is not; a file of the other kind in
-it is refused. <code>FENNEC_KEY_FILE</code> names the key file too. Sealing
+<p>An archive is sealed or it is not: a file of the other kind in it is
+refused, and so is an archiver or a backup that would write one — a sealed
+archive written to with no key, one in the clear with a key — before it writes
+anything. Name a directory of its own for the other kind.
+<code>FENNEC_KEY_FILE</code> names the key file too. <code>--key-file</code>
+beside one file that is not sealed, given to <code>fennec verify</code> or
+restored from a bucket, is refused: a backup meant to be sealed was not. The
+variable, which a machine sets for its archives, is passed over there. Sealing
 and opening run at about 400 MB/s on one core, where writing the archive
 waits on the network and the disk. The database file itself stays plain:
 it is mapped and read where it lies, which encryption would take away —

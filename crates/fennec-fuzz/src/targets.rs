@@ -49,7 +49,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "image",
-        about: "a .fennec file opened read into memory (Database::load) and mapped as a server opens it (load_mapped: an image's index of its frames adopted, in shares on threads, the rest replayed in place), each read whole, its indexes built and its vectors linked, and its records applied as a replica applies a primary's",
+        about: "a .fennec file opened read into memory (Database::load) and mapped as a server opens it (load_mapped: an image's index of its frames adopted, in shares on threads, the rest replayed in place), each read whole, its indexes built and its vectors linked, its front alone read for the history it holds (engine::image_front), and its records applied as a replica applies a primary's",
         max_len: 256 << 10,
         smoke: 35_000,
         seeds: image_seeds,
@@ -1641,6 +1641,7 @@ fn image(data: &[u8]) {
         fennec_core::engine::resum_all(&mut file);
     }
     let _ = fennec_core::engine::check_records(&file);
+    let _ = fennec_core::engine::image_front(&file);
     let mut db = Database::new();
     db.set_clock(Some(CLOCK));
     if db.load(&file).is_ok() {

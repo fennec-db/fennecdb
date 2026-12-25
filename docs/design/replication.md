@@ -1568,9 +1568,10 @@ own error, damage refused naming the record):
   record after it, sealed a frame at a time where it is sealed
   (`seal::Sealing`: a frame held until the next byte or the end says
   whether it is the last, the frames `seal::seal_whole`'s), into an archive's
-  directory as an archiver's image (`Archive::add_image_with`). Its sums
-  are checked now; read whole, a backup of a damaged image was written as
-  it came.
+  directory as an archiver's image (`Archive::add_image_with`), once its
+  history leads there from the archive's end (`Archive::leads`,
+  [below](#a-nodes-archive)). Its sums are checked now; read whole, a
+  backup of a damaged image was written as it came.
 - **An archiver's image**, a hello's (`Archive::hello_with`) and each of a
   node's tenants' (`node_archive`, which passes over what an image refused
   part way left unread before the next message, as it passes over a
@@ -3421,6 +3422,28 @@ into the connection loop, four turns a side read 21.5-22.0 against
 15.7-21.5: main ran in a 15-16 us mode three times in twelve, this build
 never). Nothing below `fennec-http` changed.
 
+*A backup into an archive is held to where the archive ends.* `fennec backup
+<primary> <archive-dir>` added its image unasked up to v0.2.0. Another
+database's, behind the archive's end or past it, was then the image the next
+restore gave; one of the same database, restored to an earlier moment and
+written since, had the writes the archive held after it laid over it by a
+restore to the end, a database that never was; `verify` found nothing wrong
+in either. `Archive::leads` asks before a byte of the image is read what a
+line in a bucket asks (`bucket_line::follow::backup_image`): whether the
+primary's history holds the one the archive is on at the lower of their two
+changes (`History::continues`). So a nightly backup goes on through every
+fork an unclean stop makes, a change the archive holds already is taken
+again, and an archive holding no image takes any. The archive's history is
+its `history`'s and, where its last image is past every segment, that
+image's own too: a backup writes no `history`, so one an archiver left is
+behind the backups added since, and an archive of backups alone has none. It
+is read off the image's first bytes (`engine::image_front`: the counter's
+head and the history's record, which every image begins with; of a sealed
+one the first frame, `seal::open_front`), where the image opened whole for
+it was the database in memory, `ends_on_image_of` below among its readers.
+Nothing is cut or removed by the asking, an archiver perhaps writing beside
+it (`a_backup_into_an_archive_goes_on_from_its_end`).
+
 An archive's names are made durable before what stands on them, not each
 as it is made (`Archive::sync_dir`, through fennec-core's `fs::sync_dir`):
 until its directory is synced a crash can lose a file made or renamed in,
@@ -4901,7 +4924,15 @@ which no reader holds a file to until a frame opened
 (`a_bit_changed_is_refused_unless_a_length_then_runs_past_the_end` walks
 every bit of a file; the archive's own test changed its segment's middle
 byte, wherever the run's flushes had put it, and failed the run that put a
-length there). A file of the other kind than the archive is refused. About
+length there). A file of the other kind than the archive is refused, and
+whatever is about to write one -- an archiver, a backup into the directory --
+is refused first, held to the kind the archive is by the head of its
+`history` or, where it has none, of its newest image (`Archive::history`,
+`Archive::alike`). An archive of backups alone has no `history`: an archiver
+given no key wrote the rows in the clear beside sealed ones, and a backup,
+which looked at nothing, put a plain image into a sealed archive or the
+reverse, after which no restore read either
+(`an_archive_is_written_sealed_or_plain_as_it_is`). About
 400 MB/s either way on one core. The live file stays plain -- mapped and
 read in place -- for the disk to encrypt. A checksum a record was measured
 and not taken: hardware CRC32C was 45 ns of an 840 ns put at 530 bytes, 357

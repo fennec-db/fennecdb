@@ -1445,7 +1445,18 @@ impl Archive {
     /// A file of the kind this archive is, as it was written: sealed, held
     /// to `role` and the numbers its name says ([`Self::held`]).
     fn read_whole(&self, path: &Path, role: Role, change: u64, time: u64) -> io::Result<Vec<u8>> {
-        let bytes = fs::read(path)?;
+        self.opened(path, fs::read(path)?, role, change, time)
+    }
+
+    /// [`Self::read_whole`] of the bytes read off `path`.
+    fn opened(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        role: Role,
+        change: u64,
+        time: u64,
+    ) -> io::Result<Vec<u8>> {
         match (seal::is_sealed(&bytes), &self.key) {
             (true, Some(key)) => {
                 let (plain, bound) = seal::open_whole(key, &bytes)
@@ -1802,16 +1813,89 @@ impl Archive {
         self.put_with(&self.image_path(seq, time), Role::Image, seq, time, write)
     }
 
+    /// The history the archive is on, as its `history` says it, read as the
+    /// archive is about to be written to ([`Self::position`],
+    /// [`Self::leads`]): `None` where it has none -- an archive of backups
+    /// alone, one a crash cut as it began, one not begun.
+    ///
+    /// Every file of an archive is sealed or none is, so its kind is held to
+    /// what is there first, by the head of `history`, or of the newest image
+    /// where there is none ([`Self::alike`]): with no look at the images, an
+    /// archiver given no key wrote a sealed archive's rows in the clear
+    /// beside its backups, and no restore read either after.
+    fn history(&self) -> io::Result<Option<History>> {
+        let path = self.dir.join("history");
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Some(&(seq, time)) = self.images()?.last() {
+                    let path = self.image_path(seq, time);
+                    let mut head = Vec::new();
+                    (File::open(&path)?.take(seal::HEAD_MAX as u64)).read_to_end(&mut head)?;
+                    self.alike(&path, &head)?;
+                }
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        self.alike(&path, &bytes)?;
+        let plain = self.opened(&path, bytes, Role::History, 0, 0)?;
+        (History::decode(&plain).map(Some)).map_err(|e| corrupt(e.to_string()))
+    }
+
+    /// Whether the file at `path`, which begins with `head`, is sealed as
+    /// what this archive is about to write would be.
+    fn alike(&self, path: &Path, head: &[u8]) -> io::Result<()> {
+        match (seal::is_sealed(head), &self.key) {
+            (true, None) => Err(mixed(path, true)),
+            (false, Some(_)) => Err(corrupt(format!(
+                "{}: not sealed, and a key was given: an archive is sealed whole or not at \
+                 all, so a sealed one goes into a directory of its own",
+                self.dir.display()
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the archive goes on from its end to change `seq` of `theirs`,
+    /// or already held it there: what a backup's image is held to before it
+    /// is added ([`backup_into`]), as a line in a bucket holds it
+    /// (`bucket_line::follow::backup_image`), an archive holding nothing
+    /// taking any. Added unasked, another database's image was the one the
+    /// next restore gave, and one of this database restored to an earlier
+    /// moment had the writes the archive held after it laid over it: a
+    /// database that never was, `verify` finding nothing wrong. Read alone,
+    /// an archiver perhaps running beside it: nothing is cut or removed, as
+    /// `position` does.
+    fn leads(&self, theirs: &History, seq: u64) -> io::Result<()> {
+        let history = self.history()?;
+        let Some(&(image, time)) = self.images()?.last() else {
+            return Ok(());
+        };
+        let (end, _, reached) = self.ends()?;
+        let at = end.min(seq);
+        let ours = history.map_or(0, |h| h.current());
+        // Where the last image is the end, no segment reaching it, its own
+        // history is asked too: a backup writes no `history`, so one left by
+        // an archiver is behind the images added since.
+        if theirs.continues(ours, at, seq)
+            || !reached && theirs.continues(self.image_history(image, time)?.current(), at, seq)
+        {
+            return Ok(());
+        }
+        Err(io::Error::other(format!(
+            "the primary is at change {seq} on a history that does not lead from this \
+             archive's change {end}: it was restored to an earlier moment, or is another \
+             database; back it up into a directory of its own"
+        )))
+    }
+
     /// The last change the archive holds, the history it is on, the
     /// segment that ends there, opened to go on -- its torn tail, if a crash
     /// left one, cut off -- and the latest time the last segment holding a
     /// write archived one at.
     fn position(&self) -> io::Result<(u64, History, Option<Segment>, u64)> {
-        let history = match self.read_whole(&self.dir.join("history"), Role::History, 0, 0) {
-            Ok(b) => History::decode(&b).map_err(|e| corrupt(e.to_string()))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => History::default(),
-            Err(e) => return Err(e),
-        };
+        let history = self.history()?.unwrap_or_default();
         let mut at = self.images()?.last().map_or(0, |i| i.0);
         let mut open = None;
         let mut removed = false;
@@ -2398,10 +2482,34 @@ impl Archive {
         let Some(&(_, time)) = self.images()?.iter().rev().find(|i| i.0 == w.at) else {
             return Ok(false);
         };
-        // Held to its change as `verify` holds it: a history read from an
-        // image of another change says nothing of `w.at`.
-        let db = self.open_image(w.at, time)?;
-        Ok(theirs.continues(db.history().current(), w.at, seq))
+        let ours = self.image_history(w.at, time)?;
+        Ok(theirs.continues(ours.current(), w.at, seq))
+    }
+
+    /// The history the image of change `seq` taken at `time` holds, read off
+    /// its front alone (`engine::image_front`): read whole for it, a sealed
+    /// one was the database in memory twice over. Held to its change as
+    /// `verify` holds it: a history read from an image of another change
+    /// says nothing of `seq`.
+    fn image_history(&self, seq: u64, time: u64) -> io::Result<History> {
+        let path = self.image_path(seq, time);
+        let damaged = |e: &dyn std::fmt::Display| corrupt(format!("{}: {e}", path.display()));
+        let mut front = Vec::new();
+        (File::open(&path)?.take(seal::FIRST_MAX as u64)).read_to_end(&mut front)?;
+        let front = match (seal::is_sealed(&front), &self.key) {
+            (true, Some(key)) => {
+                let (plain, bound) = seal::open_front(key, &front).map_err(|e| damaged(&e))?;
+                self.held(&path, bound.as_ref(), Role::Image, seq, time)?;
+                plain
+            }
+            (false, None) => front,
+            (sealed, _) => return Err(mixed(&path, sealed)),
+        };
+        let (at, history) = fennec_core::engine::image_front(&front).map_err(|e| damaged(&e))?;
+        match at == seq {
+            true => Ok(history),
+            false => Err(damaged(&format!("the image is at change {at}, not {seq}"))),
+        }
     }
 
     /// The image of change `seq` taken at `time`, opened, and refused where
@@ -2627,7 +2735,7 @@ impl Archive {
         // share -- leaves `.saving` whole and done, which the open finishes
         // as a swap's image; at `<stem>.restoring`, which no open looked at,
         // the next open made an empty database beside it.
-        let tmp = fennec_core::fs::beside(&out, "restoring");
+        let tmp = side_of(&out, "restoring")?;
         let (r, file) = self.assemble_into(&tmp, plan, let_go)?;
         Ok(Restoring {
             given,
@@ -2942,15 +3050,16 @@ impl Archive {
         if self.learned()?.and_then(|id| id.newer).is_some() || self.images()?.is_empty() {
             return Ok(None);
         }
-        let (at, latest) = self.ends()?;
+        let (at, latest, _) = self.ends()?;
         self.seal_end_at(at, latest).map(|()| Some(at))
     }
 
-    /// Where the archive ends and the latest time the last segment holding
-    /// a write archived one at, as [`Self::position`] reads them, cutting,
-    /// removing and opening nothing: a segment holding no write is passed
+    /// Where the archive ends, the latest time the last segment holding a
+    /// write archived one at, as [`Self::position`] reads them, and whether
+    /// a segment reaches that end, or its last image alone does: cutting,
+    /// removing and opening nothing, a segment holding no write passed
     /// over, as `position` removes it, and a torn tail left out.
-    fn ends(&self) -> io::Result<(u64, u64)> {
+    fn ends(&self) -> io::Result<(u64, u64, bool)> {
         let at = self.images()?.last().map_or(0, |i| i.0);
         for &first in self.segments()?.iter().rev() {
             let plain = self.read_segment(&self.segment_path(first), first)?.plain;
@@ -2960,9 +3069,9 @@ impl Archive {
             }
             let last = first + list.iter().map(|e| e.3).sum::<u64>() - 1;
             let latest = list.iter().map(|e| e.0).max().unwrap_or(0);
-            return Ok((at.max(last), latest));
+            return Ok((at.max(last), latest, last >= at));
         }
-        Ok((at, 0))
+        Ok((at, 0, false))
     }
 
     /// The image of the end at change `at`, assembled, timed after `latest`
@@ -3658,6 +3767,22 @@ pub fn backup_from(upstream: &Upstream) -> io::Result<Taking> {
     })
 }
 
+/// `<out>.<suffix>`, what a copy is written at before it is renamed over
+/// `out`: what a cut left there let go of, and said; one with a lock file
+/// beside it, which is a database a user named so
+/// (`fennec_core::fs::remove_left`), kept and the copy refused.
+fn side_of(out: &Path, suffix: &str) -> io::Result<PathBuf> {
+    let side = fennec_core::fs::beside(out, suffix);
+    if let Some(left) = fennec_core::fs::remove_left(&side) {
+        let said = left.said(&out.display());
+        if left.kept {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, said));
+        }
+        fennec_http::log!("{said}");
+    }
+    Ok(side)
+}
+
 /// [`backup`]'s second half: the image `taking` holds, taken into `out`.
 pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<u64> {
     let Taking {
@@ -3677,26 +3802,31 @@ pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<
     // streams ([`fennec_http::replication::take_image`]): read whole, the backup
     // was the database in the memory of the machine taking it, and one
     // larger than that memory was never backed up.
+    let history = History {
+        lineage,
+        following: false,
+    };
     if out.is_dir() {
         // Durable once said taken, as a backup into a file.
         let archive = Archive::with_key(out, key.cloned())?;
+        archive.leads(&history, seq)?;
         archive.add_image_with(seq, &mut |w| rx.take_image(len, w))?;
         archive.sync_dir()?;
     } else {
-        let history = History {
-            lineage,
-            following: false,
-        };
         let id = fennec_http::replication::fork_id(&history, fresh_id());
         let forked = history.forked(id, seq).record();
         // Sealed, its head before the side file is made: a seal the
-        // system's randomness refused left an empty `.tmp` a try.
+        // system's randomness refused left an empty one a try.
         let mut head = Vec::new();
         let frames = match key {
             Some(key) => Some(seal::begin(key, &Binding::backup(), &mut head)?),
             None => None,
         };
-        let tmp = out.with_extension("tmp");
+        // At `<file>.copying`: at `<stem>.tmp` a backup into `app.fennec`
+        // removed `app.tmp`, a file of the user's, another server's
+        // database among them, and one into `app.sealed` beside it wrote
+        // the same side file.
+        let tmp = side_of(out, "copying")?;
         let f = fennec_core::fs::create_like(&tmp, out)?;
         let written = (|| -> io::Result<()> {
             match frames {
@@ -3831,7 +3961,7 @@ pub fn unseal_into_by(
     // refuses -- a backup's image and its records read whole cut between
     // two records -- then `.saving`, done, which it finishes where a cut in
     // the rename left the name gone.
-    let tmp = fennec_core::fs::beside(out, "restoring");
+    let tmp = side_of(out, "restoring")?;
     let mut f = fennec_core::fs::create_like(&tmp, out)?;
     write(&mut f)?;
     #[cfg(test)]
