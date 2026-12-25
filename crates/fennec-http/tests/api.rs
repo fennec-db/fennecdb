@@ -2439,7 +2439,8 @@ fn a_parameter_no_text_names_is_refused_but_in_a_batch() {
         (
             "get articles where year > $2 limit 1",
             "[1, 2, 3, 4]",
-            "4 parameters were given and the text names 2",
+            // And no more: a `get` takes no documents to be told of.
+            "4 parameters were given and the text names 2\"}",
         ),
     ] {
         // Counted as its text is read, then as its kept statement is.

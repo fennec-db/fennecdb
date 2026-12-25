@@ -1500,7 +1500,7 @@ pub fn alone(db: &std::sync::RwLock<Database>, body: &str) -> Result<Alone> {
     let q = parse_query(body)?;
     if !q.params.is_empty() {
         let named = (q.seen.said).map_or_else(|| q.stmt.max_param(), |s| s.named as usize);
-        none_spare(named, q.params.len())?;
+        none_spare(named, q.params.len(), std::slice::from_ref(&*q.stmt))?;
     }
     let orders = q.orders();
     let (stmt, params) = exactly(db, body, q)?;

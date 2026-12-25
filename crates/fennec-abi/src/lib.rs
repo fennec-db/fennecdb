@@ -348,7 +348,7 @@ fn run_text(
     // Inside a block the text is one of a page's batch, whose statements may
     // share a list (`Fennec.batch`).
     if !db.in_block() {
-        none_spare(p.named, p.params.len())?;
+        none_spare(p.named, p.params.len(), &p.stmts)?;
     }
     let block = p.stmts.len() > 1 && p.stmts.iter().all(|s| s.fits_block());
     if block {
@@ -414,7 +414,7 @@ pub fn reads(db: &Database, p: &Prepared) -> bool {
 /// the text does not name (`none_spare`), and each field it compares by
 /// order beside its own kind (`Database::kinds_held`).
 pub fn checked(db: &Database, p: &Prepared) -> std::result::Result<(), Refused> {
-    none_spare(p.named, p.params.len())?;
+    none_spare(p.named, p.params.len(), &p.stmts)?;
     for (at, s) in p.stmts.iter().enumerate() {
         if let Err(e) = db.kinds_held(s, &p.params) {
             let at = (p.stmts.len() > 1).then_some(at);
