@@ -235,6 +235,66 @@ fn create_index_adds_one_beside_the_other_and_refuses_what_cannot_stand_beside()
     }
 }
 
+/// A `@unique` or a `@ttl` asked for is a rule: `if not exists` says it
+/// stands only where it does. Told "already indexed" over a `@hash`, a setup
+/// script went on, and duplicates were taken. Another kind, metric or tuning
+/// gives the same rows and is let be.
+#[test]
+fn if_not_exists_says_a_rule_stands_only_where_it_does() {
+    let mut db = Database::new();
+    ok(
+        &mut db,
+        "create collection t (b int @hash, s int @sorted, u int @unique, w text @hash @text, \
+         at timestamp @ttl(1h), on timestamp @sorted, e vector<2> @hnsw(l2), j json, \
+         @sorted(b, s), @unique(b, u))",
+    );
+    ok(&mut db, "create index on t (j.k) @hash");
+    ok(&mut db, "put t [{b: 1}, {b: 1}]");
+    for (field, asked, holds) in [
+        ("b", "@unique", "@hash"),
+        ("s", "@unique", "@sorted"),
+        ("w", "@unique", "@hash"),
+        (
+            "e",
+            "@unique",
+            "@hnsw(l2, m=16, ef_construction=200, ef_search=100)",
+        ),
+        ("j.k", "@unique", "@hash"),
+        ("at", "@ttl(2h)", "@ttl(1h)"),
+        ("on", "@ttl(1h)", "@sorted"),
+    ] {
+        let r = run(
+            &mut db,
+            &format!("create index if not exists on t ({field}) {asked}"),
+        );
+        let why =
+            format!("an index on field `{field}`: it holds {holds}, not the {asked} asked for");
+        assert_eq!(r, Err(Error::Exists(why)), "{field} {asked}");
+    }
+    let r = run(&mut db, "create unique index if not exists on t (b, s)");
+    let why = "an index on `t` (b, s): it holds @sorted, not the @unique asked for";
+    assert_eq!(r, Err(Error::Exists(why.into())));
+    for (field, kind) in [
+        ("b", "@sorted"),
+        ("u", "@unique"),
+        ("u", "@hash"),
+        ("u", "@sorted"),
+        ("at", "@ttl(1h)"),
+        ("at", "@ttl(60m)"),
+        ("at", "@sorted"),
+        ("e", "@hnsw(cosine, m=8)"),
+        ("j.k", "@sorted"),
+        ("b, s", "@sorted"),
+        ("b, u", "@sorted"),
+        ("b, u", "@unique"),
+    ] {
+        ok(
+            &mut db,
+            &format!("create index if not exists on t ({field}) {kind}"),
+        );
+    }
+}
+
 #[test]
 fn unique_beside_text_over_duplicates_is_refused_naming_them() {
     // A file made before the rule kept `@text` alone: `create index ...

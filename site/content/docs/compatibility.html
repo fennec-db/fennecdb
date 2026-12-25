@@ -237,6 +237,28 @@ as a break:</p>
     across lines sends its line breaks as <code>\n</code>. Every official
     client already escapes them, and what a file holds reads as before
     (<a href="http-reference.html#bodies">Request bodies</a>).</li>
+  <li id="statement-values"><b>A statement is refused for what it says and
+    cannot mean.</b> v0.2.0 read a <code>set</code>'s misspelt field as
+    <code>null</code> and wrote it over every row; ordered an
+    <code>int</code> field below any text, so <code>del docs where a &lt;
+    $1</code> with a form's <code>"5"</code> deleted them all; wrote the
+    first of two documents handed to <code>insert docs $1</code>; and called
+    a <code>@unique</code> asked for over a <code>@hash</code> indexed
+    already. Now the field is a 404 before a row is read, a
+    <a href="fennecql-schema.html#kinds">field ordered beside a value of
+    another kind</a> 400 on every route, in a shape and in
+    <code>fennec import --where</code>, a parameter
+    <a href="fennecql.html#reference">the text does not name</a> 400 at
+    <code>/query</code> and in <code>run</code> — a batch's statements still
+    share a list — and <a href="fennecql-indexes.html#two-indexes"><code>if not
+    exists</code></a> 409 where a <code>@unique</code> or a <code>@ttl</code>
+    asked for is not what stands. A named statement defined before opens as
+    it was, and is refused so when it is called, run by the clock or by a
+    hook; one bound to writes runs as it did, and the server names it on
+    stderr as it opens the file. The native library reads its
+    parameters, an open's flags and a sync's configuration whole or refuses
+    them, and makes no file named <code>:memory:</code>
+    (<a href="mobile.html#abi">The C ABI</a>).</li>
   <li><b>The JavaScript client reads what it is given, or refuses it.</b>
     v0.2.0 passed over an option it did not know and read what shows no
     fields as an empty object: <code>delete({ where, all: true })</code> took

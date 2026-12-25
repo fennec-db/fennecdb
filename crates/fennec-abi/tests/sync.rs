@@ -110,17 +110,17 @@ impl Server {
             "/batch" => body.lines().collect(),
             _ => vec![body],
         };
-        let r = (|| -> Result<usize> {
+        let r = (|| -> Result<Vec<usize>> {
             let stmts = lines
                 .iter()
                 .map(|l| Self::statement(l))
                 .collect::<Result<Vec<_>>>()?;
             self.db.begin()?;
-            let mut n = 0;
+            let mut each = Vec::new();
             for (s, p) in &stmts {
                 match self.db.execute_with(s, p) {
-                    Ok(Response::Affected(k)) => n = k,
-                    Ok(_) => {}
+                    Ok(Response::Affected(n)) => each.push(n),
+                    Ok(r) => panic!("a synced write answered {r:?}"),
                     Err(e) => {
                         self.db.rollback();
                         return Err(e);
@@ -128,12 +128,21 @@ impl Server {
                 }
             }
             self.db.commit()?;
-            Ok(n)
+            Ok(each)
         })();
         let answer = match r {
-            Ok(n) => {
+            Ok(each) => {
                 self.runs += 1;
-                (200, self.db.change_seq(), format!("{{\"affected\":{n}}}"))
+                let each: Vec<String> = (each.iter())
+                    .map(|n| format!("{{\"affected\":{n}}}"))
+                    .collect();
+                let body = match path {
+                    "/batch" => {
+                        format!("{{\"ok\":{},\"results\":[{}]}}", each.len(), each.join(","))
+                    }
+                    _ => each[0].clone(),
+                };
+                (200, self.db.change_seq(), body)
             }
             Err(e) => (Self::status(&e), 0, Self::error(&e.to_string())),
         };
@@ -615,6 +624,206 @@ fn a_restart_keeps_its_pending_writes_and_its_cursor() {
     assert_eq!(w.server.runs, 2);
     assert!(w.local("get tasks").iter().all(|r| r.id < TEMP_BASE as u64));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A start's configuration and a signal are read whole or refused, nothing
+/// made and nothing changed: a seed missing or cut short gave two devices
+/// one key for their writes, a `tokn` a replica signed in to nothing, and an
+/// `onlin` a sync that stayed online.
+#[test]
+fn a_start_and_a_signal_are_read_whole_or_refused() {
+    const SEED: &str = "0123456789ABCDEF0123456789abcdef";
+    let start = |body: &str| {
+        let mut db = Database::new();
+        let r = Sync::start(&mut db, body)
+            .map(drop)
+            .map_err(|e| e.to_string());
+        let made = db.query(&fennec_ql::parse_one("collections").unwrap(), &[]);
+        let none = matches!(made, Ok(Response::Schemas(s)) if s.is_empty());
+        assert_eq!(r.is_err(), none, "{body}");
+        r
+    };
+    let with = |rest: &str| format!(r#"{{"url":"{URL}","seed":"{SEED}","shapes":{SHAPES}{rest}}}"#);
+    assert_eq!(start(&with("")), Ok(()));
+    assert_eq!(start(&with(r#","token":null"#)), Ok(()));
+    assert_eq!(
+        start(&with(r#","tokn":"t0""#)).unwrap_err(),
+        "query error: sync: the configuration takes `url`, `token`, `seed` and `shapes`, not `tokn`"
+    );
+    assert_eq!(
+        start(&with(r#","token":5"#)).unwrap_err(),
+        "query error: sync: `token` is a text"
+    );
+    let needed = "query error: sync: `seed` is 32 hexadecimal digits, random and new at each \
+                  start: the keys the writes are sent under are made from it";
+    for seed in [
+        "",
+        r#""seed":"","#,
+        r#""seed":"ab","#,
+        r#""seed":"0123456789abcdef0123456789abcde","#,
+        r#""seed":"0123456789abcdef0123456789abcdef0","#,
+        r#""seed":"3dba27e7-3769-45d2-a0b3-fa91d131","#,
+        r#""seed":"0123456789abcdef0123456789abcd\u00e9","#,
+        r#""seed":12,"#,
+    ] {
+        let body = format!(r#"{{"url":"{URL}",{seed}"shapes":{SHAPES}}}"#);
+        assert_eq!(start(&body).unwrap_err(), needed, "{seed}");
+    }
+
+    let mut w = World::new();
+    for (signal, says) in [
+        (
+            r#"{"onlin":false}"#,
+            "a signal takes `online`, `token`, `token_failed` and `stop`, not `onlin`",
+        ),
+        (
+            r#"{"online":"false"}"#,
+            "a signal's `online` is true or false",
+        ),
+        (r#"{"stop":"true"}"#, "a signal's `stop` is true or false"),
+        (r#"{"token":5}"#, "a signal's `token` is a text"),
+        (
+            r#"{"online":false,"token_failed":null}"#,
+            "a signal's `token_failed` is a text",
+        ),
+        (
+            "{}",
+            "a signal says one of `online`, `token`, `token_failed` and `stop`",
+        ),
+        (
+            "false",
+            "a signal says one of `online`, `token`, `token_failed` and `stop`",
+        ),
+    ] {
+        let e = w.sync.signal(&mut w.client, signal).unwrap_err();
+        assert_eq!(e.to_string(), format!("query error: {says}"), "{signal}");
+        assert_eq!(w.state(), "online", "{signal}");
+    }
+    w.sync.signal(&mut w.client, r#"{"online":false}"#).unwrap();
+    assert_eq!(w.state(), "offline");
+}
+
+/// An `if absent` answers what the replica wrote, which passes over a row it
+/// holds: told 1, a lock another holds read as taken.
+#[test]
+fn an_insert_if_absent_answers_what_the_replica_wrote() {
+    let mut w = World::new();
+    let put = |w: &mut World, sql: &str| match w.write(sql, "") {
+        Ok(Response::Affected(n)) => n,
+        r => panic!("{sql}: {r:?}"),
+    };
+    assert_eq!(
+        put(&mut w, "put tasks {id: 7, title: 'a', status: 'open'}"),
+        1
+    );
+    let held = "put tasks {id: 7, title: 'b', status: 'open'} if absent";
+    assert_eq!(put(&mut w, held), 0);
+    let two = "put tasks [{id: 7, title: 'b', status: 'open'}, {id: 8, title: 'c', \
+               status: 'open'}] if absent";
+    assert_eq!(put(&mut w, two), 1);
+    // By the shape's key as by an id, whether the document names an id.
+    for held in [
+        "insert tasks {key: 'a', status: 'open'} if absent",
+        "insert tasks {id: 30, key: 'a', status: 'open'} if absent",
+    ] {
+        assert_eq!(put(&mut w, held), 0, "{held}");
+    }
+    assert_eq!(w.titles().len(), 4);
+}
+
+/// What the server alone passes over -- a row outside the shape holds the id
+/// or the `@unique` value -- is taken back once it answers: under an id of
+/// its own it stayed on the device for good. A line a document tells which,
+/// and a row the server sent meanwhile stays as it was sent.
+#[test]
+fn what_the_server_alone_passes_over_is_taken_back() {
+    let mut w = World::new();
+    let ids =
+        |w: &World| -> Vec<DocId> { w.local("get tasks order id").iter().map(|r| r.id).collect() };
+    assert_eq!(ids(&w), [1, 2]);
+    // Row 3 is closed, and holds the key `c`.
+    let sent = w.requests.len();
+    w.up = false;
+    let three = "insert tasks [{id: 9, key: 'c', title: 'x', status: 'open'}, \
+                 {key: 'c', status: 'open'}, {id: 10, key: 'd', title: 'y', status: 'open'}, \
+                 {id: 1, title: 'z', status: 'open'}, {id: 10, status: 'open'}, \
+                 {id: 3, key: 'e', status: 'open'}] if absent";
+    match w.write(three, "") {
+        // The second finds the row the first makes, as the fifth does.
+        Ok(Response::Affected(3)) => {}
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(ids(&w), [1, 2, 3, 9, 10]);
+    // Another client opens row 3 and the stream brings it, a step that waits
+    // behind the write's.
+    w.up = true;
+    w.server
+        .db
+        .execute(&fennec_ql::parse_one("set tasks {status: 'open'} where id = 3").unwrap())
+        .unwrap();
+    w.deliver();
+    w.fire();
+    assert_eq!(
+        w.requests[sent..]
+            .iter()
+            .filter(|u| u.ends_with("/batch"))
+            .count(),
+        2
+    );
+    assert_eq!(ids(&w), [1, 2, 3, 10]);
+    let title =
+        |id: u64| w.local(&format!("get tasks select title where id = {id}"))[0].values[0].clone();
+    assert_eq!(title(3), Value::Text("three".into()));
+    assert_eq!(title(1), Value::Text("one".into()));
+    assert_eq!(w.server.rows("get tasks where id = 10").len(), 1);
+    // A count of several documents cannot be asked of each.
+    let some = "insert tasks [{id: 20, status: 'open'}, {id: 21, status: 'open'}] if absent \
+                require 1";
+    assert_eq!(
+        w.write(some, "").unwrap_err().to_string(),
+        "query error: a synced insert of 2 documents `if absent` requires all of them, or 0 \
+         (got 1)"
+    );
+    assert_eq!(ids(&w), [1, 2, 3, 10]);
+    assert!(w.refused.is_empty(), "{:?}", w.refused);
+}
+
+/// A write of no documents, a list an app hands over empty, is answered 0 as
+/// the server answers it, and nothing is sent: written out, `insert tasks []`
+/// or an empty `/batch`, it was refused there and the app told of a write it
+/// lost.
+#[test]
+fn a_write_of_no_documents_sends_nothing() {
+    let mut w = World::new();
+    let writes = |w: &World| {
+        let sent = |u: &&String| u.ends_with("/query") || u.ends_with("/batch");
+        w.requests.iter().filter(sent).count()
+    };
+    for sql in [
+        "insert tasks $1",
+        "put tasks $1",
+        "insert tasks $1 if absent",
+        "put tasks $1 if absent else set {title: 'x'}",
+    ] {
+        match w.write(sql, "[[]]") {
+            Ok(Response::Affected(0)) => {}
+            r => panic!("{sql}: {r:?}"),
+        }
+        assert_eq!((w.pending(), writes(&w)), (0, 0), "{sql}");
+    }
+    // Its count is judged as the server's is.
+    let e = w.write("insert tasks $1 require 1", "[[]]").unwrap_err();
+    assert!(
+        e.to_string().contains("wrote 0 rows, and requires 1"),
+        "{e}"
+    );
+    // Beside another statement, that one alone goes, and is put back alone.
+    let both = "insert tasks $1 if absent; set tasks {title: 'u'} where id = 1";
+    w.write(both, "[[]]").unwrap();
+    assert_eq!(writes(&w), 1);
+    let row = w.server.rows("get tasks select title where id = 1");
+    assert_eq!(row[0].values, [Value::Text("u".into())]);
+    assert!(w.refused.is_empty(), "{:?}", w.refused);
 }
 
 #[test]

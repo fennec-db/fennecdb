@@ -530,6 +530,10 @@ answer said the table was made:</p>
     a timestamp, which keeps a time written with it; <code>smallint</code>
     and <code>integer</code> take any 64-bit int, past their 16 and 32 bits;
     <code>real</code> is a 64-bit float, more precise than its 32 bits.</li>
+  <li><b>A <code>jsonb</code> value is written as itself</b>, <code>SET meta =
+    {plan: 'pro'}</code>, or sent as a parameter: quoted,
+    <code>'{"plan": "pro"}'</code>, it is a text, which a <code>json</code>
+    field holds as one, and <code>meta.plan</code> finds nothing in it.</li>
   <li><b>What fennecdb has no rule of is refused</b> rather than dropped,
     which would take writes SQL refuses: <code>DEFAULT</code>,
     <code>REFERENCES</code> and <code>FOREIGN KEY</code>, <code>CHECK</code>,

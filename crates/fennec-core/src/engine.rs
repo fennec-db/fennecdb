@@ -69,6 +69,8 @@ pub use edges::seen;
 mod hooked;
 #[cfg(feature = "statements")]
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
+mod kinds;
+pub use kinds::{compares_kinds, kinds_held_over};
 mod maintenance;
 mod room;
 #[cfg(target_arch = "wasm32")]
@@ -7173,8 +7175,10 @@ impl<'a> RowAccess for DocRow<'a> {
     fn id(&self) -> DocId {
         self.0.id
     }
+    // A name the collection has, held to it as the `set` was bound
+    // ([`read_held`]): asked of a row here, one it has not read as null, and
+    // `set docs {w: wx}` wrote null over every `w`.
     fn field(&mut self, name: &str) -> Result<Value> {
-        self.1.path_of(name)?;
         let v = self.0.at(name).cloned().unwrap_or(Value::Null);
         told_of(self.0.id, Ok(v))
     }
@@ -13339,17 +13343,22 @@ impl Database {
             return Err(not_built("the index", "composite"));
         }
         let c = self.collection(collection)?;
-        match c.schema.check_composite(comp)? {
-            Some(_) if if_not_exists => Ok(Some(Response::Ok(format!(
-                "`{collection}` ({}) is already indexed",
-                comp.keys_text()
-            )))),
-            Some(_) => Err(Error::Exists(format!(
-                "an index on `{collection}` ({})",
-                comp.keys_text()
-            ))),
-            None => Ok(None),
+        let Some(held) = c.schema.check_composite(comp)? else {
+            return Ok(None);
+        };
+        let at = format!("an index on `{collection}` ({})", comp.keys_text());
+        if !if_not_exists {
+            return Err(Error::Exists(at));
         }
+        let kind = |c: &Composite| match c.unique {
+            true => IndexKind::Hash { unique: true },
+            false => IndexKind::Sorted { ttl: None },
+        };
+        crate::schema::rule_kept(&at, &kind(held), &kind(comp))?;
+        Ok(Some(Response::Ok(format!(
+            "`{collection}` ({}) is already indexed",
+            comp.keys_text()
+        ))))
     }
 
     /// Takes an index over several fields off, by its fields: undone in a
@@ -13531,15 +13540,10 @@ impl Database {
         }
         // An upsert's pairs, bound once a statement as a `set`'s are, `new.f`
         // reading the document put.
-        let assigns: Option<Vec<Assign>> = else_set.map(|set| {
-            set.iter()
-                .map(|(key, e)| Assign {
-                    key,
-                    at: schema.field_pos(key),
-                    calc: Calc::bind_upsert(&schema, e, &ctx),
-                })
-                .collect()
-        });
+        let assigns = match else_set {
+            Some(set) => Some(assigned(&schema, set, &ctx, true)?),
+            None => None,
+        };
         if collate::PARTIAL {
             collate::refuse(
                 built
@@ -17551,14 +17555,30 @@ impl Database {
         pick: Option<&Pick>,
         params: &[Value],
     ) -> Result<Response> {
+        let (schema, cid, bound) = {
+            let c = self.collection(collection)?;
+            (c.schema.clone(), c.id, c.bound)
+        };
+        // What each row is charged, one's now: what reads no field is
+        // worked out as it is bound, over no rows too.
+        let each = self.weight(|| set_units(set, params));
+        self.examine(each)?;
+        let ctx = EvalCtx {
+            params,
+            registry: &self.registry,
+            clock: self.clock,
+        };
+        let assigns = assigned(&schema, set, &ctx, false)?;
         let ids = self.picked_ids(collection, filter, pick, params)?;
+        self.examine(each.saturating_mul(ids.len().saturating_sub(1)))?;
         // Lent out for the statement, so that the expressions can call its
         // functions while each row is written through `&mut self`, and
         // given back whatever the rows came to -- a panic too ([`Lent`]).
         let lent = Lent::of(self);
+        let held = (&*schema, cid, bound);
         let out = lent
             .db
-            .update_rows(collection, set, &ids, &lent.registry, params);
+            .update_rows(collection, held, &assigns, &ids, &lent.registry, params);
         lent.give_back();
         match (out, pick.and_then(|p| p.returning.as_ref())) {
             (Ok(_), Some(list)) => Ok(Response::Rows(self.returned(
@@ -17683,19 +17703,17 @@ impl Database {
         })
     }
 
-    /// Each of `ids` set by `set`: how many there were.
+    /// Each of `ids` set by `assigns`: how many there were. Of the
+    /// collection, its schema, its id and the writes a statement is bound to.
     fn update_rows(
         &mut self,
         collection: &str,
-        set: &[(String, Expr)],
+        (schema, cid, bound): (&Schema, u32, u8),
+        assigns: &[Assign],
         ids: &[DocId],
         registry: &Registry,
         params: &[Value],
     ) -> Result<usize> {
-        let (schema, cid, bound) = {
-            let c = self.collection(collection)?;
-            (c.schema.clone(), c.id, c.bound)
-        };
         #[cfg(feature = "statements")]
         let wake = bound & stored::SET != 0 && self.bind(collection, stored::SET)?;
         #[cfg(not(feature = "statements"))]
@@ -17709,17 +17727,6 @@ impl Database {
             registry,
             clock: self.clock,
         };
-        // Once where it writes no row: what reads no field is worked out as
-        // it is bound.
-        self.weighed(ids.len().max(1), || set_units(set, params))?;
-        let assigns: Vec<Assign> = set
-            .iter()
-            .map(|(key, e)| Assign {
-                key,
-                at: schema.field_pos(key),
-                calc: Calc::bind(&schema, e, &ctx),
-            })
-            .collect();
         // What the filter compared without, and what the new values would:
         // worked out in a pass of their own, since a write that stopped
         // half way could not be run again.
@@ -17728,9 +17735,9 @@ impl Database {
             if schema.fields.iter().any(|f| f.collate.is_some()) {
                 let c = self.collection(collection)?;
                 for &id in ids {
-                    if let Some(doc) = c.store.read(&schema, id)? {
-                        let doc = updated(&schema, &doc, &assigns, &ctx, None)?;
-                        missing |= collation_missing(&schema, &doc) | collate::take_missing();
+                    if let Some(doc) = c.store.read(schema, id)? {
+                        let doc = updated(schema, &doc, assigns, &ctx, None)?;
+                        missing |= collation_missing(schema, &doc) | collate::take_missing();
                     }
                 }
             }
@@ -17741,7 +17748,7 @@ impl Database {
         for &id in ids {
             let row = (id, wake);
             let over = (None, &mut made);
-            if self.set_row(collection, &schema, cid, row, &assigns, &ctx, &hooks, over)? {
+            if self.set_row(collection, schema, cid, row, assigns, &ctx, &hooks, over)? {
                 n += 1;
             }
             // The rows it wrote, not only the statements before it: each is
@@ -18762,6 +18769,11 @@ impl Database {
     }
 
     #[inline(always)]
+    fn weight(&self, _: impl FnOnce() -> usize) -> usize {
+        0
+    }
+
+    #[inline(always)]
     fn weighed(&self, _: usize, _: impl FnOnce() -> usize) -> Result<()> {
         Ok(())
     }
@@ -19635,8 +19647,9 @@ fn expired(c: &Collection, id: DocId, cut: (usize, i64)) -> Result<bool> {
 /// [`Calc`] -- a constant worked out once rather than a row, a field the
 /// expression reads by its position in the document. What it cannot bind,
 /// or a constant whose working out failed, it works out as `eval` does, so
-/// every error comes where and as it came before: at the first row, and
-/// never over no rows.
+/// a value's error comes where and as it came before: at the first row, and
+/// never over no rows. A name is no value's: one the collection has not is
+/// refused as the pairs are bound ([`assigned`]).
 struct Assign<'q> {
     key: &'q str,
     /// The field's position, for a field rather than a path into one.
@@ -19658,11 +19671,50 @@ enum Calc<'q> {
 /// the row's own fields are named bare -- `{n: n + new.n}`.
 const NEW: &str = "new.";
 
-impl<'q> Calc<'q> {
-    fn bind(schema: &Schema, e: &'q Expr, ctx: &EvalCtx) -> Calc<'q> {
-        Self::bound(schema, e, ctx, false)
+/// A `set`'s pairs bound to `schema`, or an upsert's (`upsert`), whose
+/// values read the document put as `new.f` beside the row: every name they
+/// write and read held to the collection's before a row is read or a
+/// document written, over no rows too. A filter's is asked at its first row
+/// (docs/design/indexes.md); one of these left to the row a write changes
+/// was an upsert that landed until its first conflict.
+fn assigned<'q>(
+    schema: &Schema,
+    set: &'q [(String, Expr)],
+    ctx: &EvalCtx,
+    upsert: bool,
+) -> Result<Vec<Assign<'q>>> {
+    let mut out = Vec::with_capacity(set.len());
+    for (key, e) in set {
+        let at = schema.field_pos(key);
+        if at.is_none() && schema.path_of(key)?.is_none() {
+            return Err(Error::NotFound(format!(
+                "field `{key}` in collection `{}`",
+                schema.name
+            )));
+        }
+        let calc = Calc::bound(schema, e, ctx, upsert)?;
+        out.push(Assign { key, at, calc });
     }
+    Ok(out)
+}
 
+/// `name`, read by a `set`'s value, held to be `id`, a field or a path into
+/// a json one, as every other clause's is, and `new.f` in an upsert's to be
+/// one of its document's.
+#[inline(never)]
+fn read_held(schema: &Schema, name: &str, upsert: bool) -> Result<()> {
+    let new = name.strip_prefix(NEW).filter(|_| upsert);
+    let f = new.unwrap_or(name);
+    if f == "id" || schema.field_pos(f).is_some() || schema.path_of(f)?.is_some() {
+        return Ok(());
+    }
+    Err(match new {
+        Some(f) => Error::NotFound(format!("field `{f}`, read as `{name}`")),
+        None => crate::schema::no_field(name),
+    })
+}
+
+impl<'q> Calc<'q> {
     /// The memory the statement gives it ([`Expr::given`]), an upsert's
     /// document among it where it may read that.
     #[inline(never)]
@@ -19676,14 +19728,8 @@ impl<'q> Calc<'q> {
         }
     }
 
-    /// [`Calc::bind`] for an upsert's `else set`, where `new.f` is the
-    /// document's field.
-    fn bind_upsert(schema: &Schema, e: &'q Expr, ctx: &EvalCtx) -> Calc<'q> {
-        Self::bound(schema, e, ctx, true)
-    }
-
-    fn bound(schema: &Schema, e: &'q Expr, ctx: &EvalCtx, upsert: bool) -> Calc<'q> {
-        match e {
+    fn bound(schema: &Schema, e: &'q Expr, ctx: &EvalCtx, upsert: bool) -> Result<Calc<'q>> {
+        Ok(match e {
             // `strip_prefix`, not a slice: a slice that can panic brought a
             // `char`'s formatting and Unicode's tables into the browser
             // module (`make size-report WHY=slice_error_fail`).
@@ -19693,23 +19739,26 @@ impl<'q> Calc<'q> {
                     .filter(|f| schema.field_pos(f).is_some())
                 {
                     Some(f) => Calc::New(f),
-                    None => Calc::Eval(e),
+                    None => read_held(schema, name, true).map(|()| Calc::Eval(e))?,
                 }
             }
             Expr::Field(name) => match schema.field_pos(name) {
                 Some(p) if name != "id" => Calc::Field(p),
-                _ => Calc::Eval(e),
+                _ => read_held(schema, name, false).map(|()| Calc::Eval(e))?,
             },
             Expr::Arith(op, a, b) => Calc::Arith(
                 *op,
-                Box::new(Calc::bound(schema, a, ctx, upsert)),
-                Box::new(Calc::bound(schema, b, ctx, upsert)),
+                Box::new(Calc::bound(schema, a, ctx, upsert)?),
+                Box::new(Calc::bound(schema, b, ctx, upsert)?),
             ),
             // Reading no field, the same on every row: `now()` is the one
             // time for the whole statement.
             _ => {
                 let mut fields = Vec::new();
                 e.referenced_fields(&mut fields);
+                for f in &fields {
+                    read_held(schema, f, upsert)?;
+                }
                 match fields.is_empty() {
                     true => match eval(e, &mut NoRow, ctx) {
                         Ok(v) => Calc::Value(v),
@@ -19718,7 +19767,7 @@ impl<'q> Calc<'q> {
                     false => Calc::Eval(e),
                 }
             }
-        }
+        })
     }
 
     fn value(
@@ -19762,12 +19811,7 @@ impl RowAccess for Upserting<'_> {
                 id => Value::Int(id as i64),
             });
         }
-        // One of its fields, or a path into a json one: a name the
-        // collection does not have is refused, not read as null.
-        let schema = self.0 .1;
-        if schema.path_of(f)?.is_none() && schema.field(f).is_none() {
-            return Err(Error::NotFound(format!("field `{f}`, read as `{name}`")));
-        }
+        // One of its fields, or a path into a json one ([`read_held`]).
         Ok(self.1.at(f).cloned().unwrap_or(Value::Null))
     }
     fn text_order(&self, name: &str) -> TextOrder {
@@ -19795,11 +19839,6 @@ fn updated(
     let mut doc = old.clone();
     let mut made = 0;
     for a in set {
-        // Checked before the value is worked out, over the document as it
-        // was, as every other is.
-        if a.at.is_none() && schema.path_of(a.key)?.is_none() {
-            return Err(Error::NotFound(format!("field `{}`", a.key)));
-        }
         let v = a.calc.value(schema, old, ctx, new)?;
         // What the row's own values are made into, held to what a statement
         // makes for a row ([`MAX_MADE`]): a literal, a parameter or a field

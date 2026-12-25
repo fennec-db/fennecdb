@@ -1580,15 +1580,15 @@ followers' stored texts for it, for the one write that is left.
 `require n` beside several documents would be asked of each line, so it is
 all of them or 0, and refused otherwise. A document naming neither its id
 nor the shape's key waits for the server, as every insert does.
-`integrations/sync-scenarios.json` holds both runners to what they share --
-the option sent, a held row passed over, a `require` unmet here and there --
-and names where they differ: the native core sends its statement whole, as
-`insert`, and reads no count from its answer, so there a row made under the
-document's own id stays though the server passed it over, and a lock is an
-`insertNew`. Weighed: refusing the option on a replica, one line that a 1.x
-could have lifted. But the docs teach the option for a lock, the types give
-it on a replica's builder, and `insertNew` in its place answers a held row
-with an error to catch where this answers 0.
+`integrations/sync-scenarios.json` holds both runners to it: the option
+sent, a held row passed over, a `require` unmet here and there, and what the
+server alone passed over taken back, of one document and of several. They
+differ in what the caller is told. The native core's write answers at once,
+so its count is the replica's ([native-and-sync.md](native-and-sync.md#sync-core)),
+where a page's promise waits for the server's. Weighed: refusing the option
+on a replica, one line that a 1.x could have lifted. But the docs teach the
+option for a lock, the types give it on a replica's builder, and `insertNew`
+in its place answers a held row with an error to catch where this answers 0.
 
 ## Seeds in parts
 

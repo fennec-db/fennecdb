@@ -4833,6 +4833,51 @@ impl Expr {
     }
 }
 
+/// A text's list of parameters, `given` of them, held to the highest `$n`
+/// it names: a longer one is refused, where `insert docs $1` handed `[a, b]`
+/// wrote `a` and said nothing of `b`, and `del docs where s != '$1'`, whose
+/// `$1` is a text, took every row. Asked once of a whole text, by each way
+/// in that is handed one with a list of its own -- `/query`, a page's and an
+/// app's run -- and never of one of its statements, which name each a part
+/// of it, nor of a batch's, whose statements may share a list. `named` is
+/// `Statement::max_param`'s, or the text's tokens'
+/// (`fennec_ql::parse_naming`), and `text` its statements, for the refusal's
+/// words.
+#[inline]
+pub fn none_spare(named: usize, given: usize, text: &[Statement]) -> Result<()> {
+    match given > named {
+        true => Err(spare(named, given, text)),
+        false => Ok(()),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn spare(named: usize, given: usize, text: &[Statement]) -> Error {
+    let given = match given {
+        1 => "1 parameter was".to_string(),
+        n => format!("{n} parameters were"),
+    };
+    // Said to a text that takes documents alone: a `get` writes none.
+    let docs = |s: &Statement| {
+        matches!(
+            s,
+            Statement::Put {
+                docs_param: Some(_),
+                ..
+            }
+        )
+    };
+    let hint = match text.iter().any(docs) {
+        true => ": a list of documents is one parameter, `[docs]`",
+        false => "",
+    };
+    Error::Query(match named {
+        0 => format!("{given} given and the text names none: in quotes, `'$1'` is a text"),
+        n => format!("{given} given and the text names {n}{hint}"),
+    })
+}
+
 /// The documents parameter `i` holds for `put <collection> $i`: an object,
 /// or a list of objects, each a document's members.
 pub fn documents_in<'p>(

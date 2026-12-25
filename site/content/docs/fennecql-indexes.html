@@ -275,7 +275,11 @@ as one of the two: <code>@hash @unique</code> (<code>@unique</code> is a
 third index, and a second index on a vector, a sparse vector, a point or
 a path into a <code>json</code> field. <code>create index</code> of one
 the field cannot keep is <code>409</code>, answered with nothing done under
-<code>if not exists</code>.</p>
+<code>if not exists</code> — but for a <code>@unique</code> or a
+<code>@ttl</code> that is not what stands there, <code>409</code> then too
+(<code>it holds @hash, not the @unique asked for</code>), one over several
+fields as one field's: they are rules, and a setup script told they were
+there would go on over duplicates, or rows that stay.</p>
 
 <p>A file made before a field kept two indexes holds only the one its
 <code>create collection</code> named last — <code>email text @unique

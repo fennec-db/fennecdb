@@ -79,7 +79,7 @@ use fennec_core::json;
 use fennec_core::prelude::*;
 use fennec_core::query::{eval, EvalCtx, Require, RowAccess};
 use fennec_ql::lexer::Tok;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Where the temporary ids of optimistic rows start: far from a server's,
 /// as `web/fennec.js` has it.
@@ -707,6 +707,57 @@ fn touched_by(undo: &str) -> Vec<(String, HashSet<DocId>)> {
     by
 }
 
+/// The steps of `undo` whose documents the server passed over, of a landed
+/// write's inserts `if absent`: each names its line ([`Sync::if_absent`]),
+/// and `body`, the write's answer, counts what each line wrote. No other
+/// write's answer is read.
+fn passed_over(undo: &str, body: &str) -> Vec<Value> {
+    if !undo.contains("\"line\":") {
+        return Vec::new();
+    }
+    let (Ok(Value::List(steps)), Ok(answer)) = (json::parse_json(undo), json::parse_json(body))
+    else {
+        return Vec::new();
+    };
+    let none = |line: usize| {
+        let said = match shape::member(&answer, "results") {
+            Some(Value::List(each)) => each.get(line),
+            _ => Some(&answer),
+        };
+        matches!(
+            said.and_then(|r| shape::member(r, "affected")),
+            Some(Value::Int(0))
+        )
+    };
+    let over = |s: &Value| shape::member(s, "line").is_some_and(|n| none(int_of(n) as usize));
+    steps.into_iter().filter(over).collect()
+}
+
+/// What `d`, a document, gives `f`: nothing where it is null.
+fn given(d: &[(String, Value)], f: &str) -> Option<Value> {
+    d.iter()
+        .find(|(k, v)| k == f && !v.is_null())
+        .map(|(_, v)| v.clone())
+}
+
+/// The id of a row of `c` holding `v` in `field`, if one does.
+fn holding(db: &mut Database, c: &str, field: &str, v: Value) -> Result<Option<i64>> {
+    let sel = Select {
+        collection: c.to_string(),
+        filter: Some(Expr::Cmp(
+            CmpOp::Eq,
+            Box::new(Expr::Field(field.to_string())),
+            Box::new(Expr::Lit(v)),
+        )),
+        limit: Some(Count::N(1)),
+        ..Default::default()
+    };
+    Ok(match db.execute_with(&Statement::Select(sel), &[])? {
+        Response::Rows(rs) => rs.rows.first().map(|r| r.id as i64),
+        _ => None,
+    })
+}
+
 /// A step's list of ids by name: `del` or `kept`.
 fn id_list(step: &Value, name: &str) -> Vec<DocId> {
     match shape::member(step, name) {
@@ -898,11 +949,16 @@ const NAMED: &str = "a synced database runs no named statement: `call`, `create 
                      `drop statement` go to the server through its HTTP client, and what a call \
                      writes comes back through the shapes' streams";
 
+/// A start's seed missing, short or not hexadecimal.
+const SEED: &str = "sync: `seed` is 32 hexadecimal digits, random and new at each start: the \
+                    keys the writes are sent under are made from it";
+
 /// What [`Sync::write`] made of one statement.
 struct Applied {
     /// The lines the server is sent: a text and its parameters.
     lines: Vec<(String, Vec<Value>)>,
-    /// What puts the replica back: `{"c":..,"del":[..],"put":[..]}`.
+    /// What puts the replica back: `{"c":..,"del":[..],"put":[..]}`, and of
+    /// an insert `if absent` one a document, its `line` beside them.
     undo: String,
     response: Response,
     temps: Vec<(String, i64)>,
@@ -910,28 +966,36 @@ struct Applied {
 
 impl Sync {
     /// Attaches a sync to `db`: `config` is
-    /// `{"url":..,"token":..,"seed":"<hex>","shapes":[{collection,where?,select?,key?}]}`.
-    /// Makes the sync's own collections and reads what they hold; asks
-    /// for nothing yet -- [`Sync::actions`] says what to do first.
+    /// `{"url":..,"token":..,"seed":"<32 hex>","shapes":[{collection,where?,select?,key?}]}`,
+    /// read whole: any other member, and a seed that is not 32 hexadecimal
+    /// digits, is refused -- read as the digits it had, two devices, or two
+    /// starts of one, gave their writes one key, and a server answered the
+    /// second's as the first's. Makes the sync's own collections and reads
+    /// what they hold; asks for nothing yet -- [`Sync::actions`] says what
+    /// to do first.
     pub fn start(db: &mut Database, config: &str) -> Result<Sync> {
         let cfg = json::parse_json(config)?;
+        let takes = ["url", "token", "seed", "shapes"];
+        shape::only(&cfg, "sync: the configuration", &takes)?;
         let url = match shape::member(&cfg, "url") {
             Some(Value::Text(u)) if !u.is_empty() => u.trim_end_matches('/').to_string(),
             _ => return Err(Error::Query("sync: `url` is required".into())),
         };
         let token = match shape::member(&cfg, "token") {
-            Some(Value::Text(t)) if !t.is_empty() => Some(t.clone()),
+            Some(Value::Text(t)) => Some(t.clone()).filter(|t| !t.is_empty()),
+            None | Some(Value::Null) => None,
+            Some(_) => return Err(Error::Query("sync: `token` is a text".into())),
+        };
+        let digits = |t: &&String| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit());
+        let seed = match shape::member(&cfg, "seed") {
+            Some(Value::Text(t)) => Some(t).filter(digits),
             _ => None,
         };
-        let seed = match shape::member(&cfg, "seed") {
-            Some(Value::Text(h)) => h.clone(),
-            _ => String::new(),
+        let Some((a, b)) = seed.and_then(|t| t.split_at_checked(16)) else {
+            return Err(Error::Query(SEED.into()));
         };
         let lane = |s: &str| u64::from_str_radix(s, 16).unwrap_or(0);
-        let rng = Rng(
-            lane(seed.get(..16).unwrap_or(&seed)),
-            lane(seed.get(16..32).unwrap_or("")) ^ 0x6a09_e667_f3bc_c908,
-        );
+        let rng = Rng(lane(a), lane(b) ^ 0x6a09_e667_f3bc_c908);
         let mut shapes: Vec<Shape> = Vec::new();
         if let Some(Value::List(list)) = shape::member(&cfg, "shapes") {
             for s in list {
@@ -1738,7 +1802,8 @@ impl Sync {
         carried: Option<u64>,
     ) {
         // Read only where the write did not land: a landed write's answer is
-        // its rows, which nothing here needs walked.
+        // its rows, which nothing here needs walked but the counts of an
+        // insert `if absent` ([`passed_over`]).
         let said = match status {
             200..=299 => Said::default(),
             _ => said(body),
@@ -1749,7 +1814,7 @@ impl Sync {
                 if self.fault.as_ref().is_some_and(|f| f.connection) {
                     self.fault = None;
                 }
-                self.landed(db, n, seq);
+                self.landed(db, n, seq, body);
             }
             // Kept either way; refused for a token since replaced, it goes
             // again with that one as `kick` pumps.
@@ -1783,12 +1848,33 @@ impl Sync {
         }
     }
 
-    /// The server took write `n`: it leaves the queue, and the rows it made
-    /// under temporary ids wait for the server's copies.
-    fn landed(&mut self, db: &mut Database, n: i64, seq: u64) {
+    /// The server took write `n`, answering `body`: it leaves the queue, and
+    /// the rows it made under temporary ids wait for the server's copies.
+    /// Of an insert `if absent` the server may have passed over a document
+    /// the replica wrote: its row is taken back as a refused write's is, but
+    /// where the server sent that id since.
+    fn landed(&mut self, db: &mut Database, n: i64, seq: u64, body: &str) {
         let until = if seq == 0 { u64::MAX } else { seq };
+        let at = self.queue.iter().position(|o| o.n == n);
+        let op = at.map(|at| self.queue.remove(at));
+        let over = op.map_or_else(Vec::new, |op| passed_over(&op.undo, body));
+        let gone: HashSet<DocId> = over.iter().flat_map(|s| id_list(s, "del")).collect();
+        self.temps
+            .retain(|t| t.op != n || !gone.contains(&(t.temp as DocId)));
+        let mut rebased = Vec::new();
         let r = (|| -> Result<()> {
             db.begin()?;
+            for step in &over {
+                db.unbound(|db| self.undo_step(db, step))?;
+            }
+            for step in &over {
+                for id in id_list(step, "del") {
+                    self.exec(db, DEL_TEMP, &[Value::Int(id as i64)])?;
+                }
+            }
+            if !over.is_empty() {
+                rebased = self.rebase(db, &json::to_string(&Value::List(over)))?;
+            }
             self.exec(db, DEL_OP, &[Value::Int(n)])?;
             for i in 0..self.temps.len() {
                 if self.temps[i].op == n {
@@ -1817,11 +1903,13 @@ impl Sync {
             }
             db.commit()
         })();
-        if let Err(e) = r {
-            db.rollback();
-            self.fault(e.to_string(), 0, false);
+        match r {
+            Ok(()) => self.undos(rebased),
+            Err(e) => {
+                db.rollback();
+                self.fault(e.to_string(), 0, false);
+            }
         }
-        self.queue.retain(|o| o.n != n);
         if self.queue.is_empty() {
             self.flushing = false;
         }
@@ -1848,7 +1936,7 @@ impl Sync {
                     db.unbound(|db| self.undo_step(db, step))?;
                 }
             }
-            rebased = self.rebase(db, &op)?;
+            rebased = self.rebase(db, &op.undo)?;
             self.exec(db, DEL_OP, &[Value::Int(n)])?;
             for t in self
                 .temps
@@ -1861,18 +1949,16 @@ impl Sync {
             }
             db.commit()
         })();
-        if r.is_ok() {
-            for (at, undo) in rebased {
-                self.queue[at].undo = undo;
+        match r {
+            Ok(()) => self.undos(rebased),
+            Err(e) => {
+                db.rollback();
+                self.fault(
+                    format!("a refused write could not be put back: {e}"),
+                    0,
+                    false,
+                );
             }
-        }
-        if let Err(e) = r {
-            db.rollback();
-            self.fault(
-                format!("a refused write could not be put back: {e}"),
-                0,
-                false,
-            );
         }
         self.temps.retain(|t| t.op != n);
         if self.queue.is_empty() {
@@ -1894,6 +1980,14 @@ impl Sync {
         self.fault_naming(why.to_string(), status, false, quota);
         self.outbox.push(a);
         self.once("{\"do\":\"changed\"}");
+    }
+
+    /// What [`Self::rebase`] made of the waiting writes' undos, once its
+    /// block landed.
+    fn undos(&mut self, rebased: Vec<(usize, String)>) {
+        for (at, undo) in rebased {
+            self.queue[at].undo = undo;
+        }
     }
 
     /// One statement's undo: its ids deleted, its rows written back -- but
@@ -1989,9 +2083,10 @@ impl Sync {
     /// the one after read the next one's row, right if that one lands.
     /// The new undos, by place in the queue, kept in `_sync_queue` in the
     /// refusal's block; the queue takes them once it commits. The
-    /// browser's rule too (`#rebase`).
-    fn rebase(&self, db: &mut Database, refused: &Op) -> Result<Vec<(usize, String)>> {
-        let mut left = touched_by(&refused.undo);
+    /// browser's rule too (`#rebase`). `undone`: the steps that were run,
+    /// a refused write's or an insert's the server passed over.
+    fn rebase(&self, db: &mut Database, undone: &str) -> Result<Vec<(usize, String)>> {
+        let mut left = touched_by(undone);
         let mut out = Vec::new();
         for (at, op) in self.queue.iter().enumerate() {
             if left.iter().all(|(_, ids)| ids.is_empty()) {
@@ -2329,9 +2424,32 @@ impl Sync {
     }
 
     /// `{"online":bool}`, `{"token":".."}`, `{"token_failed":".."}` or
-    /// `{"stop":true}`.
+    /// `{"stop":true}`, read whole before any of it acts: `{"onlin":false}`
+    /// and `{"online":"false"}` changed nothing, and said nothing of it.
     pub fn signal(&mut self, db: &mut Database, json_text: &str) -> Result<()> {
         let v = json::parse_json(json_text)?;
+        let takes = ["online", "token", "token_failed", "stop"];
+        shape::only(&v, "a signal", &takes)?;
+        let mut said = false;
+        for name in takes {
+            let is = match (name, shape::member(&v, name)) {
+                (_, None) => continue,
+                ("online" | "stop", Some(Value::Bool(_))) => "",
+                ("online" | "stop", _) => "true or false",
+                (_, Some(Value::Text(_))) => "",
+                _ => "a text",
+            };
+            if !is.is_empty() {
+                return Err(Error::Query(format!("a signal's `{name}` is {is}")));
+            }
+            said = true;
+        }
+        if !said {
+            return Err(Error::Query(format!(
+                "a signal says one of {}",
+                shape::both(&takes)
+            )));
+        }
         if let Some(Value::Text(t)) = shape::member(&v, "token") {
             self.handed(db, Some(t.clone()).filter(|t| !t.is_empty()))?;
         }
@@ -2784,6 +2902,8 @@ impl Sync {
     ///   and a temporary id, and is matched with the server's copy by the
     ///   key; without a key it waits for the server, as in JS: with nothing
     ///   to match it by, the server's copy would leave two.
+    /// - An insert `if absent` is a line a document, and what the server
+    ///   passed over is taken back once it answers ([`Sync::if_absent`]).
     /// - An update or a delete works by the filter, the rows it reaches read
     ///   first: putting them back is the undo. A row of an insert the server
     ///   has not answered is reached there by its key where the write names
@@ -2804,7 +2924,9 @@ impl Sync {
                 // The lexer's spans start and end on tokens, so on char
                 // boundaries: `get` says so without the str slice panic.
                 let text = sql.get(a..b).ok_or_else(apart)?;
-                let applied = self.apply(db, s, text.trim().trim_end_matches(';'), &p.params)?;
+                let text = text.trim().trim_end_matches(';');
+                let first = all.iter().map(|a: &Applied| a.lines.len()).sum();
+                let applied = self.apply(db, s, (text, first), &p.params)?;
                 last = applied.response.clone();
                 all.push(applied);
             }
@@ -2820,6 +2942,11 @@ impl Sync {
         };
         let lines: Vec<(String, Vec<Value>)> =
             applied.iter().flat_map(|a| a.lines.clone()).collect();
+        if lines.is_empty() {
+            // Nothing was written here either.
+            db.rollback();
+            return Ok(last);
+        }
         let (path, body) = match lines.as_slice() {
             [(t, p)] => ("/query".to_string(), query_body(t, p)),
             _ => (
@@ -2836,6 +2963,7 @@ impl Sync {
             applied
                 .iter()
                 .map(|a| a.undo.as_str())
+                .filter(|u| !u.is_empty())
                 .collect::<Vec<_>>()
                 .join(",")
         );
@@ -2923,11 +3051,6 @@ impl Sync {
         mut undo: String,
     ) -> Result<Applied> {
         let line = (text.to_string(), params.to_vec());
-        let given = |d: &[(String, Value)], f: &str| {
-            d.iter()
-                .find(|(k, v)| k == f && !v.is_null())
-                .map(|(_, v)| v.clone())
-        };
         let named = |d: &[(String, Value)]| {
             given(d, "id").is_some() || key.is_some_and(|k| given(d, k).is_some())
         };
@@ -2943,22 +3066,6 @@ impl Sync {
                 temps: Vec::new(),
             });
         }
-        let one = |db: &mut Database, field: &str, v: Value| -> Result<Option<i64>> {
-            let sel = Select {
-                collection: c.to_string(),
-                filter: Some(Expr::Cmp(
-                    CmpOp::Eq,
-                    Box::new(Expr::Field(field.to_string())),
-                    Box::new(Expr::Lit(v)),
-                )),
-                limit: Some(Count::N(1)),
-                ..Default::default()
-            };
-            Ok(match db.execute_with(&Statement::Select(sel), &[])? {
-                Response::Rows(rs) => rs.rows.first().map(|r| r.id as i64),
-                _ => None,
-            })
-        };
         let (mut held, mut fresh, mut temps) = (Vec::new(), Vec::new(), Vec::new());
         // A key twice in the page: the second finds the row the first makes.
         let mut found: Vec<(String, i64)> = Vec::new();
@@ -2966,7 +3073,7 @@ impl Sync {
         for mut d in docs {
             if let Some(v) = given(&d, "id") {
                 let id = int_of(&v);
-                match one(db, "id", v)? {
+                match holding(db, c, "id", v)? {
                     Some(_) => held.push(id),
                     None if !fresh.contains(&id) => fresh.push(id),
                     None => {}
@@ -2980,7 +3087,7 @@ impl Sync {
             let id = match found.iter().find(|(t, _)| *t == kt) {
                 Some((_, id)) => *id,
                 None => {
-                    let id = match one(db, k, kv)? {
+                    let id = match holding(db, c, k, kv)? {
                         Some(id) => {
                             held.push(id);
                             id
@@ -3052,6 +3159,124 @@ impl Sync {
         })
     }
 
+    /// An insert `if absent`: a document whose id, or the shape's key, a row
+    /// here holds is passed over here, as the server passes over it. The
+    /// server passes over more -- a row outside the shapes, or made since,
+    /// holds an id or a `@unique` value nothing here knows of -- so each
+    /// document is a line of its own, `first` the place of the first among
+    /// the write's, and its undo names it: the row made here for one the
+    /// server did not write is taken back once it answers ([`passed_over`]),
+    /// where one under an id of its own stayed for good. As the browser's
+    /// sync does.
+    fn if_absent(
+        &mut self,
+        db: &mut Database,
+        (c, key): (&str, Option<&str>),
+        docs: Vec<Vec<(String, Value)>>,
+        require: Option<&Require>,
+        first: usize,
+    ) -> Result<Applied> {
+        // A count over several documents, asked of each: all, or none.
+        let each = match require {
+            Some(r) if docs.len() > 1 && r.n != 0 => {
+                if r.n != docs.len() as u64 {
+                    return Err(Error::Query(format!(
+                        "a synced insert of {} documents `if absent` requires all of them, or 0 \
+                         (got {})",
+                        docs.len(),
+                        r.n
+                    )));
+                }
+                Some(Require {
+                    n: 1,
+                    reason: r.reason.clone(),
+                })
+            }
+            r => r.cloned(),
+        };
+        let line = |d: &Vec<(String, Value)>| {
+            let (mut text, params) = render_put(c, true, std::slice::from_ref(d));
+            text.push_str(" if absent");
+            if let Some(r) = &each {
+                r.clause_into(&mut text);
+            }
+            (text, params)
+        };
+        let lines: Vec<(String, Vec<Value>)> = docs.iter().map(line).collect();
+        let step = |at: usize, made: Option<i64>| {
+            let mut out = String::from("{\"c\":");
+            json::escape_into(&mut out, c);
+            let made = made.map(|id| id.to_string()).unwrap_or_default();
+            out.push_str(&format!(
+                ",\"line\":{},\"del\":[{made}],\"put\":\"[]\"}}",
+                first + at
+            ));
+            out
+        };
+        // Applied where the server's copy can be matched with it, as every
+        // insert is.
+        if key.is_none() && docs.iter().any(|d| given(d, "id").is_none()) {
+            return Ok(Applied {
+                undo: (0..docs.len())
+                    .map(|at| step(at, None))
+                    .collect::<Vec<_>>()
+                    .join(","),
+                response: Response::Affected(docs.len()),
+                lines,
+                temps: Vec::new(),
+            });
+        }
+        let (mut temps, mut steps) = (Vec::new(), Vec::new());
+        let mut fresh: HashSet<i64> = HashSet::new();
+        // A key twice in the list: the second finds the row the first makes.
+        let mut found: HashMap<String, i64> = HashMap::new();
+        let mut local = Vec::with_capacity(docs.len());
+        for (at, mut d) in docs.into_iter().enumerate() {
+            let own = given(&d, "id").map(|v| int_of(&v));
+            let mut held = match own {
+                Some(id) => holding(db, c, "id", Value::Int(id))?,
+                None => None,
+            };
+            let kv = key.and_then(|k| given(&d, k));
+            let kt = kv.as_ref().and_then(key_text);
+            if let (None, Some(k), Some(v), Some(t)) = (held, key, kv, &kt) {
+                held = match found.get(t) {
+                    Some(id) => Some(*id),
+                    None => holding(db, c, k, v)?,
+                };
+            }
+            let id = held.or(own).unwrap_or_else(|| {
+                let t = self.next_temp;
+                self.next_temp += 1;
+                temps.push((kt.clone().unwrap_or_default(), t));
+                t
+            });
+            let made = held.is_none() && fresh.insert(id);
+            steps.push(step(at, made.then_some(id)));
+            found.extend(kt.map(|t| (t, id)));
+            d.retain(|(f, _)| f != "id");
+            d.insert(0, ("id".into(), Value::Int(id)));
+            local.push(d);
+        }
+        let mut st = put_docs(c, local);
+        if let Statement::Put {
+            insert,
+            if_absent,
+            require: req,
+            ..
+        } = &mut st
+        {
+            (*insert, *if_absent) = (true, true);
+            *req = require.cloned();
+        }
+        Ok(Applied {
+            lines,
+            undo: steps.join(","),
+            response: db.execute_with(&st, &[])?,
+            temps,
+        })
+    }
+
     fn values(
         &self,
         db: &Database,
@@ -3073,7 +3298,7 @@ impl Sync {
         &mut self,
         db: &mut Database,
         s: &Statement,
-        text: &str,
+        (text, first): (&str, usize),
         params: &[Value],
     ) -> Result<Applied> {
         let i = match s {
@@ -3110,6 +3335,17 @@ impl Sync {
                         docs.push(m.to_vec());
                     }
                 }
+                // None at all: the server is sent nothing. Written out, an
+                // empty list is refused there, as an empty `/batch` is, and
+                // the app was told of a write it lost.
+                if docs.is_empty() {
+                    return Ok(Applied {
+                        lines: Vec::new(),
+                        undo: String::new(),
+                        response: db.execute_with(s, params)?,
+                        temps: Vec::new(),
+                    });
+                }
                 if let Some(set) = else_set {
                     let (key, set) = (key.as_deref(), set.as_slice());
                     let require = require.clone();
@@ -3123,10 +3359,11 @@ impl Sync {
                         }
                     }
                 }
-                let (mut line, line_params) = render_put(&c, *insert, &docs);
                 if *if_absent {
-                    line.push_str(" if absent");
+                    let of = (c.as_str(), key.as_deref());
+                    return self.if_absent(db, of, docs, require.as_ref(), first);
                 }
+                let (mut line, line_params) = render_put(&c, *insert, &docs);
                 if let Some(r) = require {
                     r.clause_into(&mut line);
                 }
@@ -3201,13 +3438,11 @@ impl Sync {
                 let mut st = put_docs(&c, local);
                 if let Statement::Put {
                     insert: ins,
-                    if_absent: absent,
                     require: req,
                     ..
                 } = &mut st
                 {
                     *ins = *insert;
-                    *absent = *if_absent;
                     *req = require.clone();
                 }
                 db.execute_with(&st, &[])?;

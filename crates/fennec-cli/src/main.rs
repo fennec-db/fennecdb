@@ -1110,7 +1110,7 @@ fn run(db: &mut Database, src: &str) -> bool {
     }
     for s in &stmts {
         let t0 = std::time::Instant::now();
-        match db.execute(s) {
+        match db.kinds_held(s, &[]).and_then(|()| db.execute(s)) {
             // A statement bound to the writes that refused it is named, as
             // the server names it to its own token: the shell holds the
             // file's authority.

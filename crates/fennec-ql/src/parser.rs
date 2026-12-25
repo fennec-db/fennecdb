@@ -607,6 +607,19 @@ pub fn parse(src: &str) -> Result<Vec<Statement>> {
     statements(src, tokenize(src)?, false, Noting::off()).map(|(s, _)| s)
 }
 
+/// [`parse`], and the highest `$n` the text names, which a list handed over
+/// with it is held to (`query::none_spare`): off its tokens, a word each,
+/// where the walk of its trees (`Statement::max_param`) was 2.6 KB of the
+/// browser module.
+pub fn parse_naming(src: &str) -> Result<(Vec<Statement>, usize)> {
+    let toks = tokenize(src)?;
+    let named = toks.iter().fold(0, |n: usize, t| match t.tok {
+        Tok::Param(i) => n.max(i.saturating_add(1)),
+        _ => n,
+    });
+    statements(src, toks, false, Noting::off()).map(|(s, _)| (s, named))
+}
+
 /// [`parse_one`], and the lists of numbers its `put`'s documents give a
 /// field read into a vector, as written beside ([`Listing`]): what a server
 /// reads a text too long to keep with (`api::parse_query`). A `put` or an

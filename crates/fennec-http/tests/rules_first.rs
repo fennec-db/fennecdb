@@ -70,12 +70,24 @@ impl Node {
     }
 
     fn call(&self, token: &str, method: &str, target: &str, body: &str) -> (u16, String) {
+        self.with(token, method, target, "", body)
+    }
+
+    /// [`Self::call`] with `head` among its headers, each line ended.
+    fn with(
+        &self,
+        token: &str,
+        method: &str,
+        target: &str,
+        head: &str,
+        body: &str,
+    ) -> (u16, String) {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         write!(
             s,
             "{method} {target} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+             {head}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
@@ -234,6 +246,85 @@ fn rest_and_a_subscription_ask_the_rules_first() {
         );
         assert!(!heard.contains("middle"), "{heard}");
     }
+}
+
+/// A typed field ordered beside a value of another kind is a 400 on every
+/// route a statement comes in by, the server's token's and a scoped one's,
+/// with nothing read or written: `del notes where n < $1` handed `"5"`, as
+/// a form sends it, took every row the token could write. The statement is
+/// asked as it was sent, once the token's rules have let it through: their
+/// own comparisons are none of the caller's, and a collection it holds no
+/// rule of is missing, as ever.
+#[test]
+fn a_field_ordered_beside_another_kind_is_refused_on_every_route() {
+    let n = start();
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    let rows = |n: &Node| n.query(ROOT, "get notes order id").1;
+    let before = rows(&n);
+    let why = "`n` is int, and $1 is text: `<` between them holds for every row or for none";
+    let line = |sql: &str| format!(r#"{{"query":"{sql}","params":["5"]}}"#);
+    let refused = |(status, body): (u16, String), what: &str| {
+        assert_eq!(status, 400, "{what}: {body}");
+        assert!(body.contains(why), "{what}: {body}");
+    };
+    for token in [ROOT, &alice] {
+        for sql in [
+            "get notes where n < $1",
+            "del notes where n < $1",
+            "set notes {body: 'x'} where n < $1",
+            "get board lookup notes on board where n < $1",
+        ] {
+            refused(n.call(token, "POST", "/query", &line(sql)), sql);
+        }
+        for (i, sql) in ["del notes where n < $1", "get notes where n < $1"]
+            .iter()
+            .enumerate()
+        {
+            let key = format!("Idempotency-Key: kinds-{i}-{}\r\n", token.len());
+            refused(n.with(token, "POST", "/query", &key, &line(sql)), sql);
+            // A held write is refused at once, not once its wait is over.
+            let wait = "Fennec-Wait: 30\r\n";
+            refused(n.with(token, "POST", "/query", wait, &line(sql)), sql);
+            // A line of a batch, none of a batch that only reads run.
+            let lines = format!("{}\n{}", line("get notes where body < $1"), line(sql));
+            let (status, body) = n.call(token, "POST", "/batch", &lines);
+            assert!(body.contains(r#""at":1"#), "{sql}: {body}");
+            refused((status, body), sql);
+        }
+        for (method, target, body) in [
+            ("GET", "/notes?where=n+%3C+$1", ""),
+            ("GET", "/notes?where=n+%3C+$1&count=true", ""),
+            ("DELETE", "/notes?where=n+%3C+$1", ""),
+            ("PATCH", "/notes?where=n+%3C+$1", r#"{"body":"x"}"#),
+            ("GET", "/notes/changes?where=n+%3C+$1", ""),
+        ] {
+            let (status, body) = n.call(token, method, &target.replace("$1", "%275%27"), body);
+            assert_eq!(status, 400, "{method} {target}: {body}");
+            assert!(
+                body.contains(&why.replace("$1", "'5'")),
+                "{method} {target}: {body}"
+            );
+        }
+        // Read from its kept statement as from its text, one too long to
+        // keep, and however its comparison is spelled.
+        let long = format!("get notes where n < $1 and body != '{}'", "x".repeat(1100));
+        for sql in [long.as_str(), "get notes where n BETWEEN $1 and 5"] {
+            for _ in 0..2 {
+                let (status, body) = n.call(token, "POST", "/query", &line(sql));
+                assert_eq!(status, 400, "{sql}: {body}");
+                assert!(
+                    body.contains("`n` is int, and $1 is text: `"),
+                    "{sql}: {body}"
+                );
+            }
+        }
+        // Its own kind is asked nothing, and the token's rules stay its own.
+        let (status, body) = n.query(token, "get notes where n < 5 and body < 'z' select id");
+        assert_eq!((status, body.trim()), (200, r#"[{"id":2}]"#), "{token}");
+    }
+    assert_eq!(rows(&n), before, "nothing was written");
+    let (status, body) = n.query(&n.token(r#"{"sub":"alice"}"#), "get _x where id < 'x'");
+    assert_eq!(status, 404, "{body}");
 }
 
 /// A plan counts the rows an index chose before the rules held them, and

@@ -1,0 +1,717 @@
+//! A comparison by order -- `<`, `<=`, `>`, `>=`, `between`'s two -- of a
+//! typed field, or of what is worked out of one, with what is never of its
+//! kind, refused before a row is read (docs/design/indexes.md#between-kinds).
+//!
+//! Two kinds order by kind (`Value::cmp_value`), every number below every
+//! text: what a json field's values need, and what no one means of a typed
+//! field, whose every row is then on one side of the value. `del docs where
+//! a < $1` handed `"5"`, as a form sends it, took every row of an int `a`,
+//! and `at < "yesterday"` every row holding a time.
+
+use super::Database;
+use crate::error::{Error, Result};
+use crate::query::{ArithOp, CmpOp, Column, Expr, Facet, Lookup, Named, Select, Sort, Statement};
+use crate::schema::{split_path, Schema};
+use crate::value::{DataType, Value};
+use std::cell::Cell;
+
+impl Database {
+    /// Each comparison by order in `stmt` held to sides that may be of one
+    /// kind ([`Asked::ordered`]), over no rows too. `=`, `!=` and `in` find a
+    /// value of another kind equal to none, which is an answer, and are asked
+    /// nothing.
+    ///
+    /// Each way a statement comes in asks it, of the statement as its writer
+    /// sent it, under the lock it then runs under; the engine's own entries
+    /// stay below it. A token's rules are joined to a statement as literals
+    /// that hold a claim to its kind by the very order between kinds
+    /// (`fennec_http::access`), and the scan and every index still answer
+    /// alike between kinds, as a json field's values are met.
+    pub fn kinds_held(&self, stmt: &Statement, params: &[Value]) -> Result<()> {
+        self.kinds_named(stmt, params, &placed, false)
+    }
+
+    /// [`Self::kinds_held`], each parameter called what `named` calls it: a
+    /// definition's are its arguments and its claims. `declared` where
+    /// `params` are a value of the type of each ([`Asked::declared`]).
+    pub(super) fn kinds_named(
+        &self,
+        stmt: &Statement,
+        params: &[Value],
+        named: &dyn Fn(usize) -> String,
+        declared: bool,
+    ) -> Result<()> {
+        let of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
+        let asked = Asked {
+            of: &of,
+            params,
+            named,
+            declared,
+            met: Cell::new(false),
+        };
+        asked.statement(stmt)
+    }
+}
+
+#[cfg(feature = "statements")]
+impl Database {
+    /// [`Self::kinds_held`] of the conditions `def` holds beside its body,
+    /// as it is defined, `params` a value of the type of each it declares:
+    /// its `check`, over those; a binding's, which reads the row as `new.f`
+    /// and `old.f`; a hook's, over the event, which is json.
+    pub(super) fn conditions_held(
+        &self,
+        def: &crate::named::Definition,
+        params: &[Value],
+        named: &dyn Fn(usize) -> String,
+    ) -> Result<()> {
+        let of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
+        let asked = Asked {
+            of: &of,
+            params,
+            named,
+            declared: true,
+            met: Cell::new(false),
+        };
+        let hook = def.hook.as_ref().and_then(|h| h.condition.as_ref());
+        for e in def.check.iter().chain(hook) {
+            asked.expr(&Over::row(""), e)?;
+        }
+        let after = def.after.as_ref().map(|b| (&b.collection, &b.condition));
+        if let Some((c, Some(e))) = after {
+            let rows: &[&str] = &["new.", "old."];
+            let row = Over::row(c);
+            asked.expr(&Over { rows, ..row }, e)?;
+        }
+        Ok(())
+    }
+}
+
+/// [`Database::kinds_held`] of a condition alone over a collection of
+/// `schema`, no database at hand: an importer's `--where`.
+pub fn kinds_held_over(schema: &Schema, filter: &Expr) -> Result<()> {
+    let asked = Asked {
+        of: &|c| (c == schema.name).then_some(schema),
+        params: &[],
+        named: &placed,
+        declared: false,
+        met: Cell::new(false),
+    };
+    asked.expr(&Over::row(&schema.name), filter)
+}
+
+/// Whether `stmt` compares anything with a value by order, and so has what
+/// [`Database::kinds_held`] asks, whatever its parameters hold: what a
+/// caller about to change the statement keeps it for, as it was sent. Nearly
+/// none does.
+pub fn compares_kinds(stmt: &Statement) -> bool {
+    let asked = Asked {
+        of: &|_| None,
+        params: &[],
+        named: &placed,
+        declared: false,
+        met: Cell::new(false),
+    };
+    asked.statement(stmt).is_err() || asked.met.get()
+}
+
+/// `$1`, as a statement's text names its first parameter.
+fn placed(i: usize) -> String {
+    format!("${}", i.saturating_add(1))
+}
+
+/// The kinds a value may be of, a bit each, in the order they have: a time
+/// is a number, and apart here for the text beside it, which must name one.
+const BOOL: u8 = 1;
+const NUMBER: u8 = 2;
+const TIME: u8 = 4;
+const TEXT: u8 = 8;
+const BYTES: u8 = 16;
+const LIST: u8 = 32;
+const OBJECT: u8 = 64;
+/// What a json field and a path into one hold: any but a time and bytes,
+/// which JSON has none of.
+const JSON: u8 = BOOL | NUMBER | TEXT | LIST | OBJECT;
+/// What nothing tells the kind of.
+const ANY: u8 = JSON | TIME | BYTES;
+
+/// What a refusal calls each kind, its bit's place here.
+const CALLED: [&str; 7] = [
+    "a bool",
+    "a number",
+    "a time",
+    "a text",
+    "bytes",
+    "a list",
+    "an object",
+];
+
+/// The functions whose answers are of one kind whatever they are given. One
+/// whose answer is of a kind of its arguments has its arm in
+/// [`Asked::kinds`]; one in neither is any kind's, and asked nothing.
+const ANSWERS: [(&str, u8); 21] = [
+    ("count", NUMBER),
+    ("approx_count_distinct", NUMBER),
+    ("sum", NUMBER),
+    ("avg", NUMBER),
+    ("len", NUMBER),
+    ("distance", NUMBER),
+    ("cosine", NUMBER),
+    ("l2", NUMBER),
+    ("dot", NUMBER),
+    ("norm", NUMBER),
+    ("hll_estimate", NUMBER),
+    ("now", TIME),
+    ("slot", TIME),
+    ("timestamp", TIME),
+    ("within", BOOL),
+    ("like", BOOL),
+    ("ilike", BOOL),
+    ("expired", BOOL),
+    ("hll_accumulate", BYTES),
+    ("hll_combine", BYTES),
+    ("normalize", LIST),
+];
+
+/// What the walk asks a comparison by: the collections' schemas, and what
+/// the parameters hold.
+struct Asked<'a> {
+    of: &'a dyn Fn(&str) -> Option<&'a Schema>,
+    params: &'a [Value],
+    named: &'a dyn Fn(usize) -> String,
+    /// Whether a definition is asked, whose parameters, claims and places
+    /// of a row hold a value of the type of each: one beside a literal is
+    /// then a side of a known type as a field is, and so in what its
+    /// `insert`s write. A statement's own two values are asked nothing, their
+    /// comparison one answer for every row by any kinds.
+    declared: bool,
+    /// Whether a value was compared by order ([`compares_kinds`]).
+    met: Cell<bool>,
+}
+
+/// What an expression's names are read as.
+#[derive(Clone, Copy)]
+struct Over<'o> {
+    /// The collection whose fields they are.
+    collection: &'o str,
+    /// The list whose columns a `having` and an `order` name too, and the
+    /// kinds of each.
+    list: Option<(&'o Named<'o>, &'o [u8])>,
+    /// What a field's name may stand after: `new.` in an upsert's values,
+    /// `old.` too in a binding's condition.
+    rows: &'o [&'o str],
+}
+
+impl<'o> Over<'o> {
+    fn row(collection: &'o str) -> Over<'o> {
+        Over {
+            collection,
+            list: None,
+            rows: &[],
+        }
+    }
+}
+
+impl<'a> Asked<'a> {
+    fn statement(&self, stmt: &Statement) -> Result<()> {
+        let (collection, set, filter, pick): (_, &[(String, Expr)], _, _) = match stmt {
+            Statement::Select(s) | Statement::Explain(s) => return self.select(s),
+            Statement::Update {
+                collection,
+                set,
+                filter,
+                pick,
+                ..
+            } => (collection, set, filter, pick),
+            Statement::Delete {
+                collection,
+                filter,
+                pick,
+                ..
+            } => (collection, &[], filter, pick),
+            Statement::Put {
+                collection,
+                docs,
+                else_set,
+                ..
+            } => {
+                // A document's values read no row, but a definition's its
+                // places.
+                if self.declared {
+                    for (_, e) in docs.iter().flatten() {
+                        self.expr(&Over::row(collection), e)?;
+                    }
+                }
+                match else_set {
+                    Some(set) => (collection, set, &None, &None),
+                    None => return Ok(()),
+                }
+            }
+            _ => return Ok(()),
+        };
+        let row = Over::row(collection);
+        if let Some(f) = filter {
+            self.expr(&row, f)?;
+        }
+        let rows: &[&str] = match stmt {
+            Statement::Put { .. } => &["new."],
+            _ => &[],
+        };
+        for (_, e) in set {
+            self.expr(&Over { rows, ..row }, e)?;
+        }
+        if let Some(p) = pick {
+            self.keys(&row, &p.order)?;
+        }
+        Ok(())
+    }
+
+    fn keys(&self, over: &Over, order: &[Sort]) -> Result<()> {
+        for s in order {
+            if let Some(e) = &s.expr {
+                self.expr(over, e)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Taken apart as [`Select::each_tree`] takes it, with no `..`: a field
+    /// the select gains does not compile here until it is walked or named
+    /// `_`.
+    fn select(&self, s: &Select) -> Result<()> {
+        let Select {
+            collection,
+            filter,
+            aggregate,
+            computed,
+            group,
+            having,
+            order,
+            lookup,
+            facets,
+            // Values worked out once, compared with nothing.
+            near: _,
+            matcher: _,
+            rerank: _,
+            marks: _,
+            // Names, counts and flags: no expression.
+            project: _,
+            limit: _,
+            offset: _,
+            count: _,
+            fuse: _,
+            require: _,
+            flat: _,
+        } = s;
+        // A list that aggregates or a plain one, never both.
+        let list = match aggregate.is_empty() {
+            true => computed,
+            false => aggregate,
+        };
+        self.level(collection, filter, list, group, having, order)?;
+        for Facet {
+            rest,
+            field: _,
+            top: _,
+            ranges: _,
+            disjunctive: _,
+        } in facets
+        {
+            if let Some(Some(e)) = rest {
+                self.expr(&Over::row(collection), e)?;
+            }
+        }
+        let mut level = lookup.as_ref();
+        while let Some(Lookup {
+            collection,
+            filter,
+            aggregate,
+            group,
+            having,
+            order,
+            next,
+            on: _,
+            parent: _,
+            project: _,
+            limit: _,
+            offset: _,
+            required: _,
+        }) = level
+        {
+            self.level(collection, filter, aggregate, group, having, order)?;
+            level = next.as_deref();
+        }
+        Ok(())
+    }
+
+    /// What a select and a `lookup` level both hold, by the fields of its
+    /// own collection.
+    fn level(
+        &self,
+        collection: &str,
+        filter: &Option<Expr>,
+        list: &[Column],
+        group: &[Expr],
+        having: &Option<Expr>,
+        order: &[Sort],
+    ) -> Result<()> {
+        let row = Over::row(collection);
+        if let Some(f) = filter {
+            self.expr(&row, f)?;
+        }
+        for c in list {
+            self.expr(&row, &c.expr)?;
+        }
+        for g in group {
+            self.expr(&row, g)?;
+        }
+        if having.is_none() && order.iter().all(|s| s.expr.is_none()) {
+            return Ok(());
+        }
+        let named = Named::new(list, list.len());
+        // Each once, however often it is named.
+        let kinds: Vec<u8> = list.iter().map(|c| self.kinds(&row, &c.expr)).collect();
+        let over = Over {
+            list: Some((&named, &kinds)),
+            ..row
+        };
+        if let Some(h) = having {
+            self.expr(&over, h)?;
+        }
+        self.keys(&over, order)
+    }
+
+    /// A leaf is passed over where it stands: a `set` by its id holds
+    /// nothing else, and a call each was a third of what it is asked.
+    #[inline]
+    fn expr(&self, over: &Over, e: &Expr) -> Result<()> {
+        match e {
+            Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => Ok(()),
+            e => self.under(over, e),
+        }
+    }
+
+    fn under(&self, over: &Over, e: &Expr) -> Result<()> {
+        match e {
+            Expr::And(a, b) | Expr::Or(a, b) => {
+                self.expr(over, a)?;
+                return self.expr(over, b);
+            }
+            Expr::Cmp(op, a, b) => {
+                if !matches!(op, CmpOp::Eq | CmpOp::Ne) {
+                    self.ordered(over, *op, a, b)?;
+                }
+                self.expr(over, a)?;
+                return self.expr(over, b);
+            }
+            Expr::InSelect(_, sel) => self.select(sel)?,
+            _ => {}
+        }
+        let mut held = Ok(());
+        e.each_child(&mut |c| {
+            if held.is_ok() {
+                held = self.expr(over, c);
+            }
+        });
+        held
+    }
+
+    /// `a op b` by order, held to sides that are of one kind: refused where
+    /// a value written or handed over is of none of the kinds the other side
+    /// may be ([`beside`]), and where two sides read off a row, or worked out
+    /// of what was handed over, can be of none in common ([`meet`]). A json
+    /// path, of any, orders as it does.
+    fn ordered(&self, over: &Over, op: CmpOp, a: &Expr, b: &Expr) -> Result<()> {
+        // A declared parameter is told beside the field, as a value is.
+        let handed = |e: &Expr| matches!(e, Expr::Lit(_) | Expr::Param(_));
+        let (side, other) = match (self.given(a), self.given(b)) {
+            (Some(_), Some(_)) => return Ok(()),
+            (Some(_), None) => (b, a),
+            _ if handed(a) && !handed(b) => (b, a),
+            _ => (a, b),
+        };
+        self.met.set(true);
+        let (l, r) = (self.kinds(over, side), self.kinds(over, other));
+        let held = match self.given(other) {
+            Some(v) => beside(l, v),
+            None => meet(l, r),
+        };
+        match held {
+            true => Ok(()),
+            false => Err(self.refused(over, op, (side, l), (other, r))),
+        }
+    }
+
+    /// The value `e` is, a literal or a parameter: none in a definition for
+    /// a parameter, which is a side of the type declared.
+    fn given<'e>(&'e self, e: &'e Expr) -> Option<&'e Value> {
+        match e {
+            Expr::Param(_) if self.declared => None,
+            e => self.value(e),
+        }
+    }
+
+    /// What a literal or a parameter holds: nothing, for one no one handed
+    /// over, which is refused as the statement runs.
+    fn value<'e>(&'e self, e: &'e Expr) -> Option<&'e Value> {
+        match e {
+            Expr::Lit(v) => Some(v),
+            Expr::Param(i) => Some(self.params.get(*i).unwrap_or(&Value::Null)),
+            _ => None,
+        }
+    }
+
+    /// The type `name` is declared with, a path's field's where it is json.
+    fn field(&self, over: &Over, name: &str) -> Option<&'a DataType> {
+        let name = (over.rows.iter())
+            .find_map(|r| name.strip_prefix(r))
+            .unwrap_or(name);
+        if name == "id" {
+            return Some(&DataType::Int);
+        }
+        let schema = (self.of)(over.collection)?;
+        let json = || (schema.field(split_path(name)?.0)).filter(|f| f.ty == DataType::Json);
+        schema.field(name).or_else(json).map(|f| &f.ty)
+    }
+
+    /// The kinds the values `e` answers may be of, a null's none: all where
+    /// nothing tells, and none where it answers nothing but a null or an
+    /// error, which is the run's to say.
+    fn kinds(&self, over: &Over, e: &Expr) -> u8 {
+        match e {
+            Expr::Field(name) => {
+                let field = self.field(over, name).map(of_type);
+                let column = over.list.and_then(|(l, k)| k.get(l.at(name)?).copied());
+                match (field, column) {
+                    (None, None) => ANY,
+                    // A column under the name of a field it is not may be
+                    // either in a `having`, by the group's keys.
+                    (f, c) => f.unwrap_or(0) | c.unwrap_or(0),
+                }
+            }
+            // A definition's json parameter, and a place that is a path into
+            // a json field, hold a null for what may be any of them.
+            Expr::Param(_) if self.declared && self.value(e) == Some(&Value::Null) => JSON,
+            Expr::Lit(_) | Expr::Param(_) => self.value(e).map_or(ANY, of_value),
+            Expr::Arith(op, a, b) => worked(*op, self.kinds(over, a), self.kinds(over, b)),
+            Expr::Call(name, args) => {
+                let of = |answers: &dyn Fn(usize) -> bool| {
+                    (args.iter().enumerate())
+                        .filter(|(i, _)| answers(*i))
+                        .fold(0, |k, (_, a)| k | self.kinds(over, a))
+                };
+                match &**name {
+                    // `first(e by k)` is one of its first argument's.
+                    "min" | "max" | "first" | "last" | "lower" | "upper" => of(&|i| i == 0),
+                    // Of a time, or of epoch milliseconds; refused another.
+                    "bucket" => match of(&|i| i == 0) {
+                        ANY => ANY,
+                        k => k & (NUMBER | TIME),
+                    },
+                    // The first of its values that is none, and no other.
+                    "coalesce" => {
+                        let held = |a: &Expr| self.given(a).is_some_and(|v| !v.is_null());
+                        let first = args.iter().position(held).unwrap_or(args.len());
+                        of(&|i| i <= first)
+                    }
+                    "greatest" | "least" => of(&|_| true),
+                    // `when`s and `then`s in turn, and the `else` last.
+                    "case" => of(&|i| i % 2 == 1 || i + 1 == args.len()),
+                    f => (ANSWERS.iter().find(|(n, _)| *n == f)).map_or(ANY, |(_, k)| *k),
+                }
+            }
+            // A condition.
+            _ => BOOL,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn refused(
+        &self,
+        over: &Over,
+        op: CmpOp,
+        (side, l): (&Expr, u8),
+        (other, r): (&Expr, u8),
+    ) -> Error {
+        let (mut what, mut beside) = (String::new(), String::new());
+        self.said(side, &mut what);
+        if let (true, Some(Value::Text(t))) = (l & TIME != 0, self.given(other)) {
+            return Error::Query(format!(
+                "`{}` names no time: `{what}` is compared with an ISO time, \
+                 `2026-12-25T07:00:00Z`, or epoch milliseconds",
+                cut(t)
+            ));
+        }
+        // A value by itself, and what is read off a row as the side is.
+        let quote = match other {
+            Expr::Lit(_) | Expr::Param(_) => "",
+            _ => "`",
+        };
+        self.said(other, &mut beside);
+        let op = match op {
+            CmpOp::Lt => "<",
+            CmpOp::Le => "<=",
+            CmpOp::Gt => ">",
+            _ => ">=",
+        };
+        Error::Query(format!(
+            "`{what}` is {}, and {quote}{beside}{quote} is {}: `{op}` between them holds for \
+             every row or for none",
+            self.kind(over, side, l),
+            self.kind(over, other, r)
+        ))
+    }
+
+    /// What `e`, of the kinds `of`, is said to be: a field's and a value's
+    /// type as it is declared, or the kinds an expression may be of.
+    fn kind(&self, over: &Over, e: &Expr, of: u8) -> String {
+        let ty = match e {
+            Expr::Field(name) => (self.field(over, name))
+                .filter(|ty| of_type(ty) == of)
+                .map(DataType::name),
+            e => self.value(e).map(|v| v.type_name().to_string()),
+        };
+        ty.unwrap_or_else(|| {
+            let named = CALLED.iter().enumerate();
+            let may: Vec<&str> = (named.filter(|(i, _)| of >> i & 1 == 1))
+                .map(|(_, k)| *k)
+                .collect();
+            may.join(" or ")
+        })
+    }
+
+    /// `e` as a refusal names it: a field and a parameter by their names, a
+    /// literal as it is written, a call by its function, and what is worked
+    /// out of them by its own two sides.
+    fn said(&self, e: &Expr, out: &mut String) {
+        match e {
+            Expr::Field(name) => out.push_str(name),
+            Expr::Param(i) => out.push_str(&(self.named)(*i)),
+            Expr::Lit(Value::Text(t)) => {
+                out.push('\'');
+                out.push_str(&cut(t));
+                out.push('\'');
+            }
+            Expr::Lit(v) => out.push_str(&cut(&crate::json::to_string(v))),
+            // `-a`, as the parser reads it.
+            Expr::Arith(ArithOp::Mul, minus, b) if **minus == Expr::Lit(Value::Int(-1)) => {
+                out.push('-');
+                self.said_in(b, out);
+            }
+            Expr::Arith(op, a, b) => {
+                self.said_in(a, out);
+                out.push(' ');
+                out.push_str(op.symbol());
+                out.push(' ');
+                self.said_in(b, out);
+            }
+            Expr::Call(name, _) if name == "case" => out.push_str("case ... end"),
+            Expr::Call(name, _) => {
+                out.push_str(name);
+                out.push_str("(...)");
+            }
+            _ => out.push_str("(...)"),
+        }
+    }
+
+    /// A side of an operation, one that is an operation too as `(...)`.
+    fn said_in(&self, e: &Expr, out: &mut String) {
+        match e {
+            Expr::Arith(..) => out.push_str("(...)"),
+            e => self.said(e, out),
+        }
+    }
+}
+
+/// The kinds a field of the type `ty` holds.
+fn of_type(ty: &DataType) -> u8 {
+    match ty {
+        DataType::Bool => BOOL,
+        DataType::Int | DataType::Float => NUMBER,
+        DataType::Timestamp => TIME,
+        DataType::Text => TEXT,
+        DataType::Bytes => BYTES,
+        DataType::Vector(..) | DataType::Sparse(_) | DataType::List(_) | DataType::Geo => LIST,
+        DataType::Json => JSON,
+    }
+}
+
+/// The kind `v` is of, a null's none.
+fn of_value(v: &Value) -> u8 {
+    match v {
+        Value::Null => 0,
+        Value::Bool(_) => BOOL,
+        Value::Int(_) | Value::Float(_) => NUMBER,
+        Value::Timestamp(_) => TIME,
+        Value::Text(_) => TEXT,
+        Value::Bytes(_) => BYTES,
+        Value::Vector(_) | Value::Sparse(..) | Value::List(_) => LIST,
+        Value::Object(_) => OBJECT,
+    }
+}
+
+/// The kinds of `l op r` ([`crate::query::arith`]), sides of the kinds `l`
+/// and `r`: none of two it refuses, and any where a side may be, a name no
+/// field has among them, which is told so as the statement runs.
+fn worked(op: ArithOp, l: u8, r: u8) -> u8 {
+    if l == ANY || r == ANY {
+        return ANY;
+    }
+    let of = |a, b, k| match l & a != 0 && r & b != 0 {
+        true => k,
+        false => 0,
+    };
+    of(NUMBER, NUMBER, NUMBER)
+        | match op {
+            ArithOp::Add => of(TIME, NUMBER, TIME) | of(NUMBER, TIME, TIME) | of(TEXT, TEXT, TEXT),
+            ArithOp::Sub => of(TIME, NUMBER, TIME) | of(TIME, TIME, NUMBER),
+            ArithOp::Mul | ArithOp::Div => 0,
+        }
+}
+
+/// The kinds a value of the kind `k` is ordered beside by what both hold,
+/// not by their kinds alone (`Value::cmp_value`): the numbers and a time by
+/// their values, a text and bytes by their bytes, every list as one, as a
+/// field reads a list of numbers for its own; a time beside a text, read as
+/// the time it names (`Value::cmp_read`), and bytes beside a list, the
+/// numbers JSON writes them as.
+fn with(k: u8) -> u8 {
+    match k {
+        NUMBER => NUMBER | TIME,
+        TIME => NUMBER | TIME | TEXT,
+        TEXT => TIME | TEXT | BYTES,
+        BYTES => TEXT | BYTES | LIST,
+        LIST => BYTES | LIST,
+        k => k,
+    }
+}
+
+/// Whether a value of the kinds `l` may be ordered beside one of `r`: any,
+/// where either is but a null or an error, ordered beside nothing.
+fn meet(l: u8, r: u8) -> bool {
+    let of = |i: usize| l >> i & 1 == 1 && with(1 << i) & r != 0;
+    l == 0 || r == 0 || (0..CALLED.len()).any(of)
+}
+
+/// [`meet`] of the value `v`, by what it holds: a text beside a time must
+/// name one, and a list beside bytes be of theirs.
+fn beside(of: u8, v: &Value) -> bool {
+    match v {
+        Value::Text(t) if of & (TEXT | BYTES) == 0 && of & TIME != 0 => {
+            crate::time::parse(t).is_ok()
+        }
+        Value::Vector(_) | Value::List(_) if of & LIST == 0 && of & BYTES != 0 => {
+            matches!(v.clone().key_as(&DataType::Bytes), Some(Value::Bytes(_)))
+        }
+        v => meet(of, of_value(v)),
+    }
+}
+
+/// A text as a refusal names it: the first 40 characters of a longer one.
+fn cut(t: &str) -> String {
+    match t.char_indices().nth(40) {
+        Some((at, _)) => format!("{}...", t.get(..at).unwrap_or_default()),
+        None => t.to_string(),
+    }
+}

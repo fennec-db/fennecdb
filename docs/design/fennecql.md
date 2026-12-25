@@ -1037,6 +1037,34 @@ in process, in turns: 10 ids by `id` 1 167 ns either way, by the field
 59.1-59.3 us -- its plans now read their items through `in_list`, at no
 cost.
 
+## Parameters counted
+
+**A list longer than its text names is refused** (`query::none_spare`):
+more parameters than the text's highest `$n`, as PostgreSQL, SQLite's
+drivers and the builders' own `raw()` refuse a count that does not match.
+Too few were refused already (`parameter $2 is not bound`). `db.run('insert
+docs $1', docs)`, the list one `[..]` short, wrote the first document and
+answered 1, and nothing showed it while the list held one; `del docs where a
+!= '$1'`, its `$1` a text in quotes, deleted every row.
+
+The count is the whole text's, asked once where a text is handed a list of
+its own: `/query`'s body and what MCP's `query` and `write` make of theirs
+(`api::alone`), a page's and an app's `run` (`fennec_abi::run_text`,
+`checked`). Never a statement at a time in the engine: a text of several
+names a part of the list in each, and a call's body, a block's statement and
+a token's rewritten `put $1` are handed another's. Nor a batch, over HTTP or
+in a page, whose lines share one list by our own recipe
+([Transfers](../../site/content/docs/fennecql-writing.html)) -- the page's
+runs each statement through the same call, so it is told by the block it
+opened (`Database::in_block`), and a page's batch holding a `compact`,
+which runs its statements each on its own, is counted a statement at a time.
+A native replica's text of two writes goes as two `/batch` lines, each with
+the whole list, and stands. The highest is the text's tokens'
+(`fennec_ql::parse_naming`), 0.3 KB of the browser module where a walk of the
+statement is 2.6. A server walks the statement (`Statement::max_param`) once,
+as it parses a text it keeps, and keeps the answer beside it (`Said`); one
+too long to keep is walked at each request that brings parameters.
+
 ## alter collection
 
 **`alter collection` rewrites no document; positions are not places.** A

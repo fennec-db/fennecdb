@@ -73,10 +73,10 @@
     },
     {
       "name": "a shape of a member it does not take is refused",
-      "covers": "sync.html#shapes: what a shape leaves out lands on the device, so a misspelt where is an error and never every row",
+      "covers": "sync.html#shapes, fennec.h: what a shape leaves out lands on the device, so a misspelt where is an error and never every row",
       "shapes": [{"collection": "tasks", "were": {"status": "open"}}],
       "steps": [
-        {"do": "start", "only": "js", "expect": {"error": "a shape takes `collection`, `where`, `select` and `key`, not `were`", "requests": [], "streams": []}}
+        {"do": "start", "expect": {"error": "a shape takes `collection`, `where`, `select` and `key`, not `were`", "requests": [], "streams": []}}
       ]
     },
     {
@@ -84,7 +84,7 @@
       "covers": "sync.html#shapes: {} beside a field was every row, as the builders refuse it",
       "shapes": [{"collection": "tasks", "where": {"status": {}}}],
       "steps": [
-        {"do": "start", "only": "js", "expect": {"error": "empty condition object (field: status)", "requests": [], "streams": []}}
+        {"do": "start", "expect": {"error": "empty condition object (field: status)", "requests": [], "streams": []}}
       ]
     },
     {
@@ -389,6 +389,35 @@
         {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 0, "refused": []}},
         {"do": "change", "seq": 4, "puts": [{"id": 3, "key": "<k1>", "priority": null, "status": "open", "title": "new"}], "dels": [], "expect": {
           "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3, "key": "<k1>", "title": "new"}]}}}
+      ]
+    },
+    {
+      "name": "what the server alone passes over of an insert if absent is taken back once it answers",
+      "covers": "sync.html#if-absent, mobile.html#sync: a row outside the shape, or made since, holds the id or a @unique value; no change names a row that was never the server's, so the one made here stayed for good",
+      "differs": "the words of the option refused: the page's ifAbsent, a text's if absent",
+      "shapes": [{"collection": "tasks", "where": {"status": "open"}}],
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 9, "status": "open", "title": "mine"}], "if_absent": true}, "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 9, "title": "mine"}]}, "pending": 1}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "ours"}, "where": {"id": 9}}, "expect": {
+          "requests": [], "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 9, "title": "ours"}]}, "pending": 2}},
+        {"do": "answer", "status": 200, "seq": 3, "body": {"affected": 0}, "expect": {
+          "refused": [], "pending": 1, "rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
+        {"do": "answer", "status": 403, "body": {"error": "denied"}, "expect": {
+          "refused": [403], "pending": 0, "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 1, "status": "open", "title": "x"}, {"id": 10, "status": "open", "title": "ten"}, {"id": 11, "status": "open", "title": "eleven"}], "if_absent": true}, "expect": {
+          "requests": [{"path": "/batch", "key": "<w3>", "lines": 3}], "pending": 1,
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2}, {"id": 10, "title": "ten"}, {"id": 11, "title": "eleven"}]}}},
+        {"do": "change", "seq": 4, "puts": [{"id": 11, "key": null, "priority": null, "status": "open", "title": "theirs"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 10, "title": "ten"}, {"id": 11, "title": "theirs"}]}}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"ok": 3, "results": [{"affected": 0}, {"affected": 0}, {"affected": 0}]}, "expect": {
+          "refused": [], "pending": 0, "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2}, {"id": 11, "title": "theirs"}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 12, "status": "open", "title": "a"}, {"id": 13, "status": "open", "title": "b"}], "if_absent": true, "require": 1}, "expect": {
+          "requests": [], "pending": 0, "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 11}]}},
+          "expect_js": {"error": "a synced insert of 2 documents with ifAbsent requires all of them, or 0 (got 1)"},
+          "expect_native": {"error": "a synced insert of 2 documents `if absent` requires all of them, or 0 (got 1)"}}
       ]
     },
     {

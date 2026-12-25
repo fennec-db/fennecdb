@@ -295,3 +295,65 @@ fn a_call_line_naming_a_scheduled_or_a_hook_s_statement_is_logged() {
         assert!(server.logged(line, Duration::from_secs(10)), "{line}");
     }
 }
+
+/// A statement bound to writes that was stored before its order between
+/// kinds was refused -- an int beside a text, true of every row -- runs on
+/// as it did, so the server says it as it opens the file, a node as it opens
+/// the tenant, naming it and why; defined again it is refused, and dropped
+/// it is said no more. Mutation: either open not asking.
+#[test]
+fn a_binding_stored_before_its_order_was_refused_is_said_at_the_open() {
+    use fennec_core::codec::{encode_str, put_uvarint};
+    let text = "create statement purge after set docs as del kids where n < new.w";
+    let dir = tmp("calls", "misordered");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("acme.fennec");
+    let mut db = fennec_core::engine::Database::new();
+    for s in fennec_ql::parse(
+        "create collection docs (w text); create collection kids (n int @sorted);
+         put docs {w: 'a'}; put kids [{n: 1}, {n: 2}]",
+    )
+    .unwrap()
+    {
+        db.execute(&s).unwrap();
+    }
+    // The record a version that defined it wrote: a binding's (op 3) after
+    // `set`, its digest its tree's.
+    let mut body = vec![3u8];
+    put_uvarint(&mut body, 0);
+    put_uvarint(&mut body, db.change_seq() + 1);
+    put_uvarint(&mut body, fennec_core::named::GRAMMAR_EPOCH as u64);
+    let digest = fennec_ql::definition(text).unwrap().digest().unwrap();
+    body.extend_from_slice(&digest.to_le_bytes());
+    encode_str(&mut body, "purge");
+    put_uvarint(&mut body, 1);
+    encode_str(&mut body, "docs");
+    encode_str(&mut body, "docs");
+    body.push(2);
+    encode_str(&mut body, text);
+    let mut bytes = db.snapshot();
+    bytes.extend_from_slice(&fennec_core::engine::record(13, 0, &body));
+    std::fs::write(&file, bytes).unwrap();
+
+    let why = "statement `purge`, statement 1 of its body: `n` is int, and new.w is text: `<` \
+               between them holds for every row or for none: it was defined before this was \
+               refused, and is to be defined again";
+    let node = start(&["--admin-token", "adm", "--dir", dir.to_str().unwrap()]);
+    let mut c = node.http();
+    c.query_at("/t/acme", "get kids count").unwrap();
+    assert!(node.logged(&format!("tenant `acme`: {why}"), Duration::from_secs(10)));
+    assert_eq!(node.terminate().0, 0);
+
+    let f = file.to_str().unwrap();
+    let server = start(&["--file", f]);
+    assert!(server.logged(why, Duration::from_secs(10)));
+    let mut c = server.http();
+    c.run("set docs {w: 'b'} where id = 1");
+    assert_eq!(count(&c.run("get kids count")), 0, "it ran on");
+    let (status, said) = (c.query(&text.replace("create", "create or replace"))).unwrap_err();
+    assert_eq!(status, 400, "{said}");
+    c.run("drop statement purge");
+    assert_eq!(server.terminate().0, 0);
+    let (_, log) = start(&["--file", f]).terminate();
+    assert!(!log.contains("purge"), "{log}");
+}

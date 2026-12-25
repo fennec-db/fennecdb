@@ -153,9 +153,53 @@ fn types_follow_the_field_and_overflow_is_refused() {
         affected(run(&mut db, r#"set hits {n: "x"} where id = 99"#)),
         0
     );
-    // A field the collection has not: refused by name, as before.
-    let e = run(&mut db, "set hits {nope: n + 1} where id = 1").unwrap_err();
-    assert!(matches!(e, Error::NotFound(_)), "{e}");
+}
+
+/// A name a `set` writes, or one its value reads, that the collection does
+/// not have is refused before a row is read, over no rows too: read as
+/// null, `{s: wx}` -- a text whose quotes were forgotten, a field misspelt
+/// -- wrote null over every `s` and answered how many.
+#[test]
+fn a_set_naming_no_field_is_refused_before_a_row_is_read() {
+    let mut db = counters();
+    let seq = db.change_seq();
+    let path = "reads into a json field, and a field is named bare";
+    for (set, why) in [
+        ("{s: wx}", "field `wx`".to_string()),
+        ("{s: s + sfx}", "field `sfx`".into()),
+        ("{n: coalesce(wx, 5)}", "field `wx`".into()),
+        (
+            "{n: case when id > 0 then n else wx end}",
+            "field `wx`".into(),
+        ),
+        ("{n: _id}", "field `_id`: a row's id is `id`".into()),
+        ("{n: hits.n}", format!("field `hits`: `hits.n` {path}")),
+        ("{n: new.n}", format!("field `new`: `new.n` {path}")),
+        (
+            "{n: 2, zz: 1}",
+            "field `zz` in collection `hits`".to_string(),
+        ),
+        (
+            "{zz: 1 / 0, n: 2}",
+            "field `zz` in collection `hits`".into(),
+        ),
+        ("{zz.a: 1}", format!("field `zz`: `zz.a` {path}")),
+    ] {
+        for rows in ["", " where id = 1", " where id = 99", " order n limit 1"] {
+            let sql = format!("set hits {set}{rows}");
+            let e = run(&mut db, &sql).unwrap_err();
+            assert_eq!(e, Error::NotFound(why.clone()), "{sql}");
+        }
+    }
+    assert_eq!(db.change_seq(), seq);
+    // The row's own id, and a path into a json field leading nowhere, null
+    // as it is wherever one is read.
+    run(&mut db, "set hits {n: id + coalesce(j.a.b, 40), s: j.a}").unwrap();
+    assert_eq!(one(&db, "get hits select n where id = 2"), Value::Int(42));
+    assert_eq!(one(&db, "get hits select s where id = 1"), Value::Null);
+    // A filter's name is asked at the first row it reads, as it was.
+    let nowhere = "set hits {n: 1} where id = 99 and zz = 1";
+    assert_eq!(affected(run(&mut db, nowhere)), 0);
 }
 
 /// `+` joins two texts, in a put's values, a `set` and a filter: a

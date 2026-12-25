@@ -10,6 +10,7 @@
 use super::{member, Ctx, Options};
 use crate::api::{self, Response2};
 use crate::http::{Method, Request};
+use fennec_core::engine::compares_kinds;
 use fennec_core::json;
 use fennec_core::prelude::*;
 use fennec_core::query::{Count, Select};
@@ -490,6 +491,7 @@ pub(super) fn read_served(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Check
     // A token whose rules read other collections is held to them as they
     // answer under each lock taken (`crate::scoped_under`).
     let unscoped = ctx.who.reaches_out().then(|| stmt.clone());
+    let sent = crate::as_sent(ctx.who, compares_kinds(&stmt), || stmt.clone());
     let mut mask = None;
     let stmt = crate::scoped(ctx.who, stmt, params, &mut mask).map_err(|e| refusal(&e))?;
     let mut pin = true;
@@ -510,6 +512,7 @@ pub(super) fn read_served(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Check
                 )
             }
         };
+        crate::kinds_held(&guard, &sent, stmt, params).map_err(|e| refusal(&e))?;
         let running = crate::trace::span("execute");
         let pinned = match pin {
             true => guard.pin(&[(stmt, params)]),
@@ -630,9 +633,11 @@ fn params_into(out: &mut String, params: &[Value]) {
 /// Nothing writes beside it, so nothing is pinned.
 pub(super) fn read_local(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Checked<Response2> {
     let mut mask = None;
+    let sent = crate::as_sent(ctx.who, compares_kinds(&stmt), || stmt.clone());
     let g = crate::held::read(ctx.db);
     let (stmt, bound) =
         crate::scoped_under(ctx.who, &g, stmt, params, &mut mask).map_err(|e| refusal(&e))?;
+    crate::kinds_held(&g, &sent, &stmt, params).map_err(|e| refusal(&e))?;
     let r = g.query(&stmt, params).map_err(|e| refusal(&e))?;
     let who = bound.as_ref().unwrap_or(ctx.who);
     Ok(crate::shown(who, mask.as_ref(), &g, r))
@@ -646,12 +651,16 @@ pub(super) fn read_local(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Checke
 /// out of the shell, where it was most of what `fennec mcp` added.
 pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::http::Response {
     let body = query_body(text, params);
-    let parsed = api::parse_query(&body).and_then(|q| api::exactly(ctx.db, &body, q));
-    let (stmt, params) = match parsed {
+    let api::Alone {
+        stmt,
+        params,
+        orders,
+    } = match api::alone(ctx.db, &body) {
         Ok(v) => v,
         Err(e) => return crate::error_response(&e),
     };
     let unscoped = ctx.who.reaches_out().then(|| Arc::clone(&stmt));
+    let sent = crate::as_sent(ctx.who, orders, || Arc::clone(&stmt));
     let mut mask = None;
     let stmt = match crate::scoped(ctx.who, Arc::unwrap_or_clone(stmt), &params, &mut mask) {
         Ok(s) => s,
@@ -679,11 +688,13 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
     // outside the token's scope, as `/query` runs it (`access::run_as`).
     let r = match &unscoped {
         None => crate::access::judge_call(ctx.who, &g, &stmt, &params)
-            .and_then(|_| crate::access::run_as(ctx.who, &stmt, || g.execute_with(&stmt, &params)))
+            .and_then(|_| {
+                crate::kinds_held(&g, &sent, &stmt, &params)?;
+                crate::access::run_as(ctx.who, &stmt, || g.execute_with(&stmt, &params))
+            })
             .map(|r| crate::shown(ctx.who, mask.as_ref(), &g, r)),
-        Some(sent) => {
-            crate::run_bound(ctx.who, &mut g, sent, &params).map(|r| crate::visible(ctx.who, r))
-        }
+        Some(unscoped) => crate::run_bound(ctx.who, &mut g, (unscoped, orders), &params)
+            .map(|r| crate::visible(ctx.who, r)),
     };
     if bounded {
         if let Some((refused, _)) = super::land(&mut g, &r) {
@@ -1188,9 +1199,7 @@ fn query(ctx: &Ctx, args: Args) -> Checked<String> {
     body.push_str(",\"params\":");
     params_into(&mut body, given);
     body.push('}');
-    let (stmt, params) = api::parse_query(&body)
-        .and_then(|q| api::exactly(ctx.db, &body, q))
-        .map_err(|e| refusal(&e))?;
+    let api::Alone { stmt, params, .. } = api::alone(ctx.db, &body).map_err(|e| refusal(&e))?;
     if let Statement::Call(c) = &*stmt {
         return Err(called_by_its_tool(&c.name));
     }

@@ -2257,9 +2257,8 @@ fn claim_name(rest: &str) -> std::result::Result<(String, usize), String> {
 /// there, `notes read where meta #>> '{owner}' = $jwt.sub` granted every row
 /// with a `meta`.
 fn uncommented(line: &str) -> &str {
-    let begins = |at: usize| {
-        !fennec_ql::lexer::json_operator(&line[at..]) || line[..at].trim().is_empty()
-    };
+    let begins =
+        |at: usize| !fennec_ql::lexer::json_operator(&line[at..]) || line[..at].trim().is_empty();
     match unquoted(line).find(|(at, c)| *c == '#' && begins(*at)) {
         Some((at, _)) => &line[..at],
         None => line,

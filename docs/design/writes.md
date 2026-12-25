@@ -93,11 +93,21 @@ so `primary` is in one place (inlined three times it was 2.9 KB of the
 browser module). A `set`'s pairs are bound once a statement
 (`Assign`, `Calc`, as `Filter` binds a filter): a field by its position, a
 value reading no field -- a literal, a parameter, `now()` -- worked out
-once, the rest `eval` over the row, so an error comes at the first row and
-never over none. The row is read once (it was read twice, for the values
-and for the indexes it took out), and the registry is taken out of the
-database for the statement so a row's expression can call it while the
-row is written. Under the single writer the read and the write are one, so
+once, the rest `eval` over the row, so a value's error comes at the first
+row and never over none. A name is refused as the pairs are bound
+(`assigned`, `read_held`), before a row is looked for, over none too: the
+one a pair writes, as a `select`'s is, and each its value reads, which must
+be `id`, a field or a path into a json one. Read as null, `set docs {w:
+wx}` -- a text whose quotes were forgotten, a field misspelt -- wrote null
+over every `w` and answered how many, where every other clause, an
+`excluded.wx` and a named statement's definition refused the name. A
+filter's name is still asked at the first row it reads (indexes.md,
+*Bound filters*), which a stream and a policy rest on. A `set` by id costs
+97 instructions more for it through `Database::execute` (7 468 -> 7 565).
+The row is read once (it was read twice, for the values and for the indexes
+it took out), and the registry is taken out of the database for the
+statement so a row's expression can call it while the row is written.
+Under the single writer the read and the write are one, so
 an increment is atomic: 16 threads x 10 000 on one key end at 160 000,
 320 000 a second, 16 HTTP clients the same at 102 000
 (`make counters-bench`); over 100 000 rows `{n: 7}` took 85.5 ms
@@ -264,8 +274,10 @@ holding a document's id or first `@unique` value as `set` sets a row
 (`Database::set_row`, which `update_rows` now calls a row), its values
 over that row and `new.f` the document's `f` (`Calc::New`, `Upserting` for
 an expression; `new.id` the id it names, or null; a name the collection
-does not have refused, never read as null), and counts it with the rows
-made; a row past its `@ttl` is made again, not set. The document's own
+does not have refused, never read as null, and before a document is
+written: refused at the row it set, a misspelt one landed until the first
+conflict), and counts it with the rows made; a row past its `@ttl` is made
+again, not set. The document's own
 hooks run as an insert's, the row's as a `set`'s. A key twice in one
 statement adds to the row the first made: the vectors written before a
 row is set are linked first (`index_written`), or the batch at the end

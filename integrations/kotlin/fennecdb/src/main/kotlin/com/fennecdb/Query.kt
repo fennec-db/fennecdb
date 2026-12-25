@@ -1464,7 +1464,9 @@ class Query private constructor(private val s: State) {
      * wrote, which with [ifAbsent] leaves out those already held. None is no
      * statement. [require]: refused ([FennecException.Code.UNMET]) unless it
      * wrote exactly that many; [reason] beside it, what the exception's
-     * [FennecException.reason] says.
+     * [FennecException.reason] says. In a synced database the count is the
+     * device's: a document the server alone passes over is counted, and
+     * taken back once the server answers.
      */
     suspend fun insert(docs: Any?, ifAbsent: Boolean = false, require: Long? = null, reason: String? = null): Long {
         if (docsOf(docs).isEmpty()) return 0

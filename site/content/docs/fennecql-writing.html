@@ -88,7 +88,12 @@ insert journal {entry: $1 + ":dr", amount: 0 - $2}           -- two texts joined
     clients all land.</li>
   <li><b>A field read is the row as it was.</b> In <code>{n: n + 1, m:
     n}</code> both read the old <code>n</code>; a name on the value side is
-    a field, a quoted string a string.</li>
+    a field, a quoted string a string. A name the collection does not have
+    is refused (404) before a row is read, whatever rows there are: the
+    field a <code>set</code>, an <code>else set</code> or a <code>do update
+    set</code> writes, and one its value reads, so a forgotten quote never
+    writes <code>null</code>. A path into a json field that leads nowhere is
+    <code>null</code>, as anywhere.</li>
   <li><b><code>null</code> stays <code>null</code>.</b> <code>n + 1</code>
     over a row with no <code>n</code> is <code>null</code>, as in SQL; write
     <code>coalesce(n, 0) + 1</code> to count from nothing.</li>
@@ -116,8 +121,8 @@ texts (<code>$1 + ":dr"</code>), and only two texts. Anything else — text
 and a number, either way round, or <code>-</code> between texts — is a type
 error: a number turned into text without asking would hide the mistake a
 typed field is there to catch. An error refuses the statement whole, a
-block of one, so nothing of it is written; over no rows there is no error,
-as there is no row to work it out over.</p>
+block of one, so nothing of it is written; over no rows a value has no
+error, as there is no row to work it out over.</p>
 
 <p><b>Precedence.</b> <code>*</code> and <code>/</code> bind tighter than
 <code>+</code> and <code>-</code>, and all four tighter than a comparison:
@@ -316,6 +321,10 @@ curl -s -X POST localhost:8080/batch -H "Idempotency-Key: t1" --data-binary @-
 # an overdraft: 412 {"error":"unmet: insufficient funds (`set accounts` wrote 0 rows, and requires 1)","completed":0,"at":0,"reason":"insufficient funds"}
 # no account to credit: the same at 1, "reason":"no account to credit"
 </pre>
+
+<p>The three share one list of parameters, each naming what it needs of it.
+A batch's statements may; a text sent alone, to <code>/query</code> or as a
+page's <code>run</code>, is refused more than it names.</p>
 
 <ul>
   <li><b>Amounts are whole minor units</b> in an <code>int</code>, so a

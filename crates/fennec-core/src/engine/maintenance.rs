@@ -1001,10 +1001,12 @@ impl Database {
         // `@sorted` of its own (`Field::add_index`); a path keeps one.
         let mut with = f.clone();
         if (path.is_some() && f.index != IndexKind::None) || with.add_index(kind.clone()).is_err() {
+            let at = format!("an index on field `{field}`");
             if if_not_exists {
+                crate::schema::rule_kept(&at, f.own_index(), kind)?;
                 return Ok(Some(Response::Ok(format!("`{field}` is already indexed"))));
             }
-            return Err(Error::Exists(format!("an index on field `{field}`")));
+            return Err(Error::Exists(at));
         }
         kind.check(field, &f.ty)?;
         if kind.ttl().is_some() {
