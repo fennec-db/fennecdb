@@ -535,7 +535,8 @@ mod tests {
 
     /// A move's source failed over since is made its tenant's replica by the
     /// identity it carries whether or not its node started again since, and
-    /// its freeze goes with what it was.
+    /// its freeze goes with what it was: none outlives the process over a
+    /// copy, which a failover would have promoted frozen.
     #[test]
     fn a_frozen_file_follows_by_its_identity_after_a_restart() {
         let (dir, reg) = made("frozen-followed");
@@ -550,10 +551,19 @@ mod tests {
         assert!(matches!(told, Ok(Some(0xf0))), "{told:?}");
         assert!(!node.get("t").unwrap().is_frozen());
         assert!(!left.join("t.frozen").exists());
-        for (_, f) in node.followers() {
+
+        // The copy it is, frozen by a router far behind that has it for its
+        // move's source still, is held by this process alone.
+        assert_eq!(node.freeze_as("t", Some(0xb2)).unwrap(), Some(0xf0));
+        assert!(left.join("t.frozen").exists());
+        let again = killed(&left, "frozen-followed-again");
+        let after = replicating(&again);
+        assert!(!after.get("t").unwrap().is_frozen(), "a copy, frozen");
+        assert!(!again.join("t.frozen").exists());
+        for (_, f) in node.followers().into_iter().chain(after.followers()) {
             f.halt();
         }
-        for d in [dir, left] {
+        for d in [dir, left, again] {
             let _ = std::fs::remove_dir_all(d);
         }
     }
