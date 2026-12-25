@@ -457,6 +457,27 @@ def test_builder_answers_are_the_texts_answers(client, shelf):
     assert any("near" in line or "hnsw" in line.lower() for line in docs.near("embed", v).limit(1).explain())
 
 
+def test_a_raw_narrows_like_is_a_pattern_and_first_counts_every_row(client, shelf):
+    name, _ = shelf
+    docs = client.collection(name)
+    # Bare, the `or` of the raw took the English rows with the Turkish one.
+    tr = docs.where("lang", "tr").where(raw("year = ? or year = ?", 2023, 2021))
+    assert [r["title"] for r in tr.select("title").rows()] == ["Kum"]
+    # `D%` is what begins with a D, `contains` the text anywhere.
+    assert [r["title"] for r in docs.select("title").where("title", "like", "D%").rows()] == ["Dunes"]
+    assert docs.where("title", "like", "d%").count() == 0
+    assert docs.where("title", "contains", "D%").count() == 0
+    assert docs.where("title", "contains", "u").count() == 2
+    # A limit picks the rows an ungrouped aggregate folds, so the one `first`
+    # added counted one row of three; one the caller wrote stays theirs.
+    folded = docs.select("count(*)", "sum(year)")
+    assert folded.first() == {"count": 3, "sum(year)": 6068}
+    assert folded.order("year", "desc").limit(2).first() == {"count": 2, "sum(year)": 4047}
+    assert docs.select("lang", "count(*)").group("lang").order("lang").first() == {"lang": "en", "count": 2}
+    assert tr.delete() == 1
+    assert docs.count() == 2
+
+
 def test_builder_writes_are_the_texts_writes(client, shelf):
     name, _ = shelf
     docs = client.collection(name)
@@ -481,6 +502,7 @@ def test_the_async_builder_awaits_the_same_answers(client, shelf):
             assert await q.rows() == client.query(*q.to_fennecql())
             assert await docs.where("lang", "en").count() == 2
             assert (await docs.order("year").first())["title"] == "Dunes"
+            assert await docs.select("count(*)").first() == {"count": 3}
             assert await db.collection(notes).where("doc_id", 3).update({"stars": 1}) == 1
             assert await db.collection(notes).insert({"doc_id": 2, "stars": 2}) == 1
             assert await db.collection(notes).where("stars", "<=", 2).delete() == 2

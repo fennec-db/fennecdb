@@ -69,7 +69,9 @@ _OPS = {
     "<=": "<=", "lte": "<=", "le": "<=",
     ">": ">", "gt": ">",
     ">=": ">=", "gte": ">=", "ge": ">=",
-    "~": "~", "like": "~", "contains": "~",
+    # `like` is SQL's pattern, `%` and `_`, as FennecQL reads the word;
+    # `contains` finds the text anywhere, whatever the case.
+    "~": "~", "contains": "~", "like": "like",
     "has": "has",
     "in": "in",
 }  # fmt: skip
@@ -365,7 +367,12 @@ def _flat(conds: Iterable[Any]) -> list:
 
 def or_(*conds: Any) -> Cond:
     """`or_(a, b)` / `or_([a, b])`: joins conditions with `or`."""
-    return Cond("or", items=[_to_cond(c) for c in _flat(conds)])
+    items = [_to_cond(c) for c in _flat(conds)]
+    # Of nothing, `or` is false: left out as an empty condition is, the list
+    # of teams of a user who has none answered every row.
+    if not items:
+        raise _err("`or` takes at least one condition")
+    return Cond("or", items=items)
 
 
 def and_(*conds: Any) -> Cond:
@@ -379,7 +386,8 @@ def not_(cond: Any) -> Cond:
 
 def raw(sql: str, *params: Any) -> Cond:
     """Everything the builder cannot express (a function call): each `?` is
-    bound to the next parameter -- a literal `?` goes in as one too.
+    bound to the next parameter -- a literal `?` goes in as one too. It is
+    one condition, in parentheses beside another, and never a clause.
 
         .where(raw("cosine(embed, ?) > ?", vector, 0.5))
     """
@@ -574,7 +582,7 @@ def _distance_cond(field: str, spec: Any) -> Cond:
         op = _OPS.get(k) if isinstance(k, str) else None
         n = _value_of(v)
         number = isinstance(n, (int, float)) and not isinstance(n, bool)
-        if not op or op in ("in", "has", "~") or not number:
+        if not op or op in ("in", "has", "~", "like") or not number:
             raise _err(
                 f"distance compares metres with lt, lte, gt, gte, eq or ne: {k} (field: {field})"
             )
@@ -598,7 +606,8 @@ def _in_cond(field: str, values: Any) -> Cond:
 
 
 def _cmp(field: str, op: str, value: Any) -> Cond:
-    # `= null` is never true in FennecQL; what is meant is `is null`.
+    # `= null` and `is null` find the same rows in FennecQL; SQL's `= null`
+    # finds none, so the text says the one both read alike.
     if value is None:
         if op == "=":
             return Cond("null", field=field)
@@ -687,7 +696,11 @@ def _render(c: Cond, bind: _Binder, parent: str | None = None) -> str:
     if i != len(c.params):
         raise _err("raw(): too many parameters given")
     out.append(c.sql.split("?")[-1])
-    return "".join(out)
+    # Beside another condition it is one of its own: an `or` in it, bare,
+    # took the rows the other had left out -- `del docs where owner = $1 and
+    # x = $2 or x = $3` was every owner's -- and a clause or a comment in it
+    # ends at the parenthesis.
+    return f"({''.join(out)})" if parent else "".join(out)
 
 
 # ---------------------------------------------------------------- the query
@@ -1428,6 +1441,12 @@ class _Builder:
     def _counted(self: Q) -> Q:
         return self._with(count=True)
 
+    def _one(self: Q) -> Q:
+        """What `first` sends. A `limit` over an ungrouped aggregate picks the
+        rows it folds -- `select("count(*)").first()` counted one -- so its
+        one row is asked for as it is."""
+        return self if self._s["aggregate"] and not self._s["group"] else self.limit(1)
+
 
 def _render_doc(doc: Any, bind: _Binder, write: str) -> str:
     if not isinstance(doc, Mapping):
@@ -1545,8 +1564,9 @@ class Query(_Builder):
         return _rows(client.query(*self.to_fennecql(), **_read_kw(client)))
 
     def first(self) -> dict | None:
-        """The first row, or None: the query with `limit 1`."""
-        rows = self.limit(1).rows()
+        """The first row, or None: the query with `limit 1`, but over an
+        ungrouped aggregate, which answers one row as it is."""
+        rows = self._one().rows()
         return rows[0] if rows else None
 
     def count(self) -> int:
@@ -1666,7 +1686,7 @@ class AsyncQuery(_Builder):
         return _rows(await client.query(*self.to_fennecql(), **_read_kw(client)))
 
     async def first(self) -> dict | None:
-        rows = await self.limit(1).rows()
+        rows = await self._one().rows()
         return rows[0] if rows else None
 
     async def count(self) -> int:
