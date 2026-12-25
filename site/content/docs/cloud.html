@@ -817,6 +817,11 @@ before its answer goes, and the object's alarm deleting expired rows and
 writing a new image when one is worth it. There is no process to run, no
 volume and no instance count: an object is one writer, as a file is.</p>
 
+<p>The shortest way there is <a href="/docs/serverless#http">a whole database
+behind HTTP</a>: an object that answers as a server does and the Worker in
+front of it, a dozen lines, called by every official client. The steps below
+are for a Worker with an interface of its own over the same library.</p>
+
 <ol class="steps-doc">
   <li>
     <p>Install the two packages and wrangler.</p>
