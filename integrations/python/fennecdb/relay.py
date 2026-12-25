@@ -38,7 +38,11 @@ def deliver(to: str | None, writes: list, timeout: float) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="python -m fennecdb.relay", description=__doc__.split("\n\n")[0])
+    # A flag is written whole: cut short, `--con` read as `--consumer`, and
+    # would mean another thing once a flag that begins like it came.
+    p = argparse.ArgumentParser(
+        prog="python -m fennecdb.relay", description=__doc__.split("\n\n")[0], allow_abbrev=False
+    )
     p.add_argument("url", help="the server's HTTP endpoint")
     p.add_argument("--consumer", required=True, help="the name the server keeps the cursor under")
     p.add_argument("--to", help="a webhook to POST each batch to; standard output without")

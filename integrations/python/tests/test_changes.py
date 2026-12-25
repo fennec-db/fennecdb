@@ -121,6 +121,11 @@ def test_the_relay_hands_writes_on_and_moves_the_cursor_after(client):
         # Handed on, then committed: not relayed twice.
         again = subprocess.run(relay, env=env, check=True, capture_output=True, text=True, timeout=60).stdout
         assert "relayed" not in again
+        # A flag is written whole: `--con` was read as `--consumer`.
+        for short in (["--con", consumer], ["--consumer", consumer, "--on"]):
+            got = subprocess.run([*relay[:4], *short], env=env, capture_output=True, text=True, timeout=60)
+            assert got.returncode == 2 and got.stdout == "", got
+            assert "--consumer" in got.stderr or "unrecognized arguments: --on" in got.stderr
     finally:
         client.forget_consumer(consumer)
         client.query(f"drop collection if exists {name}")

@@ -113,6 +113,49 @@ def test_get_and_delete_nodes(store, nodes):
     assert store.get_nodes(node_ids=["0b31ae71"]) == []
 
 
+def test_filters_of_no_condition_and_a_stray_name_delete_nothing(store, nodes):
+    """An empty list of filters, as a form left blank makes, was `clear()`."""
+    store.add(nodes)
+    empty = MetadataFilters(filters=[])
+    with pytest.raises(ValueError, match="the filters hold no condition, which is every node: clear\\(\\) deletes them all"):
+        store.delete_nodes(filters=empty)
+    with pytest.raises(TypeError, match="^delete_nodes takes node_ids and filters, not `where`: nothing was deleted$"):
+        store.delete_nodes(["c330d77f"], where={"theme": "Mafia"})
+    with pytest.raises(TypeError, match=r"^node_ids is a list of values, not a str: one value is \[value\]$"):
+        store.delete_nodes("c330d77f")
+    assert len(store.get_nodes(filters=empty)) == 4
+    # Beside ids it narrows nothing, and no ids are none.
+    store.delete_nodes(["c330d77f"], filters=empty)
+    store.delete_nodes([])
+    assert len(store.get_nodes()) == 3
+
+
+def test_a_list_operator_takes_a_list(store, nodes):
+    """`nin` given `"Mafia"` compared with its letters, and deleted the very
+    nodes it was to keep."""
+    store.add(nodes)
+    for operator in (FilterOperator.IN, FilterOperator.NIN):
+        mafia = MetadataFilters(filters=[MetadataFilter(key="theme", value="Mafia", operator=operator)])
+        words = f"^theme: {operator.value} takes a list of values, not a str: one value is \\[value\\]$"
+        with pytest.raises(TypeError, match=words):
+            store.delete_nodes(filters=mafia)
+        with pytest.raises(TypeError, match=words):
+            store.query(VectorStoreQuery(query_embedding=[1.0, 0.0, 0.0], similarity_top_k=4, filters=mafia))
+    assert len(store.get_nodes()) == 4
+    store.delete_nodes(filters=MetadataFilters(filters=[MetadataFilter(key="theme", value=["Mafia"], operator=FilterOperator.NIN)]))
+    assert sorted(n.node_id for n in store.get_nodes()) == ["c3d1e1dd", "c3ew11cd"]
+
+
+def test_how_many_is_read_as_written(worded, nodes):
+    worded.add(nodes)
+    with pytest.raises(ValueError, match="^similarity_top_k takes a whole number from 0, not 2.9$"):
+        worded.query(VectorStoreQuery(query_embedding=[1.0, 0.0, 0.0], similarity_top_k=2.9))
+    q = VectorStoreQuery(query_str="eiusmod", query_embedding=[1.0, 0.1, 0.0], similarity_top_k=2, mode="hybrid")
+    q.hybrid_top_k = 2.9
+    with pytest.raises(ValueError, match="^hybrid_top_k, or sparse_top_k, takes a whole number from 0, not 2.9$"):
+        worded.query(q)
+
+
 def test_filters(store, nodes):
     store.add(nodes)
 

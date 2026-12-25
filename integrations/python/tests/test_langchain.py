@@ -1,11 +1,15 @@
 """The LangChain vector store against LangChain's own standard suite, and
 what the suite does not ask: filters, relevance, `from_texts`."""
 
+import re
+
 import pytest
 from langchain_core.documents import Document
+from langchain_core.indexing import InMemoryRecordManager, index
 from langchain_tests.integration_tests import VectorStoreIntegrationTests
 
 from conftest import TOKEN, URL, fresh
+from fennecdb import FennecError
 from fennecdb.langchain import FennecVectorStore
 
 
@@ -51,6 +55,125 @@ def test_a_filter_is_answered_by_the_index(store):
     assert [d.id for d in found] == ["b", "g"]
     with pytest.raises(ValueError):
         store.similarity_search("alpha", filter={"author": "x"})
+
+
+def held(store) -> list[str]:
+    return sorted(d.id for d in store.similarity_search("x", k=100))
+
+
+def test_a_delete_takes_ids_alone(store):
+    """`delete(filter=...)`, `where=` and `id=` emptied the collection, and a
+    text of two letters deleted two documents."""
+    store.add_texts(["alpha", "beta", "gamma"], [{"source": s} for s in "xyx"], ids=["a", "b", "ab"])
+    for name, value in [("filter", {"source": "y"}), ("where", {"source": "y"}), ("id", "b"), ("delete_all", False)]:
+        with pytest.raises(TypeError, match=f"^delete takes ids, not `{name}`: nothing was deleted$"):
+            store.delete(**{name: value})
+        with pytest.raises(TypeError, match=f"^delete takes ids, not `{name}`: nothing was deleted$"):
+            store.delete(["a"], **{name: value})
+    for read in (store.delete, store.get_by_ids):
+        with pytest.raises(TypeError, match=r"^ids is a list of values, not a str: one value is \[value\]$"):
+            read("ab")
+    assert held(store) == ["a", "ab", "b"]
+    assert store.delete([]) and store.delete(["ab"])
+    assert held(store) == ["a", "b"]
+    # LangChain's own word for every document.
+    assert store.delete()
+    assert held(store) == []
+
+
+def test_a_search_takes_the_names_it_reads(store):
+    """`filters`, for `filter`, answered every tenant's documents."""
+    store.add_texts(["alpha", "beta"], [{"source": "wiki"}, {"source": "blog"}], ids=["a", "b"])
+    vector = store.embeddings.embed_query("alpha")
+    words = "^{} takes {}, not `{}`$"
+    named = "k, filter and mode"
+    for stray in ({"filters": {"source": "wiki"}}, {"where": {"source": "wiki"}}, {"score_threshold": 0.5}):
+        name = next(iter(stray))
+        for method, given, takes in [
+            ("similarity_search", "alpha", named),
+            ("similarity_search_with_score", "alpha", named),
+            ("similarity_search_by_vector", vector, "k and filter"),
+            ("similarity_search_with_score_by_vector", vector, "k and filter"),
+        ]:
+            with pytest.raises(TypeError, match=words.format(method, takes, name)):
+                getattr(store, method)(given, k=2, **stray)
+        with pytest.raises(TypeError, match=words.format("similarity_search", named, name)):
+            store.as_retriever(search_kwargs=stray).invoke("alpha")
+    # What LangChain itself hands on, by each kind of its retriever: a
+    # threshold is its own, taken out before the store is asked.
+    for kind, kwargs in [
+        ("similarity", {"k": 2, "filter": {"source": "wiki"}, "mode": "similarity"}),
+        ("similarity_score_threshold", {"score_threshold": 0.5, "filter": {"source": "wiki"}}),
+    ]:
+        retriever = store.as_retriever(search_type=kind, search_kwargs=kwargs)
+        assert [d.id for d in retriever.invoke("alpha")] == ["a"]
+
+
+def test_an_index_hands_its_batch_size_and_a_delete_its_ids(store):
+    """LangChain's `index` over the store: the `batch_size` it hands
+    `add_documents` is no name to refuse."""
+    records = InMemoryRecordManager(namespace="fennecdb")
+    records.create_schema()
+
+    def run(*texts):
+        docs = [Document(page_content=t, metadata={"source": "wiki"}) for t in texts]
+        got = index(docs, records, store, cleanup="full", source_id_key="source", key_encoder="sha256")
+        return got["num_added"], got["num_deleted"]
+
+    assert run("alpha", "beta") == (2, 0)
+    assert run("alpha", "gamma") == (1, 1)
+    assert sorted(d.page_content for d in store.similarity_search("x", k=9)) == ["alpha", "gamma"]
+
+
+def test_a_list_beside_the_texts_is_one_each_or_none(store):
+    """`zip` cut them to the shortest: three ids came back for one document
+    stored, and an id too many had its document deleted."""
+    store.add_texts(["kept"], ids=["z"])
+    for texts, beside, words in [
+        (["one", "two", "three"], {"metadatas": [{}]}, "3 texts and 1 metadatas: one each, or none"),
+        (["one", "two", "three"], {"ids": ["x"]}, "3 texts and 1 ids: one each, or none"),
+        (["one"], {"ids": ["x", "z"]}, "1 texts and 2 ids: one each, or none"),
+        ([], {"ids": ["z"]}, "0 texts and 1 ids: one each, or none"),
+    ]:
+        with pytest.raises(ValueError, match=f"^{words}$"):
+            store.add_texts(texts, **beside)
+    for what, given in [("texts", ("one", None)), ("ids", (["o"], "o")), ("metadatas", (["one"], None))]:
+        texts, ids = given
+        metadatas = {"source": "wiki"} if what == "metadatas" else None
+        with pytest.raises(TypeError, match=f"^{what} is a list of values, not a"):
+            store.add_texts(texts, metadatas, ids=ids)
+    assert held(store) == ["z"]
+    # One each, none, and an id written twice, as they were.
+    assert store.add_texts((t for t in ["one", "two"]), [{}, {}], ids=["x", "x"]) == ["x", "x"]
+    assert len(store.add_texts(["three"], [], ids=[])) == 1
+    assert store.add_texts([]) == []
+    assert len(held(store)) == 4
+
+
+def test_k_is_read_as_written(store):
+    """`int` read 2.9 as 2 and "2" as 2."""
+    store.add_texts(["alpha", "beta", "gamma"])
+    for k in (2.9, "2", float("nan"), None):
+        with pytest.raises(ValueError, match=re.escape(f"k takes a whole number from 0, not {k!r}")):
+            store.similarity_search("alpha", k=k)
+    with pytest.raises(FennecError, match="takes a whole number from 0, not -1"):
+        store.similarity_search("alpha", k=-1)
+
+    class Numpy64:
+        """As numpy's integers are: a whole number `json` does not write."""
+
+        def __index__(self):
+            return 2
+
+    assert len(store.similarity_search("alpha", k=Numpy64())) == 2
+
+
+def test_an_in_filter_takes_a_list(store):
+    """`{"$in": "wiki"}` asked for w, i, k and i."""
+    store.add_texts(["alpha"], [{"source": "wiki"}], ids=["a"])
+    with pytest.raises(TypeError, match=r"^source: \$in takes a list of values, not a str: one value is \[value\]$"):
+        store.similarity_search("alpha", filter={"source": {"$in": "wiki"}})
+    assert [d.id for d in store.similarity_search("alpha", filter={"source": {"$in": ("wiki",)}})] == ["a"]
 
 
 def test_relevance_is_one_for_the_same_text(store):

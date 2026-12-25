@@ -7,6 +7,7 @@ import pytest
 
 from conftest import TOKEN, URL, fresh
 from fennecdb import AsyncClient, FennecError
+from test_client import NO_LIST
 
 
 def run(coro):
@@ -67,6 +68,12 @@ def test_an_idempotency_key_and_where_a_batch_stopped():
                 await db.query(put, ["c"], idempotency_key=f"{name}-2")
                 await db.query(put, ["c"], idempotency_key=f"{name}-2")
                 assert await db.query(f"get {name} count") == [{"count": 3}]
+                # An empty key goes on, for the server to refuse.
+                for sent in (db.query(put, ["d"], idempotency_key=""), db.batch([(put, ["d"])], idempotency_key="")):
+                    with pytest.raises(FennecError, match="an Idempotency-Key is 1 to 255 bytes") as e:
+                        await sent
+                    assert e.value.status == 400
+                assert await db.query(f"get {name} count") == [{"count": 3}]
                 unmet = f"del {name} where t = $1 require 1 else 'no such t'"
                 with pytest.raises(FennecError) as e:
                     await db.batch([(put, ["d"]), (unmet, ["none"])])
@@ -75,6 +82,21 @@ def test_an_idempotency_key_and_where_a_batch_stopped():
                 assert await db.query(f"get {name} count") == [{"count": 3}]
             finally:
                 await db.query(f"drop collection if exists {name}")
+
+    run(go())
+
+
+@pytest.mark.parametrize("params, what", NO_LIST, ids=[repr(p) for p, _ in NO_LIST])
+def test_a_statement_s_parameters_are_a_list(params, what):
+    async def go():
+        async with AsyncClient(URL, TOKEN) as db:
+            words = f"^params is a list of values, not {what}: one value is \\[value\\]$"
+            with pytest.raises(TypeError, match=words):
+                await db.query("get x where owner != $1", params)
+            with pytest.raises(TypeError, match=words):
+                await db.batch([("collections", []), ("del x where owner != $1", params)])
+            # Nothing was sent: no connection was opened.
+            assert db._s.conn is None
 
     run(go())
 
