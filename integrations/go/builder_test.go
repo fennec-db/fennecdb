@@ -897,10 +897,22 @@ func TestAStepRefusesAnOptionItDoesNotTake(t *testing.T) {
 			"update takes All, Require, Reason and Returning, not Limit" + chain + "Limit"},
 		{func() (string, []any, error) { return q.ToInsert(doc, fennecdb.All()) },
 			"insert takes IfAbsent, Require, Reason and Returning, not All"},
+		// A write is sent to no step its chain refuses: an insert's and an
+		// upsert's takes none, an update's and a delete's picks their rows.
+		{func() (string, []any, error) { return q.ToInsert(doc, where) },
+			"insert takes IfAbsent, Require, Reason and Returning, not Where"},
 		{func() (string, []any, error) { return q.ToInsertNew(doc, where) },
-			"insertNew takes Require, Reason and Returning, not Where" + chain + "Where or WhereCond"},
+			"insertNew takes Require, Reason and Returning, not Where"},
 		{func() (string, []any, error) { return q.ToUpsert([]any{doc}, doc, fennecdb.IfAbsent()) },
 			"upsert takes Require, Reason and Returning, not IfAbsent"},
+		{func() (string, []any, error) { return q.ToUpsert([]any{doc}, doc, fennecdb.Limit(1)) },
+			"upsert takes Require, Reason and Returning, not Limit"},
+		{func() (string, []any, error) { return q.ToUpdate(doc, fennecdb.All(), fennecdb.Offset(1)) },
+			"update takes All, Require, Reason and Returning, not Offset"},
+		{func() (string, []any, error) { return q.ToDelete(fennecdb.All(), fennecdb.Select("x")) },
+			"delete takes All, Require, Reason and Returning, not Select"},
+		{func() (string, []any, error) { return q.ToDelete(fennecdb.All(), fennecdb.Sort("x", "asc")) },
+			"delete takes All, Require, Reason and Returning, not Sort" + chain + "Order"},
 		{q.Near("e", v, where, fennecdb.Limit(1)).ToFennecQL,
 			"near takes Ef and Exact, not Where" + chain + "Where or WhereCond"},
 		{q.Match("body", "red", fennecdb.Limit(1)).ToFennecQL,
@@ -908,8 +920,13 @@ func TestAStepRefusesAnOptionItDoesNotTake(t *testing.T) {
 		{q.Match("body", "red").Rerank("e", v, fennecdb.Ef(9)).ToFennecQL, "rerank takes Candidates alone, not Ef"},
 		{q.Lookup("reviews", on, fennecdb.Exact(), fennecdb.Top(2)).ToFennecQL,
 			"lookup takes On, ParentKey, Select, Group, Where, Required, Sort, Limit and Offset, not Exact"},
+		{q.Lookup("reviews", on, fennecdb.Require(1)).ToFennecQL,
+			"lookup takes On, ParentKey, Select, Group, Where, Required, Sort, Limit and Offset, not Require"},
+		// One child a parent: the chain's Limit is one row of docs.
 		{q.Lookup("reviews", on, fennecdb.Sort("stars", "desc", fennecdb.Limit(1))).ToFennecQL,
-			"sort takes Collate alone, not Limit" + chain + "Limit"},
+			"sort takes Collate alone, not Limit: it is the lookup's own, beside Sort"},
+		{q.Lookup("reviews", on, fennecdb.Sort("stars", "desc", fennecdb.Require(1))).ToFennecQL,
+			"sort takes Collate alone, not Require"},
 		{q.Highlight("body", fennecdb.Ellipsis("...")).ToFennecQL, "highlight takes Pre, Post and Tags, not Ellipsis"},
 		{q.Snippet("body", 9, fennecdb.Top(2)).ToFennecQL, "snippet takes Pre, Post, Tags and Ellipsis, not Top"},
 		{q.Facet("brand", fennecdb.Limit(2)).ToFennecQL,
@@ -944,6 +961,66 @@ func TestAStepRefusesAnOptionItDoesNotTake(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := q.Near("e", v, fennecdb.Collate("tr")).Err(); err == nil || !strings.HasSuffix(err.Error(), "not Collate") {
+		t.Fatal(err)
+	}
+}
+
+// What the statement's text is made of is no value: inside a json one, and
+// among an Exec's parameters, each went out as the {} its unexported fields
+// marshal to, and a filter by an Expr compared with one.
+func TestWhatIsTheStatementsTextIsNoValue(t *testing.T) {
+	q := fennecdb.From("docs")
+	db := fennecdb.New("http://127.0.0.1:1") // refused before anything is sent
+	expr := fennecdb.Expr("now()")
+	for _, c := range []struct {
+		v    any
+		what string
+	}{
+		{expr, "an expr() where a plain value goes"},
+		{&expr, "an expr() where a plain value goes"},
+		{fennecdb.CountDistinct("a").As("n"), "an expr() where a plain value goes"},
+		{fennecdb.Inc(1), "an inc() where a plain value goes"},
+		{fennecdb.Raw("a = 1"), "a condition where a plain value goes"},
+		{fennecdb.Or(fennecdb.Cmp("a", "=", 1)), "a condition where a plain value goes"},
+		{fennecdb.Ops("gte", 5), "an Ops where a plain value goes"},
+		{fennecdb.Param(1), "a param() inside a value"},
+	} {
+		words := "this object cannot be used as a fennecdb value (" + c.what + ")"
+		type doc struct {
+			At any `json:"at"`
+		}
+		for i, made := range []func() error{
+			func() error { _, _, err := q.ToInsert(fennecdb.D("meta", []any{c.v})); return err },
+			func() error { _, _, err := q.ToInsert(doc{At: c.v}); return err },
+			func() error {
+				_, _, err := q.Where("id", "=", 1).ToUpdate(map[string]any{"meta": map[string]any{"at": c.v}})
+				return err
+			},
+			func() error { _, _, err := q.Where("tags", "has", []any{c.v}).ToDelete(); return err },
+			func() error { _, _, err := fennecdb.NewCall("stamp", fennecdb.D("at", c.v)).ToCall(); return err },
+			func() error { _, err := db.Exec(context.Background(), "put docs {meta: $1}", c.v); return err },
+			func() error {
+				_, err := db.Batch(context.Background(), fennecdb.Stmt("put docs $1", []doc{{At: c.v}}))
+				return err
+			},
+		} {
+			if err := made(); err == nil || !strings.HasSuffix(err.Error(), "fennecdb: "+words) {
+				t.Fatalf("%d: %v; want %q", i, err, words)
+			}
+		}
+	}
+	if _, _, err := q.Where("at", ">=", expr).ToFennecQL(); err == nil || !strings.HasSuffix(err.Error(), "(an expr() where a plain value goes)") {
+		t.Fatal(err)
+	}
+	// One refused already says why, and a field's own value is each one's place.
+	if _, _, err := q.ToInsert(fennecdb.D("meta", []any{fennecdb.Inc("1")})); err == nil || err.Error() != `fennecdb: inc() takes a number: "1"` {
+		t.Fatal(err)
+	}
+	text, params, err := q.Where("id", "=", 1).ToUpdate(fennecdb.D("at", expr, "n", fennecdb.Inc(1)))
+	if err != nil || text != "set docs {at: now(), n: coalesce(n, 0) + $1} where id = $2" || !reflect.DeepEqual(params, []any{1, 1}) {
+		t.Fatalf("%q %v %v", text, params, err)
+	}
+	if err := q.Select(fennecdb.Raw("a = 1")).Err(); err == nil || err.Error() != "fennecdb: invalid field name: fennecdb.Cond" {
 		t.Fatal(err)
 	}
 }

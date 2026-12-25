@@ -401,36 +401,76 @@ func normalize(v any) any {
 	return v
 }
 
-// paramInside refuses a Param inside a list or a json value: it is bound
-// where a whole value stands, and from inside one it would go out as the
-// {} its unexported fields marshal to. Every builder refuses it in these
-// words (builder-golden.json).
-func paramInside(v any) error {
+// notText refuses, where a plain value goes, what is a part of the
+// statement's text -- what Expr and Inc make, a condition, Ops -- and a
+// Param inside a list or a json value, bound where a whole value stands:
+// each went out as the {} its unexported fields marshal to. Every builder
+// refuses them in these words (builder-golden.json).
+func notText(v any) error {
 	switch v := v.(type) {
 	case *Parameter:
 		if v != nil {
-			return refuse("this object cannot be used as a fennecdb value (a param() inside a value)")
+			return noValue("a param() inside a value")
 		}
+	case Computed:
+		return v.noValue()
+	case *Computed:
+		if v != nil {
+			return v.noValue()
+		}
+	case Cond:
+		return v.noValue()
+	case OpMap:
+		return noValue("an Ops where a plain value goes")
 	case []any:
 		for _, x := range v {
-			if err := paramInside(x); err != nil {
+			if err := notText(x); err != nil {
 				return err
 			}
 		}
 	case map[string]any:
 		for _, x := range v {
-			if err := paramInside(x); err != nil {
+			if err := notText(x); err != nil {
 				return err
 			}
 		}
 	case Doc:
 		for _, f := range v {
-			if err := paramInside(f.Value); err != nil {
+			if err := notText(f.Value); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func noValue(what string) error {
+	return refuse("this object cannot be used as a fennecdb value (%s)", what)
+}
+
+// MarshalJSON refuses each where notText does not look -- a Param inside a
+// typed slice or a struct, an Expr among the parameters of an Exec: it
+// goes out by the builder, or not at all.
+func (p *Parameter) MarshalJSON() ([]byte, error) { return nil, noValue("a param() inside a value") }
+func (c Computed) MarshalJSON() ([]byte, error)   { return nil, c.noValue() }
+func (c Cond) MarshalJSON() ([]byte, error)       { return nil, c.noValue() }
+func (m OpMap) MarshalJSON() ([]byte, error)      { return nil, notText(m) }
+
+func (c Computed) noValue() error {
+	if c.err != nil {
+		return c.err
+	}
+	if c.kind == "inc" {
+		return noValue("an inc() where a plain value goes")
+	}
+	return noValue("an expr() where a plain value goes")
+}
+
+func (c Cond) noValue() error {
+	if c.err != nil {
+		return c.err
+	}
+	return noValue("a condition where a plain value goes")
 }
 
 // --------------------------------------------- one value in two places
@@ -461,13 +501,6 @@ func Param(value any) *Parameter {
 		return &Parameter{err: refuse("param() takes a value, not another param()")}
 	}
 	return &Parameter{value: value}
-}
-
-// MarshalJSON refuses: a Param goes out as the value it holds, bound by the
-// builder, and one that reaches encoding/json -- inside a typed slice or a
-// struct, where paramInside does not look -- was never bound.
-func (p *Parameter) MarshalJSON() ([]byte, error) {
-	return nil, refuse("this object cannot be used as a fennecdb value (a param() inside a value)")
 }
 
 // valueOf is a value as the builder checks it: a Param's own.
@@ -799,7 +832,7 @@ func prune(c *node) *node {
 type binder struct {
 	params []any
 	once   map[*Parameter]string
-	err    error // the first Param that was refused, from whatever ends the chain
+	err    error // the first value that was refused, from whatever ends the chain
 }
 
 func newBinder() *binder { return &binder{params: []any{}} }
@@ -827,9 +860,9 @@ func (b *binder) bind(v any) string {
 	return fmt.Sprintf("$%d", len(b.params))
 }
 
-// value is v as it goes into the parameters, a Param inside it refused.
+// value is v as it goes into the parameters, what is no value refused.
 func (b *binder) value(v any) any {
-	if err := paramInside(v); err != nil && b.err == nil {
+	if err := notText(v); err != nil && b.err == nil {
 		b.err = err
 	}
 	return normalize(v)
@@ -904,14 +937,25 @@ func render(c *node, b *binder, parent string) (string, error) {
 		return "", refuse("raw(): too many parameters given")
 	}
 	out.WriteString(pieces[len(pieces)-1])
+	text := ended(out.String())
 	// Beside another condition it is one of its own: an or in it, bare,
 	// took the rows the other had left out -- `del docs where owner = $1 and
-	// x = $2 or x = $3` was every owner's -- and a clause or a comment in it
-	// ends at the parenthesis.
+	// x = $2 or x = $3` was every owner's -- and a clause in it is refused
+	// where the parenthesis closes.
 	if parent != "" {
-		return "(" + out.String() + ")", nil
+		return "(" + text + ")", nil
 	}
-	return out.String(), nil
+	return text, nil
+}
+
+// ended is a Raw's or an Expr's text, a comment at its end closed with its
+// line: over what the builder writes after it, it took an update's Require,
+// and the parenthesis a Raw stands in.
+func ended(text string) string {
+	if strings.Contains(text, "--") || strings.Contains(text, "#") {
+		return text + "\n"
+	}
+	return text
 }
 
 // --------------------------------------------------------------- options
@@ -1035,14 +1079,36 @@ func gather(step string, takes option, list []Opt) (opts, error) {
 	}
 	if stray := o.given &^ takes; stray != 0 {
 		stray &= -stray // the first of them
-		hint := ""
-		if at, ok := chained[stray]; ok {
-			hint = ": it is a step of the chain, " + at
-		}
-		return o, refuse("%s takes %s, not %s%s", step, takes.names(), optionNames[bits.TrailingZeros32(uint32(stray))], hint)
+		name := optionNames[bits.TrailingZeros32(uint32(stray))]
+		return o, refuse("%s takes %s, not %s%s", step, takes.names(), name, elsewhere(step, stray))
 	}
 	return o, o.err
 }
+
+// elsewhere is where an option step does not take goes instead: to the
+// lookup itself from beside one of its Sort's, else to the chain, where the
+// statement takes that step and it means the same. An insert and an upsert
+// take none, an update and a delete the three that pick their rows, and a
+// lookup's Require may have been its Required.
+func elsewhere(step string, stray option) string {
+	switch step {
+	case "sort":
+		if stray&optsOfLookup != 0 {
+			return ": it is the lookup's own, beside Sort"
+		}
+		return ""
+	case "insert", "insertNew", "upsert", "lookup":
+		return ""
+	case "update", "delete":
+		stray &= optWhere | optSort | optLimit
+	}
+	if at, ok := chained[stray]; ok {
+		return ": it is a step of the chain, " + at
+	}
+	return ""
+}
+
+const optsOfLookup = optOn | optParentKey | optSelect | optGroup | optWhere | optRequired | optSort | optLimit | optOffset
 
 // opt is an Opt that sets what it sets, and that it was given.
 func opt(name option, set func(*opts)) Opt {
@@ -1664,7 +1730,7 @@ func (b *Builder) Rerank(field string, vector any, options ...Opt) *Builder {
 // chains onto the collection the call before named.
 func (b *Builder) Lookup(name string, options ...Opt) *Builder {
 	return b.step(func(d *Builder) (err error) {
-		o, err := gather("lookup", optOn|optParentKey|optSelect|optGroup|optWhere|optRequired|optSort|optLimit|optOffset, options)
+		o, err := gather("lookup", optsOfLookup, options)
 		if err != nil {
 			return err
 		}
@@ -2539,6 +2605,9 @@ func jsJSON(v any) string {
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
+		if _, ok := v.(json.Marshaler); ok { // a condition, named as a field
+			return fmt.Sprintf("%T", v)
+		}
 		return fmt.Sprint(v)
 	}
 	return strings.TrimSuffix(b.String(), "\n")
@@ -2568,7 +2637,7 @@ func (c Computed) render(name string, bind *binder, write string) (string, error
 		return "", refuse("expr(): too many parameters given")
 	}
 	out.WriteString(pieces[len(pieces)-1])
-	return out.String(), nil
+	return ended(out.String()), nil
 }
 
 func renderDoc(doc any, bind *binder, write string) (string, error) {
@@ -3196,7 +3265,7 @@ func callObject(v any, what string) (map[string]any, error) {
 			return nil, refused
 		}
 	}
-	if err := paramInside(obj); err != nil {
+	if err := notText(obj); err != nil {
 		return nil, err
 	}
 	out, _ := normalize(obj).(map[string]any)
