@@ -1331,6 +1331,119 @@ and the harness waited for good -- a start that ends before the line
 fails, and an `after` hook ends any wrangler a test cut short by its
 timeout left, which held the test process open.
 
+## A database behind HTTP
+
+**An object says what became of each request.** `FennecObject` and `front`
+(`integrations/cloudflare/object.js` and `front.js`, what both say in
+`answers.js`) make a Durable Object a whole database behind HTTP, at the path
+a tenant node serves one, `/t/<name>/...`. The module answers a request's body
+whole (`fennec_request`), as `fennec-server` answers it; the object holds the
+database and stores what was written; the Worker in front checks who asks and
+finds the object. What is left to get wrong is what a client is told, and
+each of these was met first, or found by a test, before it was a rule.
+
+*A 503 over a write that was kept.* Every official client sends a request
+again on a 503 naming a wait, a write with no key among them
+([below](#retries)). The Worker this one began as answered 503 wherever a
+stub threw: of 52 writes refused as their object was killed on Cloudflare, 32
+had been stored, and each would have been made a second time. So `later` (503)
+is said only where nothing of the request was kept -- the database did not
+open, the flush failed before its commit or was rolled back, the request
+waited behind one that did, the runtime never delivered it -- and anything
+else is `unknown`: a 500 with `outcome: "unknown"`, as a server answers a write
+whose fsync failed, which nothing sends again by itself. `persist` rejects
+alike either way, so the object hands it the storage with a failed `sync`
+marked (`told`, `Unsure`): past the commit the rows may be there. A read
+behind such a flush is a 503 all the same, having made nothing, and so is a
+write behind it, which the library never wrote; but a key sent again while its
+first try is in that flush is answered with the first try's fate, `unknown`:
+its error comes as the library's own, the storage's its `cause`, and read as
+a failure of its own it was told nothing had been kept.
+
+*What a stub throws* says only that no answer came. `.overloaded` proves
+nothing: Cloudflare sets it on an object reset for its CPU time as well, whose
+request ran. Two messages do say that a request was never handed over
+(`UNDELIVERED`), and are read by their words; the runtime sends an undelivered
+call again by itself for up to 10 s, but only where it holds the body, so
+`front` hands it whole, never as a stream, and reads the object's answer whole
+too, since one cut after its head would reach a client as a success. `front`
+sends again, to a new stub, what may run twice: a write under a key and a
+request that only reads, three times in all, 150 and 600 ms apart. Which texts
+read is told by the first word, as the parser tells it (`READS`; `explain`
+takes a read alone), and a `call` is not among them, but where the request is a
+poll (`If-None-Match`), which the object refuses if what it names writes. One
+reset for having taken 30 s of CPU goes once: it would take them again.
+
+*Two requests between two awaits.* A Durable Object takes the next request in
+while one waits, so three rules keep them apart. A request runs on the module,
+and what it wrote is drained, in one task (`#run`): drained a task later, the
+flush took another's writes, and one's failure was told to the other. A
+database is found open, held and handed to a request in one task too
+(`#with`): given back to the caller first, a trap came in between, and the
+requests beside it each ran on a module that had stopped, told that they had
+stopped it. And a database let go of (`#retire`) -- its writes not stored, its
+module stopped or worn -- is closed once its holders are done and its flushes
+settled, and the next opened after that: opened beside it, the next read
+storage before the last had written, and gave a write the id of one already
+answered. An opening runs in `blockConcurrencyWhile`, its failure carried out
+of the callback: thrown in there, it resets the object, and the requests
+waiting are told nothing.
+
+*A name is a URL's.* A read of a name spelt wrong made an object whose first
+`persist` stored an image, three rows and a table for good; a database nobody
+wrote to stores nothing (`empty`).
+
+*The alarm* is set after a write (`schedule`), in `waitUntil`, the answer not
+waiting for it, and at the first request of a database opened again: one only
+read since has an image owed that no write sees to, or lost its alarm to a
+reset. Not as it opens: an alarm that woke the object reads none set
+(`getAlarm` answers null while it rings), and another was set beside it for
+the work it was about to do.
+
+*What an object does not do* it refuses in words: a server's other paths with
+501 rather than 404, which a client of the REST paths reads as a row that is
+not there, and every `Fennec-*` and conditional header. Passed over, a
+`Fennec-Wait` came back at once as if there were nothing to take, and a write
+sent as conditional was made as one that is not. An object gives no `ETag` and
+no `Fennec-History`, so a poll always runs, and a client has nothing to hand
+back as another's position.
+
+*Who may ask.* `front` compares the SHA-256 digests of the two tokens to
+their ends, and takes one under 32 bytes, a server's least past loopback, for
+none. A user's claims go on in a header of the Worker's own (`Fennec-Claims`),
+refused where a client sends it. They only take away: a caller with claims may
+call named statements and nothing else. It may call every one: an object has no
+policy, so a statement that reads no claim answers every user alike, which the
+page says in bold. The engine refuses to define a write that reads none unless
+it says it is `public`; a read it takes.
+
+*The limits* are for a database of 10 MB. An object answers one request at a
+time, so `rows` is how long the others wait: a million examined were 0.26 to
+0.28 s of CPU counted by a number, 0.35 ordered by a field with no index, 0.46
+grouped and 0.59 by words inside a text (60 000 rows of 63 bytes, the median of
+seven, Node on an M1), and 10 MB is 158 000 such rows. `memory` is half an
+isolate, which objects of one class share and are all reset past. An opening is
+the module, 0.3 ms of CPU once compiled, and the restore: 3 ms of CPU at 1 MB,
+11 at 5 and 22 at 10, 175 500 rows of 57 bytes, and 1 to 4 more with 200
+single-row writes after the image (the median of nine, over node:sqlite).
+
+*How it is held.* `object.test.js` runs the class in Node over a stand-in for
+the runtime (`actors.js`): instances, an output gate, a reset that keeps what
+was not confirmed or loses it, an alarm tried again, storage that fails at a
+commit, a sync or a read. A test sends some 200 requests to it and to a real
+`fennec-server`, and compares every status, body and header. By seed
+(`SEEDS=`, `SEED=`), clients unchanged write through `front` while all of that
+happens at once, and at the end each write answered as made is there once, each
+refused as not made is not, and each unknown one is there once or not at all:
+1 500 seeds were 55 845, 515 and 4 383 writes over 3 123 resets and 14 620
+openings. Each rule here was then broken in a scratch copy, one at a time, and
+a test failed for every one. `object.worker.test.js` runs both under
+`wrangler dev`: the JavaScript and the Python client, unchanged, answered call
+by call as by a server; the object reset by `ctx.abort` as its answer was to go
+and as its write was handed over; 480 writes by eight writers through resets
+and clients that left. What neither has is a machine of Cloudflare's going:
+`ctx.abort` stands for it.
+
 ## Live queries
 
 **A live query learns what a write changed from the change ring.**

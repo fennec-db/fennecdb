@@ -33,6 +33,23 @@ something is due; `maintain` returns a failure as `error`, never a
 rejection; every database let go goes through `#retire`, a released one
 refusing `restore`.
 
+**[An object says what became of each
+request.](../docs/design/js-client.md#a-database-behind-http)** A
+`FennecObject` (`integrations/cloudflare/object.js`) answers once what the
+request wrote, and what it read of others' writes, is stored. A 503, which
+every client sends again whatever it was, is said only where nothing of the
+request was kept; a write whose storage failed past its commit (`Unsure`), or
+whose object was reset under it, is a 500 with `outcome: "unknown"`. `front`
+sends again only what may run twice -- texts that read by their first word
+(`READS`), a poll, a write under a key -- and takes a stub's error for a
+request never delivered by its words alone (`UNDELIVERED`), never by
+`.overloaded`. A request runs and is drained in one task, its database held
+(`#with`); one let go of is closed after its holders, and the next opened
+after that (`#retire`). What an object does not do is refused in words, every
+`Fennec-*` and conditional header among it. A change here runs
+`object.test.js` by seed (`SEEDS=200`) and beside a `fennec-server` (*every
+status, body and header*), and `object.worker.test.js`.
+
 **[A live query learns what changed from the change
 ring.](../docs/design/js-client.md#live-queries)** `Query.reads` names each
 collection read (`Lives`), `fennec_changes` those written.
