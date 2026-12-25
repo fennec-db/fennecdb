@@ -18,9 +18,10 @@
 // never above 4 (a faster runner is not held to a harder test than the
 // budgets' own) and never below 1: under 1 the simulation cannot make up
 // for the host, and the timed budgets (performance, LCP, TBT) are not
-// judged, said by name, while everything that does not depend on speed
-// (accessibility, best practices, SEO, bytes, CLS) still is. A page that
-// really blocks fails at any multiplier: its TBT is its own, scaled.
+// judged, which run.mjs says in a warning, while everything that does not
+// depend on speed (accessibility, best practices, SEO, bytes, CLS) still
+// is. A page that really blocks fails at any multiplier: its TBT is its
+// own, scaled.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

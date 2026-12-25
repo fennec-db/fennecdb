@@ -26,6 +26,9 @@ if (!status) {
   const index = await measure(url);
   const speed = plan(index);
   console.error(`benchmarkIndex ${index}: ${speed.note}`);
+  // Nobody opens a green job's log, and a slower page would land unjudged:
+  // GitHub shows this line in the pull request's checks.
+  if (!speed.judgeTime) console.log(`::warning title=site-lighthouse::${speed.note}`);
   mkdirSync(`${here}.lighthouseci`, { recursive: true });
   writeFileSync(`${here}.lighthouseci/speed.json`, JSON.stringify(speed));
   // Async: this process serves the pages, so its event loop must run.
