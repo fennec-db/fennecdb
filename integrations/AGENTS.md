@@ -86,7 +86,11 @@ started with reaches it, each taken out of the process's environment block
 not reach WebView2. On Linux a studio window's first load that WebKitGTK
 ended with nothing committed (a cancel, which Electrobun reports as a load
 finished) is loaded again on that event, never a timer, at most three times
-(`loadAgainIfDropped`, `checks/firstload.mjs`). No path or link the app hands the system goes through a
+(`loadAgainIfDropped`, `checks/firstload.mjs`). On Windows one that lost its
+script or its stylesheet as it loaded, blank for good, is loaded again on that
+file's own `error`, as bounded and never once it has loaded
+(`loadAgainIfLost`, `checks/lostfile.mjs`); not on WebKit, which hands the next
+document the preload that failed. No path or link the app hands the system goes through a
 shell: on Linux `xdg-open` with an argument vector, never Electrobun's `openExternal` or `showItemInFolder`
 (`opener.ts`, `checks/opener.mjs`). One instance a user listens where only
 that user can (`instance.ts`). A `.fennec` double-clicked on Windows or Linux
@@ -128,7 +132,9 @@ bounded at 90 s (`STUDIO_MS`), set from that spread, never a sleep, the main
 window's too, the answer its page asks for bounded from its load
 (`waitLauncher`); a failed
 one says that window's own steps (`loadSteps`, `pageSteps`), the app's log being
-buffered. On the arm64 runner its provisioner's WSL poll, whose install
+buffered, and who of the app still answers when asked (`whoAnswers`), and a
+window loaded again is named after its check with the files it lost
+(`loadsAgain`). On the arm64 runner its provisioner's WSL poll, whose install
 prompt comes over the window in front every 90 s whichever host its console
 has, is paused for the job and the prompt closed, never a key sent to it, the
 poll resumed by the job's last step (`desktop.yml`); the unit tests ask
