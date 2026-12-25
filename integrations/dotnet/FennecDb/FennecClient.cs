@@ -48,7 +48,8 @@ public sealed class FennecClientOptions
 /// </summary>
 public sealed partial class FennecClient : IDisposable
 {
-    internal static readonly JsonSerializerOptions ByName = new() { PropertyNameCaseInsensitive = true };
+    // A row into a type of the caller's, a bytes field's list into its byte[].
+    internal static readonly JsonSerializerOptions ByName = Bytes.With(new() { PropertyNameCaseInsensitive = true });
 
     readonly HttpClient _http;
     readonly bool _owns;
@@ -167,7 +168,7 @@ public sealed partial class FennecClient : IDisposable
 
     /// <summary>A copy whose writes carry the key: sent again after a timeout, a write is answered as the first
     /// time and not made twice (<see cref="ExecResult.Replayed"/>). One key per write; the same key with another
-    /// request is a 422.</summary>
+    /// request is a 422, and an empty one a 400.</summary>
     public FennecClient WithIdempotencyKey(string key) => new(this, _after, key, _wait, _read);
 
     /// <summary>A copy whose <c>set</c> and <c>del</c> statements -- <see cref="ExecAsync"/>, a batch's, the
@@ -203,7 +204,8 @@ public sealed partial class FennecClient : IDisposable
         (_near && !_read ? AsRead() : this).RunAsync(query, parameters, ct, built: true);
 
     /// <summary>Runs one FennecQL statement and maps its rows to <typeparamref name="T"/>, a record or a class,
-    /// by property name, whatever its case. A <c>float[]</c> property reads a vector back as the f32s the server holds.</summary>
+    /// by property name, whatever its case. A <c>float[]</c> property reads a vector back as the f32s the server
+    /// holds, and a <c>byte[]</c> a bytes field.</summary>
     public async Task<IReadOnlyList<T>> QueryAsync<T>(
         string query, IReadOnlyList<object?>? parameters = null, CancellationToken cancellationToken = default)
     {

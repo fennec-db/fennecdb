@@ -477,6 +477,8 @@ public sealed class BuilderTests(Servers servers)
 
     sealed record Title(string title);
 
+    sealed record Folded(long Count);
+
     [Fact]
     public async Task TheNewFormsAnswerAsTheirTexts()
     {
@@ -569,6 +571,19 @@ public sealed class BuilderTests(Servers servers)
         Assert.Equal("Dunes", (await shelf.Order("year").FirstAsync<Title>())!.title);
         Assert.Null(await shelf.Where("lang", "xx").FirstAsync());
         Assert.NotEmpty(await shelf.Near("embed", v).Limit(1).ExplainAsync());
+        // Bare, the `or` of the raw took the English rows with the Turkish one.
+        var tr = shelf.Where("lang", "tr").Where(Cond.Raw("year = ? or year = ?", 2023, 2021));
+        Assert.Equal(1, await tr.CountAsync());
+        // `D%` is what begins with a D; `contains` finds the text anywhere.
+        foreach (var (op, text, n) in new[] { ("like", "D%", 1), ("like", "d%", 0), ("contains", "D%", 0), ("contains", "D", 1), ("~", "u", 2) })
+            Assert.Equal((op, text, (long)n), (op, text, await shelf.Where("title", op, text).CountAsync()));
+        // A limit picks the rows an ungrouped aggregate folds, so the one First added counted one row of three; one
+        // the caller wrote stays theirs.
+        var folded = shelf.Select("count(*)", "sum(year)");
+        Assert.Equal("{\"count\":3,\"sum(year)\":6068}", (await folded.FirstAsync())!.Value.GetRawText());
+        Assert.Equal(new Folded(3), await folded.FirstAsync<Folded>());
+        Assert.Equal(new Folded(2), await folded.Order("year", "desc").Limit(2).FirstAsync<Folded>());
+        Assert.Equal(new Folded(2), await shelf.Select("lang", "count(*)").Group("lang").Order("lang").FirstAsync<Folded>());
 
         Assert.Equal(1, (await shelf.Where("lang", "tr").UpdateAsync(new { year = 2025 })).Affected);
         await Assert.ThrowsAsync<FennecQueryException>(() => shelf.DeleteAsync());

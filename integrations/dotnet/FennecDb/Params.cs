@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace FennecDb;
 
@@ -20,8 +21,9 @@ static class Params
     }
 
     // A float, alone or in a vector, goes as text that reads back as it
-    // exactly; the rest as System.Text.Json writes it -- a list as an array,
-    // a dictionary or an object as a json field's value.
+    // exactly, and bytes as their numbers; the rest as System.Text.Json
+    // writes it -- a list as an array, a dictionary or an object as a json
+    // field's value.
     static void Write(Utf8JsonWriter w, object? v)
     {
         switch (v)
@@ -40,6 +42,9 @@ static class Params
             case float[] a: Vector(w, a); break;
             case ReadOnlyMemory<float> m: Vector(w, m.Span); break;
             case Memory<float> m: Vector(w, m.Span); break;
+            case byte[] a: Bytes.Write(w, a); break;
+            case ReadOnlyMemory<byte> m: Bytes.Write(w, m.Span); break;
+            case Memory<byte> m: Bytes.Write(w, m.Span); break;
             case JsonElement e: e.WriteTo(w); break;
             case IDictionary dict:
                 w.WriteStartObject();
@@ -55,9 +60,12 @@ static class Params
                 foreach (var x in list) Write(w, x);
                 w.WriteEndArray();
                 break;
-            default: JsonSerializer.Serialize(w, v, v.GetType()); break;
+            default: JsonSerializer.Serialize(w, v, v.GetType(), Members); break;
         }
     }
+
+    // How an object's members go: as System.Text.Json writes them, but for bytes.
+    static readonly JsonSerializerOptions Members = Bytes.With(new());
 
     static void Vector(Utf8JsonWriter w, ReadOnlySpan<float> v)
     {
@@ -78,5 +86,53 @@ static class Params
         if ((float)double.Parse(s, CultureInfo.InvariantCulture) != f)
             s = ((double)f).ToString("R", CultureInfo.InvariantCulture);
         return s;
+    }
+}
+
+// A byte[] and a Memory of bytes are the list of their numbers, what a bytes field holds and every other client
+// sends. System.Text.Json writes them as base64, which the field takes as the text it is: it held the base64's
+// letters, and answered them to a byte[] that could not read its list.
+static class Bytes
+{
+    public static JsonSerializerOptions With(JsonSerializerOptions options)
+    {
+        options.Converters.Add(new OfArray());
+        options.Converters.Add(new OfMemory());
+        options.Converters.Add(new OfReadOnlyMemory());
+        return options;
+    }
+
+    public static void Write(Utf8JsonWriter w, ReadOnlySpan<byte> v)
+    {
+        w.WriteStartArray();
+        foreach (var b in v) w.WriteNumberValue(b);
+        w.WriteEndArray();
+    }
+
+    // A bytes field's list, or the base64 a text field holds, which System.Text.Json reads.
+    static byte[] Read(ref Utf8JsonReader r)
+    {
+        if (r.TokenType != JsonTokenType.StartArray) return r.GetBytesFromBase64();
+        var bytes = new List<byte>();
+        while (r.Read() && r.TokenType != JsonTokenType.EndArray) bytes.Add(r.GetByte());
+        return bytes.ToArray();
+    }
+
+    sealed class OfArray : JsonConverter<byte[]>
+    {
+        public override byte[] Read(ref Utf8JsonReader r, Type type, JsonSerializerOptions options) => Bytes.Read(ref r);
+        public override void Write(Utf8JsonWriter w, byte[] v, JsonSerializerOptions options) => Bytes.Write(w, v);
+    }
+
+    sealed class OfMemory : JsonConverter<Memory<byte>>
+    {
+        public override Memory<byte> Read(ref Utf8JsonReader r, Type type, JsonSerializerOptions options) => Bytes.Read(ref r);
+        public override void Write(Utf8JsonWriter w, Memory<byte> v, JsonSerializerOptions options) => Bytes.Write(w, v.Span);
+    }
+
+    sealed class OfReadOnlyMemory : JsonConverter<ReadOnlyMemory<byte>>
+    {
+        public override ReadOnlyMemory<byte> Read(ref Utf8JsonReader r, Type type, JsonSerializerOptions options) => Bytes.Read(ref r);
+        public override void Write(Utf8JsonWriter w, ReadOnlyMemory<byte> v, JsonSerializerOptions options) => Bytes.Write(w, v.Span);
     }
 }
