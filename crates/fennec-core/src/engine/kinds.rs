@@ -415,7 +415,8 @@ impl<'a> Asked<'a> {
     }
 
     /// A leaf is passed over where it stands: a `set` by its id holds
-    /// nothing else, and a call each was a third of what it is asked.
+    /// nothing else, and a call each was a third of what it is asked. The
+    /// rest stays out of line, or this is the recursion and a leaf its call.
     #[inline]
     fn expr(&self, over: &Over, e: &Expr) -> Result<()> {
         match e {
@@ -424,6 +425,7 @@ impl<'a> Asked<'a> {
         }
     }
 
+    #[inline(never)]
     fn under(&self, over: &Over, e: &Expr) -> Result<()> {
         match e {
             Expr::And(a, b) | Expr::Or(a, b) => {
@@ -464,14 +466,14 @@ impl<'a> Asked<'a> {
             _ => (a, b),
         };
         self.met.set(true);
-        let (l, r) = (self.kinds(over, side), self.kinds(over, other));
+        let of = self.kinds(over, side);
         let held = match self.given(other) {
-            Some(v) => beside(l, v),
-            None => meet(l, r),
+            Some(v) => beside(of, v),
+            None => meet(of, self.kinds(over, other)),
         };
         match held {
             true => Ok(()),
-            false => Err(self.refused(over, op, (side, l), (other, r))),
+            false => Err(self.refused(over, op, side, other)),
         }
     }
 
@@ -509,7 +511,9 @@ impl<'a> Asked<'a> {
 
     /// The kinds the values `e` answers may be of, a null's none: all where
     /// nothing tells, and none where it answers nothing but a null or an
-    /// error, which is the run's to say.
+    /// error, which is the run's to say. A leaf is read where it stands, as
+    /// [`Self::expr`] passes one over.
+    #[inline]
     fn kinds(&self, over: &Over, e: &Expr) -> u8 {
         match e {
             Expr::Field(name) => {
@@ -526,6 +530,13 @@ impl<'a> Asked<'a> {
             // a json field, hold a null for what may be any of them.
             Expr::Param(_) if self.defines() && matches!(self.value(e), Some(Value::Null)) => JSON,
             Expr::Lit(_) | Expr::Param(_) => self.value(e).map_or(ANY, of_value),
+            e => self.made(over, e),
+        }
+    }
+
+    /// [`Self::kinds`] of what is worked out of others.
+    fn made(&self, over: &Over, e: &Expr) -> u8 {
+        match e {
             Expr::Arith(op, a, b) => worked(*op, self.kinds(over, a), self.kinds(over, b)),
             Expr::Call(name, args) => {
                 let mut rows = ANSWERS.iter();
@@ -559,16 +570,11 @@ impl<'a> Asked<'a> {
 
     #[cold]
     #[inline(never)]
-    fn refused(
-        &self,
-        over: &Over,
-        op: CmpOp,
-        (side, l): (&Expr, u8),
-        (other, r): (&Expr, u8),
-    ) -> Error {
+    fn refused(&self, over: &Over, op: CmpOp, side: &Expr, other: &Expr) -> Error {
         let (mut what, mut beside) = (String::new(), String::new());
         self.said(side, &mut what);
-        if let (true, Some(Value::Text(t))) = (l & TIME != 0, self.given(other)) {
+        let time = self.kinds(over, side) & TIME != 0;
+        if let (true, Some(Value::Text(t))) = (time, self.given(other)) {
             return Error::Query(format!(
                 "`{}` names no time: `{what}` is compared with an ISO time, \
                  `2026-12-25T07:00:00Z`, or epoch milliseconds",
@@ -590,14 +596,15 @@ impl<'a> Asked<'a> {
         Error::Query(format!(
             "`{what}` is {}, and {quote}{beside}{quote} is {}: `{op}` between them holds for \
              every row or for none",
-            self.kind(over, side, l),
-            self.kind(over, other, r)
+            self.kind(over, side),
+            self.kind(over, other)
         ))
     }
 
-    /// What `e`, of the kinds `of`, is said to be: a field's and a value's
-    /// type as it is declared, or the kinds an expression may be of.
-    fn kind(&self, over: &Over, e: &Expr, of: u8) -> String {
+    /// What `e` is said to be: a field's and a value's type as it is
+    /// declared, or the kinds an expression may be of.
+    fn kind(&self, over: &Over, e: &Expr) -> String {
+        let of = self.kinds(over, e);
         let ty = match e {
             Expr::Field(name) => (self.field(over, name))
                 .filter(|ty| of_type(ty) == of)
@@ -706,27 +713,21 @@ fn worked(op: ArithOp, l: u8, r: u8) -> u8 {
         }
 }
 
-/// The kinds a value of each kind is ordered beside by what both hold, not
-/// by their kinds alone (`Value::cmp_value`), its bit's place here: the
-/// numbers and a time by their values, a text and bytes by their bytes, every
-/// list as one, as a field reads a list of numbers for its own; a time beside
-/// a text, read as the time it names (`Value::cmp_read`), and bytes beside a
-/// list, the numbers JSON writes them as.
-const WITH: [u8; 7] = [
-    BOOL,
-    NUMBER | TIME,
-    NUMBER | TIME | TEXT,
-    TIME | TEXT | BYTES,
-    TEXT | BYTES | LIST,
-    BYTES | LIST,
-    OBJECT,
-];
+/// The kinds that are each ordered beside the next by what both hold, not by
+/// their kinds alone (`Value::cmp_value`), in the order of their bits: a
+/// number beside a time by their values, a time beside a text, read as the
+/// time it names (`Value::cmp_read`), a text beside bytes by their bytes, and
+/// bytes beside a list, the numbers JSON writes them as. The numbers are one
+/// kind here and every list one, as a field reads a list of numbers for its
+/// own; a bool and an object are ordered so beside their own alone.
+const NEXT: u8 = NUMBER | TIME | TEXT | BYTES | LIST;
 
 /// Whether a value of the kinds `l` may be ordered beside one of `r`: any,
 /// where either is but a null or an error, ordered beside nothing.
 fn meet(l: u8, r: u8) -> bool {
-    let mut with = WITH.iter().enumerate();
-    l == 0 || r == 0 || with.any(|(i, w)| l >> i & 1 == 1 && w & r != 0)
+    let of = l & NEXT;
+    let with = l | (of << 1 | of >> 1) & NEXT;
+    l == 0 || r == 0 || with & r != 0
 }
 
 /// [`meet`] of the value `v`, by what it holds: a text beside a time must

@@ -1065,7 +1065,7 @@ difference's, a product's or a quotient's of such sides as `query::arith`
 works it out: `a * 2` a number, `at + 1000` a time, `t + 'x'` a text. A value
 written or handed over beside it must be of one of them (`beside`), and
 another such side share one (`meet`), by the kinds the engine orders by what
-they hold (`WITH`, `Value::cmp_read`'s own, which `tests/kinds.rs` holds to
+they hold (`NEXT`, `Value::cmp_read`'s own, which `tests/kinds.rs` holds to
 it column by column): the numbers and a time, a text and bytes, every list; a
 text beside a time must name one. What stays: `=`, `!=` and `in`, which find
 a value of another kind equal to none, an answer (`a = $1 or b = $1` is
