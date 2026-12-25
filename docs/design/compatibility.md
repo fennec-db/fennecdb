@@ -230,7 +230,7 @@ Only 0.2.0 can rewrite a file of kinds 2 to 4. **The advice, which the first 1.x
 **What it cannot drive.**
 
 - Other platforms in CI: Linux x86_64's musl tarball alone. `make compat-check` on a Mac takes the darwin tarball (the local run below); Windows not at all, `install.sh` installing no zip.
-- A release between v0.2.0 and the last one: the old side is one of those two.
+- A release between v0.2.0 and the last one: the old side is one of those two, unless a dispatch names another.
 - The release's own router: none is published, so the router's case is its tag's code, built by this tree's toolchain.
 - The sync client's side: `token_expired` (a client told its token is past `exp`) and a seed sent in parts past a mebibyte (#665) are the native library's and the browser module's, neither in the release's tarball nor reachable from a shell; an old client against a new server is T4's, and both runners of this tree are held to the scenario file (`make sync-scenarios-check`).
 - An archive cut from a copy of the other release and restored to a moment by the times that copy kept: b's archivers follow the primary. That a copy of either release from 1.0.0-rc.1 on keeps them is a1b's, a2b's and i2's, read from its `/_changes`.
