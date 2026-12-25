@@ -5276,7 +5276,7 @@ either, so a client written from a node's document calls a router); the
 components -- schemes, parameters, headers, schemas, the refusals -- are one
 JSON string written by hand. No serde: the crate's own escaping, as every
 answer is written. A document is built the first time it is asked, once a
-process (`OnceLock`): 73 KB for a file's server, 94 KB for a node, 74 KB
+process (`OnceLock`): 73 KB for a file's server, 95 KB for a node, 75 KB
 for a router at its version 4.
 
 *No token, the admin routes marked.* The document is the binary's, the same
