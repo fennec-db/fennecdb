@@ -357,6 +357,105 @@ fn a_line_is_refused_whole_before_anything_runs() {
     api_dump::touched_nothing(&args, cwd, &said);
 }
 
+/// A restore stops at one moment, in a zone it names: of two moments the
+/// later was taken and the other said nowhere, and one with no zone, typed
+/// from the clock on the wall, was read as UTC, hours off, all with exit 0.
+/// Each is refused with the line, before the archive is looked at; a time
+/// with its `Z` or its offset goes on to it.
+#[test]
+fn a_restore_stops_at_one_moment_in_a_zone_it_names() {
+    let scratch = api_dump::Scratch::new(
+        std::env::temp_dir().join(format!("fennec-cli-moment-{}", std::process::id())),
+    );
+    let cwd = scratch.0.as_path();
+    let (one, two) = ("2026-12-25T10:57:55Z", "2026-12-25T11:57:55Z");
+    let names_no_zone = |v: &str| {
+        format!("--to {v} names no zone: end it with Z for UTC, or with an offset, +03:00")
+    };
+    let (clock, date) = ("2026-12-25T10:57:55", "2026-12-25");
+    for (moment, says) in [
+        (
+            &["--to", one, "--to-change", "3"][..],
+            "--to and --to-change: pick one".to_string(),
+        ),
+        (
+            &["--to-change", "3", "--to", one],
+            "--to and --to-change: pick one".into(),
+        ),
+        (
+            &["--to", one, "--to", two],
+            "--to a second time: a restore stops at one moment".into(),
+        ),
+        (
+            &["--to-change", "3", "--to-change", "3"],
+            "--to-change a second time: a restore stops at one moment".into(),
+        ),
+        (&["--to", clock], names_no_zone(clock)),
+        (&["--to", date], names_no_zone(date)),
+        (&["--tenants", "--to", clock], names_no_zone(clock)),
+    ] {
+        let args = [&["restore", "archive", "out"][..], moment].concat();
+        let (code, said) = fennec_clean(&args, cwd);
+        assert_eq!(code, 2, "{args:?}: {said}");
+        assert!(said.contains(&says), "{args:?}: {said}");
+        api_dump::touched_nothing(&args, cwd, &said);
+    }
+    for moment in [
+        one,
+        "2026-12-25T13:57:55+03:00",
+        "2026-12-25 13:57:55.250 -0330",
+        "2026-12-25Z",
+        "2026-12-25+03",
+    ] {
+        let (code, said) = fennec_clean(&["restore", "archive", "out", "--to", moment], cwd);
+        assert_eq!(code, 1, "{moment}: {said}");
+        assert!(
+            said.contains("fennec restore: archive:"),
+            "{moment}: {said}"
+        );
+    }
+}
+
+/// A root where no node was archived -- a disk not mounted, a path
+/// mistyped, one database's archive -- is the work failing, named: read as
+/// a root of no tenants, it passed a nightly `verify --tenants` for good.
+/// The root of a node with no tenant yet, which names its node, passes.
+#[test]
+fn a_tenants_root_no_node_was_archived_into_is_1() {
+    let scratch = api_dump::Scratch::new(
+        std::env::temp_dir().join(format!("fennec-cli-no-root-{}", std::process::id())),
+    );
+    let cwd = scratch.0.as_path();
+    for dir in ["empty", "archive", "node"] {
+        std::fs::create_dir(cwd.join(dir)).unwrap();
+    }
+    std::fs::write(cwd.join("archive/image-3-1700000000000.fennec"), "one's").unwrap();
+    std::fs::write(cwd.join("node/archiving.node"), "127.0.0.1:1\n").unwrap();
+    for root in ["empty", "archive", "node"] {
+        for args in [
+            &["verify", "--tenants", root][..],
+            &["prune", "--tenants", root, "--keep", "1d"],
+            &["restore", "--tenants", root, "out"],
+        ] {
+            let (code, said) = fennec_clean(args, cwd);
+            if root == "node" {
+                assert_eq!(code, 0, "{args:?}: {said}");
+                assert!(said.contains(": 0 tenants "), "{args:?}: {said}");
+                continue;
+            }
+            assert_eq!(code, 1, "{args:?}: {said}");
+            assert!(
+                said.contains(&format!(
+                    "{root}: no node's root there (no archiving.node): `fennec archive \
+                     --tenants` makes one"
+                )),
+                "{args:?}: {said}"
+            );
+            assert!(!cwd.join("out").exists(), "{args:?}: {said}");
+        }
+    }
+}
+
 /// A node's archives that cannot be read are the work failing, 1, as one
 /// archive that cannot be verified, pruned or restored is: the line was
 /// not refused.
@@ -530,11 +629,83 @@ fn a_sealed_backup_without_its_key_is_refused_before_the_lock() {
         said.contains("a sealed backup opens with --key-file"),
         "{said}"
     );
+    // Nor is one restored to a moment, its key given or not: the whole of
+    // it came back, the mistake it was to leave out with it.
+    for moment in [["--to", "2001-01-01T00:00:00Z"], ["--to-change", "2"]] {
+        for key in [&[][..], &["--key-file", "missing/archive.key"]] {
+            let restore = ["restore", "today.sealed", "today.fennec"];
+            let args = [&restore[..], &moment, key].concat();
+            let (code, said) = fennec_clean(&args, cwd);
+            assert_eq!(code, 2, "{args:?}: {said}");
+            assert!(
+                said.contains(
+                    "--to and --to-change choose a moment of an archive: today.sealed is one \
+                     backup, restored whole"
+                ),
+                "{args:?}: {said}"
+            );
+        }
+    }
     let left: Vec<String> = std::fs::read_dir(cwd)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(left, ["today.sealed"], "{said}");
+}
+
+/// `verify` of one file reads a database. A sealed backup is refused by
+/// what it is (1), under its right key too, where it was told corrupt; and
+/// a file in the clear verified with `--key-file` with the line (2), before
+/// the key is read, where a backup meant sealed was told whole.
+/// `FENNEC_KEY_FILE`, which a machine sets for its archives, is passed over.
+#[test]
+fn a_verify_of_one_file_says_whether_it_is_sealed() {
+    let scratch = api_dump::Scratch::new(
+        std::env::temp_dir().join(format!("fennec-cli-verify-one-{}", std::process::id())),
+    );
+    let cwd = scratch.0.as_path();
+    let mut sealed = fennec_archive::seal::MAGIC.to_vec();
+    sealed.extend_from_slice(&[0; 64]);
+    std::fs::write(cwd.join("today.sealed"), &sealed).unwrap();
+    let mut db = fennec_core::engine::Database::new();
+    let made = fennec_ql::parse_one("create collection notes (body text)").unwrap();
+    db.execute(&made).unwrap();
+    std::fs::write(cwd.join("data.fennec"), db.snapshot()).unwrap();
+    let (code, _) = fennec_clean(&["key", "archive.key"], cwd);
+    assert_eq!(code, 0);
+    let is_sealed =
+        "today.sealed is sealed: restore it with its key, then verify the file that gives";
+    let is_not = "--key-file opens a sealed file, and data.fennec is not one";
+    for (args, code, says) in [
+        (&["verify", "today.sealed"][..], 1, is_sealed),
+        (
+            &["verify", "today.sealed", "--key-file", "archive.key"],
+            1,
+            is_sealed,
+        ),
+        (
+            &["verify", "data.fennec", "--key-file", "missing"],
+            2,
+            is_not,
+        ),
+        (
+            &["verify", "data.fennec", "--key-file", "archive.key"],
+            2,
+            is_not,
+        ),
+        (&["verify", "data.fennec"], 0, "data.fennec: "),
+    ] {
+        let (got, said) = fennec_clean(args, cwd);
+        assert_eq!(got, code, "{args:?}: {said}");
+        assert!(said.contains(says), "{args:?}: {said}");
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fennec"))
+        .args(["verify", "data.fennec"])
+        .current_dir(cwd)
+        .env("FENNEC_KEY_FILE", "archive.key")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
 }
 
 /// A file that is not sealed, restored without a key, is refused (2) naming

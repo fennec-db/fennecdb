@@ -114,6 +114,23 @@ pub fn lines(root: &Path) -> io::Result<Vec<Line>> {
     Ok(out)
 }
 
+/// [`lines`] of a root there is, as `verify`, `prune` and a restore of
+/// every tenant read one: refused where nothing says a node was archived
+/// there, neither a line nor the node the root follows ([`NODE_FILE`],
+/// which a root of 0.2.0's holds none of). Read as a root of no tenants, a
+/// disk not mounted, and one database's archive, passed a nightly `verify
+/// --tenants` for good.
+pub fn root_lines(root: &Path) -> io::Result<Vec<Line>> {
+    let lines = lines(root)?;
+    if lines.is_empty() && !root.join(NODE_FILE).exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no node's root there (no {NODE_FILE}): `fennec archive --tenants` makes one"),
+        ));
+    }
+    Ok(lines)
+}
+
 /// The tenants archived under a root, by name: the lines followed.
 pub fn tenant_dirs(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     Ok(lines(root)?
@@ -1024,8 +1041,10 @@ pub fn restore_all(
     }
     // The root read before the output is made: a root not there left an
     // empty directory at the output's name.
+    let read = root_lines(root)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", root.display())))?;
     let mut by_tenant: BTreeMap<String, Vec<Line>> = BTreeMap::new();
-    for line in lines(root)? {
+    for line in read {
         by_tenant.entry(line.tenant.clone()).or_default().push(line);
     }
     let made = !out.is_dir();

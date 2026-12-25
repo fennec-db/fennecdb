@@ -687,6 +687,31 @@ fn a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either() {
         assert_eq!(code, 0, "{text}");
         assert_eq!(restored_ns(&out), vec![1, 2, 3]);
         assert_eq!(fetched(&d), Vec::<String>::new());
+        if sealed {
+            continue;
+        }
+        // In the clear, and `--key-file` says it is sealed: refused, where
+        // the key was passed over. The variable, a machine's for its
+        // archives, says nothing of this object.
+        let again = d.join("again.fennec");
+        let args = ["restore", url, again.to_str().unwrap()];
+        let (code, text) = run(&s, &[&args[..], &["--key-file", k]].concat());
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains(&format!(
+                "--key-file opens a sealed file, and {url} is not one"
+            )),
+            "{text}"
+        );
+        assert!(!again.exists());
+        assert_eq!(fetched(&d), Vec::<String>::new());
+        let done = fennec_cmd(&s)
+            .env("FENNEC_KEY_FILE", k)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+        assert_eq!(restored_ns(&again), vec![1, 2, 3]);
     }
     // Into a line that holds nothing: a generation of its own, ended at
     // the image, which a restore starts from and an archiver goes on from.
@@ -825,6 +850,21 @@ fn every_refusal_of_the_line_comes_before_a_lock_or_a_request() {
             "--s3-endpoint",
         ),
         (vec!["restore", "dir", "s3://bucket/out"], "on this machine"),
+        // One backup holds one moment, and gave the whole of it for any.
+        (
+            vec![
+                "restore",
+                "s3://bucket/b/x.fennec",
+                o,
+                "--to",
+                "2026-01-01T00:00:00Z",
+            ],
+            "s3://bucket/b/x.fennec is one backup, restored whole",
+        ),
+        (
+            vec!["restore", "s3://bucket/b/x.fennec", o, "--to-change", "2"],
+            "s3://bucket/b/x.fennec is one backup, restored whole",
+        ),
         (
             vec!["restore", "s3://bucket/x", o, "--s3-endpoint", "ftp://h"],
             "no http:// or https://",
@@ -1165,6 +1205,16 @@ fn the_shell_archives_a_nodes_tenants_into_a_bucket() {
     assert_eq!(
         restored_ns(&then.join("acme.fennec")),
         (1..=5).collect::<Vec<_>>()
+    );
+    // Before the first of them, none is restored: a failure.
+    let none = d.join("none");
+    let to = ["--to", "2001-01-01T00:00:00Z"];
+    let args = ["restore", "--tenants", &root, none.to_str().unwrap()];
+    let (code, text) = run(&s, &[&args[..], &to].concat());
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("every tenant was passed over, none restored"),
+        "{text}"
     );
 
     // One tenant's line alone: the first, said not to be its newest.

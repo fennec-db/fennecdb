@@ -403,6 +403,23 @@ fn every_tenant_restores_to_a_moment() {
     let db = fennec_core::fs::open(out.join("a.fennec")).unwrap();
     assert_eq!((db.change_seq(), count(&db)), (at, 1));
     assert!(!out.join("b.fennec").exists());
+    // A moment before the first of them: each passed over, and nothing
+    // restored is a failure, as one database's restore to it is.
+    let before = d.join("before");
+    let (ok, said) = fennec(&[
+        "restore",
+        "--tenants",
+        root.to_str().unwrap(),
+        before.to_str().unwrap(),
+        "--to",
+        "2001-01-01T00:00:00Z",
+    ]);
+    assert!(!ok, "{said}");
+    assert!(
+        said.contains("0 tenants restored, 2 passed over, 0 failed")
+            && said.contains("every tenant was passed over, none restored"),
+        "{said}"
+    );
     // A change names one tenant's: refused for all of them.
     let (ok, said) = fennec(&[
         "restore",

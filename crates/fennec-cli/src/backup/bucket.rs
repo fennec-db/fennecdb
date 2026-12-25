@@ -439,9 +439,12 @@ fn fetch_object(p: &Place, name: &str, out: &Path) -> io::Result<Fetched> {
     Ok(fetched)
 }
 
+/// [`From`] of `p`, for a restore to `to` into `out`. `key` comes with
+/// whether `--key-file` gave it: the flag says the object is sealed, which
+/// `FENNEC_KEY_FILE`, set for a machine's archives, does not.
 pub fn restore_from(
     p: &Place,
-    key: Option<&Key>,
+    (key, asked): (Option<&Key>, bool),
     to: Target,
     out: &Path,
     endpoint: Option<&str>,
@@ -480,6 +483,12 @@ pub fn restore_from(
         &mut first,
     )?;
     if first.starts_with(&fennec_core::engine::MAGIC[..]) {
+        if asked {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("--key-file opens a sealed file, and {} is not one", p.url),
+            ));
+        }
         return Ok(From::Fetched(fetched));
     }
     if !fennec_archive::seal::is_sealed(&first) {

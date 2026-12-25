@@ -3373,7 +3373,13 @@ each image's head says it and `began` is held to that, and `presence` is
 sealed, [below](#sealed-archives)), and
 refuses a moment `--keep` let go of (`Restoring::LetGo`, exit 1) rather than
 pass the tenant over as never archived; `verify` and `prune` run on every
-line, and `Archive::verify` names a gap an image alone ends. One tenant's
+line, and `Archive::verify` names a gap an image alone ends. Each reads the
+root by `node_archive::root_lines`, which refuses a directory holding
+neither a line nor `archiving.node` (exit 1, as a bucket's prefix with no
+root is): an empty one -- a disk not mounted -- was read as a root of no
+tenants, and its nightly `verify --tenants` passed for good. A restore that
+passed over every tenant there is, to a moment before the first of them,
+exits 1 too, as one database's restore to one does. One tenant's
 archive that does not read is left for an operator and the rest go on, and
 so is a tenant whose stream sends a record that fails its checksum or carries
 none after ones that do (`Archive::take`, refused as damage): passed over,

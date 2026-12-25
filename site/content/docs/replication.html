@@ -637,7 +637,11 @@ fennec restore /backups/archive before.fennec --to-change 41873
 
 <ul>
   <li><b><code>--to</code></b> stops at a moment; <b><code>--to-change</code></b>
-    after a change number.</li>
+    after a change number: one of the two, given once. A time names its zone,
+    <code>Z</code> for UTC or an offset such as <code>+03:00</code>, and one
+    that names none is refused, since the clock it was read from may be hours
+    off UTC. They choose a moment of an archive: a backup is one moment, and
+    <code>fennec restore</code> of one with either is refused.</li>
   <li><b><code>--keep</code></b> (or <code>fennec prune</code>) deletes what no
     restore within that window needs.</li>
   <li><b><code>fennec verify</code></b> says from when to when the archive can
@@ -757,7 +761,10 @@ with nothing at it among them: <code>verify</code>, <code>prune</code> and a
 restore read an archive where it is and never make one at the name.
 <code>fennec verify data.fennec</code> holds every record of a database
 file to its checksum, the ones an open trusts as synced too, with what the
-sync log beside it holds put back first, as an open would.</p>
+sync log beside it holds put back first, as an open would. A <a
+href="#sealed">sealed</a> backup is no database file until it is restored:
+<code>verify</code> says so and exits 1, its key given or not, and what the
+restore wrote is the file to verify.</p>
 
 <p>Replicas and archivers keep following a primary of a newer version
 through an upgrade: a follower that does not say it reads record checksums
@@ -878,6 +885,12 @@ fennec-server --dir /data/n1 --replication-token "$REPL" ...
     tenant is archived on.</li>
   <li><b><code>--key-file</code>, <code>--image-every</code> and
     <code>--keep</code></b> apply to each tenant's archive.</li>
+  <li><b>A check of nothing fails.</b> <code>verify</code>,
+    <code>prune</code> and <code>restore --tenants</code> of a directory no
+    node was archived into — a disk not mounted, a path mistyped, one
+    database's archive — exit 1 and say so, and so does a restore to a moment
+    none of the tenants was there at. The root of a node with no tenant yet
+    passes.</li>
   <li><b>A root follows one node.</b> An archiver given another address
     than the one the root's archiver followed archives nothing and exits 2,
     naming both: another node's tenant of a name the root holds, further on
