@@ -827,7 +827,8 @@ fn like_is_a_pattern_and_contains_a_part() {
         ("like.a_b", vec!["a_b", "a*b"]),
         (r"ilike.A\*b", vec!["a*b"]),
         (r"like.C:\\%", vec![r"C:\x"]),
-        ("like.", vec![""]),
+        ("eq.", vec![""]),
+        ("like.%", names.to_vec()),
         ("contains.ld", vec!["old", "older", "OLD", "bold"]),
         ("contains.%", vec!["50%"]),
         ("contains.*", vec!["a*b"]),
@@ -847,14 +848,21 @@ fn like_is_a_pattern_and_contains_a_part() {
     let escape = |op: &str| {
         format!("in `name={op}.` a `\\` goes before the `%`, `_`, `*` or `\\` it makes itself")
     };
-    let empty = "`name=contains.` names no text to look for: leave it out for every row";
+    let empty = |op: &str| {
+        format!(
+            "`name={op}.` is empty: write `name=eq.` for the empty text, or leave it out for \
+             every row"
+        )
+    };
     for (op, words) in [
         ("like.old*", star("like")),
         ("ilike.*old*", star("ilike")),
         (r"like.\\*", star("like")),
         (r"like.C:\x", escape("like")),
         (r"ilike.old\", escape("ilike")),
-        ("contains.", empty.into()),
+        ("contains.", empty("contains")),
+        ("like.", empty("like")),
+        ("ilike.", empty("ilike")),
     ] {
         for op in [op.to_string(), format!("not.{op}")] {
             for method in ["GET", "DELETE", "PATCH"] {

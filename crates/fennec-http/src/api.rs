@@ -1030,17 +1030,19 @@ fn another_kind(key: &str, ty: &DataType, wanted: &str) -> Error {
 /// PostgREST reads one, whose operators these are. It reads a `*` alone as
 /// `%`, to spare a URL the `%25`: refused here, as a `\` before anything
 /// else is, rather than looked for as a star no text holds, so that a 1.x
-/// may take either. An empty `contains.`, what a template's unset variable
-/// leaves of one, is in every text, and a `DELETE` by it took every row.
+/// may take either. One of nothing, what a template's unset variable leaves,
+/// is refused as an empty list is: every text holds the empty one, and a
+/// `DELETE` by v0.2.0's empty `like.` took every row.
 fn text_test(key: &str, op: &str, field: Box<Expr>, raw: &str) -> Result<Expr> {
+    if raw.is_empty() {
+        return Err(Error::Query(format!(
+            "`{key}={op}.` is empty: write `{key}=eq.` for the empty text, or leave it out for \
+             every row"
+        )));
+    }
     let text = |t: &str| Expr::Lit(Value::Text(t.to_string()));
     if op == "contains" {
-        return match raw.is_empty() {
-            false => Ok(Expr::Like(field, Box::new(text(raw)))),
-            true => Err(Error::Query(format!(
-                "`{key}=contains.` names no text to look for: leave it out for every row"
-            ))),
-        };
+        return Ok(Expr::Like(field, Box::new(text(raw))));
     }
     let mut args = vec![*field, text(raw)];
     let mut chars = raw.chars();
