@@ -207,9 +207,9 @@ this machine, give each 32 bytes too: a shorter one is warned of at the first
 request it sends.
 
 A flag given twice takes its last value, unless it is repeatable -- or
---audit or --http-cors, each holding one thing and refused a second time. A
-flag standing where another's value was left out (--token $ROOT --insecure
-with ROOT unset) is refused, never taken for the value.
+--audit, --http-cors or --tls-ca, each holding one thing and refused a second
+time. A flag standing where another's value was left out (--token $ROOT
+--insecure with ROOT unset) is refused, never taken for the value.
 ";
 
 fn fail(msg: &str) -> ! {
@@ -270,9 +270,10 @@ fn same_token(held: Option<&str>, t: &str) -> bool {
 /// The flags that hold one thing, each refused a second time saying why, as
 /// fennec-server's `HOLD_ONE` are; the later of every other is taken, which a
 /// deployment's own flags after the kit's rest on.
-const HOLD_ONE: [(&str, &str); 2] = [
+const HOLD_ONE: [(&str, &str); 3] = [
     ("--audit", "one file takes the log"),
     ("--http-cors", "it takes one origin, or * for every one"),
+    given::ONE_CA,
 ];
 
 fn main() {
@@ -305,6 +306,13 @@ fn main() {
             .unwrap_or_else(|_| fail(&format!("{flag} expects a number, got `{v}`")))
     };
     let mib = |v: String, flag: &str| given::mib(flag, &v).unwrap_or_else(|e| fail(&e));
+    // The directory's file, or its global copy's.
+    let on_disk = |v: String, flag: &str| {
+        given::filled(flag, &v)
+            .and_then(|()| given::on_disk(flag, &v, "the router keeps it on disk: name a file"))
+            .unwrap_or_else(|e| fail(&e));
+        v
+    };
     // What a request is held to: 0 reads as no bound, as it is for
     // `--max-connections`, and refused every request that met it.
     let bound = |n: usize, flag: &str| match n {
@@ -316,8 +324,11 @@ fn main() {
             fail(&refused);
         }
         match args[i].as_str() {
-            "--listen" | "-l" => cfg.addr = next(&mut i, "--listen"),
-            "--directory" | "-d" => path = next(&mut i, "--directory"),
+            "--listen" | "-l" => {
+                cfg.addr = next(&mut i, "--listen");
+                given::filled("--listen", &cfg.addr).unwrap_or_else(|e| fail(&e));
+            }
+            "--directory" | "-d" => path = on_disk(next(&mut i, "--directory"), "--directory"),
             "--token" => cfg.token = Some(next(&mut i, "--token")),
             "--entry-token" => cfg.entry_token = Some(next(&mut i, "--entry-token")),
             "--insecure" => cfg.insecure = true,
@@ -443,7 +454,10 @@ fn main() {
                     cfg.global.push(url.to_string());
                 }
             }
-            "--global-directory" => global_path = Some(next(&mut i, "--global-directory")),
+            "--global-directory" => {
+                let v = next(&mut i, "--global-directory");
+                global_path = Some(on_disk(v, "--global-directory"));
+            }
             "--near" => {
                 let r = next(&mut i, "--near");
                 if !fennec_http::tenants::shaped(&r) {
@@ -524,13 +538,9 @@ fn main() {
         ("--replication-token", replication_token.as_deref()),
     ] {
         let Some(value) = value else { continue };
-        if value.is_empty() {
-            fail(&format!(
-                "{flag} is empty -- a variable given it unset? Give it a value, or leave \
-                 the flag out"
-            ));
-        }
-        given::carried(flag, value).unwrap_or_else(|e| fail(&e));
+        given::filled(flag, value)
+            .and_then(|()| given::carried(flag, value))
+            .unwrap_or_else(|e| fail(&e));
     }
     match cfg.entry_token.as_deref() {
         Some("") => fail("--entry-token is empty: the entry's mark would be anyone's to make"),
@@ -568,6 +578,11 @@ fn main() {
         if let Some(refused) = fennec_http::short_token(flag, token, &[&listen]) {
             fail(&refused);
         }
+    }
+    // An address that is none is the line's fault too: left to the bind, it
+    // was refused once the directory was made and open.
+    if let Some(refused) = listen.malformed("--listen") {
+        fail(&refused);
     }
     let short: Vec<String> = (tokens.iter())
         .filter(|(_, token)| token.is_some_and(|t| fennec_http::too_short(t.len())))

@@ -173,6 +173,7 @@ fn a_flag_that_holds_one_thing_is_refused_a_second_time() {
     for (flag, why) in [
         ("--audit", "one file takes the log"),
         ("--http-cors", "it takes one origin, or * for every one"),
+        ("--tls-ca", "one file holds every CA"),
     ] {
         let said = refused("twice", &[flag, "one", "--max-body", "1", flag, "two"]);
         assert!(
@@ -186,6 +187,34 @@ fn a_flag_that_holds_one_thing_is_refused_a_second_time() {
         &["--max-body", "1", "--max-body", "2", "--no-such-flag"],
     );
     assert!(said.contains("unknown option: --no-such-flag"), "{said}");
+}
+
+/// A directory's file or an address that is none is refused with the line,
+/// nothing made: empty, or an address with no port, each was refused after
+/// `.lock` or the directory was made, and `:memory:` was a file so named, as
+/// fennec-server's `--file` was.
+#[test]
+fn a_file_or_an_address_that_is_none_is_refused() {
+    let empty = ["is empty -- a variable given it unset?", ""];
+    let memory = [
+        ":memory: would be a file of that name: ",
+        "the router keeps it on disk: name a file",
+    ];
+    let address = ["localhost: ", ": give <host>:<port>, as 127.0.0.1:8080"];
+    for (flag, value, whys) in [
+        ("--directory", "", empty),
+        ("--global-directory", "", empty),
+        ("--listen", "", empty),
+        ("--listen", "localhost", address),
+        ("--directory", ":memory:", memory),
+        ("--global-directory", ":memory:", memory),
+    ] {
+        let said = refused("no-name", &[flag, value]);
+        assert!(
+            said.contains(&format!("{flag} {}", whys[0])) && said.contains(whys[1]),
+            "{flag} {value:?}: {said}"
+        );
+    }
 }
 
 /// A number is read as it is written, or refused naming its range. Shifted
