@@ -436,7 +436,7 @@ text field's `""`, `"-1"` and `"0.9"` were held out of `day <=
 text that reads as a time, so no edge ANDed in says both, and the scope
 holds no schema to choose by: the edge is `other >= "" or other >=
 "0000-01-01"`, which the engine reads as the side the field's declared type
-does (`engine::kinds`, indexes.md) -- the second for a `timestamp` field, the
+does (`engine::edges`, indexes.md) -- the second for a `timestamp` field, the
 first for any other, json among them, whose times are their ISO texts -- so
 an ordered index says it as a key. A time field's values before year 0 are
 held out of such a rule; a text that reads as no time leaves a time field
@@ -503,7 +503,7 @@ for each, which reads a collection or two of those its rules name, and bound as
 it was made a policy of seven rules cost each request all seven, one `!=` held
 to its claim's kind 4 400 instructions of whatever was read. And an edge a
 field's declared type answers is asked of no row: the engine reads it away
-where it binds and plans the filter (`engine::kinds`, indexes.md). Asked of
+where it binds and plans the filter (`engine::edges`, indexes.md). Asked of
 each, it was 227 instructions a row, as beside a claim it had been since
 v0.1.11.
 

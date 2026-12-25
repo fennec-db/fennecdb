@@ -1476,7 +1476,7 @@ impl Database {
         let mut terms_of = vec![filter];
         let (mut ranges, mut alive) = (0, Vec::new());
         while let Some(t) = terms_of.pop() {
-            match kinds::seen(&c.schema, t) {
+            match edges::seen(&c.schema, t) {
                 Expr::And(a, b) => terms_of.extend([&**a, &**b]),
                 Expr::Not(x) => match &**x {
                     Expr::Cmp(CmpOp::Le, a, b) => match (&**a, &**b) {

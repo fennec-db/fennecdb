@@ -520,13 +520,13 @@ read as the side the field's declared type does: the second for a `timestamp`
 field, the first for any other -- the same rows, the `or`'s every row, and a
 comparison the range says as a key, where the `or` left a count over the range
 to test every row of it. Every edge is read so wherever a filter is bound or
-planned (`engine::kinds`, natively): beside an order the one each value of the
+planned (`engine::edges`, natively): beside an order the one each value of the
 type passes is gone, a `null` passing neither, and of an `or` the side none
 does, so that where no range takes the order no row is asked its edge either.
 By reference: folded in a copy of the statement (`fold_kinds`), the time's
 `or` cost the copy and its drop, 10 800 instructions of a row read by id.
 `an_edge_read_by_its_field_s_type_finds_the_rows_it_is_true_of`
-(`tests/kinds.rs`) holds the filter as read to the filter written out, every
+(`tests/edges.rs`) holds the filter as read to the filter written out, every
 kind's edges beside every operator, in an `and`, an `or` and under a `not`,
 over a field of each type and a json path, whose edges are asked of each
 value. Ties come

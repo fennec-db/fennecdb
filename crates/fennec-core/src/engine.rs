@@ -61,14 +61,14 @@ mod due;
 pub(crate) use due::slot_now;
 #[cfg(feature = "statements")]
 pub use due::{Due, HeldSlot};
+mod edges;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub use edges::seen;
 #[cfg(feature = "statements")]
 mod hooked;
 #[cfg(feature = "statements")]
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
-mod kinds;
-#[cfg(not(target_arch = "wasm32"))]
-#[doc(hidden)]
-pub use kinds::seen;
 mod maintenance;
 mod room;
 #[cfg(target_arch = "wasm32")]
@@ -14290,7 +14290,7 @@ impl Database {
                     candidates = Some(ids);
                     source = ("the ordered index on", field);
                     given = None;
-                    bare_range = exact && kinds::only_ranges_on(&c.schema, f, field, params);
+                    bare_range = exact && edges::only_ranges_on(&c.schema, f, field, params);
                     bare_in = false;
                     (composed_exact, composed_said) = (None, None);
                 } else {
@@ -14804,7 +14804,7 @@ impl Database {
                 .expect("an ordered index has its field");
             let own = sorted_range(&c.schema, fd, field, f, params);
             bare = matches!(&own, Some((_, true)))
-                && kinds::only_ranges_on(&c.schema, f, field, params);
+                && edges::only_ranges_on(&c.schema, f, field, params);
             range = own.map(|(r, _)| r);
         }
         let mut out = Vec::with_capacity(want.min(4096));
@@ -20922,7 +20922,7 @@ impl<'q> Chain<'q> {
         positions: &mut Vec<usize>,
         paths: &mut Paths<'q>,
     ) {
-        let e = kinds::seen(&c.schema, e);
+        let e = edges::seen(&c.schema, e);
         if let Expr::And(a, b) = e {
             self.place(c, a, ctx, positions, paths);
             self.place(c, b, ctx, positions, paths);
@@ -20958,7 +20958,7 @@ impl<'q> Chain<'q> {
         paths: &mut Paths<'q>,
         held: &mut Option<(&str, &Value)>,
     ) {
-        let e = kinds::seen(&c.schema, e);
+        let e = edges::seen(&c.schema, e);
         if let Expr::And(a, b) = e {
             self.place_but(c, a, ctx, positions, paths, held);
             self.place_but(c, b, ctx, positions, paths, held);
@@ -21162,7 +21162,7 @@ impl<'q> Filter<'q> {
     ) -> Test<'q> {
         // Of what holds a comparison to its value's kind, what the field's
         // type leaves to ask.
-        let e = kinds::seen(&c.schema, e);
+        let e = edges::seen(&c.schema, e);
         let mut slot = |e: &'q Expr| match e {
             Expr::Field(name) if name == "id" => Some(Slot::Id),
             // A path is bound as a field is: its field's position and its
@@ -22063,7 +22063,7 @@ fn composed(
 ) -> Composed {
     let mut terms = Vec::new();
     if let Some(f) = filter {
-        kinds::conjuncts(schema, f, &mut terms);
+        edges::conjuncts(schema, f, &mut terms);
     }
     let mut used = vec![false; terms.len()];
     let mut prefixes: Vec<Vec<u8>> = vec![Vec::new()];
@@ -22308,7 +22308,7 @@ fn sorted_range(
 ) -> Option<(SortRange, bool)> {
     let ty = &fd.ty;
     let mut ranges = Vec::new();
-    kinds::ranges(schema, f, params, &mut ranges);
+    edges::ranges(schema, f, params, &mut ranges);
     let mut range = SortRange::all(fd.collate);
     let (mut any, mut exact) = (false, true);
     for (name, op, v) in ranges {

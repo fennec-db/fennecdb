@@ -235,7 +235,7 @@ vector too (`float_key`, `codec::encode_key`); a key is equal exactly
 where `cmp_value` is, a whole float and a time filed as their int; `null`
 apart, ties in id order; a literal of another kind than a
 typed field's -- or part's -- is no bound or none (`SortedIndex::by_kind`),
-and a rule's edges are read by their field's type (`engine::kinds`).
+and a rule's edges are read by their field's type (`engine::edges`).
 
 **[A whole float goes out as every digit of the int it
 is.](../../docs/design/indexes.md#sorted)** JSON writes one short of 2^63

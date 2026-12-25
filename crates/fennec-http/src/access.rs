@@ -2987,7 +2987,7 @@ fn edge(x: &Expr, op: CmpOp, v: Value) -> Expr {
 ///
 /// A typed field's edges are true of every row or of none, and are not asked
 /// of one: the engine reads them away where it binds and plans a filter
-/// (`fennec_core`'s `engine::kinds`). A json field's are asked of each.
+/// (`fennec_core`'s `engine::edges`). A json field's are asked of each.
 fn kind_held(op: CmpOp, other: &Expr, v: &Value, left: bool, pass: bool) -> Option<Expr> {
     let kind = Kind::of(v).filter(|_| !measured(other, v))?;
     // A claim beside a value the rule writes: told now, of no row.

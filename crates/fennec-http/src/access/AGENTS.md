@@ -45,7 +45,7 @@ value the rule writes in an order (once, as the policy is read,
 `hold_written`) hold the other side to their kind under any number of `not`s
 (`kind_held`, `listed_held`), a row with no value answering as the rule
 written out; the engine reads the edges a field's type answers away as it
-binds a filter (`engine::kinds`), so no row is asked them. The log names a
+binds a filter (`engine::edges`), so no row is asked them. The log names a
 declared field of another kind than its rule's value, and which rows the
 condition lets through
 (`miskinded`, `calls::log_unheld`), as it does an `append-only` line naming no
