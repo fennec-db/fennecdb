@@ -230,8 +230,8 @@ made, are walked by no one (`PARSED`).
 and 16 592 -> 17 803 brotli through `@fennecdb/web`; the three modules a page
 loads with no build step 320 408 -> 335 543 bytes, 83 094 -> 87 898 brotli
 (esbuild 0.28.2, `brotli -q 11`). Of the entry's 945 brotli the near name's
-hint is 95, the kinds 37 and each call's words the rest: 26 calls refuse
-what they passed over.
+hint is 95, the kinds 37, and the rest each call's list, its check and its
+words.
 
 ## Persistence in the page
 
