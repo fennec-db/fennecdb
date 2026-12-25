@@ -1469,8 +1469,10 @@ has.
   for each window's studio to be asked for and allowed (`waitWindow`), by
   which time the window's browser runs. Only a check that tests a page waits
   for its load. Rejected: a longer wait (a check bounds what must happen, and
-  the page did load) and a load again on a timer. Left open: the checks that
-  test a page meet the same tail.
+  the page did load) and a load again on a timer. What can end a first load
+  there unheard is a change of the machine's addresses, and that is heard (*A
+  first page that never came*, below). Left open: the checks that test a page
+  meet the same tail.
 - **The tail where a check tests the page.** It was the Windows checks'
   commonest failure: from 22 November to 14 December, of the about 750 Windows
   jobs of 376 runs of `desktop.yml`, 22 failed waiting 30 s for a studio
@@ -1642,8 +1644,12 @@ has.
   (`NetworkChangeNotifierWin::WatchForAddressChange`: NotifyAddrChange
   "occasionally fails" and is asked again 500 ms later), which each studio
   window, a browser of its own started cold, could meet as its page loads.
-  Nothing kept says it was that. What would is in the reports from now on:
-  every file waiting lost at one moment, or one alone. A script's `error`
+  Nothing kept says it was that, nor did a loop made to meet it: 800 windows on
+  two windows-11-arm machines as they are lost no file, and where an address
+  changed every second or so the page itself was lost, before any script of it
+  was asked for (*A first page that never came*, below). What would say it is
+  in the reports from now on: every file waiting lost at one moment, or one
+  alone. A script's `error`
   comes for any module it imports and names the script, so one module lost is
   two lines, its own by its `modulepreload` and `app.js` by `script`: what named
   each file is said with it.
@@ -1704,6 +1710,26 @@ has.
   loaded again is named after its check with every file it had lost, since that
   check passes; a check that drops a report says them first (`dropReport`:
   `finder` dropped five unsaid).
+- **A first page that never came.** The loop above ran `backups` over and over
+  on windows-11-arm (run 51745819640). On two machines as they are 160 rounds
+  drew every one of 800 studio windows. On two whose loopback interface gained
+  and lost an address every second or so, 70 rounds of 70 failed, at 70 windows
+  of 78: `will-navigate`, and nothing of the page committed in the 90 s the
+  check waited, the app and its server answering all the while. The change ends
+  the page's own request as it ends any other waiting for its connection, and
+  Electrobun drops a NavigationCompleted that did not succeed, so the app heard
+  nothing. A window's request waits there 1 to 2 s for a browser of its own to
+  start, long enough for a laptop waking or a VPN connecting to change an
+  address under it, once.
+
+  That change is the event a Windows counterpart of `loadAgainIfDropped`
+  lacked. While a window's first page has not come, the app looks at the
+  machine's addresses once a second (`os.networkInterfaces()`) and loads the
+  page again once they are others, at most three times (`loadAgainIfMoved`,
+  firstload.ts): never on a time alone, a cold browser having taken 26 s to
+  send its first request. The same loop with an address changing every 3 to 9 s
+  (run 51763585167) then drew all 800 windows of 160 rounds, 238 of them loaded
+  again, each once.
 
 Desktop integration (phase 3 of #578). A `.fennec` opens from Explorer and a
 file manager, the app registers itself for that, the menus' keys, the last
