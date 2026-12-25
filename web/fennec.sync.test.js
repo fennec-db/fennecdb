@@ -1641,6 +1641,33 @@ test('a replica refuses an idempotency key and a wait on every write, and an opt
   }
 });
 
+// Copied field by field, each of these shows none: with the key made for it,
+// a row of nothing else was written, here and on the server.
+test('a document that is none is refused on a replica, never a row of its key alone', opts, async () => {
+  const { s, db, sent, locks, held } = await locksOf('w2');
+  try {
+    const before = await held();
+    const none = 'expected a document object';
+    const fields = 'expected an object of fields as a document, not a';
+    for (const [doc, message] of [
+      [undefined, none], [null, none], ['daily', none], [[[{ name: 'daily' }]], none],
+      [Promise.resolve({ name: 'daily' }), `${fields} Promise: await it first`],
+      [new Map([['name', 'daily']]), `${fields} Map`],
+    ]) {
+      await assert.rejects(locks.insert(doc), { message });
+      await assert.rejects(locks.insertNew([{ name: 'weekly', owner: 'w2' }, doc].flat()), { message });
+    }
+    assert.deepEqual(sent, []);
+    assert.deepEqual([await locks.rows(), await held()], [[w2], before]);
+    // One plainly empty is a new row, its key made for it.
+    assert.equal(await locks.insert({}), 1);
+    assert.equal((await held()).length, before.length + 1);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
 /**
  * The page reloaded now: what IndexedDB holds as it stands, nothing the
  * page had out, in a fresh one of its own.

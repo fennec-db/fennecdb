@@ -496,6 +496,13 @@ test('a condition is an object of fields, never one that shows none', () => {
     refused(() => q().orWhere(v), words(what));
     refused(() => q().lookup('reviews', { on: 'doc', where: v }), words(what));
   }
+  // A call's arguments and claims went out as `{}` the same way.
+  const given = (what, not) => `expected an object of fields as a call's ${what}, not a ${not}`;
+  for (const [v, what] of [[Promise.resolve({ id: 1 }), 'Promise: await it first'], [new Map([['id', 1]]), 'Map']]) {
+    refused(() => call('stamp', v), given('arguments', what));
+    refused(() => call('stamp', {}, { claims: v }), given('claims', what));
+  }
+  assert.deepEqual(call('stamp', {}, { claims: { sub: 'ada' } }).toCall(), ['call stamp $1 as $2', [{}, { sub: 'ada' }]]);
   // A plain `{}` is no condition, and an instance with fields its fields.
   for (const none of [{}, Object.create(null)]) assert.equal(q().where(none).toFennecQL()[0], 'get articles');
   assert.deepEqual(q().where(new Filter()).toFennecQL(), ['get articles where owner = $1', ['ada']]);
@@ -1472,12 +1479,18 @@ test("the page's run refuses what would go to the module as a null nobody wrote"
       ['put docs $1', [[{ id: 1, meta: { price: NaN } }]], num('NaN').replace('value', 'price')],
       ['set docs {meta: $1} where id = 1', [new Map([['a', 1]])], 'expected an object of fields as a value, not a Map'],
       ['set docs {meta: $1} where id = 1', [Promise.resolve({ a: 1 })], 'expected an object of fields as a value, not a Promise: await it first'],
+      // A server is sent its numbers; here it was stored as `{"0":1,"1":2}`.
+      ['put docs $1', [[{ id: 1, meta: { v: Float32Array.of(1, 2) } }]], 'v is a Float32Array, which JSON writes as an object -- did you mean Array.from(..)?'],
     ];
     for (const [text, params, words] of cases) {
       refused(() => db.run(text, params), words);
       await assert.rejects(db.query(text, params), { message: words });
       await assert.rejects(db.batch([[text, params]]), { message: words });
     }
+    // One holding itself is JSON's to refuse, before the walk meets it.
+    const loop = {};
+    loop.self = loop;
+    assert.throws(() => db.run('set docs {meta: $1}', [loop]), TypeError);
     assert.deepEqual(db.rows('get docs'), kept);
     // What JSON carries, and what says itself how it is written, goes on:
     // an instance's own fields, never what its class gives every one.

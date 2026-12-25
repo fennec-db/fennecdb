@@ -1989,7 +1989,7 @@ function given(v, what) {
   if (!isSpec(v)) throw new FennecError(`a call's ${what} are an object of values by name`);
   // A copy, as every other SDK's builder takes: a frozen call is not
   // changed by the object it was given changing after.
-  return { ...v };
+  return Object.fromEntries(fieldsOf(v, `a call's ${what}`));
 }
 
 /**

@@ -977,6 +977,10 @@ test('a key given under another name, or in place of the options, stores nothing
   for (const name of ['cryptokey', 'crypto_key', 'CryptoKey']) {
     await refused(sync({ url: 'http://127.0.0.1:0', local: db, leader: false, shapes, persist: 's', [name]: cryptoKey }), `sync takes \`cryptoKey\`, not \`${name}\``);
   }
+  // Beside the key itself, or of no value, a name near it is the app's own.
+  for (const own of [{ cryptoKey, cryptoKeyId: 'v1' }, { cryptokey: undefined }]) {
+    (await sync({ url: 'http://127.0.0.1:0', local: await Fennec.open(wasm), leader: false, shapes, ...own })).close();
+  }
   assert.equal(idb.records.size, 0);
   // Refused, a call takes no turn, and leaves the database as it was.
   await persist(db, 's', { cryptoKey });
