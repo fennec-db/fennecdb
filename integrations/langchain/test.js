@@ -197,6 +197,22 @@ both('documents, vectors, ids and metadatas of other lengths are refused, nothin
   assert.deepEqual(await store.addDocuments(docs.slice(0, 2), { ids: ['x', 'x'] }), ['x', 'x']);
 });
 
+// Sent as two runs, the delete had landed when the put was refused.
+both('a replace that is refused leaves the document it was to replace', async (client) => {
+  const at = (page, text) => new Document({ pageContent: text, metadata: { page } });
+  const store = await FennecVectorStore.fromDocuments([], embeddings, { client, collection: 'replaced', metadataFields: { page: 'int' } });
+  await store.addDocuments([at(1, 'as it was'), at(2, 'beside it')], { ids: ['a', 'b'] });
+  await assert.rejects(store.addDocuments([at(3, 'taken'), at('three', 'refused')], { ids: ['b', 'a'] }), /expected int, found text/);
+  const texts = async () => (await store.similaritySearch('x', 10)).map((d) => d.pageContent).sort();
+  assert.deepEqual(await texts(), ['as it was', 'beside it']);
+  await store.addDocuments([at(3, 'as it is')], { ids: ['a'] });
+  assert.deepEqual(await texts(), ['as it is', 'beside it']);
+  // A client of `run` alone is one still.
+  const bare = new FennecVectorStore(embeddings, { client: { run: (sql, params) => client.run(sql, params) }, collection: 'replaced', metadataFields: { page: 'int' } });
+  await bare.addDocuments([at(4, 'by run alone')], { ids: ['b'] });
+  assert.deepEqual(await texts(), ['as it is', 'by run alone']);
+});
+
 // `k | 0` cut 2.9 to 2 and 2^32 + 1 to 1, and made a NaN no row at all.
 both('k is handed on as it is given, and refused where it is no count', async (client) => {
   const store = await FennecVectorStore.fromDocuments(docs, embeddings, { client, collection: 'counted', fullText: true });

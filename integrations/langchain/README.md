@@ -32,8 +32,9 @@ from JavaScript:
 - With `fullText`, the text is indexed for BM25 as well.
   `search(query, k, {mode})` ranks by the words (`'text'`) or by the words
   and the vector fused (`'hybrid'`).
-- Writing an id that is already there replaces it. On a `Fennec` both
-  statements run as one block; over HTTP they are two requests.
+- Writing an id that is already there replaces it: two statements, one block
+  over a client that has a `batch`, as a `Fennec` and a `FennecHttp` have. A
+  replace refused leaves the document that was there.
 - `delete({ ids })`, or `delete({ deleteAll: true })` for every document. A
   list of ids or of metadatas holds one for each document.
 - What the store does not read, it refuses: an option of another name

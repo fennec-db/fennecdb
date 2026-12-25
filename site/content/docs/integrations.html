@@ -108,8 +108,8 @@ the first write; <code>metadataFields</code> get columns of their own under
 (<code>'text'</code>) or both (<code>'hybrid'</code>). <code>client</code>
 is anything with <code>run(sql, params)</code>: a <code>Fennec</code> keeps
 the whole RAG index in the page, no server, and a <code>FennecHttp</code> the
-server's. Writing an id already there replaces it — two statements, which
-over HTTP are two requests.</p>
+server's. Writing an id already there replaces it, in one block: a
+document that is refused leaves the one that was there.</p>
 
 <p>What the store does not read, it refuses: an option of another name in the
 constructor, in <code>search</code> or in <code>delete</code> — a
