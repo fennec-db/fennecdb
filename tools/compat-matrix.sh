@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Two releases' processes beside each other (docs/design/compatibility.md,
-# "The compatibility matrix"): the last published release's binaries,
+# "The compatibility matrix"): a published release's binaries,
 # OLD_BIN_DIR, as tools/release-bins.sh takes them from its assets, and this
 # tree's, NEW_BIN_DIR, each case driven both ways where it has two:
 #
@@ -14,12 +14,25 @@
 # a binary one release back beside a newer one works or stops in words, and
 # never reads wrong -- naming the record kind, tag or version where it names
 # one -- and a newer reader reads what an older writer wrote, but for the
-# values and types no write makes any more that compatibility.md lists. The
-# cases, each printing one line a part, CASES below their list:
+# values and types no write makes any more that compatibility.md lists.
+#
+# The old release is the last one published, or 0.2.0, whose files and copies
+# every 1.x reads: compat.yml runs each. A part holds what is true of the one
+# there, asked once ("What stands on the old side", below), and is said of
+# either. In the list below it is what the part holds of 0.2.x and, after
+# `1.x:`, of a release from 1.0.0-rc.1 on where that is another thing: of the
+# exceptions 0.2.0 alone meets, that each is gone. The cases, each printing
+# one line a part, CASES below their list:
 #
 #   a1  an old primary and a new replica: the first HALF writes in the
 #       replica's one image (`images` 1), the rest as records, its reads and
-#       its file opened again the primary's;
+#       its file opened again the primary's; 1.x: the image had by opening
+#       the primary again without `<file>.times`, as a2's;
+#   a1b a1's primary opened again as it stopped: 0.2.x keeps no time of a
+#       write, so it hands over none from before and sends the same image;
+#       1.x: `<file>.times` kept, it sends the first HALF as the records its
+#       file holds, no image (`images` 0), and the replica holds every write
+#       at the time its primary appended it at;
 #   a2  a new primary and an old replica, placed by position: the primary's
 #       change counter after each write against the replica's, so a stop is
 #       put on the write it is at, never on a later one; there the write
@@ -30,15 +43,20 @@
 #       is, so the first HALF writes come in one image (`images` 1);
 #   a2b a2 with `<file>.times` kept: the primary opened again sends the
 #       first HALF as the records its file holds, no image (`images` 0);
+#       1.x: and the replica holds each at the time its primary appended it at;
 #   a3  an old primary's `[[json]]` row nested 66 levels deep, which this
 #       tree refuses where it reads it (crates.md, "How deep a value
 #       nests"): a new replica takes an image and holds it, a new server
-#       opens the file, and each answers what compatibility.md says;
+#       opens the file, and each answers what compatibility.md says; 1.x: it
+#       refuses to write one, and the deepest it writes, 64, is read whole;
 #   a3b an old file whose schema holds a type of 65 nested lists, refused by
-#       this tree's server at the open, in words;
+#       this tree's server at the open, in words; 1.x: it refuses to make the
+#       type, and one of 64 opens and reads;
 #   a4  what the old release writes and this tree no longer takes -- a
 #       stored definition holding 1e400, a vector component of 1e39 --
 #       followed by a new replica and read there as the old primary reads it;
+#       1.x: it refuses to write either, and the furthest numbers it takes
+#       are followed and read so;
 #   b1-b6  archives: the old `fennec archive`'s, plain and sealed (version 1),
 #       verified and restored by the new `fennec`, to the end and to a moment;
 #       the new archiver's, plain, read by the old `fennec`, and sealed
@@ -47,15 +65,19 @@
 #       of itself in words, every file as it was; and the old `fennec backup`
 #       into it, which does not stop -- it adds an image sealed as version 1
 #       -- the new `fennec` refusing the archive naming that image in
-#       RELEASING.md's words and reading it once the image is moved out;
+#       RELEASING.md's words and reading it once the image is moved out; 1.x:
+#       both seal as version 3 and read the other's, either's archiver goes
+#       on with the archive the other's began, and either's backup into it
+#       adds an image both read it with;
 #   c1-c3  the old `fennec backup`, plain and sealed, opened by the new
 #       server; a file the old server wrote, opened and written by the new,
 #       then verified, typed and opened by the old; the new backup opened, or
-#       refused in words by the old `restore` and `verify`, as it was;
+#       refused in words by the old `restore` and `verify`, as it was; 1.x:
+#       the new sealed backup restored by the old `restore`;
 #   d1-d2  an old router over new nodes and a new router over old nodes: a
 #       tenant created, written, copied to its replica, moved and deleted;
 #       the new nodes under the old router, asking no token, run
-#       `--insecure` (`insecure_under`), as g1's;
+#       `--insecure` (`insecure_under`), as d4's and g1's; 1.x: they do not;
 #   d3-d4  RELEASING.md's router and move lines: a tenant created with a
 #       schema declaring the newest kinds of statement, by a new router on a
 #       new node and moved onto an old one, and by an old router on a new
@@ -69,7 +91,9 @@
 #       graceful TERM: what a kill keeps is the power-cut and chaos rigs';
 #   f1-f2  a `github` hook kept with `key delivery`, which RELEASING.md says
 #       the release refuses: a single server's hooks file line, and a
-#       tenant's set kept by an old node, the router and node upgraded;
+#       tenant's set kept by an old node, the router and node upgraded; 1.x:
+#       it refuses both as this tree does, and a hooks file or a set with
+#       `key body` is read by either, an event one took known to the other;
 #   g1-g2  a node serving HTTPS, recorded at https:// by a router of the
 #       other release;
 #   g3-g4  the old replica of a new primary serving HTTPS (RELEASING.md's
@@ -87,14 +111,18 @@
 #       compaction of its own due and a look for it waited out, ending with
 #       the primary's rows, and beside one whose own compaction runs, which
 #       reads the write a field late and, from the primary's next `alter`,
-#       the rows it rewrote a field early, as compatibility.md says;
+#       the rows it rewrote a field early, as compatibility.md says; 1.x:
+#       both compacts keep the places, so the same steps leave every copy its
+#       primary's rows, each write a record, nothing refused and no image;
 #   i1-i2  what a new primary writes, met by the old release: the old
 #       archiver following it through the whole history, its archive verified
 #       by the old `fennec` and what both restores wrote of it opened by the
 #       old server (RELEASING.md's archiver and server lines; a2 holds its
 #       replica's); and `<file>.times`, which the old server leaves as it was
 #       over a write of its own, the new primary then sending its replica,
-#       behind that write, an image rather than the write with no time;
+#       behind that write, an image rather than the write with no time; 1.x:
+#       the old server reads the times and times its write beside them, which
+#       the new primary then sends as a record, with that time;
 #   j1-j4  the release's nodes under a new router beside new nodes, the
 #       mixed state of the order: an old node pair's standby and an old
 #       tenant replica following a new primary node; a tenant's hook set
@@ -105,22 +133,27 @@
 #   k   a node rolled back over the freezes it keeps beside its tenants'
 #       files (`<tenant>.frozen`, compatibility.md, "A 0.2.0 node and a
 #       freeze"), which the old one has no reader of, and upgraded again: the
-#       tenant the old one wrote is let go, the one it did not is held.
+#       tenant the old one wrote is let go, the one it did not is held; 1.x:
+#       1.0.0-rc.1 as 0.2.x, and from 1.0.0 on each holds what the other
+#       froze, by its note, and lets it go at a thaw.
 #
 # Every part is a row of compatibility.md's table of the matrix, and every
-# row a part (the self-test holds the two to one list).
+# row a part, said there of either old side (the self-test holds the two to
+# one list, and a part written as two functions to having both).
 #
 # Not driven, each for its reason (compatibility.md says the same):
 # `token_expired` and a seed sent in parts (#665) are the sync client's,
 # the native library's and the browser module's, neither in the release's
 # tarball nor reachable from a shell -- an old client against a new server
-# is T4's; a copy keeping its primary's write times is driven by no case
-# (b's archivers follow a primary, not a replica of the other release); a
+# is T4's; an archive cut from a copy of the other release, restored to a
+# moment by the times that copy kept, is driven by no case (b's archivers
+# follow a primary; a1b, a2b and i2 hold a 1.x copy's times by
+# `/_changes`); a
 # replica's follow record synced before the follow is answered is e's only
 # as far as a graceful restart reads the copy's role the old node wrote,
 # its durability under a kill being the power-cut rig's; a page's store
-# sealed as version 2, which the release's web client refuses, is the
-# browser module's, not in the machine's tarball; a record the old server
+# sealed as version 2, which 0.2.0's web client refuses, is the
+# browser module's, not in the machine's tarball; a record 0.2.0's server
 # makes again at a place a kill left, beside this tree's `<file>.times`, is
 # the power-cut rig's (i2 stops each server gracefully); OP_MARK, REC_SPILL
 # and REC_LAND as FORMAT says.
@@ -3396,14 +3429,43 @@ case_parts() {
     done | sort -u
 }
 
-# doc_parts ROOT: the parts compatibility.md's table of the matrix names in
-# its first column ("b3, b4"), one a line: the docs say what the matrix
-# drives, and the self-test holds the two to one list.
+# doc_rows ROOT: the rows of compatibility.md's table of the matrix, each its
+# parts ("b3, b4"), what they hold of 0.2.0 and what of a later release.
+doc_rows() {
+    awk '/^\| Case \| Of 0\.2\.0 \| Of a release from 1\.0\.0-rc\.1 on \|$/ { t = 1; next }
+        t && /^\| -/ { next }
+        t && /^\|/ { print; next }
+        t { exit }' "$1/docs/design/compatibility.md"
+}
+
+# doc_parts ROOT: the parts the table names, one a line: the docs say what the
+# matrix drives, and the self-test holds the two to one list.
 doc_parts() {
-    awk '/^\| Case \| What it holds \|$/ { t = 1; next }
-        t && /^\|/ { split($0, cell, "|"); print cell[2]; next }
-        t { exit }' "$1/docs/design/compatibility.md" |
-        tr ',' '\n' | tr -d ' ' | grep -Ev '^-+$' | grep . | sort -u
+    doc_rows "$1" | awk -F'|' '{ print $2 }' | tr ',' '\n' | tr -d ' ' | grep . | sort -u
+}
+
+# doc_unsaid ROOT: the parts of each row that does not say what they hold of
+# 0.2.0, or of a later release, a line a row.
+doc_unsaid() {
+    doc_rows "$1" | awk -F'|' 'NF != 5 || $3 !~ /[^ ]/ || $4 !~ /[^ ]/ { print $2 }' | tr -d ' '
+}
+
+# sides_said: each part of CASES written as two functions has both, each with
+# a line of the part's own: one written for the old release of the day alone
+# would go unsaid beside the other, found in its weekly run. Says what is
+# missing; 1 where anything is.
+sides_said() {
+    local p s bad=0
+    for p in $(case_parts); do
+        declare -F "${p}_02" >/dev/null || declare -F "${p}_1x" >/dev/null || continue
+        for s in 02 1x; do
+            if ! declare -f "${p}_$s" | grep -Eq "^ *held $p "; then
+                echo "compat-matrix: $p is written for one kind of old release and not the other: no ${p}_$s holding it"
+                bad=1
+            fi
+        done
+    done
+    return $bad
 }
 
 # consts ROOT REGEX: every `const NAME: u8` of ROOT's crates/fennec-core/src
@@ -3837,8 +3899,68 @@ self_test() {
         echo "compat-matrix self-test FAILED: sums and changed_files: as it was \"$same\"; changed \"$changed\"; a file \"$file_changed\""
         bad=1
     fi
+    # What stands on the old side, of each release it may be: 0.2.x or a later
+    # one, whether it keeps a move's freeze, and one the matrix holds nothing
+    # of refused rather than read as the oldest.
+    local v said=
+    for v in 0.1.10 0.2.0 0.2.10 1.0.0-rc.1 1.0.0-rc.2 1.0.0-rc.10 1.0.0 1.0.9 1.10.0 2.0.0 1.0 v1.0.0 1.0.0-beta.1 ''; do
+        OLD_VERSION=$v
+        said="$said $v"
+        if ! old_known; then said="$said(unknown)"; continue; fi
+        if old_is_02; then said="$said(0.2.x)"; fi
+        if old_forgets_freezes; then said="$said(forgets)"; fi
+    done
+    if [ "$said" = " 0.1.10(unknown) 0.2.0(0.2.x)(forgets) 0.2.10(0.2.x)(forgets) 1.0.0-rc.1(forgets) 1.0.0-rc.2 1.0.0-rc.10 1.0.0 1.0.9 1.10.0 2.0.0 1.0(unknown) v1.0.0(unknown) 1.0.0-beta.1(unknown) (unknown)" ]; then
+        echo "compat-matrix self-test ok: each release on the old side is 0.2.x or a later one, 1.0.0-rc.1 beside 0.2.x where a freeze is concerned, and a version of another form or before 0.2.0 is neither"
+    else
+        echo "compat-matrix self-test FAILED: what stands on the old side:$said"
+        bad=1
+    fi
+    # A part written as two functions is said by the old side's own, and one
+    # written for one side alone fails the run beside the other.
+    t13_02() { held t13 "of 0.2.x"; }
+    t13_1x() { held t13 "of a later release"; }
+    t14_02() { held t14 "of 0.2.x"; }
+    case_t_sided() { sided t13; }
+    case_t_half() { sided t14; }
+    OLD_VERSION=0.2.0
+    expect "a part of two sides is said as 0.2.x has it" 0 '^t13 ok: of 0\.2\.x$' "t_sided:t13" "t_half:t14"
+    OLD_VERSION=1.0.0-rc.1
+    expect "a part of two sides is said as a later release has it, a candidate among them" 0 '^t13 ok: of a later release$' "t_sided:t13"
+    OLD_VERSION=1.0.0
+    expect "a part written for one side alone fails beside the other, by its name" 1 'parts not held: t14$' "t_half:t14"
+    if out=$(sides_said); then
+        echo "compat-matrix self-test ok: every part written as two functions has both, each holding it"
+    else
+        echo "compat-matrix self-test FAILED: $out"
+        bad=1
+    fi
+    if out=$(unset -f b5_1x && f2_02() { true; } && sides_said) ||
+        [ "$(grep -c 'no b5_1x holding it\|no f2_02 holding it' <<<"$out")" != 2 ]; then
+        echo "compat-matrix self-test FAILED: a part with one of its two functions gone, or saying nothing, passed or failed in other words: $out"
+        bad=1
+    else
+        echo "compat-matrix self-test ok: a part with one of its two functions gone, or saying nothing, fails, naming it"
+    fi
+    # A write an old release does not read is one of UNKNOWN_TO_OLD for as
+    # long as the release is from before the one that reads it first.
+    if (
+        UNKNOWN_TO_OLD=("drop collection scratch|1.1.0|record kind 15|a word more")
+        OLD_VERSION=1.0.9
+        [ "$(unknown_entry "drop collection scratch")" = "record kind 15|a word more" ] &&
+            unknown_entry >/dev/null && ! unknown_entry "drop statement gone" >/dev/null || exit 1
+        OLD_VERSION=1.1.0
+        ! unknown_entry "drop collection scratch" >/dev/null && ! unknown_entry >/dev/null
+    ) && out=$(UNKNOWN_TO_OLD=("drop collection scratch|1.1.0|record kind 15") && check_tables "$ROOT") &&
+        ! out=$(UNKNOWN_TO_OLD=("drop collection scratch|record kind 15") && check_tables "$ROOT") &&
+        grep -q 'names no release that reads it first' <<<"$out"; then
+        echo "compat-matrix self-test ok: a write an old release does not read is unknown to those before the release it names, and an entry naming none fails"
+    else
+        echo "compat-matrix self-test FAILED: UNKNOWN_TO_OLD by its release: $out"
+        bad=1
+    fi
     # The parts the run is held to are the ones compatibility.md's table
-    # says it drives, both ways.
+    # says it drives, both ways, each said there of either old side.
     if out=$(same_list "a part of CASES and a row of compatibility.md's table of the matrix" \
         "$(case_parts)" "$(doc_parts "$ROOT")"); then
         echo "compat-matrix self-test ok: every part of CASES has its row in compatibility.md's table, and every row a part"
@@ -3852,6 +3974,23 @@ self_test() {
         bad=1
     else
         echo "compat-matrix self-test ok: a row of compatibility.md's table naming no part fails"
+    fi
+    out=$(doc_unsaid "$ROOT")
+    if [ -z "$out" ]; then
+        echo "compat-matrix self-test ok: every row of compatibility.md's table says what its parts hold of 0.2.0 and of a later release"
+    else
+        echo "compat-matrix self-test FAILED: compatibility.md's table does not say of both what these hold: $out"
+        bad=1
+    fi
+    mkdir -p "$WORK/doc/docs/design"
+    sed -E 's/^(\| e \|.*\|).*\|$/\1 |/; s/^(\| k \|).*(\|[^|]*\|)$/\1 \2/' "$ROOT/docs/design/compatibility.md" \
+        >"$WORK/doc/docs/design/compatibility.md"
+    out=$(doc_unsaid "$WORK/doc" | tr '\n' ' ')
+    if [ "$out" = "e k " ]; then
+        echo "compat-matrix self-test ok: a row with one of its two sides empty fails, by its parts"
+    else
+        echo "compat-matrix self-test FAILED: rows with a side emptied, e and k, were told as: $out"
+        bad=1
     fi
     if out=$(check_tables "$ROOT"); then
         echo "compat-matrix self-test ok: every table names every code of the tree, and every line a code it has"
