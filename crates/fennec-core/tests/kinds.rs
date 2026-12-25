@@ -1107,9 +1107,9 @@ fn two_columns_are_ordered_where_the_engine_reads_what_they_hold() {
     assert_eq!(refused, (6 + 2 * 3 + 2 + 1) * 2 * 4);
 }
 
-/// Each function the language calls answers a kind the check knows, or one
-/// of its arguments': one added with neither (`ANSWERS`, `Asked::kinds`)
-/// would be ordered beside anything, every row or none.
+/// Each function the language calls answers a kind the check knows, or its
+/// arguments': one added with no row in the check's table (`ANSWERS`) would
+/// be ordered beside anything, every row or none.
 #[test]
 fn every_function_s_answer_is_of_a_kind_the_check_knows() {
     fennec_ql::install();

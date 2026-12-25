@@ -120,8 +120,8 @@ beside a value or another field never of its kind is refused, once a
 statement, by each way a statement comes in (`Database::kinds_held`), of
 the statement as sent and once a token's rules let it through, never by the
 engine's entries, which the rules' own literals pass; a new way in owes its
-line, a function a row of `ANSWERS` or an arm of `Asked::kinds`, a new
-spelling of an order its word in fennec-http's `api::orders`.
+line, a function its row in `ANSWERS`, a new spelling of an order its word in
+fennec-http's `api::orders`.
 
 **[The shell runs a statement once nothing after it can go on with
 it](../../docs/design/fennecql.md#the-shell)** (`fennec_ql::reading`). A new

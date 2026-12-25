@@ -1067,22 +1067,21 @@ argument refused the same value.
 
 What is asked is the kinds a side may be of, a set of them (`Asked::kinds`):
 a declared field's, `id`'s, a column's that a `having` or an `order` names,
-`new.f`'s in an upsert's pairs, a function's whose answers are of one kind
-whatever it is given (`ANSWERS`: `len`, `distance`, the counts, `now()`),
-one's whose answer is one of its arguments' (`coalesce`, `max`, `lower`,
-`bucket`, a `case`'s values), and a sum's, a difference's, a product's or a
-quotient's of such sides as `query::arith` works it out: `a * 2` a number,
-`at + 1000` a time, `t + 'x'` a text. A value written or handed over beside
-it must be of one of them (`beside`), and another such side share one
-(`meet`), by the kinds the engine orders by what they hold (`with`,
-`Value::cmp_read`'s own, which `tests/kinds.rs` holds to it column by
-column): the numbers and a time, a text and bytes, every list; a text beside
-a time must name one. What stays: `=`, `!=` and `in`, which find a value of
-another kind equal to none, an answer (`a = $1 or b = $1` is written so); a
-json field and a path into one, which hold any kind and need an order between
-them; what may be of several kinds, `coalesce(n, t)`, or of any, a function
-an embedder registered; a text field beside a time, read row by row; a
-`null`, ordered beside nothing.
+`new.f`'s in an upsert's pairs, a function's (`ANSWERS`) -- one kind whatever
+it is given, `len`, `distance`, the counts, `now()`, or its arguments',
+`coalesce`, `max`, `lower`, `bucket`, a `case`'s values -- and a sum's, a
+difference's, a product's or a quotient's of such sides as `query::arith`
+works it out: `a * 2` a number, `at + 1000` a time, `t + 'x'` a text. A value
+written or handed over beside it must be of one of them (`beside`), and
+another such side share one (`meet`), by the kinds the engine orders by what
+they hold (`NEXT`, `Value::cmp_read`'s own, which `tests/kinds.rs` holds to
+it column by column): the numbers and a time, a text and bytes, every list; a
+text beside a time must name one. What stays: `=`, `!=` and `in`, which find
+a value of another kind equal to none, an answer (`a = $1 or b = $1` is
+written so); a json field and a path into one, which hold any kind and need
+an order between them; what may be of several kinds, `coalesce(n, t)`, or of
+any, a function an embedder registered; a text field beside a time, read row
+by row; a `null`, ordered beside nothing.
 
 Arithmetic and `coalesce` stayed at first, as of a kind not known: `a * 2 <
 $1` handed `"5"` was every row, as `a < $1` had been, and `a < coalesce($1,
@@ -1116,15 +1115,17 @@ coming of a text that says so.
 
 Counted single-stepped on an M1 (`tools/instr/trace.py`), the thirtieth
 request, fennecdb's own code: a `get ... where n < $1 order n limit 10` over
-`/query` 19 106 -> 19 658 instructions, some 410 of them the walk's, and
+`/query` 19 102 -> 19 697 instructions, some 460 of them the walk's, and
 through the native library's `run`, which reads its text anew each time and
-so walks what it says, 24 982 -> 25 565. A `set` by id over `/query` went
-13 080 -> 13 283 and a `put` of one document 12 215 -> 12 352, the walk no
+so walks what it says, 24 982 -> 25 606. A `set` by id over `/query` went
+13 080 -> 13 285 and a `put` of one document 12 215 -> 12 354, the walk no
 part of either: the names a `set` reads held to its collection
 ([writes.md](writes.md#arithmetic-in-set)) and the parameters counted
 ([fennecql.md](fennecql.md#parameters-counted)). Below the check, through
 `Database::execute`, the `get` is what it was. In the browser module the
-walk is 3.8 KB of code.
+check is 5.5 KB of code, 1.1 of it since it works out what an expression
+comes to; written with an `==` between two expressions, to tell `-a` from `a
+* b`, it was 4 KB more.
 
 A definition is asked as it is made (`definition_kinds`), of a value of the
 type of each parameter, claim and place of a row it reads (`call.rs`'s
