@@ -1604,7 +1604,7 @@ of nine strides. A map draws once and is one for as long as its database is
 open, so a server met it by its luck at the open and kept it. The median
 number paid for it: ids laid evenly, as an unmultiplied stride lays them,
 collide less than ids thrown at random, 1.0 groups a hit and 1.6 a miss
-against 1.1 and 2.0, a hit of 1 to 3 ns more on an M1. A test of one drawn
+against 1.1 and 2.0, a hit 1 to 3 ns more on an M1 and a miss 4 to 12. A test of one drawn
 number a stride had failed one CI run in a hundred, which is how it was
 found. So rows in the map before and after this gained: at
 snowflake ids `match` 1 115 -> 665 us, a filtered one 808 -> 408, a
