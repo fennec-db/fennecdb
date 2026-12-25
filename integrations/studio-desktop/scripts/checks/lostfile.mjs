@@ -87,11 +87,11 @@ const said = await waitStudio(w.key, w.n, 2000).then(
 );
 log(said);
 assert.match(said, /^the main process: answered in \d+ ms/m);
-const files = /^its page: complete, nothing drawn; came: (?<came>[^;]*); lost: (?<lost>[^;]*); neither: (?<neither>[^;]*)$/m.exec(said)?.groups;
+const files = /^its page: http\S+\/_studio\/, complete, nothing drawn; came: (?<came>[^;]*); refused: none; lost: (?<lost>[^;]*); neither: (?<neither>[^;]*)$/m.exec(said)?.groups;
 assert.ok(files, 'what became of the page and its files');
 assert.ok(files.came.includes('/_studio/app.css') && !files.came.includes(SCRIPT), 'its stylesheet came, and not its script');
 assert.ok((WIN ? files.lost : files.lost + files.neither).includes(SCRIPT), 'its script is named as lost, or on WebKit, which lists no failed file, as neither');
-assert.match(said, new RegExp(`^its page said it lost: .*${SCRIPT.replace('.', '\\.')} at \\d+ ms.*; loaded again \\d+ times$`, 'm'));
+assert.match(said, new RegExp(`^its page said it lost: .*${SCRIPT.replace('.', '\\.')} \\(script\\) at \\d+ ms.*; loaded again \\d+ times$`, 'm'));
 assert.match(said, /^its page threw: .*thrown by the check/m);
 assert.match(said, /^its server, asked for app\.js by this check: no answer/m, 'the way to its server gives the script to no one');
 assert.equal(lastState(w.key).title, 'fennec studio', "the page's own title: its script never ran");

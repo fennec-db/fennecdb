@@ -1643,7 +1643,10 @@ has.
   "occasionally fails" and is asked again 500 ms later), which each studio
   window, a browser of its own started cold, could meet as its page loads.
   Nothing kept says it was that. What would is in the reports from now on:
-  every file waiting lost at one moment, or one alone.
+  every file waiting lost at one moment, or one alone. A script's `error`
+  comes for any module it imports and names the script, so one module lost is
+  two lines, its own by its `modulepreload` and `app.js` by `script`: what named
+  each file is said with it.
 
   On Windows the app loads such a page again (`loadAgainIfLost`, lostfile.ts).
   The preload hears the `error` of each script and link of the page and says it
@@ -1688,15 +1691,18 @@ has.
 
   `lostfile` holds it with a page whose script is taken from it, on Windows by
   the studio there after one load again and by no more than three where the
-  script never comes. On every system it holds, too, what the next such
-  failure says. A failed `waitStudio` or `waitWindow` asks (`whoAnswers`) and
-  prints a line each: when each window was last heard; whether the main
-  process answers, and the longest it was ever held; whether the page drew,
-  which of its files came and which were lost, when, and what its script
-  threw; what its server answers the check; and on Windows, where the main
-  process does not answer, what each of its threads waits on (no stack: the
-  runners have no tool that reads another process's). A window loaded again is
-  named after its check with every file it had lost, since that check passes.
+  script never comes. On every system it holds, too, what the next such failure
+  says. A failed `waitStudio` or `waitWindow` says what it waited for at once,
+  as its check may be killed before the rest, then asks (`whoAnswers`) and
+  prints a line each: when each window was last heard; whether the main process
+  answers, and the longest it was ever held; what the page shows (the browser's
+  own error page names the network's error), which of its files came, which its
+  server refused and which were lost, when, and what its script threw, or that
+  nothing of it committed; what its server answers the check; and on Windows,
+  where the main process does not answer, what each of its threads waits on (no
+  stack: the runners have no tool that reads another process's). A window
+  loaded again is named after its check with every file it had lost, since that
+  check passes.
 
 Desktop integration (phase 3 of #578). A `.fennec` opens from Explorer and a
 file manager, the app registers itself for that, the menus' keys, the last

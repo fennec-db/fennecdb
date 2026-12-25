@@ -68,6 +68,7 @@ test("a window that committed late: when, where its first state says its request
 
 const whoAnswers: (key: string, after?: number, ms?: number) => Promise<string> = lib.whoAnswers;
 const loadsAgain: () => string[] = lib.loadsAgain;
+const isMain: (p: { command: string }) => boolean = lib.isMain;
 
 /** The app's half of what a check asks (testhooks.ts): each command it sends handed to `answer`, whose reports are written. */
 async function withApp<T>(answer: (c: any) => object[], f: () => Promise<T>): Promise<T> {
@@ -114,16 +115,44 @@ async function withServer<T>(f: (origin: string) => Promise<T>): Promise<T> {
 test("a window left blank in an app that goes on: the app answers, the page names the file it lost, its server has it", async () => {
 	await withServer(async (origin) => {
 		report(blank(origin));
-		const value = { ready: "complete", drew: false, came: ["/_studio/app.css", "/_studio/dom.js"], lost: [{ file: "/_studio/app.js", ms: 40 }], neither: ["/_studio/values.js"] };
+		const value = { at: `${origin}/_studio/`, ready: "complete", text: "", came: ["/_studio/app.css", "/_studio/dom.js"], refused: [], lost: [{ file: "/_studio/app.js", ms: 40 }], neither: ["/_studio/values.js"] };
 		const said = await withApp((c) => (c.cmd === "ping" ? [pong(c)] : [files(c, value)]), () => whoAnswers(KEY));
 		const [last, main, page, server, ...more] = said.split("\n");
 		const ago = /^last heard: file:D:\\data\\other\.fennec, state, (\d+\.\d) s before; launcher, page-text, (\d+\.\d) s before$/.exec(last!);
 		assert.ok(ago && Number(ago[1]) >= 90 && Number(ago[2]) >= 89.9, last);
 		assert.match(main!, /^the main process: answered in \d+ ms, never held longer than 37 ms \(3\.1 s in\)$/);
-		assert.equal(page, "its page: complete, nothing drawn; came: /_studio/app.css, /_studio/dom.js; lost: /_studio/app.js at 40 ms; neither: /_studio/values.js");
+		assert.equal(page, `its page: ${origin}/_studio/, complete, nothing drawn; came: /_studio/app.css, /_studio/dom.js; refused: none; lost: /_studio/app.js at 40 ms; neither: /_studio/values.js`);
 		assert.match(server!, /^its server, asked for app\.js by this check: 200 with 9 bytes, in \d+ ms$/);
 		assert.deepEqual(more, []);
 	});
+});
+
+test("a page the browser drew itself is told by its address and its words, and a file the server refused by its status", async () => {
+	report(blank("http://127.0.0.1:1"));
+	const value = { at: "chrome-error://chromewebdata/", ready: "complete", text: "This page isn’t working ERR_EMPTY_RESPONSE", came: [], refused: [{ file: "/_studio/app.js", status: 503 }], lost: [], neither: [] };
+	const said = await withApp((c) => (c.cmd === "ping" ? [pong(c)] : [files(c, value)]), () => whoAnswers(KEY, 0, 100));
+	assert.match(said, /^its page: chrome-error:\/\/chromewebdata\/, complete, drawn: "This page isn’t working ERR_EMPTY_RESPONSE"; came: none; refused: \/_studio\/app\.js \(503\); lost: none; neither: none$/m);
+});
+
+test("a window nothing of which committed has no page to ask, and none is said to be stuck", async () => {
+	report(blank("http://127.0.0.1:1").filter((l) => l.what === "window-opened" || l.what === "will-navigate"));
+	const sent: string[] = [];
+	const said = await withApp((c) => (sent.push(c.cmd), c.cmd === "ping" ? [pong(c)] : []), () => whoAnswers(KEY, 0, 100));
+	assert.match(said, /^its page: nothing of it committed, so there is none to ask$/m);
+	assert.deepEqual(sent, ["ping"]);
+});
+
+test("the app's main process is told from the browsers it started, which name it (job 159720984985's, each cut as it was kept)", () => {
+	const app = "C:\\Users\\runneradmin\\AppData\\Local\\dev.fennecdb.studio.test\\stable\\app";
+	const webview = "C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.55\\msedgewebview2.exe";
+	const main = `${app}\\bin\\bun.exe ${app}\\bin\\..\\Resources\\main.js`;
+	const kept = [
+		main,
+		`${webview} --embedded-browser-webview=1 --webview-exe-name=bun.exe --webview-exe-version=1.4.0 --user-data-dir="C:\\Users\\`,
+		`${webview} --type=crashpad-handler --user-data-dir=C:\\Users\\runneradmin\\AppData\\Local\\dev.fennecdb.studio.test\\stable\\Web`,
+		`${app}\\Resources\\app\\bin\\fennec-server.exe --file D:\\a\\_temp\\fennec-desktop-checks\\data\\bk.fennec --http 127.0.0.1:0 --sync 250 --studio --replication-buffer 1 --exit-on-stdin-close`,
+	];
+	assert.deepEqual(kept.filter((command) => isMain({ command })), [main]);
 });
 
 test("an app held for good, its server gone: each said, within its bound", async () => {
@@ -146,32 +175,39 @@ test("a page that does not answer: the main process is asked again, which says w
 });
 
 /** What the page's preload says of a file that did not come (src/bun/lostfile.ts), as the test variant reports it. */
-const fileLost = (file: string, again: boolean, ms: number) => ({ at: Date.now(), what: "page", key: KEY, detail: { type: "file-lost", url: file && `http://127.0.0.1:1${file}`, again, ms } });
+const fileLost = (file: string, by: string, again: boolean, ms: number) => ({ at: Date.now(), what: "page", key: KEY, detail: { type: "file-lost", url: file && `http://127.0.0.1:1${file}`, by, again, ms } });
 const again = (tries: number) => ({ at: Date.now(), what: "load-again", key: KEY, tries });
 
 test("a page loaded again and lost each time says every file, and what its script threw", async () => {
-	report([...blank("http://127.0.0.1:1"), fileLost("/_studio/dom.js", false, 39), fileLost("/_studio/app.js", true, 40), again(1), { at: Date.now(), what: "page", key: KEY, detail: { type: "page-error", message: "x is not defined" } }]);
+	report([...blank("http://127.0.0.1:1"), fileLost("/_studio/dom.js", "modulepreload", false, 39), fileLost("/_studio/app.js", "script", true, 40), again(1), { at: Date.now(), what: "page", key: KEY, detail: { type: "page-error", message: "x is not defined" } }]);
 	const said = await withApp((c) => (c.cmd === "ping" ? [pong(c)] : []), () => whoAnswers(KEY, 0, 50));
-	assert.match(said, /its page said it lost: \/_studio\/dom\.js at 39 ms, \/_studio\/app\.js at 40 ms; loaded again 1 times/);
+	assert.match(said, /its page said it lost: \/_studio\/dom\.js \(modulepreload\) at 39 ms, \/_studio\/app\.js \(script\) at 40 ms; loaded again 1 times/);
 	assert.match(said, /its page threw: x is not defined/);
 });
 
 test("a window the app mended is named with the files it had lost, though its check passed; a healthy run names none", () => {
-	report([...before, fileLost("/_studio/app.js", true, 40), fileLost("/_studio/dom.js", false, 41), again(1), { ...again(1), key: "store:dropped" }]);
+	report([...before, fileLost("/_studio/app.js", "script", true, 40), fileLost("/_studio/dom.js", "modulepreload", false, 41), again(1), { ...again(1), key: "store:dropped" }]);
 	assert.deepEqual(loadsAgain(), [
-		`${KEY}: its page was loaded again (1), having lost /_studio/app.js at 40 ms, /_studio/dom.js at 41 ms`,
+		`${KEY}: its page was loaded again (1), having lost /_studio/app.js (script) at 40 ms, /_studio/dom.js (modulepreload) at 41 ms`,
 		"store:dropped: its page was loaded again (1), its first load ended with nothing committed",
 	]);
-	report([...before, fileLost("", false, 12)]);
+	report([...before, fileLost("", "script", false, 12)]);
 	assert.deepEqual(loadsAgain(), []);
 });
 
-test("a wait for a studio that failed says where its load stood, then who answered", async () => {
+test("a wait for a studio that failed says where its load stood, before it asks anyone, then who answered", async (t) => {
 	report(blank("http://127.0.0.1:1"));
+	const log = t.mock.method(console, "log", () => {});
+	let first: unknown;
+	const answer = (c: any) => {
+		first ??= log.mock.calls[0]?.arguments[0];
+		return c.cmd === "ping" ? [pong(c)] : [files(c, { at: "", ready: "complete", text: "", came: [], refused: [], lost: [], neither: [] })];
+	};
 	await assert.rejects(
-		withApp((c) => (c.cmd === "ping" ? [pong(c)] : [files(c, { ready: "complete", drew: false, came: [], lost: [], neither: [] })]), () => lib.waitStudio(KEY, 0, 50)),
+		withApp(answer, () => lib.waitStudio(KEY, 0, 50)),
 		(e: Error) => /timeout waiting for the studio loaded in .*first state 15\.6 s, loaded not yet[^]*--- asked once the wait had failed ---\nlast heard: [^]*the main process: answered/.test(e.message),
 	);
+	assert.match(String(first), /^timeout waiting for the studio loaded in .*first state 15\.6 s, loaded not yet[^\n]*$/, "one line, there when the app was first asked");
 });
 
 /** The main window's HTML drawn as it comes, before its script has run: its words macOS's, no version. */

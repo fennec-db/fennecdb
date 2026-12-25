@@ -133,9 +133,9 @@ bounded at 90 s (`STUDIO_MS`), set from that spread, never a sleep, the main
 window's too, the answer its page asks for bounded from its load
 (`waitLauncher`); a failed
 one says that window's own steps (`loadSteps`, `pageSteps`), the app's log being
-buffered, and who of the app still answers when asked (`whoAnswers`), and a
-window loaded again is named after its check with the files it lost
-(`loadsAgain`). On the arm64 runner its provisioner's WSL poll, whose install
+buffered, and, for a studio window, who of the app still answers when asked
+(`whoAnswers`); a window loaded again is named after its check with the files it
+lost (`loadsAgain`). On the arm64 runner its provisioner's WSL poll, whose install
 prompt comes over the window in front every 90 s whichever host its console
 has, is paused for the job and the prompt closed, never a key sent to it, the
 poll resumed by the job's last step (`desktop.yml`); the unit tests ask

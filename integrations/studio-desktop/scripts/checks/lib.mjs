@@ -132,13 +132,14 @@ export const POWERSHELL = WIN ? ((process.env.PATH ?? '').split(delimiter).some(
  * Every process on the machine: {pid, ppid, rss (KB), command}, and on Windows
  * `started` (ms since 1970): a parent pid there is the one the creator had,
  * never changed after it ends, and pids are handed out again, so a parent is
- * the one its pid names only if it started first (checks/tree.mjs).
+ * the one its pid names only if it started first (checks/tree.mjs). It throws
+ * where the system has not listed them within `ms`.
  */
-export function procs() {
+export function procs(ms = 30000) {
   if (WIN) {
     // No ps: the command lines are WMI's. A program's path comes quoted, and is taken out of its quotes.
     const ps = "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2} {3} {4}' -f $_.ProcessId, $_.ParentProcessId, [int64]($_.WorkingSetSize / 1024), $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }), $_.CommandLine }";
-    return execSync(`${POWERSHELL} -NoProfile -NonInteractive -Command "${ps}"`, { maxBuffer: 1 << 26, timeout: 30000 })
+    return execSync(`${POWERSHELL} -NoProfile -NonInteractive -Command "${ps}"`, { maxBuffer: 1 << 26, timeout: ms })
       .toString()
       .split(/\r?\n/)
       .map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(l))
@@ -147,7 +148,7 @@ export function procs() {
   }
   // A bound: a `ps` that hangs would otherwise hang the check, and a hosted runner's own cleanup with it.
   // procps' `args` is BSD's `command`, the whole command line.
-  return execSync(MAC ? 'ps -axww -o pid=,ppid=,rss=,command=' : 'ps axww -o pid=,ppid=,rss=,args=', { maxBuffer: 1 << 26, timeout: 30000 })
+  return execSync(MAC ? 'ps -axww -o pid=,ppid=,rss=,command=' : 'ps axww -o pid=,ppid=,rss=,args=', { maxBuffer: 1 << 26, timeout: ms })
     .toString()
     .split('\n')
     .map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(l))
@@ -243,8 +244,8 @@ const handServer = (command) =>
  * WebView2's processes are told the store they use there (`--user-data-dir`),
  * and outlive the app by a moment.
  */
-export const mine = () =>
-  procs().filter((p) =>
+export const mine = (ms) =>
+  procs(ms).filter((p) =>
     MAC
       ? p.command.startsWith(APP) || handServer(p.command)
       : same(p.command).includes(same(APP)) || same(p.command).includes(same(USER_DATA)) || same(p.command).includes(same(BUILT)) || handServer(p.command),
@@ -404,8 +405,8 @@ export function loadSteps(key, after = 0) {
   return `${steps.join(', ')}${nav ? `; its request left ${nav.request} ms after its navigation began` : ''}${last ? `; its page last titled ${JSON.stringify(last.title)}` : ''}`;
 }
 
-/** The files a page said it lost as it loaded (src/bun/lostfile.ts), in its reports `its`, each with when. */
-const lostIn = (its) => its.filter((l) => l.detail?.type === 'file-lost').map((l) => `${l.detail.url.replace(/^https?:\/\/[^/]+/, '') || 'a script of its own text'} at ${l.detail.ms} ms`).join(', ');
+/** The files a page said it lost as it loaded (src/bun/lostfile.ts), in its reports `its`, each with what named it (`script` for any module of its script too) and when. */
+const lostIn = (its) => its.filter((l) => l.detail?.type === 'file-lost').map((l) => `${l.detail.url.replace(/^https?:\/\/[^/]+/, '') || 'a script of its own text'} (${l.detail.by}) at ${l.detail.ms} ms`).join(', ');
 
 /**
  * What each studio window's page was loaded again for, in the reports there
@@ -443,15 +444,16 @@ async function ping(ms) {
 }
 
 /**
- * Run in a studio window's page (`whoAnswers`): whether it drew, and which of
- * the files it asked for came, which were lost, and which of those it names
- * the engine counts as neither (one still out, or lost on WebKit, which lists
- * no failed one).
+ * Run in a studio window's page (`whoAnswers`): its address and the start of
+ * what it shows, as the browser's own error page is drawn too and names the
+ * network's error; and which of the files it asked for came, which the server
+ * refused, which were lost, and which of those it names the engine counts as
+ * none of these (one still out, or lost on WebKit, which lists no failed one).
  */
 const PAGE_FILES = `const name = (u) => u.replace(location.origin, '');
 const got = performance.getEntriesByType('resource').map((e) => ({ file: name(e.name), status: e.responseStatus, ms: Math.round(e.responseEnd) }));
 const named = [...document.querySelectorAll('script[src], link[href]:not([rel=icon])')].map((e) => name(e.src || e.href));
-return { ready: document.readyState, drew: document.body.innerText.trim() !== '', came: got.filter((f) => f.status !== 0).map((f) => f.file), lost: got.filter((f) => f.status === 0), neither: [...new Set(named)].filter((n) => !got.some((f) => f.file === n)) };`;
+return { at: location.href, ready: document.readyState, text: document.body.innerText.replace(/\\s+/g, ' ').trim().slice(0, 300), came: got.filter((f) => f.status !== 0 && !(f.status >= 400)).map((f) => f.file), refused: got.filter((f) => f.status >= 400), lost: got.filter((f) => f.status === 0), neither: [...new Set(named)].filter((n) => !got.some((f) => f.file === n)) };`;
 
 /**
  * Windows: each thread of process `pid`: running, or what it waits on, and the
@@ -463,6 +465,16 @@ export function threads(pid, run = runPowershell) {
   return askPowershell(`the threads of ${pid} were not listed`, ps, run);
 }
 
+/** Whether `p`, of the app's processes on Windows, is its main one: Bun itself, whose name each WebView2 browser it started carries too (`--webview-exe-name=bun.exe`). */
+export const isMain = (p) => /[\\/]bun\.exe(\s|$)/i.test(p.command);
+/**
+ * How long `whoAnswers` gives each PowerShell it asks, which holds the check
+ * while it runs. A listing of the processes took 8.3 s on one slow arm64 runner
+ * and did not end in 30 s later in its job (156707767460); in the 18 other jobs
+ * kept, 1.1 s at the most.
+ */
+const ASKED_MS = 15000;
+
 /**
  * Who of the app still answers, asked once the wait for studio window `key`
  * (its reports after the `after`th) has failed: a line each. A window whose
@@ -472,8 +484,9 @@ export function threads(pid, run = runPowershell) {
  * the causes apart: the main process held (no answer, and on Windows what
  * its threads wait on), the page's script lost or still out, a page that has
  * every file and drew nothing (it threw, or waits for its server's answer),
- * and a server that does not answer. Each is given `ms`, so none holds the
- * check.
+ * and a server that does not answer. Each is given `ms`; where the main process
+ * gives no answer, Windows is asked for the app's processes and then for its
+ * threads, ASKED_MS each.
  */
 export async function whoAnswers(key, after = 0, ms = 5000) {
   const all = lines();
@@ -484,7 +497,10 @@ export async function whoAnswers(key, after = 0, ms = 5000) {
 
   const main = await ping(ms);
   said.push(`the main process: ${main ?? `no answer in ${ms / 1000} s`}`);
-  if (main) {
+  if (main && !its.some((l) => l.what === 'did-commit-navigation')) {
+    // The window still holds its first, blank document, which has no bridge to answer over: asked, it read as a stuck page.
+    said.push('its page: nothing of it committed, so there is none to ask');
+  } else if (main) {
     const id = sendEval(key, PAGE_FILES);
     const page = (await heard((l) => l.detail?.type === 'eval' && l.detail.id === id, ms))?.detail;
     const threw = its.filter((l) => l.detail?.type === 'page-error').map((l) => l.detail.message);
@@ -492,7 +508,7 @@ export async function whoAnswers(key, after = 0, ms = 5000) {
     if (page?.ok) {
       const v = page.value;
       const files = (list) => (list.length ? list.join(', ') : 'none');
-      said.push(`its page: ${v.ready}, ${v.drew ? 'drawn' : 'nothing drawn'}; came: ${files(v.came)}; lost: ${files(v.lost.map((f) => `${f.file} at ${f.ms} ms`))}; neither: ${files(v.neither)}`);
+      said.push(`its page: ${v.at}, ${v.ready}, ${v.text ? `drawn: ${JSON.stringify(v.text)}` : 'nothing drawn'}; came: ${files(v.came)}; refused: ${files(v.refused.map((f) => `${f.file} (${f.status})`))}; lost: ${files(v.lost.map((f) => `${f.file} at ${f.ms} ms`))}; neither: ${files(v.neither)}`);
     } else {
       // Electrobun runs a script on the window's thread and holds the main process till it has: asked again, it says which of the two is stuck.
       said.push(`its page: ${page ? `answered with ${page.value}` : `no answer in ${ms / 1000} s; the main process, asked again: ${(await ping(ms)) ?? 'no answer'}`}`);
@@ -501,7 +517,7 @@ export async function whoAnswers(key, after = 0, ms = 5000) {
     if (threw.length) said.push(`its page threw: ${threw.join('; ')}`);
   } else if (WIN) {
     try {
-      for (const p of mine().filter((p) => /bun\.exe/i.test(p.command))) said.push(`its threads (${p.pid}): ${threads(p.pid).join('; ')}`);
+      for (const p of mine(ASKED_MS).filter(isMain)) said.push(`its threads (${p.pid}): ${threads(p.pid, (script) => runPowershell(script, ASKED_MS)).join('; ')}`);
     } catch (e) {
       said.push(e.message);
     }
@@ -524,6 +540,8 @@ async function orWhoAnswers(wait, key, after) {
   try {
     return await wait;
   } catch (e) {
+    // Said before any answer is waited for: a check killed meanwhile (run.mjs's LIMIT_MS) said nothing of what had failed.
+    log(e.message.split('\n', 1)[0]);
     const answers = await whoAnswers(key, after).catch((x) => `not all asked: ${x.message}`);
     throw new Error(`${e.message}\n--- asked once the wait had failed ---\n${answers}`);
   }
@@ -758,7 +776,7 @@ export const WEBKIT = STORES[0];
 export const partitionDir = (partition) => join(USER_DATA, 'WebView2', 'Partitions', partition.replace(/^persist:/, ''));
 
 /** A script of the checks' own through PowerShell, as Node's spawnSync answers it. */
-const runPowershell = (script) => spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 60000 });
+const runPowershell = (script, ms = 60000) => spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: ms });
 
 /**
  * Windows: the lines `script` writes. A script that failed throws, saying
