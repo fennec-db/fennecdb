@@ -239,10 +239,14 @@ looking for `INT`, `CHAR` or `TEXT` anywhere in them, and so did `create
 table`: `email text uniqe` was a text, `a int nto null` an int, and the rule
 was lost for good while the answer said the table was made. One word is read
 so still, as a SQLite file's column of it imports; several are read where each
-is one of SQLite's or MySQL's (`sqltypes::declared`, `WORDS`) or the whole is
-PostgreSQL's name. A type's parentheses hold numbers, a vector's its dimension
+is one of SQL's, SQLite's or MySQL's (`sqltypes::declared`, `WORDS`) or the
+whole is PostgreSQL's name. A type's parentheses hold numbers, and SQL
+Server's and Oracle's word of a length, `nvarchar(max)`, `varchar2(80 byte)`; a
+vector's its dimension
 alone -- `vector(3, f16)` was 32-bit floats -- and a column's `as (..)` is the
-computed value `generated always as (..)` was refused as. `fennec import`
+computed value `generated always as (..)` was refused as. SQL Server's
+`identity`, with `(1, 1)` or alone, is `serial`'s sequence, a row's `id`'s; any
+other count is refused, no row being given it. `fennec import`
 keeps reading a file's declarations as SQLite does, whatever they are.
 
 **Units, numbers and names.** `1M` is a month to whoever writes one and was a

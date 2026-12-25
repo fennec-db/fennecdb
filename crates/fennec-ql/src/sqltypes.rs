@@ -83,12 +83,13 @@ pub fn postgres(name: &str, args: &[i64]) -> Option<Mapped> {
     })
 }
 
-/// The words SQLite's and MySQL's types of several are made of: `unsigned big
-/// int`, `varying character`, `int unsigned zerofill`, `long varchar`, and
-/// `decimal unsigned`, which is told there is no decimal.
+/// The words SQL's, SQLite's and MySQL's types of several are made of:
+/// `unsigned big int`, `nchar varying`, `character large object`, `int
+/// unsigned zerofill`, `varchar binary`, `long varchar`, and `decimal
+/// unsigned`, which is told there is no decimal.
 const WORDS: &str = "int|integer|tinyint|smallint|mediumint|bigint|big|unsigned|signed|\
-    zerofill|real|float|double|precision|char|character|varchar|varying|native|national|long|\
-    decimal|numeric";
+    zerofill|real|float|double|precision|char|nchar|character|varchar|varying|native|national|\
+    long|large|object|binary|decimal|numeric";
 
 /// The type of a column of SQL's `create table`, lowercased and its modifiers
 /// apart as [`postgres`] takes them: PostgreSQL's by name, or as a SQLite

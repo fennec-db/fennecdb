@@ -476,9 +476,10 @@ IN</code></a>.</p>
 <p>Each column's type is the one <a href="/docs/import"><code>fennec
 import</code></a> gives a column of it — one table for both, PostgreSQL's
 names and then SQLite's affinity rules for any other word. A type of
-several words is made of SQLite's and MySQL's own, <code>unsigned big
-int</code>, <code>int unsigned zerofill</code>, and its parentheses hold
-numbers; anything else beside a column is refused — <code>text
+several words is made of SQL's, SQLite's and MySQL's own, <code>character
+varying(80)</code>, <code>int unsigned zerofill</code>, and its parentheses
+hold numbers, or a length's <code>max</code>, <code>byte</code> or
+<code>char</code>; anything else beside a column is refused — <code>text
 uniqe</code>, <code>int nto null</code>, <code>vector(3, f16)</code> —
 where a misspelt rule read as a part of the type would be lost while the
 answer said the table was made:</p>
@@ -507,7 +508,8 @@ answer said the table was made:</p>
   <li><b>The row's <code>id</code></b> is an int the database makes: a
     column <code>id</code> of an integer type that is the primary key —
     <code>serial</code>, <code>generated … as identity</code>,
-    <code>AUTOINCREMENT</code> — is it, and is no field. An <code>id</code>
+    <code>AUTOINCREMENT</code>, SQL Server's <code>IDENTITY(1, 1)</code> — is
+    it, and is no field. An <code>id</code>
     of another type, or that is no primary key, is refused.</li>
   <li><b>A primary key on other columns</b> is its two rules,
     <code>@unique</code> and <code>required</code>, over several columns an

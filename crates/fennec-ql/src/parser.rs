@@ -2419,8 +2419,9 @@ impl Parser {
         if fennec {
             ty = self.data_type()?;
         } else {
-            const ENDS: [&str; 14] = [
+            const ENDS: [&str; 15] = [
                 "as",
+                "identity",
                 "primary",
                 "array",
                 "not",
@@ -2451,6 +2452,9 @@ impl Parser {
                         while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
                             match self.next() {
                                 Tok::Int(n) => args.push(n),
+                                // SQL Server's `nvarchar(max)`, Oracle's
+                                // `varchar2(80 byte)`: a length, not held.
+                                Tok::Ident(w) if among(&w, &["max", "byte", "char"]) => {}
                                 other => odd |= other != Tok::Comma,
                             }
                         }
@@ -2463,7 +2467,7 @@ impl Parser {
             if words.is_empty() {
                 return Err(self.taught("a column has a type: `<name> <type>`"));
             }
-            serial = matches!(&words[..], "serial" | "bigserial" | "smallserial");
+            serial = matches!(words.as_str(), "serial" | "bigserial" | "smallserial");
             let mapped = match serial {
                 true => crate::sqltypes::Mapped::Type(DataType::Int, false),
                 false => crate::sqltypes::declared(&words, &args),
@@ -2539,6 +2543,24 @@ impl Parser {
             } else if self.eat_kw("unique") {
                 field.index = IndexKind::UNIQUE;
             } else if self.eat_kw("autoincrement") || self.eat_kw("auto_increment") {
+                serial = true;
+            } else if self.eat_kw("identity") {
+                // SQL Server's, which counts from 1 by 1 unless told, as a
+                // row's `id` does.
+                if matches!(self.peek(), Tok::LParen) {
+                    // Places among the tokens, five on at most.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    let at = |k: usize| self.toks.get(self.i + k).map(|t| &t.tok);
+                    let one = |k: usize| matches!(at(k), Some(Tok::Int(1)));
+                    let two = one(1) && one(3) && matches!(at(2), Some(Tok::Comma));
+                    if !two || !matches!(at(4), Some(Tok::RParen)) {
+                        return Err(self.taught("an `id` counts from 1 by 1: `identity(1, 1)`"));
+                    }
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        self.i += 5;
+                    }
+                }
                 serial = true;
             } else if self.eat_kw("constraint") {
                 self.ident()?;
