@@ -353,6 +353,10 @@ pub struct Router {
     /// one after the other, so no freeze lands after the thaw that ended its
     /// move, which a node of 0.2.0, taking no move's name, kept for good.
     holding: Mutex<()>,
+    /// Until when the looks at the moves left come each [`LOOK_SOON`], and
+    /// what tells the thread making them of a move that failed since
+    /// ([`Router::next_look`]).
+    looks: (Mutex<Instant>, std::sync::Condvar),
     /// The step of a move a test has this router stop at, and whether it
     /// stopped there: as a router killed there, nothing after it done and
     /// nothing undone, its leasing and repairs ended ([`Router::stop_moves_at`]).
@@ -519,6 +523,12 @@ const JUDGED: u16 = 409;
 /// How long a node is waited for as a move left in its middle is looked at
 /// ([`Router::undo_moves`]), before anything of the tenant is held.
 const LEFT_ANSWERS: Duration = Duration::from_secs(2);
+
+/// How long apart the looks at the moves left are, for how long after a move
+/// failed whose source did not hear its thaw, or the router started
+/// ([`Router::next_look`]).
+const LOOK_SOON: Duration = Duration::from_secs(1);
+const LOOK_SOON_FOR: Duration = Duration::from_secs(60);
 
 /// How long a failover on a lease waits for the tenants another operation
 /// held through it ([`Router::fail_over_held`]): an operation is bounded by
@@ -949,6 +959,10 @@ impl Router {
             unhomed: AtomicUsize::new(0),
             judged: Mutex::new(HashMap::new()),
             stood: Mutex::new(HashMap::new()),
+            looks: (
+                Mutex::new(Instant::now() + LOOK_SOON_FOR),
+                std::sync::Condvar::new(),
+            ),
             holding: Mutex::new(()),
             stop: Default::default(),
             cfg,
@@ -7165,6 +7179,7 @@ impl Router {
                      thawed once `{from}` answers{}",
                     marked.map_or_else(|e| format!(" ({e})"), |()| String::new())
                 );
+                self.look_soon();
             }
             metrics::moved(false, started.elapsed());
             why
@@ -7735,6 +7750,31 @@ impl Router {
         Some((open.iter()).any(|t| matches!(t, Value::Object(t) if frozen(t))))
     }
 
+    /// Waits for the next look at the moves left ([`Self::undo_moves`]):
+    /// [`readers::CHECK_EVERY`], and [`LOOK_SOON`] for a while after a move
+    /// failed whose source did not hear its thaw, or the router started, as
+    /// long as a move of its own is left. That source is its tenant's one
+    /// copy, its node as a rule starting again, and holds every write from
+    /// the moment it answers until it is thawed.
+    pub(crate) fn next_look(&self) {
+        let own = || self.read_dir().own_moves().iter().any(|m| m.ours);
+        let (until, wake) = &self.looks;
+        let until = until.lock().unwrap_or_else(|e| e.into_inner());
+        let wait = match Instant::now() < *until && own() {
+            true => LOOK_SOON,
+            false => readers::CHECK_EVERY,
+        };
+        let _ = wake.wait_timeout(until, wait);
+    }
+
+    /// Has the looks at the moves left come soon, from now on
+    /// ([`Self::next_look`]): a source did not hear its thaw.
+    pub(crate) fn look_soon(&self) {
+        let (until, wake) = &self.looks;
+        *until.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now() + LOOK_SOON_FOR;
+        wake.notify_all();
+    }
+
     /// One look at the moves left ([`Self::undo_moves`]), as their thread
     /// makes ([`Self::start_following`]): a test's.
     #[doc(hidden)]
@@ -7780,10 +7820,9 @@ impl Router {
     /// Undoes each move inside this directory left in its middle -- by a
     /// router stopped there, this one or the one it took over from, or by
     /// a source that never heard its thaw -- as its nodes answer: at the
-    /// router's start and every [`readers::CHECK_EVERY`] after
-    /// ([`Self::start_following`]), and at each repair. The tenants whose
-    /// move is left, and why. One whose claim is held is passed over: the
-    /// move under way is its own.
+    /// router's start, at every look after ([`Self::next_look`]) and at each
+    /// repair. The tenants whose move is left, and why. One whose claim is
+    /// held is passed over: the move under way is its own.
     ///
     /// The nodes are asked for before the claim is taken: held through
     /// every call to a source cut off, it kept a failover from the tenant.

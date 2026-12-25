@@ -2392,7 +2392,7 @@ impl Router {
             .name("fennec-moves-left".into())
             .spawn(move || loop {
                 mover.undo_moves(false);
-                std::thread::sleep(CHECK_EVERY);
+                mover.next_look();
             })?;
         let checker = Arc::clone(self);
         std::thread::Builder::new()

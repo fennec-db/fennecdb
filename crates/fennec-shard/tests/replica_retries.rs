@@ -2493,6 +2493,42 @@ fn a_freeze_landing_after_its_moves_thaw_freezes_nothing() {
     reads(n2.port, "acme", "get notes select title", "\"three\"");
 }
 
+/// The source of a move, or of an export, that failed as its node was
+/// started again is thawed as the node answers: its router asks each second
+/// for a while. It took writes from the moment its node was back while a
+/// restart ended a freeze, and kept over it, a freeze held them for as long
+/// as the router waited between two looks.
+#[test]
+fn a_source_whose_node_is_back_is_thawed_in_seconds() {
+    for (tag, export) in [("bk", false), ("bx", true)] {
+        let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
+        let (n1, n2) = (node(&t1), node(&t2));
+        let (p1, p2) = (Proxy::to(n1.port), Proxy::to(n2.port));
+        let (port, _) = router_over(Directory::in_memory(), false);
+        put_node(port, "n1", &p1.addr, &t1, "");
+        put_node(port, "n2", &p2.addr, &t2, "");
+        create_acme(port);
+        // Its own thaw, and the first five asked after it.
+        p1.arm("/acme/thaw ", Act::Cut, 6);
+        let started = Instant::now();
+        if export {
+            p1.arm("GET /_admin/tenants/acme/file ", Act::Refuse, 1);
+            let answer = asked_across(port, "export");
+            assert!(answer.contains(" 502 "), "{answer}");
+        } else {
+            p2.arm("PUT /_admin/tenants/acme/file ", Act::Refuse, 1);
+            let (status, body) = move_acme(port, "n2");
+            assert_eq!(status, 502, "{body}");
+        }
+        assert!(frozen(&n1), "{tag}");
+        until_written(port, "two");
+        assert_eq!(p1.seen("/acme/thaw "), 7, "{tag}");
+        // Four looks ten seconds apart at the least before it.
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(30), "{tag}: {took:?}");
+    }
+}
+
 /// The looks at the moves left go on while the checks of the read replicas
 /// wait for a node that says nothing: a move is undone as its source's node
 /// answers. On one thread, a look waited out every such node before it, and
