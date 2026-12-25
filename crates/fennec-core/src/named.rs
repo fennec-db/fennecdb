@@ -918,6 +918,21 @@ pub struct Param {
     pub default: Option<Value>,
 }
 
+impl Param {
+    /// `v` read by the parameter's type, as a document's field of that type
+    /// reads a value, or why it is none of its: `what`, the argument a call
+    /// gives or the default a definition writes, with its name.
+    pub fn read(&self, what: &str, v: Value) -> std::result::Result<Value, String> {
+        let found = v.type_name();
+        v.coerce(&self.ty).map_err(|e| match e {
+            Error::Type(m) if !m.starts_with("expected") => {
+                format!("{what} `{}`, {}: {m}", self.name, self.ty)
+            }
+            _ => format!("{what} `{}` is {}, found {found}", self.name, self.ty),
+        })
+    }
+}
+
 /// `name type [from "<claim>"]`: a claim of the caller's token, read as
 /// `$jwt.<name>`.
 #[derive(Debug, Clone, PartialEq)]

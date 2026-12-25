@@ -170,6 +170,8 @@ create index on docs (meta.source.rank) @sorted
   <li><b>A path that leads nowhere is <code>null</code></b>: a key a
     document does not have, or a value on the way that is not an
     object.</li>
+  <li><b>A path names its key</b>: <code>meta.*</code> is refused in a
+    list, where <code>select meta</code> answers the whole object.</li>
   <li><b>A path takes <code>@hash</code>, <code>@unique</code> and
     <code>@sorted</code></b>, and they answer what the scan would, row for
     row.</li>

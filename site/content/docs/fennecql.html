@@ -398,7 +398,8 @@ inserts is refused. <code>/_stats/statements</code> counts every call as
 never its body's statements apart. The arguments are a document, a
 parameter's object or SQL's list, by name or by place, and the signature
 types them: one missing, extra, <code>null</code> where the parameter has no
-default, or of another type is a 400 naming it. A <code>check</code> that
+default, or of another type is a 400 naming it. A default is held to its
+parameter's type as the statement is defined. A <code>check</code> that
 is false is a 400. The claims a statement declares come from the token, or
 from <code>as {…}</code> for the server's token alone; one the caller lacks
 — missing, <code>null</code>, <code>""</code>, an empty list or of another

@@ -2538,6 +2538,19 @@ impl Parser {
         Ok(field)
     }
 
+    /// `u`, the unit after a duration's number `n`, in lower case. A capital
+    /// `M` alone is refused: `1M` is a month to whoever wrote it, as the
+    /// letter is elsewhere, and was read as a minute, so `@ttl(1M)` deleted
+    /// each row a minute old. A stored definition's text reads as it did
+    /// (`crate::stored`): `every 1M` is a minute there.
+    #[inline(never)]
+    fn unit(&self, n: i64, u: &str) -> Result<String> {
+        if u == "M" && !crate::stored() {
+            return self.err(format!("`{n}M`: `m` is a minute, `mo` a month"));
+        }
+        Ok(u.to_ascii_lowercase())
+    }
+
     /// `(30m)`: how long a row lives past its timestamp, in milliseconds --
     /// a whole number of milliseconds, seconds, minutes, hours or days.
     /// FennecQL had no duration of its own to follow.
@@ -2545,7 +2558,7 @@ impl Parser {
         self.expect(Tok::LParen)?;
         let n = self.int()?;
         let unit = match self.peek() {
-            Tok::Ident(u) => u.to_ascii_lowercase(),
+            Tok::Ident(u) => self.unit(n, u)?,
             other => {
                 return self.err(format!(
                     "@ttl takes a duration such as 30s, 30m, 12h or 7d, not {}",
@@ -3761,6 +3774,17 @@ impl Parser {
                 self.laid_out(&sel, room);
             }
         }
+        // A JOIN's `o.*` is every column of its table by now.
+        let mut level = (&sel.project, sel.lookup.as_ref());
+        loop {
+            for name in level.0.iter().flatten() {
+                self.starred(name)?;
+            }
+            level = match level.1 {
+                Some(l) => (&l.project, l.next.as_deref()),
+                None => break,
+            };
+        }
         if distinct {
             self.distinct(&mut sel)?;
         }
@@ -4012,13 +4036,38 @@ impl Parser {
         }
         let mut cols = Vec::new();
         loop {
-            cols.push(self.path()?);
+            let name = self.path()?;
+            self.starred(&name)?;
+            cols.push(name);
             if !matches!(self.peek(), Tok::Comma) {
                 break;
             }
             self.skip();
         }
         Ok(Some(cols))
+    }
+
+    /// `name`, a list's, is no `j.*`: a json field's paths are no list of
+    /// columns, and it was one of nulls by that name. A stored definition's
+    /// text reads as it did (`crate::stored`).
+    #[inline(always)]
+    fn starred(&self, name: &str) -> Result<()> {
+        match name.as_bytes().last() {
+            Some(b'*') => self.star(name),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::starred`]'s refusal, out of line.
+    #[cold]
+    #[inline(never)]
+    fn star(&self, name: &str) -> Result<()> {
+        match name.strip_suffix(".*") {
+            Some(j) if !crate::stored() => self.err(format!(
+                "`{name}` is no column: every one is `*`, a json field's `{j}.k`"
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// `order year desc, title asc` -- keys in priority order. Over groups a
@@ -5189,7 +5238,7 @@ impl Parser {
                 (Tok::Int(n), Some(Tok::Ident(u)))
                     if !among(u, &["as", "in", "comment", "scans"]) =>
                 {
-                    (*n, u.to_ascii_lowercase())
+                    (*n, self.unit(*n, u)?)
                 }
                 (Tok::Int(_), next) => {
                     // `every 1` at the text's end: the unit may be the next
@@ -5903,6 +5952,14 @@ impl Parser {
             }
         }
         let p = fennec_core::named::Param { name, ty, default };
+        // The call's own check, asked here once: a default its type does not
+        // take was refused at the call that left it out, a schedule's or a
+        // hook's long after. A stored definition reads as it did.
+        if let Some(v) = p.default.clone().filter(|_| !crate::stored()) {
+            if let Err(why) = p.read("the default of", v) {
+                return self.err(why);
+            }
+        }
         if let Some((s, word, at)) = from {
             if let Some(why) = fennec_core::named::source_refused(&p, &s) {
                 self.i = at;
@@ -7221,7 +7278,7 @@ impl Parser {
             #[allow(clippy::arithmetic_side_effects)]
             let duration = match (self.peek(), self.toks.get(self.i + 1).map(|t| &t.tok)) {
                 (Tok::Int(n), Some(Tok::Ident(u))) if name == "bucket" && args.len() == 1 => {
-                    Some(format!("{n}{}", u.to_ascii_lowercase()))
+                    Some(format!("{n}{}", self.unit(*n, u)?))
                 }
                 _ => None,
             };

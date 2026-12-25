@@ -270,7 +270,8 @@ get orders select id, case when total is null then 0 when total &lt; 0 then -1 e
     <code>s</code>, <code>m</code>, <code>h</code> and <code>d</code> count
     from the epoch, <code>w</code> from a Monday as ISO's weeks begin, and
     <code>mo</code> and <code>y</code> by the calendar —
-    <code>bucket(at, 3mo)</code> is a quarter. The interval is written as a
+    <code>bucket(at, 3mo)</code> is a quarter. A capital <code>M</code> is
+    refused, a minute here and a month elsewhere. The interval is written as a
     duration, <code>15m</code>, or passed as a parameter holding one as
     text or a number of milliseconds. An <code>int</code> of epoch
     milliseconds gives an <code>int</code>.</li>
