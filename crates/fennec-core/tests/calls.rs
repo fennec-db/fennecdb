@@ -361,6 +361,10 @@ fn a_definition_compares_a_field_with_its_own_kind() {
             format!("`yesterday` {time}").replace("`at`", "`$at`"),
         ),
         (
+            "($n int, $t text) check $n < $t",
+            format!("`$n` is int, and $t {every}"),
+        ),
+        (
             "() claims (level int) check $jwt.level < 'x'",
             format!("`$jwt.level` is int, and 'x' {every}"),
         ),
@@ -372,7 +376,7 @@ fn a_definition_compares_a_field_with_its_own_kind() {
         &mut db,
         &format!(
             "create statement s($n int, $t text, $at timestamp) check $n < 100 and $t < 'x' \
-             and $n < $t and $at < now() and $at < '2030-01-01' {get};
+             and $at < $t and $at < now() and $at < '2030-01-01' {get};
              create statement j($d json) check $d < 'x' and coalesce($d, 0) < 'x' \
              and lower($d) < 5 {get}"
         ),

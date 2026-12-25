@@ -758,8 +758,9 @@ fn a_typed_field_is_ordered_beside_its_kind_alone() {
         (Value::Vector(vec![1.0, 2.0]), "[1, 2]", "vector"),
         (object, "", "object"),
     ];
-    // The places above of what each type takes.
-    let lists = &[7, 8, 9][..];
+    // The places above of what each type takes: a list bytes too, which the
+    // engine reads one of numbers from 0 to 255 beside as the bytes it writes.
+    let lists = &[6, 7, 8, 9][..];
     let types = [
         ("b", "bool", &[0][..]),
         ("n", "int", &[1, 2, 3]),
@@ -823,9 +824,9 @@ fn a_typed_field_is_ordered_beside_its_kind_alone() {
 /// Each place a statement compares in is asked by the fields of the
 /// collection it stands over, a function whose answers are of one kind
 /// whatever it is given as a field of that kind is, and a column by what it
-/// is worked out of; a json path and two fields are left to order as they
-/// do. A statement over a collection that is not there is refused for that,
-/// as it runs.
+/// is worked out of, beside a value and beside another; a json path is left
+/// to order as it does. A statement over a collection that is not there is
+/// refused for that, as it runs.
 #[test]
 fn every_place_a_statement_compares_in_is_asked() {
     fennec_ql::install();
@@ -878,13 +879,19 @@ fn every_place_a_statement_compares_in_is_asked() {
         ("get w select t group t having avg(n) < 'x'", format!("`avg(...)` {number}")),
         ("get w select t group t having max(at) < 'yesterday'", format!("`yesterday` {time}").replace("`at`", "`max(...)`")),
         ("get w where timestamp(j.at) < 'yesterday'", format!("`yesterday` {time}").replace("`at`", "`timestamp(...)`")),
+        // Two of a row's own.
+        ("get w where n < t", int.replace("'x'", "`t`")),
+        ("get w where n * 2 < t + 'x'", format!("`n * 2` {number}").replace("'x' is", "`t + 'x'` is a")),
+        ("get w select t, count(*) as k group t having k < t", format!("`k` {number}").replace("'x'", "`t`")),
+        ("put w {id: 1, n: 2} if absent else set {n: case when new.n < t then 1 else n end}", int.replace("`n`", "`new.n`").replace("'x'", "`t`")),
     ] {
         assert_eq!(held(&db, text, &[]), Err(Error::Query(why)), "{text}");
     }
     for text in [
         "get w where n < 5 and t < 'x' and at < '2026-01-01' and at < now() and t < now()",
         "get w where j.n < 'x' and j.n < 5 and j < 'x' and j.at < 'yesterday'",
-        "get w where n < t and n * 2 < len(t) and greatest(at, 'x') < 'y'",
+        "get w where n * 2 < len(t) and n < at and at < t and greatest(at, 'x') < 'y'",
+        "get w where n < j.n and j.n < t and j < at and coalesce(n, t) < n",
         "get w select t, max(n) as m group t having m < 5 and t < 'x' and max(n) < 5",
         // `n` is a key of the group and a column of its own: left to it.
         "get w select n as k, max(t) as n group k having n < 'x' and n < 5",
@@ -1013,6 +1020,17 @@ fn what_is_worked_out_of_a_row_is_ordered_beside_its_own_kind() {
             }
         }
     }
+    // The value's side is worked out too: a `coalesce` of a parameter is what
+    // it was handed, a text's a text.
+    let text = "get w where n < coalesce($1, 5) select id";
+    let why = "`n` is int, and `coalesce(...)` is a text: `<` between them holds for every row \
+               or for none";
+    let five = [Value::Text("5".into())];
+    assert_eq!(held(&db, text, &five), Err(Error::Query(why.into())));
+    assert_eq!(ids(&db, text, &five).len(), 2);
+    for v in [Value::Int(5), Value::Null, Value::Timestamp(5)] {
+        assert_eq!(held(&db, text, &[v]), Ok(()));
+    }
     for text in [
         "get w where j.n < 'x' and coalesce(j.n, 0) < 'x' and lower(j.t) < 5",
         "get w where coalesce(n, t) < 'x' and coalesce(n, t) < 5 and greatest(at, 'x') < 'y'",
@@ -1022,6 +1040,71 @@ fn what_is_worked_out_of_a_row_is_ordered_beside_its_own_kind() {
     ] {
         assert_eq!(held(&db, text, &[]), Ok(()), "{text}");
     }
+}
+
+/// Two columns are refused an order between them where the engine answers it
+/// by their kinds, every row or none, and let stand where it reads what they
+/// hold, a text beside a time and a list of numbers beside bytes among them:
+/// the check's table of kinds is the engine's own order.
+#[test]
+fn two_columns_are_ordered_where_the_engine_reads_what_they_hold() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection w (b bool, n int, f float, at timestamp, t text, y bytes, l [int])",
+    );
+    // A lower and a higher value a column, those of two that are read beside
+    // each other apart as one column's are; a row for each choice of them.
+    let of = [
+        ("b", "bool", ["false", "true"]),
+        ("n", "int", ["1", "9"]),
+        ("f", "float", ["1.5", "9.5"]),
+        ("at", "timestamp", ["1", "9"]),
+        (
+            "t",
+            "text",
+            ["'1970-01-01T00:00:00.001Z'", "'1970-01-01T00:00:00.009Z'"],
+        ),
+        (
+            "y",
+            "bytes",
+            ["'1970-01-01T00:00:00.001Z'", "'1970-01-01T00:00:00.009Z'"],
+        ),
+        ("l", "[int]", ["[1]", "[99]"]),
+    ];
+    let every = 1usize << of.len();
+    let rows: Vec<String> = (0..every)
+        .map(|row| {
+            let held = of.iter().enumerate();
+            let fields: Vec<String> = held
+                .map(|(i, (name, _, two))| format!("{name}: {}", two[row >> i & 1]))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        })
+        .collect();
+    run(&mut db, &format!("put w [{}]", rows.join(", ")));
+    let mut refused = 0;
+    for (a, is, _) in of {
+        for (b, and, _) in of.iter().filter(|(b, ..)| *b != a) {
+            for op in ["<", "<=", ">", ">="] {
+                let sql = format!("get w where {a} {op} {b} select id");
+                let n = ids(&db, &sql, &[]).len();
+                let want = match n == 0 || n == every {
+                    false => Ok(()),
+                    true => Err(Error::Query(format!(
+                        "`{a}` is {is}, and `{b}` is {and}: `{op}` between them holds for \
+                         every row or for none"
+                    ))),
+                };
+                refused += usize::from(want.is_err());
+                assert_eq!(held(&db, &sql, &[]), want, "{sql}: {n} rows of {every}");
+            }
+        }
+    }
+    // A bool's with each, a number's with a text, bytes and a list, a time's
+    // with bytes and a list, a text's with a list: both ways, by each order.
+    assert_eq!(refused, (6 + 2 * 3 + 2 + 1) * 2 * 4);
 }
 
 /// Each function the language calls answers a kind the check knows, or one

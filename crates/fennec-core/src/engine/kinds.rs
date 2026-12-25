@@ -1,7 +1,6 @@
 //! A comparison by order -- `<`, `<=`, `>`, `>=`, `between`'s two -- of a
-//! typed field, or of what is worked out of one, with a value that is never
-//! of its kind, refused before a row is read
-//! (docs/design/indexes.md#between-kinds).
+//! typed field, or of what is worked out of one, with what is never of its
+//! kind, refused before a row is read (docs/design/indexes.md#between-kinds).
 //!
 //! Two kinds order by kind (`Value::cmp_value`), every number below every
 //! text: what a json field's values need, and what no one means of a typed
@@ -17,10 +16,10 @@ use crate::value::{DataType, Value};
 use std::cell::Cell;
 
 impl Database {
-    /// Each comparison by order in `stmt` held to the kind of its typed side
-    /// ([`Asked::ordered`]): refused where the value beside it is of
-    /// another, over no rows too. `=`, `!=` and `in` find a value of another
-    /// kind equal to none, which is an answer, and are asked nothing.
+    /// Each comparison by order in `stmt` held to sides that may be of one
+    /// kind ([`Asked::ordered`]), over no rows too. `=`, `!=` and `in` find a
+    /// value of another kind equal to none, which is an answer, and are asked
+    /// nothing.
     ///
     /// Each way a statement comes in asks it, of the statement as its writer
     /// sent it, under the lock it then runs under; the engine's own entries
@@ -417,30 +416,38 @@ impl<'a> Asked<'a> {
         held
     }
 
-    /// `a op b` by order, one side a value written or handed over and the
-    /// other of kinds that are known ([`Self::kinds`]): refused where the
-    /// value is beside none of them ([`beside`]). A json path orders as it
-    /// does, and two sides that are both read off a row.
+    /// `a op b` by order, held to sides that are of one kind: refused where
+    /// a value written or handed over is of none of the kinds the other side
+    /// may be ([`beside`]), and where two sides read off a row, or worked out
+    /// of what was handed over, can be of none in common ([`meet`]). A json
+    /// path, of any, orders as it does.
     fn ordered(&self, over: &Over, op: CmpOp, a: &Expr, b: &Expr) -> Result<()> {
-        let (side, given, v) = match (self.given(a, b), self.given(b, a)) {
-            (None, Some(v)) => (a, b, v),
-            (Some(v), None) => (b, a, v),
-            _ => return Ok(()),
+        // A declared parameter is told beside the field, as a value is.
+        let handed = |e: &Expr| matches!(e, Expr::Lit(_) | Expr::Param(_));
+        let (side, other) = match (self.given(a), self.given(b)) {
+            (Some(_), Some(_)) => return Ok(()),
+            (Some(_), None) => (b, a),
+            _ if handed(a) && !handed(b) => (b, a),
+            _ => (a, b),
         };
         self.met.set(true);
-        let of = self.kinds(over, side);
-        match beside(of, v) {
+        let (l, r) = (self.kinds(over, side), self.kinds(over, other));
+        let held = match self.given(other) {
+            Some(v) => beside(l, v),
+            None => meet(l, r),
+        };
+        match held {
             true => Ok(()),
-            false => Err(self.refused(over, op, (side, of), (given, v))),
+            false => Err(self.refused(over, op, (side, l), (other, r))),
         }
     }
 
-    /// The value `e` is beside `other`: a literal or a parameter, but where
-    /// a definition's parameter stands beside a literal.
-    fn given<'e>(&'e self, e: &'e Expr, other: &Expr) -> Option<&'e Value> {
-        match (e, other) {
-            (Expr::Param(_), Expr::Lit(_)) if self.declared => None,
-            _ => self.value(e),
+    /// The value `e` is, a literal or a parameter: none in a definition for
+    /// a parameter, which is a side of the type declared.
+    fn given<'e>(&'e self, e: &'e Expr) -> Option<&'e Value> {
+        match e {
+            Expr::Param(_) if self.declared => None,
+            e => self.value(e),
         }
     }
 
@@ -501,7 +508,13 @@ impl<'a> Asked<'a> {
                         ANY => ANY,
                         k => k & (NUMBER | TIME),
                     },
-                    "coalesce" | "greatest" | "least" => of(&|_| true),
+                    // The first of its values that is none, and no other.
+                    "coalesce" => {
+                        let held = |a: &Expr| self.given(a).is_some_and(|v| !v.is_null());
+                        let first = args.iter().position(held).unwrap_or(args.len());
+                        of(&|i| i <= first)
+                    }
+                    "greatest" | "least" => of(&|_| true),
                     // `when`s and `then`s in turn, and the `else` last.
                     "case" => of(&|i| i % 2 == 1 || i + 1 == args.len()),
                     f => (ANSWERS.iter().find(|(n, _)| *n == f)).map_or(ANY, |(_, k)| *k),
@@ -518,34 +531,24 @@ impl<'a> Asked<'a> {
         &self,
         over: &Over,
         op: CmpOp,
-        (side, of): (&Expr, u8),
-        (given, v): (&Expr, &Value),
+        (side, l): (&Expr, u8),
+        (other, r): (&Expr, u8),
     ) -> Error {
-        let (mut what, mut value) = (String::new(), String::new());
+        let (mut what, mut beside) = (String::new(), String::new());
         self.said(side, &mut what);
-        if let (true, Value::Text(t)) = (of & TIME != 0, v) {
+        if let (true, Some(Value::Text(t))) = (l & TIME != 0, self.given(other)) {
             return Error::Query(format!(
                 "`{}` names no time: `{what}` is compared with an ISO time, \
                  `2026-12-25T07:00:00Z`, or epoch milliseconds",
                 cut(t)
             ));
         }
-        self.said(given, &mut value);
-        // A type as it is declared, or what an expression answers.
-        let is = match side {
-            Expr::Field(name) => (self.field(over, name))
-                .filter(|ty| of_type(ty) == of)
-                .map(DataType::name),
-            Expr::Param(_) => self.value(side).map(|v| v.type_name().to_string()),
-            _ => None,
+        // A value by itself, and what is read off a row as the side is.
+        let quote = match other {
+            Expr::Lit(_) | Expr::Param(_) => "",
+            _ => "`",
         };
-        let is = is.unwrap_or_else(|| {
-            let named = CALLED.iter().enumerate();
-            let may: Vec<&str> = (named.filter(|(i, _)| of >> i & 1 == 1))
-                .map(|(_, k)| *k)
-                .collect();
-            may.join(" or ")
-        });
+        self.said(other, &mut beside);
         let op = match op {
             CmpOp::Lt => "<",
             CmpOp::Le => "<=",
@@ -553,10 +556,29 @@ impl<'a> Asked<'a> {
             _ => ">=",
         };
         Error::Query(format!(
-            "`{what}` is {is}, and {value} is {}: `{op}` between them holds for every row or for \
-             none",
-            v.type_name()
+            "`{what}` is {}, and {quote}{beside}{quote} is {}: `{op}` between them holds for \
+             every row or for none",
+            self.kind(over, side, l),
+            self.kind(over, other, r)
         ))
+    }
+
+    /// What `e`, of the kinds `of`, is said to be: a field's and a value's
+    /// type as it is declared, or the kinds an expression may be of.
+    fn kind(&self, over: &Over, e: &Expr, of: u8) -> String {
+        let ty = match e {
+            Expr::Field(name) => (self.field(over, name))
+                .filter(|ty| of_type(ty) == of)
+                .map(DataType::name),
+            e => self.value(e).map(|v| v.type_name().to_string()),
+        };
+        ty.unwrap_or_else(|| {
+            let named = CALLED.iter().enumerate();
+            let may: Vec<&str> = (named.filter(|(i, _)| of >> i & 1 == 1))
+                .map(|(_, k)| *k)
+                .collect();
+            may.join(" or ")
+        })
     }
 
     /// `e` as a refusal names it: a field and a parameter by their names, a
@@ -648,31 +670,42 @@ fn worked(op: ArithOp, l: u8, r: u8) -> u8 {
         }
 }
 
-/// Whether a value of one of the kinds `of` and `v` are ordered by what they
-/// hold, not by their kinds alone (`Value::cmp_value`): the numbers and a
-/// time by their values, a text and bytes by their bytes, every list as one,
-/// as a field reads a list of numbers for its own; a time beside a text that
-/// names one, a text's as each row's is read (`Value::cmp_read`); bytes
-/// beside the numbers JSON writes them as; and a null, ordered beside
-/// nothing.
+/// The kinds a value of the kind `k` is ordered beside by what both hold,
+/// not by their kinds alone (`Value::cmp_value`): the numbers and a time by
+/// their values, a text and bytes by their bytes, every list as one, as a
+/// field reads a list of numbers for its own; a time beside a text, read as
+/// the time it names (`Value::cmp_read`), and bytes beside a list, the
+/// numbers JSON writes them as.
+fn with(k: u8) -> u8 {
+    match k {
+        NUMBER => NUMBER | TIME,
+        TIME => NUMBER | TIME | TEXT,
+        TEXT => TIME | TEXT | BYTES,
+        BYTES => TEXT | BYTES | LIST,
+        LIST => BYTES | LIST,
+        k => k,
+    }
+}
+
+/// Whether a value of the kinds `l` may be ordered beside one of `r`: any,
+/// where either is but a null or an error, ordered beside nothing.
+fn meet(l: u8, r: u8) -> bool {
+    let of = |i: usize| l >> i & 1 == 1 && with(1 << i) & r != 0;
+    l == 0 || r == 0 || (0..CALLED.len()).any(of)
+}
+
+/// [`meet`] of the value `v`, by what it holds: a text beside a time must
+/// name one, and a list beside bytes be of theirs.
 fn beside(of: u8, v: &Value) -> bool {
-    let with = match v {
-        Value::Null => return true,
-        Value::Bool(_) => BOOL,
-        Value::Int(_) | Value::Float(_) => NUMBER | TIME,
-        Value::Timestamp(_) => NUMBER | TIME | TEXT,
-        Value::Text(t) if of & (TEXT | BYTES) == 0 && crate::time::parse(t).is_ok() => TIME,
-        Value::Text(_) | Value::Bytes(_) => TEXT | BYTES,
-        Value::Vector(_) | Value::List(_) if of == BYTES => {
-            match v.clone().key_as(&DataType::Bytes) {
-                Some(Value::Bytes(_)) => BYTES,
-                _ => LIST,
-            }
+    match v {
+        Value::Text(t) if of & (TEXT | BYTES) == 0 && of & TIME != 0 => {
+            crate::time::parse(t).is_ok()
         }
-        Value::Vector(_) | Value::Sparse(..) | Value::List(_) => LIST,
-        Value::Object(_) => OBJECT,
-    };
-    of == 0 || of & with != 0
+        Value::Vector(_) | Value::List(_) if of & LIST == 0 && of & BYTES != 0 => {
+            matches!(v.clone().key_as(&DataType::Bytes), Some(Value::Bytes(_)))
+        }
+        v => meet(of, of_value(v)),
+    }
 }
 
 /// A text as a refusal names it: the first 40 characters of a longer one.

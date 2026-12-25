@@ -288,6 +288,12 @@ fn a_binding_compares_a_field_with_its_own_kind() {
                 every.replace('<', ">")
             ),
         ),
+        (
+            "after set orders as insert log {n: case when new.total < new.status then 1 else 2 end}",
+            format!(
+                "statement `s`, statement 1 of its body: `new.total` is int, and new.status {every}"
+            ),
+        ),
     ] {
         let e = run(&mut db, &format!("create statement s {text}")).unwrap_err();
         assert_eq!(e, Error::Query(why), "{text}");
@@ -299,12 +305,11 @@ fn a_binding_compares_a_field_with_its_own_kind() {
          and amount < old.total",
     )
     .unwrap();
-    // Two places beside each other are left as two fields are, and a path
-    // into a json field as one.
+    // Two places of one kind beside each other, and a path into a json field.
     run(
         &mut db,
         "create statement p after set orders as insert log {n: case when new.total < 5 and
-           new.status < 'x' and new.total < new.status then 1 else 2 end};
+           new.status < 'x' and new.total < old.total then 1 else 2 end};
          create collection notes (j json);
          create statement q after insert notes where new.j.n < 'x' as insert log {n: case when
            new.j.n < 'x' and new.j.n < 5 and coalesce(new.j.n, 0) < 'x' then 1 else 2 end}",

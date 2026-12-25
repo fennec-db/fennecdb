@@ -1056,31 +1056,34 @@ given a text having read every row
 ([access.md](access.md)); REST's `?a=lt.abc` and a named statement's typed
 argument refused the same value.
 
-What is asked is one side whose kinds are known (`Asked::kinds`, a set of
-them) -- a declared field, `id`, a column a `having` or an `order` names,
-`new.f` in an upsert's pairs, a function whose answers are of one kind
+What is asked is the kinds a side may be of, a set of them (`Asked::kinds`):
+a declared field's, `id`'s, a column's that a `having` or an `order` names,
+`new.f`'s in an upsert's pairs, a function's whose answers are of one kind
 whatever it is given (`ANSWERS`: `len`, `distance`, the counts, `now()`),
-one whose answer is one of its arguments' (`coalesce`, `max`, `lower`,
-`bucket`, a `case`'s values), and a sum, a difference, a product or a
-quotient of such sides as `query::arith` works it out: `a * 2` a number, `at
-+ 1000` a time, `t + 'x'` a text -- beside a value written or handed over,
-which must be of one of them. The numbers and a time are one kind, a text
-and bytes one, every list one; a text beside a time must name one. What
-stays: `=`, `!=` and `in`, which find a value of another kind equal to none,
-an answer (`a = $1 or b = $1` is written so); a json field and a path into
-one, which hold any kind and need an order between them; what may be of
-several kinds, `coalesce(n, t)`, or of any, a function an embedder
-registered; a text field beside a time, read row by row; a `null`, ordered
-beside nothing. And two sides both read off a row, `n < t`: every row or
-none too, but no form or URL hands either over, and the schema tells whoever
-writes it.
+one's whose answer is one of its arguments' (`coalesce`, `max`, `lower`,
+`bucket`, a `case`'s values), and a sum's, a difference's, a product's or a
+quotient's of such sides as `query::arith` works it out: `a * 2` a number,
+`at + 1000` a time, `t + 'x'` a text. A value written or handed over beside
+it must be of one of them (`beside`), and another such side share one
+(`meet`), by the kinds the engine orders by what they hold (`with`,
+`Value::cmp_read`'s own, which `tests/kinds.rs` holds to it column by
+column): the numbers and a time, a text and bytes, every list; a text beside
+a time must name one. What stays: `=`, `!=` and `in`, which find a value of
+another kind equal to none, an answer (`a = $1 or b = $1` is written so); a
+json field and a path into one, which hold any kind and need an order between
+them; what may be of several kinds, `coalesce(n, t)`, or of any, a function
+an embedder registered; a text field beside a time, read row by row; a
+`null`, ordered beside nothing.
 
 Arithmetic and `coalesce` stayed at first, as of a kind not known: `a * 2 <
-$1` handed `"5"` was every row, as `a < $1` had been. A side naming a field
-that is not there is left whole to the run, whose 404 says so. The kinds of a
-list's columns are worked out once a level, not at each name of one: a
-`having` of many comparisons naming one long column would have walked it as
-often.
+$1` handed `"5"` was every row, as `a < $1` had been, and `a < coalesce($1,
+5)` hid the parameter from a check that looked for one beside the field. Two
+columns, `n < t`, stayed as what no form or URL hands over; they are every
+row or none as well, are asked by the same line, and a 1.x can lift the
+refusal, never make it. A side naming a field that is not there is left whole
+to the run, whose 404 says so. The kinds of a list's columns are worked out
+once a level, not at each name of one: a `having` of many comparisons naming
+one long column would have walked it as often.
 
 It is asked once a statement, over its trees, by each way one comes in --
 `/query`, a line of `/batch`, REST, a stream's shape, MCP's tools, the
