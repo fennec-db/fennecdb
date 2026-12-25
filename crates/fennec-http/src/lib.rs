@@ -96,7 +96,6 @@ pub mod waits;
 pub mod warm;
 
 use access::Who;
-use fennec_core::engine::compares_kinds;
 use fennec_core::prelude::*;
 use http::{Method, Request, Response};
 use replication::Replication;
@@ -829,9 +828,9 @@ enum Sent<S> {
     Kept(S),
 }
 
-/// A `/batch`'s lines as they were sent: of a scoped token's, those that
+/// A `/batch`'s lines as they were sent: of a scoped token's, those that may
 /// compare by order.
-type SentLines = Sent<Vec<Option<Statement>>>;
+type SentLines = Sent<Vec<Option<Arc<Statement>>>>;
 
 impl<S> Sent<S> {
     /// Whether it may compare by order.
@@ -5444,9 +5443,12 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
         Ok(b) => b,
         Err(_) => return Response::error(400, "the body is not UTF-8"),
     };
-    let mut orders = false;
+    let mut sent = SentLines::Unasked;
     let stmts = match api::parse_batch(body).and_then(|s| {
-        orders = s.iter().any(api::Query::orders);
+        let kept = |q: &api::Query| q.orders().then(|| Arc::clone(&q.stmt));
+        sent = as_sent(who, s.iter().any(api::Query::orders), || {
+            s.iter().map(kept).collect()
+        });
         api::exactly_batch(db, body, s)
     }) {
         Ok(v) => v,
@@ -5477,10 +5479,6 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     // may have changed what they read -- a claim, then the courier
     // followed.
     let unscoped = who.reaches_out().then(|| stmts.clone());
-    let sent: SentLines = as_sent(who, orders, || {
-        let kept = |(s, _): &(Statement, _)| compares_kinds(s).then(|| s.clone());
-        stmts.iter().map(kept).collect()
-    });
     // Every statement is checked before any runs: a refusal halfway would
     // leave the ones before it applied. What each answer must not show
     // the token, beside it.
