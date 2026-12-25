@@ -115,19 +115,20 @@ const UNBOUND = {
  * `src` -- a module, its bytes or its URL -- and the memory it imports, made
  * here so that it grows to `most` bytes at most: a Durable Object's
  * (`make wasm-object`), whose runtime ends every object of an isolate that
- * holds more than its 128 MB. What that memory begins at is in the module's
- * bytes, which a compiled one shows only by a section of its own
- * (`fennec.memory`, crates/fennec-wasm/src/object.rs).
+ * holds more than its 128 MB. What that memory begins at, and the least it
+ * is of use bounded to, are in the module's bytes, which a compiled one shows
+ * only by a section of its own (`fennec.memory`,
+ * crates/fennec-wasm/src/object.rs).
  */
 async function linked(src, most) {
   const from = typeof src === 'string' ? await (await fetch(src)).arrayBuffer() : src;
   const module = from instanceof WebAssembly.Module ? from : await WebAssembly.compile(from);
   const [own] = WebAssembly.Module.customSections(module, 'fennec.memory');
   if (!own) throw new FennecError('this fennec.wasm makes its own memory, which `memory` cannot bound: it is for a Durable Object\'s module, which imports it');
-  const initial = new DataView(own).getUint32(0, true);
+  const [initial, least] = [0, 4].map((at) => new DataView(own).getUint32(at, true));
   const page = 65536;
-  if (!Number.isInteger(most) || most < initial * page || most > page * page) {
-    throw new FennecError(`memory is a whole number of bytes from ${initial * page} to ${page * page}, not ${String(most)}`);
+  if (!Number.isInteger(most) || most < least * page || most > page * page) {
+    throw new FennecError(`memory is a whole number of bytes from ${least * page} to ${page * page}, not ${String(most)}`);
   }
   return [module, { env: { memory: new WebAssembly.Memory({ initial, maximum: Math.floor(most / page) }) } }];
 }
@@ -735,15 +736,22 @@ export class Fennec {
     const besides = carried(opts);
     const text = body instanceof ArrayBuffer ? new Uint8Array(body) : body;
     if (typeof text !== 'string' && !(text instanceof Uint8Array)) throw new FennecError('request: the body is a text or its bytes');
-    const [bp, bl] = this.#write(text);
+    let bp = 0;
+    let bl = 0;
     let sp = 0;
     let sl = 0;
     let at;
     try {
+      [bp, bl] = this.#write(text);
       if (besides) [sp, sl] = this.#write(besides);
       at = call(this.#handle, which, bp, bl, sp, sl, this.now()) >>> 0;
+    } catch (e) {
+      // A body the memory has no room for is refused as a write it has none
+      // for is: nothing ran, and the module goes on.
+      if (at !== undefined || halted.has(this.#wasm) || !(e instanceof FennecError)) throw e;
+      return { status: 507, body: enc.encode(JSON.stringify({ error: `the module's memory has no room for the request: ${e.message}` })), seq: null, wrote: false, replayed: false };
     } finally {
-      this.#wasm.fennec_free(bp, bl || 1);
+      if (bp) this.#wasm.fennec_free(bp, bl || 1);
       if (sp) this.#wasm.fennec_free(sp, sl || 1);
     }
     const len = this.#len(at);

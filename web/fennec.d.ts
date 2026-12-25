@@ -1637,8 +1637,8 @@ export declare class Fennec<S extends AnySchema<S> = Schema, Rel extends Relatio
    * where the collation data it does not carry comes from: by default
    * `collate/` beside the module, when `src` is a URL. `memory` is the most
    * bytes the memory of a Durable Object's module may grow to
-   * (`make wasm-object`), which imports it; the page's makes its own, and is
-   * refused one.
+   * (`make wasm-object`), which imports it, 20 MiB at least; the page's makes
+   * its own, and is refused one.
    */
   static open<T extends Tables, R extends Relations = {}>(
     src: string | BufferSource | WebAssembly.Module | undefined,
