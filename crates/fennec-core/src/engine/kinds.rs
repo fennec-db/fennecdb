@@ -146,10 +146,23 @@ const CALLED: [&str; 7] = [
     "an object",
 ];
 
-/// The functions whose answers are of one kind whatever they are given. One
-/// whose answer is of a kind of its arguments has its arm in
-/// [`Asked::kinds`]; one in neither is any kind's, and asked nothing.
-const ANSWERS: [(&str, u8); 21] = [
+/// Past every kind: what a function answers is of its arguments' kinds, the
+/// first's here, a `first(e by k)`'s among them.
+const FIRST: u8 = 128;
+/// The first argument's, a time or epoch milliseconds: `bucket` refuses any
+/// other.
+const CLOCK: u8 = 129;
+/// Each argument's up to one that holds a value, which is then the answer.
+const HELD: u8 = 130;
+/// Each argument's.
+const EACH: u8 = 131;
+/// A `case`'s `then`s and its `else`: every second argument and the last.
+const THENS: u8 = 132;
+
+/// What each function answers: one kind whatever it is given, or its
+/// arguments' ([`FIRST`] and those after it). One not here may answer any,
+/// and is asked nothing.
+const ANSWERS: [(&str, u8); 32] = [
     ("count", NUMBER),
     ("approx_count_distinct", NUMBER),
     ("sum", NUMBER),
@@ -171,6 +184,17 @@ const ANSWERS: [(&str, u8); 21] = [
     ("hll_accumulate", BYTES),
     ("hll_combine", BYTES),
     ("normalize", LIST),
+    ("min", FIRST),
+    ("max", FIRST),
+    ("first", FIRST),
+    ("last", FIRST),
+    ("lower", FIRST),
+    ("upper", FIRST),
+    ("bucket", CLOCK),
+    ("coalesce", HELD),
+    ("greatest", EACH),
+    ("least", EACH),
+    ("case", THENS),
 ];
 
 /// What the walk asks a comparison by: the collections' schemas, and what
@@ -213,6 +237,12 @@ impl<'o> Over<'o> {
 }
 
 impl<'a> Asked<'a> {
+    /// [`Asked::declared`], which a build without named statements never is,
+    /// and holds none of the code of.
+    fn defines(&self) -> bool {
+        cfg!(feature = "statements") && self.declared
+    }
+
     fn statement(&self, stmt: &Statement) -> Result<()> {
         let (collection, set, filter, pick): (_, &[(String, Expr)], _, _) = match stmt {
             Statement::Select(s) | Statement::Explain(s) => return self.select(s),
@@ -237,7 +267,7 @@ impl<'a> Asked<'a> {
             } => {
                 // A document's values read no row, but a definition's its
                 // places.
-                if self.declared {
+                if self.defines() {
                     for (_, e) in docs.iter().flatten() {
                         self.expr(&Over::row(collection), e)?;
                     }
@@ -370,7 +400,10 @@ impl<'a> Asked<'a> {
         }
         let named = Named::new(list, list.len());
         // Each once, however often it is named.
-        let kinds: Vec<u8> = list.iter().map(|c| self.kinds(&row, &c.expr)).collect();
+        let mut kinds = Vec::with_capacity(list.len());
+        for c in list {
+            kinds.push(self.kinds(&row, &c.expr));
+        }
         let over = Over {
             list: Some((&named, &kinds)),
             ..row
@@ -446,7 +479,7 @@ impl<'a> Asked<'a> {
     /// a parameter, which is a side of the type declared.
     fn given<'e>(&'e self, e: &'e Expr) -> Option<&'e Value> {
         match e {
-            Expr::Param(_) if self.declared => None,
+            Expr::Param(_) if self.defines() => None,
             e => self.value(e),
         }
     }
@@ -491,33 +524,32 @@ impl<'a> Asked<'a> {
             }
             // A definition's json parameter, and a place that is a path into
             // a json field, hold a null for what may be any of them.
-            Expr::Param(_) if self.declared && self.value(e) == Some(&Value::Null) => JSON,
+            Expr::Param(_) if self.defines() && matches!(self.value(e), Some(Value::Null)) => JSON,
             Expr::Lit(_) | Expr::Param(_) => self.value(e).map_or(ANY, of_value),
             Expr::Arith(op, a, b) => worked(*op, self.kinds(over, a), self.kinds(over, b)),
             Expr::Call(name, args) => {
-                let of = |answers: &dyn Fn(usize) -> bool| {
-                    (args.iter().enumerate())
-                        .filter(|(i, _)| answers(*i))
-                        .fold(0, |k, (_, a)| k | self.kinds(over, a))
-                };
-                match &**name {
-                    // `first(e by k)` is one of its first argument's.
-                    "min" | "max" | "first" | "last" | "lower" | "upper" => of(&|i| i == 0),
-                    // Of a time, or of epoch milliseconds; refused another.
-                    "bucket" => match of(&|i| i == 0) {
-                        ANY => ANY,
-                        k => k & (NUMBER | TIME),
-                    },
-                    // The first of its values that is none, and no other.
-                    "coalesce" => {
-                        let held = |a: &Expr| self.given(a).is_some_and(|v| !v.is_null());
-                        let first = args.iter().position(held).unwrap_or(args.len());
-                        of(&|i| i <= first)
+                let mut rows = ANSWERS.iter();
+                let answers = rows.find(|(n, _)| **n == **name).map_or(ANY, |(_, k)| *k);
+                if answers <= ANY {
+                    return answers;
+                }
+                let mut of = 0;
+                for (i, a) in args.iter().enumerate() {
+                    let one = match answers {
+                        FIRST | CLOCK => i == 0,
+                        THENS => i % 2 == 1 || i + 1 == args.len(),
+                        _ => true,
+                    };
+                    if one {
+                        of |= self.kinds(over, a);
                     }
-                    "greatest" | "least" => of(&|_| true),
-                    // `when`s and `then`s in turn, and the `else` last.
-                    "case" => of(&|i| i % 2 == 1 || i + 1 == args.len()),
-                    f => (ANSWERS.iter().find(|(n, _)| *n == f)).map_or(ANY, |(_, k)| *k),
+                    if answers == HELD && self.given(a).is_some_and(|v| !v.is_null()) {
+                        break;
+                    }
+                }
+                match answers {
+                    CLOCK if of != ANY => of & (NUMBER | TIME),
+                    _ => of,
                 }
             }
             // A condition.
@@ -573,11 +605,14 @@ impl<'a> Asked<'a> {
             e => self.value(e).map(|v| v.type_name().to_string()),
         };
         ty.unwrap_or_else(|| {
-            let named = CALLED.iter().enumerate();
-            let may: Vec<&str> = (named.filter(|(i, _)| of >> i & 1 == 1))
-                .map(|(_, k)| *k)
-                .collect();
-            may.join(" or ")
+            let mut may = String::new();
+            for (i, k) in CALLED.iter().enumerate() {
+                if of >> i & 1 == 1 {
+                    may.push_str(if may.is_empty() { "" } else { " or " });
+                    may.push_str(k);
+                }
+            }
+            may
         })
     }
 
@@ -594,8 +629,9 @@ impl<'a> Asked<'a> {
                 out.push('\'');
             }
             Expr::Lit(v) => out.push_str(&cut(&crate::json::to_string(v))),
-            // `-a`, as the parser reads it.
-            Expr::Arith(ArithOp::Mul, minus, b) if **minus == Expr::Lit(Value::Int(-1)) => {
+            // `-a`, as the parser reads it. Matched: `==` between two whole
+            // expressions is 4 KB of the browser module, asked nowhere else.
+            Expr::Arith(ArithOp::Mul, minus, b) if matches!(**minus, Expr::Lit(Value::Int(-1))) => {
                 out.push('-');
                 self.said_in(b, out);
             }
@@ -670,28 +706,27 @@ fn worked(op: ArithOp, l: u8, r: u8) -> u8 {
         }
 }
 
-/// The kinds a value of the kind `k` is ordered beside by what both hold,
-/// not by their kinds alone (`Value::cmp_value`): the numbers and a time by
-/// their values, a text and bytes by their bytes, every list as one, as a
-/// field reads a list of numbers for its own; a time beside a text, read as
-/// the time it names (`Value::cmp_read`), and bytes beside a list, the
-/// numbers JSON writes them as.
-fn with(k: u8) -> u8 {
-    match k {
-        NUMBER => NUMBER | TIME,
-        TIME => NUMBER | TIME | TEXT,
-        TEXT => TIME | TEXT | BYTES,
-        BYTES => TEXT | BYTES | LIST,
-        LIST => BYTES | LIST,
-        k => k,
-    }
-}
+/// The kinds a value of each kind is ordered beside by what both hold, not
+/// by their kinds alone (`Value::cmp_value`), its bit's place here: the
+/// numbers and a time by their values, a text and bytes by their bytes, every
+/// list as one, as a field reads a list of numbers for its own; a time beside
+/// a text, read as the time it names (`Value::cmp_read`), and bytes beside a
+/// list, the numbers JSON writes them as.
+const WITH: [u8; 7] = [
+    BOOL,
+    NUMBER | TIME,
+    NUMBER | TIME | TEXT,
+    TIME | TEXT | BYTES,
+    TEXT | BYTES | LIST,
+    BYTES | LIST,
+    OBJECT,
+];
 
 /// Whether a value of the kinds `l` may be ordered beside one of `r`: any,
 /// where either is but a null or an error, ordered beside nothing.
 fn meet(l: u8, r: u8) -> bool {
-    let of = |i: usize| l >> i & 1 == 1 && with(1 << i) & r != 0;
-    l == 0 || r == 0 || (0..CALLED.len()).any(of)
+    let mut with = WITH.iter().enumerate();
+    l == 0 || r == 0 || with.any(|(i, w)| l >> i & 1 == 1 && w & r != 0)
 }
 
 /// [`meet`] of the value `v`, by what it holds: a text beside a time must
