@@ -125,6 +125,38 @@ def test_an_index_hands_its_batch_size_and_a_delete_its_ids(store):
     assert sorted(d.page_content for d in store.similarity_search("x", k=9)) == ["alpha", "gamma"]
 
 
+def test_a_write_takes_the_names_it_reads(store):
+    """`metadata=`, for `metadatas=`, stored the texts with none."""
+    texts = ["alpha", "beta"]
+    documents = [Document(page_content=t) for t in texts]
+    for stray in ({"metadata": [{"source": "wiki"}] * 2}, {"id": ["a", "b"]}, {"collection": "other"}):
+        name = next(iter(stray))
+        words = f"^add_texts takes metadatas and ids, not `{name}`: nothing was written$"
+        with pytest.raises(TypeError, match=words):
+            store.add_texts(texts, **stray)
+        with pytest.raises(TypeError, match=words):
+            store.add_documents(documents, **stray)
+    assert held(store) == []
+    # The two LangChain hands on for itself, `index` and its time-weighted
+    # retriever, which has put the time in the metadata.
+    assert store.add_documents(documents, ids=["a", "b"], batch_size=100, current_time=None) == ["a", "b"]
+    assert held(store) == ["a", "b"]
+
+
+def test_a_filter_is_a_dict_or_none(store):
+    """A filter that came as `""` or `[]` was none, every tenant's documents."""
+    store.add_texts(["alpha", "beta"], [{"source": "wiki"}, {"source": "blog"}], ids=["a", "b"])
+    vector = store.embeddings.embed_query("alpha")
+    for given, kind in [("", "a str"), ([], "a list"), ((), "a tuple"), (0, "an int"), (False, "a bool"), ("wiki", "a str")]:
+        words = f"^filter is a dict of metadata fields, not {kind}$"
+        with pytest.raises(TypeError, match=words):
+            store.similarity_search("alpha", k=2, filter=given)
+        with pytest.raises(TypeError, match=words):
+            store.similarity_search_by_vector(vector, k=2, filter=given)
+    for none in (None, {}):
+        assert [d.id for d in store.similarity_search("alpha", k=2, filter=none)] == ["a", "b"]
+
+
 def test_a_list_beside_the_texts_is_one_each_or_none(store):
     """`zip` cut them to the shortest: three ids came back for one document
     stored, and an id too many had its document deleted."""

@@ -4,6 +4,8 @@ write and a nearest match, a document's nodes deleted by its id, nodes read
 and deleted by id and by filter, filters of every operator it takes, and an
 index built and queried on top of it."""
 
+import pickle
+
 import pytest
 from llama_index.core import Document, MockEmbedding, StorageContext, VectorStoreIndex
 from llama_index.core.schema import NodeRelationship, RelatedNodeInfo, TextNode
@@ -128,6 +130,54 @@ def test_filters_of_no_condition_and_a_stray_name_delete_nothing(store, nodes):
     store.delete_nodes(["c330d77f"], filters=empty)
     store.delete_nodes([])
     assert len(store.get_nodes()) == 3
+
+
+def test_a_query_and_a_delete_take_the_names_they_read(store, nodes):
+    """`query(q, filters=...)` answered every tenant's nodes, and
+    `delete(doc, node_ids=[...])` deleted every node of the document."""
+    store.add(nodes)
+    q = VectorStoreQuery(query_embedding=[1.0, 0.0, 0.0], similarity_top_k=4)
+    mafia = MetadataFilters(filters=[MetadataFilter(key="theme", value="Mafia")])
+    for stray in ({"filters": mafia}, {"where": {"theme": "Mafia"}}, {"similarity_top_k": 1}):
+        with pytest.raises(TypeError, match=f"^query takes a VectorStoreQuery, not `{next(iter(stray))}`$"):
+            store.query(q, **stray)
+    words = "^delete takes ref_doc_id, not `node_ids`: nothing was deleted$"
+    with pytest.raises(TypeError, match=words):
+        store.delete("test-0", node_ids=["c3d1e1dd"])
+    index = VectorStoreIndex.from_vector_store(store, embed_model=MockEmbedding(embed_dim=3))
+    with pytest.raises(TypeError, match=words):
+        index.delete_ref_doc("test-0", node_ids=["c3d1e1dd"])
+    assert len(store.get_nodes()) == 4
+    index.delete_ref_doc("test-0", delete_from_docstore=False)
+    assert len(store.get_nodes()) == 3
+
+
+def test_a_store_takes_the_names_it_reads():
+    """`collection_name=` was dropped: two stores given one each shared the
+    collection of the default."""
+    takes = "collection, url, token, metric, metadata_fields, client, quant and full_text"
+    for name in ("collection_name", "metrics", "metadata_field", "api_key"):
+        with pytest.raises(TypeError, match=f"^FennecVectorStore takes {takes}, not `{name}`$"):
+            FennecVectorStore(url=URL, token=TOKEN, **{name: "docs"})
+    # What LlamaIndex makes one from: its own dump, a copy of it, and a
+    # class of one's own over it, whose fields are names too.
+    made = FennecVectorStore("docs", url=URL, token=TOKEN, metadata_fields={"year": "int"}, quant="int8", stores_text=False)
+    for again in (
+        FennecVectorStore.from_dict(made.to_dict()),
+        FennecVectorStore.from_json(made.to_json()),
+        FennecVectorStore.model_validate(made.model_dump()),
+        FennecVectorStore(**made.model_dump()),
+        pickle.loads(pickle.dumps(made)),
+        made.model_copy(),
+    ):
+        assert again.model_dump() == made.model_dump()
+
+    class Mine(FennecVectorStore):
+        team: str = "none"
+
+    assert Mine("docs", url=URL, token=TOKEN, team="red").team == "red"
+    with pytest.raises(TypeError, match="not `teem`$"):
+        Mine("docs", url=URL, token=TOKEN, teem="red")
 
 
 def test_a_list_operator_takes_a_list(store, nodes):

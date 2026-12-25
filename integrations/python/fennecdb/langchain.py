@@ -30,13 +30,14 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Mapping
 from typing import Any, Callable, Iterable, Sequence
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStore
 
-from fennecdb import Client, FennecError, _listed, _only, _whole, placeholders
+from fennecdb import Client, FennecError, _kind, _listed, _only, _whole, placeholders
 
 __all__ = ["FennecVectorStore"]
 
@@ -47,6 +48,9 @@ _RESERVED = {"id", "lc_id", "content", "metadata", "embedding"}
 _METRICS = {"cosine", "l2", "dot"}
 _QUANT = {None, "int8", "bit"}
 _MODES = {"similarity", "text", "hybrid"}
+# What LangChain hands a store's writes for itself: `index` the size of its
+# batches, a time-weighted retriever the time it has put in the metadata.
+_ITS_OWN = {"batch_size", "current_time"}
 
 
 def _beside(texts: list, given: Iterable[Any] | None, what: str) -> list:
@@ -114,8 +118,9 @@ class FennecVectorStore(VectorStore):
     ) -> list[str]:
         """Writes the texts, each with the metadata and the id beside it: one
         a text, or none."""
+        stray = {k: v for k, v in kwargs.items() if k not in _ITS_OWN}
+        _only("add_texts", "metadatas and ids", stray, ": nothing was written")
         texts = _listed(texts, "texts is")
-        # `kwargs` stays open: LangChain's `index` hands a `batch_size`.
         metadatas = _beside(texts, metadatas, "metadatas") or [{} for _ in texts]
         ids = _beside(texts, ids, "ids") or [None] * len(texts)
         if not texts:
@@ -297,7 +302,13 @@ class FennecVectorStore(VectorStore):
             raise
 
     def _where(self, filter: dict | None, first: int) -> tuple[str, list]:
-        """` where f = $n and g in [$m, ...]` over the indexed fields."""
+        """` where f = $n and g in [$m, ...]` over the indexed fields; None
+        and `{}` are no filter. A filter that came as `""` or `[]`, read as
+        none too, answered every tenant's documents."""
+        if filter is None:
+            return "", []
+        if not isinstance(filter, Mapping):
+            raise TypeError(f"filter is a dict of metadata fields, not {_kind(filter)}")
         if not filter:
             return "", []
         terms, params = [], []

@@ -999,10 +999,14 @@ def _listed(v: Any, what: str) -> list:
     if isinstance(v, list):
         return v
     if isinstance(v, (str, bytes, bytearray, memoryview, Mapping)) or not isinstance(v, Iterable):
-        kind = type(v).__name__
-        article = "an" if kind[0] in "aeiouAEIOU" else "a"
-        raise TypeError(f"{what} a list of values, not {article} {kind}: one value is [value]")
+        raise TypeError(f"{what} a list of values, not {_kind(v)}: one value is [value]")
     return list(v)
+
+
+def _kind(v: Any) -> str:
+    """What `v` is, in a refusal's words: never the value, which may be a secret."""
+    kind = type(v).__name__
+    return f"{'an' if kind[0] in 'aeiouAEIOU' else 'a'} {kind}"
 
 
 def _params(params: Any) -> list:

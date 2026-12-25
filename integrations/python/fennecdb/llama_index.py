@@ -110,6 +110,15 @@ class FennecVectorStore(BasePydanticVectorStore):
                 raise ValueError(f"not a metadata field this store can index: {name!r}")
             if ty not in _TYPES:
                 raise ValueError(f"{name}: a field is one of {sorted(_TYPES)}, not {ty!r}")
+        # The base class drops a name it has no field for: two stores given
+        # `collection_name` shared the one collection of the default. A dump
+        # says its class.
+        stray = {k: v for k, v in kwargs.items() if k != "class_name" and k not in type(self).model_fields}
+        _only(
+            "FennecVectorStore",
+            "collection, url, token, metric, metadata_fields, client, quant and full_text",
+            stray,
+        )
         super().__init__(
             collection=collection,
             url=url,
@@ -135,6 +144,8 @@ class FennecVectorStore(BasePydanticVectorStore):
     def add(self, nodes: Sequence[BaseNode], **kwargs: Any) -> List[str]:
         """Writes the nodes; a node id already there is replaced, the old
         row out and the new one in as one batch under one write lock."""
+        # `kwargs` stays open: an index hands what its `insert` was given to
+        # the transformations it runs first and then here, all of it.
         nodes = list(nodes)
         if not nodes:
             return []
@@ -172,6 +183,7 @@ class FennecVectorStore(BasePydanticVectorStore):
 
     def delete(self, ref_doc_id: str, **delete_kwargs: Any) -> None:
         """Deletes every node of a document."""
+        _only("delete", "ref_doc_id", delete_kwargs, ": nothing was deleted")
         self._run(f"del {self.collection} where ref_doc_id = $1", [ref_doc_id])
 
     def delete_nodes(
@@ -215,6 +227,7 @@ class FennecVectorStore(BasePydanticVectorStore):
         return [self._node(r) for r in rows]
 
     def query(self, query: VectorStoreQuery, **kwargs: Any) -> VectorStoreQueryResult:
+        _only("query", "a VectorStoreQuery", kwargs)
         mode = query.mode
         if mode not in (VectorStoreQueryMode.DEFAULT, *_WORDS):
             raise NotImplementedError(f"query mode {mode} is not supported")
