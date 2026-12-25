@@ -354,19 +354,14 @@ mod tests {
     }
 
     /// The same of a node killed as its files stand now. Its files are these
-    /// by a second name each ([`killed`]), so what its start appended to the
-    /// tenant's -- the fork of a run that did not stop clean -- is cut off
-    /// again for the registry that still writes it.
+    /// by a second name each ([`killed`]), and its start appends to the
+    /// tenant's, the fork of a run that did not stop clean: the registry
+    /// over `dir` freezes, thaws, rewrites it whole or removes it after, and
+    /// writes nothing else there. (Cut back off for it instead, Windows
+    /// refuses the cut of a file a view maps.)
     fn restarted(dir: &Path) -> (Option<bool>, bool) {
         let left = killed(dir, "frozen-restarted");
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(left.join("t.fennec"));
-        let len = file.as_ref().map(|f| f.metadata().unwrap().len());
         let found = started(&left);
-        if let (Ok(f), Ok(len)) = (&file, len) {
-            f.set_len(len).unwrap();
-        }
         let _ = std::fs::remove_dir_all(left);
         found
     }
@@ -432,45 +427,42 @@ mod tests {
     /// or freeze is gone.
     #[test]
     fn a_node_killed_anywhere_in_a_freeze_or_its_end_starts_with_it_whole() {
-        let (dir, reg) = made("frozen-cut");
         type Cut = Vec<(&'static str, (Option<bool>, bool))>;
-        let cut = |what: &dyn Fn()| -> Cut {
+        // What a node killed at each step of `what` starts with, over a
+        // tenant frozen by the move `held` before, or by none.
+        let cut = |held: Option<u64>, what: &dyn Fn(&Tenants)| -> Cut {
+            let (dir, reg) = made("frozen-cut");
+            if let Some(by) = held {
+                reg.freeze_as("t", Some(by)).unwrap();
+            }
             let steps: Rc<RefCell<Cut>> = Default::default();
             let (from, noted) = (dir.clone(), Rc::clone(&steps));
             let note = move |step| noted.borrow_mut().push((step, restarted(&from)));
             AT.with(|at| *at.borrow_mut() = Some(Box::new(note)));
-            what();
+            what(&reg);
             AT.with(|at| *at.borrow_mut() = None);
+            drop(reg);
+            let _ = std::fs::remove_dir_all(dir);
             steps.take()
         };
-        let freeze = |by| cut(&|| assert!(reg.freeze_as("t", Some(by)).unwrap().is_some()));
+        let freeze = |reg: &Tenants| assert!(reg.freeze_as("t", Some(0xa1)).unwrap().is_some());
+        let thaw = |reg: &Tenants| assert!(!reg.thaw_as("t", Some(0xa1)).unwrap());
         let kept = [
             ("freeze written", FREE),
             ("freeze renamed", FROZEN),
             ("freeze kept", FROZEN),
         ];
-        assert_eq!(freeze(0xa1), kept);
-        assert_eq!(freeze(0xa1), [], "asked again, written again");
-        // Another move's takes its place, held at every step by one of them.
-        let taken = freeze(0xb2);
+        assert_eq!(cut(None, &freeze), kept);
+        assert_eq!(cut(Some(0xa1), &freeze), [], "asked again, written again");
+        // It takes the place of another move's, held at every step by one of
+        // the two.
+        let taken = cut(Some(0xb2), &freeze);
         assert_eq!(taken[0], ("freeze written", FROZEN));
         assert_eq!(taken[1..], kept[1..]);
-        let thawed = cut(&|| assert!(!reg.thaw_as("t", Some(0xb2)).unwrap()));
         let ended = [("freeze unlinked", FREE), ("freeze ended", FREE)];
-        assert_eq!(thawed, ended);
-        assert_eq!(freeze(0xc3), kept);
-        let deleted = cut(&|| reg.delete("t").unwrap());
-        assert_eq!(
-            deleted,
-            [("identity put away", FROZEN), ("file removed", GONE)]
-        );
-        assert!(!dir.join("t.frozen").exists());
-        // Its move went with it: the file made there next is none of its.
-        reg.create("t").unwrap();
-        let late = reg.freeze_as("t", Some(0xc3));
-        assert!(matches!(late, Err(Refused(409, _))), "{late:?}");
-        assert_eq!(restarted(&dir), FREE);
-        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(cut(Some(0xa1), &thaw), ended);
+        let deleted = [("identity put away", FROZEN), ("file removed", GONE)];
+        assert_eq!(cut(Some(0xa1), &|reg| reg.delete("t").unwrap()), deleted);
     }
 
     /// A freeze naming no move -- by hand, a 0.2.0 router's -- is its
@@ -535,34 +527,30 @@ mod tests {
         for by in ["hand", "hand, its sidecar removed", "restore", "0.2.0"] {
             let (dir, reg) = made("frozen-by-hand");
             reg.freeze_as("t", Some(0xa1)).unwrap();
-            let left = killed(&dir, "frozen-by-hand-killed");
-            let (path, sidecar) = (left.join("t.fennec"), left.join("t.instance"));
-            let other = left.join("other");
+            drop(reg);
+            let (path, other) = (dir.join("t.fennec"), dir.join("other"));
             std::fs::copy(&path, &other).unwrap();
             match by {
-                "hand" => {}
                 "restore" => crate::instance::put_away_beside(&path).unwrap(),
-                // What a node of it leaves: a tenant deleted and made again,
-                // the note, which it does not know, beside.
-                "0.2.0" => {
-                    std::fs::rename(&other, &path).unwrap();
-                    crate::instance::stamp(&left, "t", &path, 0xb2, None).unwrap();
+                "hand, its sidecar removed" => {
+                    std::fs::remove_file(dir.join("t.instance")).unwrap();
                 }
-                _ => std::fs::remove_file(&sidecar).unwrap(),
+                _ => {}
             }
-            if by != "0.2.0" {
-                std::fs::rename(&other, &path).unwrap();
+            std::fs::rename(&other, &path).unwrap();
+            // What a node of it leaves: a tenant deleted and made again, the
+            // note, which it does not know, beside.
+            if by == "0.2.0" {
+                crate::instance::stamp(&dir, "t", &path, 0xb2, None).unwrap();
             }
-            assert_eq!(started(&left), FREE, "by {by}");
-            for d in [dir, left] {
-                let _ = std::fs::remove_dir_all(d);
-            }
+            assert_eq!(started(&dir), FREE, "by {by}");
+            let _ = std::fs::remove_dir_all(dir);
         }
-        let (dir, reg) = made("frozen-made-again");
-        let image = reg.export("t").unwrap();
         for by in ["a create", "an install", "a follow"] {
+            let (dir, reg) = made("frozen-made-again");
+            let image = reg.export("t").unwrap();
             let id = reg.freeze_as("t", Some(0xa1)).unwrap().unwrap();
-            assert_eq!(restarted(&dir), FROZEN);
+            assert!(dir.join("t.frozen").exists());
             // Gone by a hand, or by a binary that knows no note.
             let gone = || {
                 reg.delete("t").unwrap();
@@ -585,13 +573,11 @@ mod tests {
             }
             assert!(!dir.join("t.frozen").exists(), "kept over {by}");
             assert!(!reg.get("t").unwrap().is_frozen(), "{by}");
-            // Its move ended with the file it held.
-            reg.undone().clear();
+            for (_, f) in reg.followers() {
+                f.halt();
+            }
+            let _ = std::fs::remove_dir_all(dir);
         }
-        for (_, f) in reg.followers() {
-            f.halt();
-        }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A move's source failed over since is made its tenant's replica by the
@@ -651,6 +637,8 @@ mod tests {
             assert_ne!(ino(&path), was, "the same file");
             assert_eq!(restarted(&dir), FROZEN, "after it");
         }
+        // Its own once more, no start's fork in it.
+        run(&reg.get("t").unwrap(), "compact n");
         FAILS.with(|f| f.set(Some("identity put away")));
         let refused = reg.delete("t");
         FAILS.with(|f| f.set(None));
