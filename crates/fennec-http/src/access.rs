@@ -1623,16 +1623,28 @@ fn grant_line(line: &str, at: usize, word: Grant) -> std::result::Result<Option<
     }))
 }
 
-/// Refuses, in the place of the one collection a line names, a list of them
-/// or a name written as no collection's is: `ledger,docs append-only` was a
-/// collection of that name, which held neither.
+/// Refuses, in the place of the one collection a line names, anything but a
+/// name's letters, digits, `_` and `-`, or `*` alone: a list, a pattern, a
+/// table's schema before it, a quoted name. `ledger,docs append-only` and
+/// `ledger* append-only` were each a collection of that name, which held
+/// nothing, and the ledger was written over. A collection made with another
+/// character in quotes is `*`'s alone to reach.
 fn one_collection(name: &str) -> std::result::Result<(), String> {
-    match name.contains([',', '"', '\'', '\u{feff}']) || name.ends_with(':') {
-        true => Err(format!(
-            "one collection a line: `{name}` is no collection's name"
-        )),
-        false => Ok(()),
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    if name == "*" || (name.starts_with(word) && name.chars().all(|c| word(c) || c == '-')) {
+        return Ok(());
     }
+    // What the line may have meant, where it holds one name and what is
+    // written around one.
+    let bare = name.trim_matches(|c: char| !word(c));
+    let meant = match bare.is_empty() || bare.chars().any(|c| !(word(c) || c == '-')) {
+        true => String::new(),
+        false if name.contains('*') => ", and a line takes no pattern".into(),
+        false => format!(": write `{bare}`"),
+    };
+    Err(format!(
+        "one collection a line, or `*` for every one: `{name}` is no collection's name{meant}"
+    ))
 }
 
 fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
@@ -2176,6 +2188,14 @@ fn role_of(rest: &str) -> std::result::Result<(&str, Option<String>), String> {
     if quoted && (role.is_empty() || role.contains('\\')) {
         return Err(format!(
             "`for \"{role}\"` names no role: a quoted role is a name, taken as written"
+        ));
+    }
+    // `for admin,editor` was the one role of that name, which no token
+    // holds: the line granted nobody anything, and said nothing.
+    if !quoted && (role == "*" || role.contains([',', ';', '|', '\'', '"', '`'])) {
+        return Err(format!(
+            "one role a line: `for {role}` -- write a line for each, a name holding such a \
+             character in double quotes, or no `for` for every token"
         ));
     }
     Ok((head, Some(role.to_string())))
@@ -6045,18 +6065,54 @@ mod tests {
                 format!("policy line 1: `{every}` {does} every field and `{some}` some: {one}");
             assert_eq!(refused(&format!("docs {grants}")), why, "{grants}");
         }
-        for (line, name) in [
-            ("ledger,docs append-only", "ledger,docs"),
-            ("ledger,docs read", "ledger,docs"),
-            ("ledger, docs append-only", "ledger,"),
-            ("\"ledger\" append-only", "\"ledger\""),
-            ("'ledger' read", "'ledger'"),
-            ("ledger: append-only", "ledger:"),
-            ("ledger: read", "ledger:"),
+        // One name, or `*`: a pattern, a list, a schema's name before a
+        // table's and SQL's comment held nothing, by any line.
+        let one = "one collection a line, or `*` for every one";
+        for grant in ["append-only", "read"] {
+            for (name, meant) in [
+                ("ledger,docs", ""),
+                ("ledger;docs", ""),
+                ("ledger|docs", ""),
+                ("public.ledger", ""),
+                ("*.*", ""),
+                ("**", ""),
+                ("audit_*", ", and a line takes no pattern"),
+                ("ledger,", ": write `ledger`"),
+                ("\"ledger\"", ": write `ledger`"),
+                ("'ledger'", ": write `ledger`"),
+                ("`ledger`", ": write `ledger`"),
+                ("\u{201c}ledger\u{201d}", ": write `ledger`"),
+                ("[ledger]", ": write `ledger`"),
+                ("ledger:", ": write `ledger`"),
+                ("--ledger", ": write `ledger`"),
+                ("\u{feff}my-ledger", ": write `my-ledger`"),
+            ] {
+                let why = format!("policy line 2: {one}: `{name}` is no collection's name{meant}");
+                let policy = format!("docs read\n{name} {grant}\n");
+                assert_eq!(refused(&policy), why, "{name}");
+            }
+        }
+        // And one role: a list of them was a role no token holds, and the
+        // line granted nobody anything.
+        for role in [
+            "admin,editor",
+            "admin;",
+            "admin|editor",
+            "'admin'",
+            "`admin`",
+            "admin\"",
+            "*",
         ] {
-            let why =
-                format!("policy line 2: one collection a line: `{name}` is no collection's name");
-            assert_eq!(refused(&format!("docs read\n{line}\n")), why, "{line}");
+            for line in [
+                "docs read",
+                "docs read where owner = $jwt.sub",
+                "transfer call",
+                "paid wake",
+            ] {
+                let why = refused(&format!("{line} for {role}"));
+                let is = format!("policy line 1: one role a line: `for {role}` -- write a line");
+                assert!(why.starts_with(&is), "{why}");
+            }
         }
         assert_eq!(
             refused("\u{feff}docs append-only\ndocs read,insert,delete for admin\n"),
@@ -6070,6 +6126,8 @@ mod tests {
             "ledger read,insert,update(amount)\nledger update for admin",
             "docs read(a),read(b),update(a),update(b)",
             "my-coll append-only\nmy-coll read,insert",
+            "\u{fc}r\u{fc}nler read\n1st append-only\n* append-only",
+            "docs read for \"admin,editor\"\ndocs read for org:admin\ndocs read for /staff/a.b",
             "transfer, refund call",
         ] {
             assert!(Access::new(SECRET, policy).is_ok(), "{policy}");
