@@ -1921,11 +1921,13 @@ server from before it. What a router and its nodes send each other passes
 over a member it does not know for the same reason ([OpenAPI](#openapi)).
 
 *What asks for nothing is not refused.* A client that writes its defaults
-out sends `"sql": null` beside a `query`, `"match_fuzzy": false` with no
-`match`, and `"params": {}` where its language has one empty table for a
-list and an object (Lua's, R's): each is none given, as `null` is
-(`one_text`, `listed_params`). A `$1` under empty `params` is an unbound
-parameter, refused, so nothing runs by it.
+out sends `"sql": null` or `""` beside a `query`, any member of a near
+`null`, `"match_fuzzy": false` with no `match`, and `"params": {}`, or `[]`
+to `/_call`, where its language has one empty table for a list and an object
+(Lua's, R's, PHP's): each is none given (`one_text`, `given`,
+`listed_params`, `call_params`), as a bare `?` is no query string. A `$1`
+under empty `params` is an unbound parameter, refused, so nothing runs by
+it.
 
 *One rule, a line a route.* A route whose query string is a short list names
 it: `api::parameters(req, "/_changes", &PAGE)`; one that takes none says
@@ -1968,18 +1970,19 @@ PostgreSQL's; before anything else it is refused, those two reading it as
 the character and FennecQL as a backslash. A `*` alone is refused: PostgREST
 reads it as `%`, to spare the `%25`, and looked for as a star it would be a
 pattern of no row. A sync client escapes what its shape's `like`, which is
-FennecQL's and has no escape, holds of the two. An empty `contains.`, what
-an unset variable leaves of one, is in every text and is refused; an empty
-`like.` is the empty text's pattern.
+FennecQL's and has no escape, holds of the two. Any of the three with
+nothing after it, what an unset variable leaves, is refused as an empty list
+is: every text holds the empty one, so `DELETE /t?title=like.` was every
+row, and the empty text is written `eq.`.
 
-*The shorthand gives up PostgREST's words* (`bare`). `?name=v1.2` is an
-equality, no operator standing before the dot, and so was `?title=fts.red`,
-with the text `fts.red`: no row, and a word no 1.x could have come to read.
-The operators of PostgREST's that a text or a list could have here (`fts` and
-its three kin, `match`, `imatch`, `cs`, `cd`, `ov`, `isdistinct`) are
-refused, and one of ours with a bracket after it, `eq(any)`; the text itself
-goes after `eq.`. Its operators over ranges are not, there being no range to
-read by them.
+*The shorthand gives up the words kept for operators* (`bare`). `?name=v1.2`
+is an equality, no operator standing before the dot, and so was
+`?title=fts.red`, with the text `fts.red`: no row, and a word no 1.x could
+have come to read. The operators PostgREST has and this server has not, and
+FennecQL's `between`, are one list (`KEPT`), each refused, and so is one of
+ours before a bracket, `eq(any)`; the text itself goes after `eq.`. An
+operator a 1.x adds takes its word from that list, or it changes what a text
+of 1.0's was looked for as.
 
 *A field goes before the paths into it* (`check_fields`). An object's
 members are in no order (RFC 8259), and the engine writes a document's in
@@ -2021,12 +2024,15 @@ Held by fennec-http's `tests/api.rs` (`a_write_by_a_filter_takes_no_clause`,
 `a_list_of_the_query_string_is_read_as_it_is_quoted`,
 `an_operator_is_refused_over_a_field_of_another_kind`,
 `like_is_a_pattern_and_contains_a_part`,
-`an_operator_of_postgrest_s_is_no_text`,
+`a_word_kept_for_an_operator_is_no_text`,
 `a_field_goes_before_the_paths_into_it`,
 `a_near_s_body_is_read_whole_or_refused` and those beside them),
 `tests/cdc.rs`, `tests/changes.rs` and `tests/schema.rs`, each naming what
-stays taken beside what is refused; and by `tests/openapi.rs`, which sends
-each body the document closes a member it does not know.
+stays taken beside what is refused; by `api.rs`'s
+`a_shapes_list_goes_between_the_releases`, which reads every list of up to
+three of 21 texts as an older replica sends it and as this one does; and by
+`tests/openapi.rs`, which sends each body the document closes a member it
+does not know.
 
 *What it costs.* A compare where a name was read already, and no second
 walk. One call of `handle_for` stepped in both builds (`tools/instr/trace.py`,
