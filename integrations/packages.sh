@@ -139,9 +139,13 @@ if (!(await restore(back, storage)) || back.rows('get t count')[0].count !== 2) 
 }
 console.log('@fennecdb/cloudflare keeps a database');
 
-// The object's own module, in the package: a request's body in, a server's
-// answer out, an int no double holds whole in both.
-const object = await Fennec.open(await readFile(new URL(import.meta.resolve('@fennecdb/cloudflare/fennec.wasm'))), { memory: 32 << 20 });
+// The object's own module, in the package, by the glue object.js opens it with
+// (module.js, which `exports` does not name; object.js itself is workerd's to
+// load): a request's body in, a server's answer out, an int no double holds
+// whole in both.
+await import('@fennecdb/cloudflare/front');
+const { open } = await import(new URL('module.js', import.meta.resolve('@fennecdb/cloudflare')));
+const object = await open(await readFile(new URL(import.meta.resolve('@fennecdb/cloudflare/fennec.wasm'))), { memory: 32 << 20 });
 object.run('create collection t (n int)');
 const asked = object.request('query', '{"query":"insert t {n: $1} returning n","params":[9007199254740993]}');
 const answered = new TextDecoder().decode(asked.body);
