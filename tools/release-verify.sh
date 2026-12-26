@@ -1,6 +1,6 @@
 #!/bin/sh
 # A release held to what its workflows publish and attest, RELEASING.md's
-# step 6, once the app's downloads are attached:
+# step 6, once it is published and again once the app's downloads are attached:
 #
 #   tools/release-verify.sh TAG
 #   tools/release-verify.sh --assets TAG
@@ -12,9 +12,9 @@
 # prints them, the workflow that attested each first): `release.yml`'s 23 --
 # its own 20, six of them the binaries' symbols, and swift-binary.yml's
 # three XCFramework files -- and
-# SHA256SUMS, and for an X.Y.Z the app's 5, which desktop.yml attaches once
-# the release is published. A candidate has no app files: desktop.yml takes
-# X.Y.Z alone (`release is a tag such as v0.2.0`), so its 24 are all. A
+# SHA256SUMS, and the app's 5, which desktop.yml attaches once the release is
+# published, a candidate's as an X.Y.Z's: 29. v1.0.0-rc.1 alone, published
+# before desktop.yml took a candidate, has no app, so its 24 are all. A
 # candidate is a pre-release, which GitHub makes no Latest, and an X.Y.Z is
 # none; Latest is an X.Y.Z. SHA256SUMS is what binds a file to its name in
 # this release, which a file's attestation does not (it names the bytes):
@@ -48,7 +48,10 @@
 # 740 attestations whose publisher is packages.yml of this repository.
 #
 # One line an asset, and the first thing missing or wrong ends it, non-zero,
-# its last lines naming every check it did not make. gh logged in, npm, curl and jq; REPO and IMAGE name another repository and
+# its last lines naming every check it did not make. But for the app's
+# downloads that are not attached yet: a public release's other files wait for
+# no Mac runner, so everything else is verified first, and then it fails naming
+# them. gh logged in, npm, curl and jq; REPO and IMAGE name another repository and
 # image (tests). POSIX sh, under dash as the other release scripts: a
 # command whose failure matters runs in a substitution of its own, never at
 # a pipeline's head.
@@ -133,6 +136,12 @@ case $version in
     *-*) candidate=yes ;;
     *) candidate=no ;;
 esac
+# Whether the app's downloads are among the release's: v1.0.0-rc.1's alone
+# are not, published before desktop.yml took a candidate.
+case $tag in
+    v1.0.0-rc.1) carries_app=no ;;
+    *) carries_app=yes ;;
+esac
 core=${version%%-*}
 # The one ref swift-binary.yml's run may be on: main for an X.Y.0 and its
 # candidates, release/X.Y for a patch and its.
@@ -179,9 +188,7 @@ assets() {
 }
 
 if [ -n "$list_only" ]; then
-    app=yes
-    [ "$candidate" = no ] || app=no
-    assets "$app"
+    assets "$carries_app"
     exit 0
 fi
 
@@ -213,11 +220,11 @@ fi
 app=no
 if [ "$draft" = true ]; then
     ok "$tag is a draft: release.yml's files and the image are verified; the app's downloads and the registries' packages follow its publish"
-elif [ "$candidate" = yes ]; then
-    ok "$tag is a published pre-release: a candidate has no app files (desktop.yml takes X.Y.Z alone)"
+elif [ "$carries_app" = no ]; then
+    ok "$tag is a published pre-release, from before a candidate carried the app"
 else
     app=yes
-    ok "$tag is a published release"
+    ok "$tag is a published $([ "$candidate" = yes ] && echo pre-release || echo release)"
 fi
 
 doing "GitHub's Latest"
@@ -236,7 +243,17 @@ assets "$app" >"$work/want"
 cut -d' ' -f2 "$work/want" | sort >"$work/want-names"
 printf '%s' "$release" | jq -r '.assets[].name' | sort >"$work/have-names"
 missing=$(comm -23 "$work/want-names" "$work/have-names")
-[ -z "$missing" ] || fails "$tag lacks $(joined "$missing"), which $( [ "$app" = yes ] && echo "release.yml and desktop.yml attach" || echo "release.yml attaches")"
+unattached=$(printf '%s\n' "$missing" | grep '^fennec-studio-' || true)
+if [ "$missing" != "$unattached" ]; then
+    fails "$tag lacks $(joined "$missing"), which $( [ "$app" = yes ] && echo "release.yml and desktop.yml attach" || echo "release.yml attaches")"
+fi
+if [ -n "$unattached" ]; then
+    echo "wait $tag lacks $(joined "$unattached"), which desktop.yml attaches (RELEASING.md, step 5): the rest is verified without"
+    printf '%s\n' "$unattached" >"$work/unattached"
+    awk 'NR == FNR { without[$1]; next } !($2 in without)' "$work/unattached" "$work/want" >"$work/there"
+    mv "$work/there" "$work/want"
+    cut -d' ' -f2 "$work/want" | sort >"$work/want-names"
+fi
 extra=$(comm -13 "$work/want-names" "$work/have-names")
 [ -z "$extra" ] || fails "$tag holds $(joined "$extra"), which no workflow attaches: tools/release-verify.sh's list and the workflows part"
 ok "$tag holds its $(wc -l <"$work/want-names" | tr -d ' ') assets, no more"
@@ -279,6 +296,10 @@ while read -r kind name; do
     [ "$want" = "$(sha256 "$work/assets/$name")" ] || fails "SHA256SUMS lists $name with $want, and the asset is $(sha256 "$work/assets/$name")"
     listed=$((listed + 1))
 done <"$work/want"
+if [ -n "$unattached" ]; then
+    gone=$(awk 'NR == FNR { f = $2; sub(/^\*/, "", f); listed[f]; next } $1 in listed' "$sums" "$work/unattached")
+    [ -z "$gone" ] || fails "$tag lacks $(joined "$gone"), which SHA256SUMS lists: attached once, and gone"
+fi
 [ "$(grep -c . "$sums")" -eq "$listed" ] || fails "SHA256SUMS has $(grep -c . "$sums") lines for $listed assets"
 ok "SHA256SUMS lists $listed assets, each by its sum"
 
@@ -399,4 +420,15 @@ for f in $files; do
     ok "PyPI $f: attested, packages.yml of $repo"
 done
 
+[ -z "$unattached" ] || fails "$tag lacks $(joined "$unattached"), which desktop.yml attaches (RELEASING.md, step 5): every other check passed, and this is run again once they are there"
 ok "$tag verified: its assets, the image, npm's four packages and PyPI's files"
+# The download page links the app of the one release this names, moved by a
+# pull request of its own now that the files are there, and quotes sizes that
+# are held to these: nothing else says that it was not.
+linked=$(sed -n 's/^APP_RELEASE = "\([^"]*\)"$/\1/p' "$(dirname "$0")/../site/build.py")
+if [ "$app" = yes ] && [ "$linked" != "$version" ]; then
+    echo "note the download page links the app of release $linked: APP_RELEASE in site/build.py moves it to $version, and \"measured\" in tools/size-budgets.json's desktop to these files' bytes (RELEASING.md, step 5):"
+    while read -r kind name; do
+        [ "$kind" != desktop ] || echo "     $name $(wc -c <"$work/assets/$name" | tr -d ' ')"
+    done <"$work/want"
+fi

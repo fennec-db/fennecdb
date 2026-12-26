@@ -21,28 +21,32 @@ name: desktop
 # it is unpacked, then installed through install.ps1 -App or install.sh --app
 # from a release laid out on the runner and started from where they put it.
 #
-# A RELEASE: started by hand from main with a release's tag, every build job
-# uses that release's server and shell and runs every check, and
+# A RELEASE, a candidate's too: started by hand from main with a release's tag
+# (vX.Y.Z, or vX.Y.Z-rc.N for a candidate, the form release.yml takes), every
+# build job uses that release's server and shell and runs every check, and
 # `attach-unsigned` attaches what nothing signs -- Windows' and Linux's four
 # downloads, fennec-studio-v<version>-<windows|linux>-<x64|arm64>.<zip|tar.xz>,
 # where all four jobs passed, and the Mac's DMG where the signing job signed
 # nothing -- each line appended to the release's SHA256SUMS in one write
 # (scripts/attach.sh). A dispatch from another branch builds and checks them
-# all and attaches nothing.
+# all and attaches nothing. `systems` builds one half alone, the Mac's DMG or
+# the other four, for a release that has the other half: a download built again
+# is another file, and a release keeps the one it has.
 #
 # THE DOWNLOAD is unsigned until there is a Developer ID: the app unpacked
 # and signed ad hoc as a whole (scripts/dist.sh says why it cannot ship as
 # Electrobun's self-extractor), in a DMG, as the Windows zip ships unsigned.
-# Started by hand from main with a release's tag (`release: v0.2.0`), the
-# `app` job builds it with that release's server (its tarball checked against
-# the release's SHA256SUMS), runs every check on it, and, where the signing
-# job below signs nothing, `attach-unsigned` attaches it to the release as
+# Started by hand from main with a release's tag (`release: v1.0.0`, or a
+# candidate's, `v1.0.0-rc.2`), the `app` job builds it with that release's
+# server (its tarball checked against the release's SHA256SUMS), runs every
+# check on it, and, where the signing job below signs nothing,
+# `attach-unsigned` attaches it to the release as
 # fennec-studio-v<version>-macos-arm64.dmg and appends its line to the
 # release's SHA256SUMS, which only grows: every line it had is kept byte for
 # byte, and an asset of that name is never replaced. That job holds the only
 # write permission it needs and no secret; a dispatch from another branch
 # attaches nothing. `curl -fsSL https://fennecdb.com/install.sh | sh -s --
-# --app` installs it by that line.
+# --app` installs it by that line, a candidate's where FENNEC_VERSION names it.
 #
 # SIGNING is deliberate, and a maintainer's: the `sign` job runs only when this
 # workflow is started by hand (workflow_dispatch) from main, in the GitHub
@@ -75,7 +79,7 @@ name: desktop
 # between a secret and a job without rules. The job still ends at its next step
 # if a secret is missing.
 #
-# Started by hand with a release's tag (`release: vX.Y.Z`), the signing job
+# Started by hand with a release's tag (`release:`, as above), the signing job
 # bundles that release's server (its SHA-256 checked against the release's
 # SHA256SUMS), builds the app signed and notarized, holds the result to what
 # Gatekeeper would (codesign, spctl, stapler) and to the same hook check the
@@ -83,8 +87,13 @@ name: desktop
 # write permission and none of the secrets, attaches that DMG to the release.
 # A signed DMG wins: the unsigned one is attached only where the signing job
 # ran and signed nothing (no secrets), never beside a signed one, and never
-# where that job failed. The README in integrations/studio-desktop lists what
-# a first signed build still has to be verified for.
+# where that job failed. NOT READY for a release yet: what the signing job makes
+# is Electrobun's own DMG, its self-extractor under Electrobun's name, where a
+# release ships the app unpacked (scripts/dist.sh) under one that install.sh,
+# the download page and tools/release-verify.sh look for, so `attach` refuses it
+# and the release gets no DMG. No secret goes in before the job signs what
+# dist.sh makes. The README in integrations/studio-desktop lists what a first
+# signed build still has to be verified for.
 on:
   pull_request:
     paths:
@@ -145,13 +154,13 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: 'A release tag (v0.2.0) to bundle the server of and attach the app to: the DMG signed where the desktop-signing Environment holds the secrets, unsigned (ad hoc) where it does not, and the Windows and Linux downloads; from main only. Empty: this checkout (macOS) or 0.2.0 (Windows, Linux), nothing attached.'
+        description: 'A release tag (v1.0.0, or v1.0.0-rc.2 for a candidate) to bundle the server of and attach the app to: the DMG, unsigned (ad hoc), and the Windows and Linux downloads; from main only. No DMG where the desktop-signing Environment holds its secrets, until the signing job is made ready. Empty: this checkout (macOS) or 0.2.0 (Windows, Linux), nothing attached.'
         required: false
         default: ''
       systems:
-        description: 'all, or windows-linux: the Mac is left out, for a release whose DMG is attached already (a DMG built again is another file, and a release keeps the one it has), its Windows and Linux downloads attached alone.'
+        description: 'all, or the half a release still lacks, built and attached alone: macos, the DMG, or windows-linux, the other four. A download built again is another file, and a release keeps the one it has, so all is refused where either half is attached.'
         type: choice
-        options: [all, windows-linux]
+        options: [all, macos, windows-linux]
         default: all
 
 env:
@@ -227,9 +236,9 @@ jobs:
           RELEASE: ${{ github.event.inputs.release }}
         run: |
           set -eu
-          re='^v?[0-9]+\.[0-9]+\.[0-9]+$'
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
           if [ -n "$RELEASE" ] && ! [[ $RELEASE =~ $re ]]; then
-            echo "::error::release is a tag such as v0.2.0"
+            echo "::error::the tag asked for is no release's: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"
             exit 1
           fi
           echo "version=${RELEASE#v}" >> "$GITHUB_OUTPUT"
@@ -312,6 +321,9 @@ jobs:
   # that names a release attaches their downloads (`attach-unsigned`).
   other-systems:
     name: app on ${{ matrix.name }} (build, unit tests, checks, the download)
+    # Left out only by a dispatch that asks for the Mac alone; `attach-unsigned`
+    # then attaches the DMG and nothing else.
+    if: github.event.inputs.systems != 'macos'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -331,7 +343,7 @@ jobs:
       # The release whose server and shell these jobs bundle, its asset checked against its
       # SHA256SUMS: the one a dispatch names, whose download is attached to it, else 0.2.0.
       # The macOS job bundles this checkout's; here the app is what is under test.
-      STUDIO_SERVER_RELEASE: ${{ github.event.inputs.release || '0.2.0' }}
+      STUDIO_SERVER_RELEASE: ${{ github.event.inputs.release || 'v0.2.0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -340,8 +352,8 @@ jobs:
       # A dispatch's input goes into a release's name and a URL: only a release's name gets past this.
       - name: The release asked for is a release's name
         run: |
-          re='^v?[0-9]+\.[0-9]+\.[0-9]+$'
-          [[ $STUDIO_SERVER_RELEASE =~ $re ]] || { echo "::error::release is a tag such as v0.2.0"; exit 1; }
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
+          [[ $STUDIO_SERVER_RELEASE =~ $re ]] || { echo "::error::the tag asked for is no release's: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"; exit 1; }
 
       # Where the checks keep their data, reports and logs, so a failure can upload them.
       - name: Where the checks write
@@ -666,9 +678,9 @@ jobs:
         if: steps.have.outputs.available == 'true'
         run: |
           set -eu
-          re='^v?[0-9]+\.[0-9]+\.[0-9]+$'
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
           if [ -n "$RELEASE" ] && ! [[ $RELEASE =~ $re ]]; then
-            echo "::error::release is a tag such as v0.2.0"
+            echo "::error::the tag asked for is no release's: vX.Y.Z, or vX.Y.Z-rc.N for a candidate, N from 1"
             exit 1
           fi
           echo "version=${RELEASE#v}" >> "$GITHUB_OUTPUT"
@@ -778,21 +790,35 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/certificate.p12"
 
-  # One of the two jobs with permission to write to the repository (the other,
-  # attach-unsigned, never runs beside it), and it holds no secret and runs
+  # One of the two jobs with permission to write to the repository; the other,
+  # attach-unsigned, attaches the rest in the same run, and `concurrency` has
+  # them write SHA256SUMS one after the other. It holds no secret and runs
   # nothing from a download but `gh`: a DMG that passed the signing job's
-  # checks, and a release it names.
+  # checks, and a release it names. Attached as the others are
+  # (scripts/attach.sh): under a download's name, its line in SHA256SUMS, never
+  # over one that is there. A DMG of another name, as the signing job's is until
+  # it is made ready (the header), is refused there and nothing is written: under
+  # Electrobun's name no installer or page would find it.
   attach:
     name: attach the signed DMG to the release
     needs: sign
     if: needs.sign.outputs.signed == 'true' && github.event.inputs.release != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: desktop-attach-${{ github.event.inputs.release }}
+      cancel-in-progress: false
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: integrations/studio-desktop/scripts/attach.sh
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fennec-studio-signed-dmg
@@ -805,19 +831,11 @@ jobs:
         with:
           subject-path: dist/*.dmg
 
-      - name: Attach
+      - name: Attach, its line appended to SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ github.event.inputs.release }}
-        run: |
-          set -eu
-          re='^v?[0-9]+\.[0-9]+\.[0-9]+$'
-          [[ $RELEASE =~ $re ]] || { echo "::error::release is a tag such as v0.2.0"; exit 1; }
-          version="${RELEASE#v}"
-          for dmg in dist/*.dmg; do
-            mv "$dmg" "dist/fennec-studio-v$version-$(basename "$dmg")"
-          done
-          gh release upload "v$version" dist/fennec-studio-v"$version"-*.dmg --clobber -R "$GITHUB_REPOSITORY"
+        run: sh integrations/studio-desktop/scripts/attach.sh "$RELEASE" dist/*.dmg
 
   # What nothing signs, attached to the release a dispatch from main names:
   # Windows' and Linux's four downloads, where every one of their jobs passed

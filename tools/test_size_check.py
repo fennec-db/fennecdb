@@ -605,7 +605,7 @@ class TheFile(unittest.TestCase):
         # holds it to them), so an asset renamed there fails here until its
         # pattern follows, and never loses its ceiling at a release.
         group_of = {"release": "release", "swift": "release", "desktop": "desktop"}
-        for tag, assets in (("v1.2.3", 29), ("v1.0.0-rc.2", 24)):
+        for tag, assets in (("v1.2.3", 29), ("v1.0.0-rc.2", 29), ("v1.0.0-rc.1", 24)):
             names = listed(tag)
             self.assertEqual(len(names), assets, tag)
             held = {}
@@ -622,7 +622,7 @@ class TheFile(unittest.TestCase):
                 self.assertNotIn(holds[0], held, f"{name} and {held.get(holds[0])}")
                 held[holds[0]] = name
             want = {(g, p) for g in ("release", "desktop") for p in self.groups[g]}
-            if tag == "v1.0.0-rc.2":  # A candidate has no app.
+            if tag == "v1.0.0-rc.1":  # Published before a candidate carried the app.
                 want = {(g, p) for g, p in want if g == "release"}
             self.assertEqual(set(held), want, tag)
 

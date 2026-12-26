@@ -770,7 +770,10 @@ def the_sites_build_takes_a_candidate():
     claim on a page saying `{{version}}` reads the page as it does at this
     tree's version: four read the comparison pages' `fennec.wasm <version>`
     as digits and periods alone, matched nothing at 1.0.0-rc.1, and the
-    build CI runs refused the pull request writing a candidate's version."""
+    build CI runs refused the pull request writing a candidate's version.
+    And the two other releases a page names are each what they are: GitHub's
+    Latest, which the scripts give, and the one whose app the download page
+    links, a candidate's own once desktop.yml has attached it."""
     site = HERE.parent / "site"
     sys.path.insert(0, str(site))
     try:
@@ -788,62 +791,106 @@ def the_sites_build_takes_a_candidate():
     def unread():
         return [p for p in build.claims_against({}, {}, lambda fact: fact in facts) if "nothing matched" in p]
 
+    def read(doc):
+        return build.filled((site / f"content/{doc}.html").read_text(encoding="utf-8"), doc)
+
+    # The tree as it stands: the app the download page links is of a release
+    # whose files carry one, by the list the release is verified against.
+    named = set(re.findall(r"fennec-studio-v[^\"<>/\s]*", read("download")))
+    listed = sh('sh "$1" --assets "$2"', str(HERE / "release-verify.sh"), f"v{build.APP_RELEASE}").stdout.split()
+    assert len(named) == 5 and named <= set(listed), (build.APP_RELEASE, sorted(named))
+
     as_it_is = unread()
-    workspace, app_at_start = build.workspace_version, build.APP_RELEASE
+    at_start = build.workspace_version, build.LATEST, build.APP_RELEASE
+
+    def stand(v, latest, app):
+        build.workspace_version, build.LATEST, build.APP_RELEASE = lambda: v, latest, app
+
     try:
-        # (workspace, the release carrying the app): stood in whatever
-        # APP_RELEASE is, which the release's version PR moves.
-        for v, carries in (("1.0.0-rc.1", "0.2.0"), ("12.34.56-rc.10", "12.34.55"), ("9.8.7", "9.8.7")):
-            build.workspace_version = lambda v=v: v
-            build.APP_RELEASE = carries
+        # (workspace, GitHub's Latest, the release whose app the page links),
+        # stood in whatever the constants are: a candidate whose own app is not
+        # attached yet, the app the release's or the candidate's before it; a
+        # candidate with its own; a release, its app not attached yet and there.
+        for v, latest, app in (("12.34.56-rc.10", "12.34.55", "12.34.55"), ("1.0.0-rc.3", "0.2.0", "1.0.0-rc.2"),
+                               ("1.0.0-rc.2", "0.2.0", "1.0.0-rc.2"), ("1.0.0", "1.0.0", "1.0.0-rc.2"),
+                               ("9.8.7", "9.8.7", "9.8.7")):
+            stand(v, latest, app)
+            at = f"at {v}, Latest {latest}, the app of {app}"
             said = build.filled("fennec-server:{{version}}")
-            assert said == f"fennec-server:{v}", f"at {v} a page names {said}"
-            now = unread()
-            assert now == as_it_is, f"at {v} a claim no longer reads its page: {[p for p in now if p not in as_it_is]}"
-            page = build.filled((HERE.parent / "site/content/download.html").read_text(encoding="utf-8"), "download")
-            apps = re.findall(r"releases/download/v[^/]+/fennec-studio-v[^\"<>\s]*", page)
-            assert len(apps) >= 6, apps
-            if "-rc." in v:
-                # No candidate carries the app: every link, the scene's
-                # version and the words name the release that does.
-                assert all(a.startswith(f"releases/download/v{build.APP_RELEASE}/fennec-studio-v{build.APP_RELEASE}-")
-                           for a in apps), apps
-                assert f"releases/tag/v{build.APP_RELEASE}" in page
-                assert 'data-scenes="app" data-version="%s"' % build.APP_RELEASE in page
-                for doc in ("install", "studio"):
-                    d = build.filled((HERE.parent / f"site/content/docs/{doc}.html").read_text(encoding="utf-8"), f"docs/{doc}")
-                    assert f"fennec-studio-v{v}-" not in d and f"fennec-studio-v{build.APP_RELEASE}-" in d, doc
-                assert f"fennec studio is from release {build.APP_RELEASE}" in page, "a candidate's page says so"
-                assert f"· release {build.APP_RELEASE}" in page and f"· release {v}" not in page.split("dl-hero")[1], "the app's label"
-                assert f"releases/download/v{build.APP_RELEASE}/SHA256SUMS" in page.split("The app</h3>")[1], "the app's sums"
-                assert f"fennec-v{v}-aarch64-apple-darwin.tar.gz" in page, "the server's files name the candidate"
-                assert page.count(f"/v{build.APP_RELEASE}/SHA256SUMS") == 1 and f"v{v}/SHA256SUMS" in page
-                # And which command gives which: the scripts Latest, whose
-                # number they print, the files named here the candidate.
-                assert 'data-scenes="install" data-version="%s"' % build.APP_RELEASE in page
-                ways = build.filled((HERE.parent / "site/content/docs/install.html").read_text(encoding="utf-8"), "docs/install")
-                assert f"install release <b>{build.APP_RELEASE}</b>" in ways and f"<b>{v}</b>'s, a release candidate" in ways
-                assert f"| FENNEC_VERSION={v} sh</code>" in ways and f"fennecdb_{v}-1_amd64.deb" in ways
-                assert f"install release <b>{v}</b>" not in ways, "the scripts give Latest"
-                start = build.filled((HERE.parent / "site/content/docs/quickstart.html").read_text(encoding="utf-8"), "docs/quickstart")
-                last = build.APP_RELEASE
-                for line in (f"Installed fennecdb {last} (", f"(fennec-server {last})", f"fennec-server {last}: notes.fennec ",
-                             f"fennec-http {last} listening on: http://127.0.0.1:8080 ", f"fennec-server:{v} ",
-                             f"fennec-server {v}: /data/notes.fennec ", f"fennec-http {v} listening on: http://0.0.0.0:8080 "):
-                    assert line in start, line
-                assert f"the latest release, v{last}, and picks" in page and f"fennec-server {last} starts" in page
-                assert f'releases/tag/v{last}">release</a>\nby a browser' in ways, "the DMG's release"
-                assert f"releases/download/v{last}/SHA256SUMS" in ways.split('id="checking"')[1], "the app's sums"
-                for doc in ("index", "docs/shell"):
-                    said = build.filled((HERE.parent / f"site/content/{doc}.html").read_text(encoding="utf-8"), doc)
-                    assert f"\nfennecdb {build.APP_RELEASE} " in said.replace(">", "\n") and f"fennecdb {v} " not in said, doc
+            assert said == f"fennec-server:{v}", f"{at}: a page names {said}"
+            if app == latest:  # A claim reads the workspace's version alone: once at a candidate's, once at a release's.
+                now = unread()
+                assert now == as_it_is, f"{at}: a claim no longer reads its page: {[p for p in now if p not in as_it_is]}"
+            page, ways = read("download"), read("docs/install")
+            # The app: every link, its label, the scene's version and the card's
+            # own install lines name the one release.
+            links = re.findall(r"releases/download/v[^/]+/fennec-studio-v[^\"<>\s]*", page)
+            assert len(links) >= 6 and all(a.startswith(f"releases/download/v{app}/fennec-studio-v{app}-") for a in links), (at, links)
+            assert f"releases/tag/v{app}" in page and f'data-scenes="app" data-version="{app}"' in page, at
+            assert re.findall(r"· (?:<span[^>]*>)?release ([^<]+)<", page) == [v, app], f"{at}: the page's label and the app's"
+            # PowerShell's variable is the window's: taken back, or the page's
+            # next line there gives this release and not Latest.
+            pin, pin_ps, unpin_ps = (f"FENNEC_VERSION={app} ", f"$env:FENNEC_VERSION = '{app}'; ", "; $env:FENNEC_VERSION = $null"
+                                     ) if app != latest else ("", "", "")
+            assert page.count(f"install.sh | {pin}sh -s -- --app</pre>") == 2, at
+            assert (f'<pre data-lang="powershell">{pin_ps}&amp; ([scriptblock]::Create((irm https://fennecdb.com/install.ps1))) -App'
+                    f'{unpin_ps}</pre>') in page, at
+            # What the scripts give without a version, and what their programs
+            # print, is Latest's wherever a page says it.
+            assert f'data-scenes="install" data-version="{latest}"' in page, at
+            assert f"the latest release, v{latest}, and picks" in page and f"fennec-server {latest} starts" in page, at
+            assert f'releases/tag/v{latest}">release</a>\nby a browser' in ways, f"{at}: the DMG's release"
+            for doc, count in (("install", 3), ("studio", 3)):
+                assert re.findall(r"fennec-studio-v(.+?)-(?:macos|windows|linux)-", read(f"docs/{doc}")) == [latest] * count, (at, doc)
+            start = read("docs/quickstart")
+            for line in (f"Installed fennecdb {latest} (", f"(fennec-server {latest})", f"fennec-server {latest}: notes.fennec ",
+                         f"fennec-http {latest} listening on: http://127.0.0.1:8080 ", f"fennec-server:{v} ",
+                         f"fennec-server {v}: /data/notes.fennec ", f"fennec-http {v} listening on: http://0.0.0.0:8080 "):
+                assert line in start, (at, line)
+            for doc in ("index", "docs/shell"):
+                assert f"\nfennecdb {latest} " in read(doc).replace(">", "\n"), (at, doc)
+            # The files named here are the workspace's own.
+            assert f"fennec-v{v}-aarch64-apple-darwin.tar.gz" in page and f"fennecdb_{v}-1_amd64.deb" in ways, at
+            assert all(f"curl -LO https://github.com/fennec-db/fennecdb/releases/download/v{v}/SHA256SUMS" in p for p in (page, ways)), at
+            # And the words: which release's a file is, where that is not all
+            # one, and never that a release has no app, or lists none, which
+            # its page would say from the hour its app is attached until it
+            # is moved.
+            for where, words, of in ((page.split("The app</h3>")[1], r"too \(release (\S+)'s: the first line takes <", app),
+                                     (ways.split('id="checking"')[1], r"files named above are release (\S+)'s, listed in its own: for them the first line takes <", latest)):
+                assert re.findall(words, where) == ([of] if of != v else []), f"{at}: the app's sums"
+                assert re.findall(r"/v([^/]+)/SHA256SUMS</code>", where) == ([of] if of != v else []), f"{at}: the app's sums"
+            note = re.findall(r'<p class="dl-note">(fennec studio.*?)</p>', page)
+            if v == latest:
+                assert note == ([f"fennec studio here is release {app}'s; the tarballs, the .deb and .rpm packages and the image tag below"
+                                 f" are release {v}'s."] if app != v else []), (at, note)
+                assert "GitHub's Latest" not in page + ways, at
+                assert f"The commands here install release <b>{v}</b>" in ways and "The studio app's files are listed there too." in ways, at
+                continue
+            assert note == [(f"fennec studio here is release {app}'s; the" if app != v else "fennec studio, the")
+                            + f" tarballs, the .deb and .rpm packages and the image tag below are the {v} candidate's. Homebrew, and an"
+                              f" install command that names no version, give release {latest}, GitHub's Latest."], (at, note)
+            assert f"install release <b>{latest}</b>" in ways and f"<b>{v}</b>'s, a release candidate" in ways, at
+            assert f"| FENNEC_VERSION={v} sh</code>" in ways and (", its studio app with <code>sh -s -- --app</code>." in ways) == (app == v), at
+        # Neither constant is put ahead, nor Latest left behind; a patch that
+        # is Latest moves the workspace, whose files the pages give.
+        for v, latest, app, why in (("1.0.0", "0.2.0", "1.0.0", r"move LATEST \(0\.2\.0\) to it"),
+                                    ("1.0.0", "1.0.1", "1.0.1", r"LATEST 1\.0\.1 is past the workspace's release 1\.0\.0, .* main takes a patch's version"),
+                                    ("1.0.0", "1.0.0", "1.0.1", r"APP_RELEASE 1\.0\.1 is past the workspace's release 1\.0\.0, .* main takes a patch's version"),
+                                    ("1.0.0-rc.2", "1.0.0-rc.1", "1.0.0-rc.1", "LATEST 1.0.0-rc.1 is no full release"),
+                                    ("1.0.0-rc.2", "1.0.0", "1.0.0", "LATEST 1.0.0 is no full release before"),
+                                    ("1.0.0-rc.2", "0.2.0", "1.0.0-rc.10", "APP_RELEASE 1.0.0-rc.10 is no release from"),
+                                    ("1.0.0-rc.2", "0.2.0", "1.0.0", "APP_RELEASE 1.0.0 is no release from"),
+                                    ("1.1.0-rc.1", "1.0.1", "1.0.0", "APP_RELEASE 1.0.0 is no release from 1.0.1")):
+            stand(v, latest, app)
+            try:
+                read("download")
+            except SystemExit as e:
+                assert re.search(why, str(e)), (v, latest, app, str(e))
             else:
-                assert all(a.startswith(f"releases/download/v{v}/fennec-studio-v{v}-") for a in apps) and "fennec studio is from release" not in page, apps
-                ways = build.filled((HERE.parent / "site/content/docs/install.html").read_text(encoding="utf-8"), "docs/install")
-                assert f"The commands here install release <b>{v}</b>" in ways and "a release candidate" not in ways
+                raise AssertionError(f"at {v} LATEST {latest} and APP_RELEASE {app} were taken")
     finally:
-        build.workspace_version = workspace
-        build.APP_RELEASE = app_at_start
+        build.workspace_version, build.LATEST, build.APP_RELEASE = at_start
 
 
 def sh(script, *args, shell="sh", **env):

@@ -26,7 +26,8 @@
 # Settings, all optional, as environment variables set before the line
 # above ($env:FENNEC_VERSION = '0.2.0'):
 #
-#   FENNEC_VERSION  X.Y.Z (or vX.Y.Z); the latest release when unset
+#   FENNEC_VERSION  X.Y.Z (or vX.Y.Z), or a candidate's X.Y.Z-rc.N; the
+#                   latest release when unset, which a candidate never is
 #   FENNEC_INSTALL  where it goes: $env:FENNEC_INSTALL\bin; by default
 #                   $env:LOCALAPPDATA\fennecdb
 #   FENNEC_BASE_URL where releases are fetched from, for a mirror or a test:
@@ -53,7 +54,7 @@ function Write-FennecUsage {
     Write-Host ''
     Write-Host '    irm https://fennecdb.com/install.ps1 | iex'
     Write-Host ''
-    Write-Host '  FENNEC_VERSION  X.Y.Z; the latest release when unset'
+    Write-Host '  FENNEC_VERSION  X.Y.Z or X.Y.Z-rc.N; the latest release when unset'
     Write-Host '  FENNEC_INSTALL  installs into $env:FENNEC_INSTALL\bin; default $env:LOCALAPPDATA\fennecdb'
     Write-Host '  FENNEC_FROM     a folder holding a release''s zip and SHA256SUMS, nothing downloaded'
     Write-Host '  -App            the fennec studio app (beta) instead, into'
