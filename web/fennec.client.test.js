@@ -801,6 +801,21 @@ test('an answer is its rows, whatever a later server says beside them', async ()
   assert.equal((await client.connect('http://db.test', { fetch: count.fetch }).run('put t {n: 1}')).count, 3);
 });
 
+// A call whose body writes may end in a read that counts facets. Its answer is
+// an object where a list of rows is one alone, and was handed on as it came:
+// the change its head named was lost, and with it that it was a replay.
+test('rows beside their facets say the change they came with, as rows alone do', async () => {
+  const rows = [{ brand: 'acme' }];
+  const facets = { brand: [{ value: 'acme', count: 1 }] };
+  const at = { seq: 7, history: '1-00000000000000ab', replayed: true };
+  const head = { 'fennec-seq': '7', 'fennec-history': at.history, 'idempotent-replayed': 'true' };
+  const server = planned(answer(200, rows, head), answer(200, { rows, facets }, head), answer(200, { rows, facets }));
+  const db = client.connect('http://db.test', { fetch: server.fetch });
+  assert.deepEqual(await db.call('restock', {}, { idempotencyKey: 'k' }), { rows, ...at });
+  assert.deepEqual(await db.call('restock', {}, { idempotencyKey: 'k' }), { rows, facets, ...at });
+  assert.deepEqual(await db.run('get products facet brand'), { rows, facets }, 'a read names no change');
+});
+
 // An apply over rows the code's schema cannot hold answers 409 in a
 // statement's words, which `connect` read as a plan: a TypeError. A plan
 // that says them too, as every other refusal does, is the plan still.

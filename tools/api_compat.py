@@ -74,7 +74,10 @@ major version above the frozen one -- or a later minor, "1.1", where a
 declaration, its heading or a member changed so that every caller goes on
 compiling, its reason starting with `grows: ` and saying what was compiled:
 the scanner cannot tell that from a break, so the word is read in review.
-What was removed, reordered or made of another kind takes no such entry.
+What was removed, reordered or made of another kind takes no such entry, nor
+does an overload dropped beside one added: the one that grew is told by its
+parameters' names, which it keeps, and what comes after them a call may
+leave out.
 `make version` refuses 1.0.0 or later while the baselines are not frozen
 (RELEASING.md).
 
@@ -206,7 +209,7 @@ BREAKS = [
      "reason": "#1024 (closed-answer-unions): a 1.x server may name another quota, and the client hands it on as it came: the type is open, as errorCode's is. A comparison and a Record read by it compile as they did; a caller that puts it into a closed type of its own gives the rest a name there"},
     {"surface": "fennec.d.ts", "symbol": "FennecError.outcome", "change": "member changed",
      "before": "e1cc1a3f85bd", "after": "b1e23fe02b92", "release": "1.0",
-     "reason": "#1024 (closed-answer-unions): a 1.x server may name another outcome of a write, as its quota (above). A comparison compiles as it did: a caller changes nothing"},
+     "reason": "#1024 (closed-answer-unions): a 1.x server may name another outcome of a write, as its quota (above). A comparison compiles as it did; a caller that puts it into a closed type of its own, 'unknown' | null, gives the rest a name there"},
     {"surface": "fennec.d.ts", "symbol": "LastRun.outcome", "change": "member changed",
      "before": "575bd5d99319", "after": "a56d36a3b11a", "release": "1.0",
      "reason": "#1024 (closed-answer-unions): a 1.x server may name another outcome of a scheduled run, as its quota (above). A switch that returned from both cases gains a default"},
@@ -611,13 +614,36 @@ def in_order(old, new):
     return all(any(s == t for t in it) for s in old)
 
 
+def parameters(sig):
+    """A signature's parameters in order: each its name, and whether a call
+    may leave it out."""
+    at = next((i for i, c, d in walk(sig) if c == "(" and d == 0), None)
+    if at is None:
+        return []
+    end = next(i for i, c, d in walk(sig, at) if c == ")" and d == 0)
+    params = [re.match(r"(\.\.\.)?([^?:]*)(\?)?", p) for p in split_depth0(sig[at + 1 : end], ",")]
+    return [(p.group(2), bool(p.group(1) or p.group(3))) for p in params]
+
+
+def grown(old, new):
+    """Whether the parameters `new` are `old` grown: the names in their
+    places, and after them only what a call may leave out."""
+    names = [n for n, _ in old]
+    return [n for n, _ in new[: len(old)]] == names and all(free for _, free in new[len(old) :])
+
+
 def lost(old, new, changed):
     """The change from the signatures `old` to `new`, as (change, before,
     after) or None: one gone is an overload removed where `new` has fewer,
-    `changed` otherwise; all there but in another order is a reorder."""
+    `changed` otherwise; all there but in another order is a reorder. An
+    overload that changed is told by its parameters (`grown`): one that no
+    signature came for so was removed, whatever was written beside it."""
     before, after = "\n".join(old), "\n".join(new)
-    if [s for s in old if s not in new]:
-        return ("overload removed" if len(new) < len(old) else changed, before, after)
+    gone = [parameters(s) for s in old if s not in new]
+    if gone:
+        came = [parameters(s) for s in new if s not in old]
+        kept = len(old) == 1 or all(any(grown(p, c) for c in came) for p in gone)
+        return (changed if kept and len(new) >= len(old) else "overload removed", before, after)
     if not in_order(old, new):
         return ("overload order changed", before, after)
     return None
@@ -807,8 +833,9 @@ GROWS = "grows: "
 
 
 def grows(entry):
-    """Whether an entry says a declaration grew, every caller compiling."""
-    return entry["change"] in GROWN and entry["reason"].startswith(GROWS)
+    """Whether an entry says a declaration grew, every caller compiling, and
+    how: `GROWS` and nothing after it says neither."""
+    return entry["change"] in GROWN and entry["reason"].strip().startswith(GROWS)
 
 
 def later_minor(release, frozen):
@@ -833,7 +860,7 @@ def well_formed(entries, frozen=None):
             wrong.append(f"BREAKS[{i}]: every key holds text")
         elif not all(re.fullmatch(r"[0-9a-f]{12}", e[k]) for k in ("before", "after")):
             wrong.append(f"BREAKS[{i}]: before and after are the 12 hex digits the failure printed")
-        elif e["reason"].startswith("<"):
+        elif e["reason"].startswith("<") or e["reason"].strip() == GROWS.strip():
             wrong.append(f"BREAKS[{i}]: no reason given")
         elif not re.fullmatch(r"\d+\.\d+", e["release"]):
             wrong.append(f"BREAKS[{i}]: release {e['release']!r} is not a MAJOR.MINOR version")
@@ -842,7 +869,7 @@ def well_formed(entries, frozen=None):
         elif frozen is not None and later_minor(e["release"], frozen) and not grows(e):
             wrong.append(
                 f"BREAKS[{i}]: release {e['release']!r}: a minor takes a {', '.join(GROWN)} alone, every caller still "
-                f"compiling and its reason starting with {GROWS!r}; anything else is a major version's"
+                f"compiling and its reason starting with {GROWS!r} and saying what was compiled; anything else is a major version's"
             )
     return wrong
 

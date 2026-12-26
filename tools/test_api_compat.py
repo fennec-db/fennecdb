@@ -825,6 +825,7 @@ class Releases(unittest.TestCase):
                 ("1.12", "grows: takes a bigint too", True),
                 ("1.1", "takes a bigint too", False),
                 ("1.1", "it grows: takes a bigint too", False),
+                ("1.1", "grows: ", False),
                 ("1.0", "grows: takes a bigint too", False),  # history
                 ("2.0", "takes a bigint alone", True),
             ):
@@ -855,6 +856,13 @@ class Releases(unittest.TestCase):
         self.assertIn("starting with 'grows: '", why)
         why = compat.judge("fennec.d.ts", old["fennec.d.ts"], dumps(types=never["member removed"])["fennec.d.ts"], [], "1.0")[1][0][3]
         self.assertNotIn("grows", why)
+
+    def test_a_growth_says_what_it_is(self):
+        for release in ("1.0", "1.1", "2.0"):
+            for reason in ("grows:", "grows: "):
+                told = compat.well_formed([{**self.entry(release), "reason": reason}], "1.0")
+                self.assertEqual(len(told), 1, (release, reason))
+                self.assertIn("no reason given", told[0])
 
     def test_an_entry_naming_no_difference_is_allowed(self):
         e = {**self.entry("1.0"), "symbol": "Db.nothing"}
@@ -941,6 +949,34 @@ class Order(unittest.TestCase):
             "export function from(table: Row): Db;\nexport function from(name: string): Db;",
         )
         self.assertEqual(failures(self.base, dumps(types=t)), [("fennec.d.ts", "from", "overload order changed")])
+
+    def test_an_overload_dropped_beside_one_added_is_no_growth(self):
+        """As many overloads after as before, so a count sees nothing: the
+        one that grew kept its parameters' names, a call leaving out what
+        came after them, and one that came back in none was dropped."""
+        for was, now, change in (
+            ("get(id: string)", "get(id: string, opts?: Opts)", "member changed"),
+            ("get(id: string)", "get(id?: string, ...more: string[])", "member changed"),
+            ("get(id: string)", "get(nothing: symbol)", "overload removed"),
+            ("get(id: string)", "get()", "overload removed"),
+            ("get(id: string)", "get(id: string, opts: Opts)", "overload removed"),
+            ("get(id: string)", "get(opts: Opts, id: string)", "overload removed"),
+            ("function from(table: Row)", "function from(table: Row | null)", "declaration changed"),
+            ("function from(table: Row)", "function from(nothing: symbol)", "overload removed"),
+        ):
+            got = failures(self.base, dumps(types=TYPES.replace(was, now)))
+            self.assertEqual([c for _, _, c in got], [change], now)
+        for sig, params in (
+            ("static open<T extends Row, R = {}>(src: string | Row[], opts?: {a?: T; b: () => R}): Promise<Db>", [("src", False), ("opts", True)]),
+            ("live<F>(query: [sql: string, params?: unknown[]], cb: (rows: any[], n?: number) => void): () => void", [("query", False), ("cb", False)]),
+            ("select<K extends string>(...cols: (K | K[])[]): Db", [("cols", True)]),
+            ("close(): void", []),
+        ):
+            self.assertEqual(compat.parameters(sig), params)
+        # An overload of no parameters grows by what a call may leave out.
+        bare = TYPES.replace("  get(id: string)", "  get()")
+        for now, change in (("get(id?: string)", "member changed"), ("get(id: string)", "overload removed")):
+            self.assertEqual([c for _, _, c in failures(dumps(types=bare), dumps(types=bare.replace("get()", now)))], [change], now)
 
     def test_an_overload_added_between_passes_and_the_rest_keep_their_order(self):
         t = TYPES.replace("  get(id: number): Row | null;", "  get(id: number): Row | null;\n  get(id: boolean): Row | null;")

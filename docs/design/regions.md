@@ -197,17 +197,22 @@ region not reached, "nothing was changed", also where its router had taken
 the change whole and its answer was what was lost: a tenant made there was
 one the client was told was not, and nothing said where to look. Only a call
 no router took whole says so now; any other is 503 that the change may have
-been made there, which `GET` of that router tells. A create's name is given
-back in both cases, since the global directory cannot tell them apart either:
-sent again it is answered 409 by the region's router, "already exists", and
-kept. Those two words are the one thing a global router reads in a refusal's
-text, and the router that wrote them may be of another release
-(`region::EXISTS`): 1.x keeps them. Said otherwise, the name was given back
-for good, and the tenant lived where no router but its region's reached it.
-Rejected: a `code` or a header beside them, which 1.0's router would not
+been made there, and which `GET` of that router tells: the one that shows the
+change, the quota's, the hooks' or the read replicas' own for one of those,
+the tenant's for a create, a delete and a move, the tenants' for a failover.
+The tenant's was named for every change below it at first, and answers the
+same whether the quota was set or not, as the nodes' does of a failover. A
+create's name is given back in both cases, since the global directory cannot
+tell them apart either: sent again it is answered 409 by the region's router,
+"already exists", and kept. Those two words are the one thing a global router
+reads in a refusal's text, and the router that wrote them may be of another
+release (`region::EXISTS`): 1.x keeps them. Said otherwise, the name was given
+back for good, and the tenant lived where no router but its region's reached
+it. Rejected: a `code` or a header beside them, which 1.0's router would not
 read; and the name kept on a lost answer, which would leave one taken for a
 tenant never made, its region being out of reach. Held by
 `a_create_whose_answer_is_lost_is_told_it_may_have_been_made`,
+`a_change_whose_answer_is_lost_names_the_read_that_shows_it`,
 `a_create_its_region_was_never_sent_is_told_nothing_was_changed` and the 409's
 words in `a_tenant_is_placed_in_the_region_it_names_and_refused_where_none_is`.
 

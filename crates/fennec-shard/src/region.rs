@@ -2494,24 +2494,32 @@ fn unanswered_region(region: &str, why: &str) -> Fail {
 /// its region had made was one that was not. This router cannot say itself:
 /// it gave the name back ([`Router::create_homed`]), and answers 404 for
 /// the tenant until its create, sent again, finds it there.
+///
+/// The read is the one that shows the change: a tenant's own names the node
+/// it is on, and answered the same whether its quota, a hook or a read
+/// replica was changed or not, as the nodes' does of a failover.
 fn unanswered_change(req: &Request, region: &str, why: &str) -> Fail {
     let segs = req.segments();
-    let (read, again) = match (req.method, &segs[1..]) {
-        (Method::Put, ["tenants", t]) => (
-            format!("tenants/{t}"),
-            "; sent again, a create that was made is answered 409, already exists, and its \
+    let tells = |read: &str| format!(", which GET /_shard/{read} of that router tells");
+    let told = match (req.method, &segs[1..]) {
+        (Method::Put, ["tenants", t]) => format!(
+            "{}; sent again, a create that was made is answered 409, already exists, and its \
              tenant is reached from here",
+            tells(&format!("tenants/{t}"))
         ),
-        (_, ["tenants", t, ..]) => (format!("tenants/{t}"), ""),
-        (_, rest) => (rest.first().copied().unwrap_or("").to_string(), ""),
+        (_, ["tenants", t, kept @ ("quota" | "hooks" | "read-replicas"), ..]) => {
+            tells(&format!("tenants/{t}/{kept}"))
+        }
+        // No read lists a trace.
+        (_, ["tenants", _, "traces", _]) => "; sent again, it changes nothing more".into(),
+        (_, ["tenants", t, ..]) => tells(&format!("tenants/{t}")),
+        (_, ["nodes", _, "failover"]) => tells("tenants"),
+        (_, rest) => tells(rest.first().copied().unwrap_or("")),
     };
     let whose = whose(region);
     Fail(
         503,
-        format!(
-            "{whose} did not answer ({why}): the change may have been made there, which GET \
-             /_shard/{read} of that router tells{again}"
-        ),
+        format!("{whose} did not answer ({why}): the change may have been made there{told}"),
     )
 }
 
@@ -2595,6 +2603,58 @@ mod tests {
         assert_eq!(host("h:1"), "h:1");
         assert_eq!(host("https://h:1/"), "https://h:1");
         assert_eq!(label("us"), "@us");
+    }
+
+    /// What a change whose answer was lost is told by is a read that shows
+    /// it: the tenant's own was named for each of the changes below it, and
+    /// says nothing of a quota, a hook or a read replica.
+    #[test]
+    fn a_change_unanswered_names_the_read_that_shows_it() {
+        let told = |method: Method, path: &str| {
+            let path = format!("/_shard/{path}");
+            let req = Request {
+                method,
+                target: path.clone(),
+                path,
+                query: Vec::new(),
+                headers: Vec::new(),
+                body: Vec::new(),
+                keep_alive: true,
+            };
+            let Fail(status, why) = unanswered_change(&req, "us", "cut");
+            assert_eq!(status, 503, "{why}");
+            why
+        };
+        for (method, changed, read) in [
+            (Method::Put, "tenants/acme", "tenants/acme"),
+            (Method::Delete, "tenants/acme", "tenants/acme"),
+            (Method::Post, "tenants/acme/move", "tenants/acme"),
+            (Method::Put, "tenants/acme/quota", "tenants/acme/quota"),
+            (Method::Put, "tenants/acme/hooks/gh", "tenants/acme/hooks"),
+            (
+                Method::Delete,
+                "tenants/acme/hooks/gh",
+                "tenants/acme/hooks",
+            ),
+            (
+                Method::Put,
+                "tenants/acme/read-replicas/us",
+                "tenants/acme/read-replicas",
+            ),
+            (Method::Put, "nodes/us1", "nodes"),
+            (Method::Post, "nodes/us1/failover", "tenants"),
+            (Method::Put, "regions/eu", "regions"),
+        ] {
+            let why = told(method, changed);
+            let want = format!("may have been made there, which GET /_shard/{read} of that router");
+            assert!(why.contains(&want), "{changed}: {why}");
+        }
+        let why = told(Method::Delete, "tenants/acme/traces/us");
+        assert!(!why.contains("GET"), "{why}");
+        assert!(
+            why.ends_with("sent again, it changes nothing more"),
+            "{why}"
+        );
     }
 
     /// The names a region's `GET /_shard/tenants?region=<r>` lists, as its

@@ -323,6 +323,21 @@ BREAKS = [
     {"version": "4", "kind": "node", "operation": "PUT /_admin/tenants/{tenant}/quota",
      "change": "request field write_bytes narrowed",
      "reason": "a bound under 0 was always refused (400): the document took one. A caller sends 0 for none, null for the node's"},
+    {"version": "5", "kind": "file", "operation": "GET /_replication",
+     "change": "response 200 application/octet-stream removed",
+     "reason": "a replica's stream goes, and always went, as application/x-fennec-replication: the document said octet-stream. A caller that takes a body by its type takes that one"},
+    {"version": "5", "kind": "node", "operation": "GET /t/{tenant}/_replication",
+     "change": "response 200 application/octet-stream removed",
+     "reason": "the file's, of a tenant: see its entry"},
+    {"version": "5", "kind": "node", "operation": "POST /_replication/tenants",
+     "change": "response 200 application/octet-stream removed",
+     "reason": "the stream of all a node's tenants, of the type a file's goes as: see the entry of its GET /_replication"},
+    {"version": "5", "kind": "router", "operation": "GET /_replication",
+     "change": "response 200 application/octet-stream removed",
+     "reason": "the router's directory's stream to a standby, the file's: see its entry"},
+    {"version": "5", "kind": "router", "operation": "GET /t/{tenant}/_replication",
+     "change": "response 200 application/octet-stream removed",
+     "reason": "the node's, which the router forwards: see the file's entry"},
 ]
 
 

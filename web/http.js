@@ -162,7 +162,8 @@ export class FennecHttp {
     if (typeof body?.affected === 'number' && !Array.isArray(body.rows)) {
       return { kind: 'affected', count: body.affected, seq, history, replayed };
     }
-    return body;
+    // Rows with facets, a call's after its writes.
+    return seq !== null && Array.isArray(body?.rows) ? { ...body, seq, history, replayed } : body;
   }
 
   /**
@@ -788,8 +789,9 @@ function refused(res, body, message) {
   if (quota) e.quota = quota;
   const wait = waitOf(res, body);
   if (wait) e.retryAfter = wait;
-  // Answered after its lease lapsed: its position, never the client's.
-  if (body?.outcome === 'unknown') Object.assign(e, { outcome: 'unknown', seq: body.seq, history: body.history });
+  // 'unknown' of a write answered after its lease lapsed, or a later server's
+  // word: its position, never the client's.
+  if (typeof body?.outcome === 'string' && body.outcome) Object.assign(e, { outcome: body.outcome, seq: body.seq, history: body.history });
   return e;
 }
 

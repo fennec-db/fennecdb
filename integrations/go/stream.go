@@ -182,7 +182,8 @@ func eventOf(name string, data []byte) Event {
 }
 
 // Change is one write on the server's disk. Op is a string later releases may
-// add to: pass over one you do not know.
+// add to. An alter changes rows and names none: at it, and at an Op it does
+// not know, a copy reads that collection again.
 type Change struct {
 	Seq        uint64 `json:"seq"`
 	At         int64  `json:"at"` // when the primary wrote it, ms since the epoch

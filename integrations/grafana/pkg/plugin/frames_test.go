@@ -244,9 +244,29 @@ func TestLookupsAreFlattened(t *testing.T) {
 }
 
 func TestAWritesAnswerIsNoRows(t *testing.T) {
-	for _, raw := range []string{`{"affected":1}`, `{"message":"created"}`, `{"rows":[],"x":1}`} {
+	for _, raw := range []string{`{"affected":1}`, `{"message":"created"}`, `{"message":"made","rows":3}`} {
 		if _, err := parseAnswer([]byte(raw)); err == nil || !strings.Contains(err.Error(), "answered no rows") {
 			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+}
+
+// The plugin is installed apart from the server, and a later one's answer
+// may say more: a member beside the rows took every row off a panel.
+func TestAnAnswerIsItsRowsWhateverStandsBesideThem(t *testing.T) {
+	facets := `"facets":{"sym":[{"value":"S01","count":2}]}`
+	for _, c := range []struct {
+		raw    string
+		facets int
+	}{
+		{`{"rows":[{"n":1}],` + facets + `}`, 1},
+		{`{"rows":[{"n":1}],` + facets + `,"total":4}`, 1},
+		{`{"next":"x","rows":[{"n":1}]}`, 0},
+		{`{"rows": [{"n":1}]}`, 0},
+	} {
+		a, err := parseAnswer([]byte(c.raw))
+		if err != nil || len(a.rows) != 1 || len(a.facets) != c.facets {
+			t.Fatalf("%s: %d rows, %d facets, %v", c.raw, len(a.rows), len(a.facets), err)
 		}
 	}
 }
