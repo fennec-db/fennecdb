@@ -306,7 +306,7 @@ export class FennecHttp {
     return res;
   }
 
-  /** A POST's JSON answer; a status but `ok` is an error, one among `also` where its body names no `refusals`. */
+  /** A POST's JSON answer; a status but `ok` is an error, unless among `also` with `refusals`. */
   async #post(path, payload, also = []) {
     return (await this.#send(path, 'application/json', JSON.stringify(payload), null, also)).body;
   }
@@ -398,9 +398,8 @@ export class FennecHttp {
     }
     const body = text ? parsed(text) : null;
     if (body === undefined) throw new FennecError(`server did not return JSON (${res.status}): ${text.slice(0, 200)}`);
-    // An apply's 409 is the plan it refused, naming each difference, or a
-    // refusal as any other's, naming none: two rows holding a value the code
-    // declares `@unique`, which handed over as a plan was a TypeError.
+    // An apply's 409 is its plan where it names a difference. Naming none, as
+    // over two rows of one `@unique` value, it is a refusal as any other's.
     if (!res.ok && !(also.includes(res.status) && body?.refusals?.length)) {
       // The status is the refusal's kind: 412 a write's `require` not met,
       // 409 a value taken, 403 outside the token's rules, 422 a key sent
@@ -433,8 +432,7 @@ export class FennecHttp {
    * server (`/_schema`): `'follow'` -- what a client that does not own it
    * does -- says what the code declares and the server lacks, `'plan'`
    * what an apply would do, `'apply'` runs it, with the server's token.
-   * What it refuses the plan names; an apply the rows refuse throws a
-   * `FennecError`, as a statement's refusal does.
+   * An apply the rows refuse throws, as a statement's refusal does.
    */
   checkSchema(description, mode = 'follow') {
     const path = { follow: 'plan?mode=follow', plan: 'plan', apply: 'apply' }[mode];
