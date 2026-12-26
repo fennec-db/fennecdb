@@ -851,10 +851,11 @@ fn fennecql(data: &[u8]) {
         let compared = compared.any(fennec_core::engine::compares_kinds);
         assert!(!compared || fennec_http::api::orders(&text));
     }
-    // The tokens' count of the parameters is the trees'.
+    // The tokens' count of the parameters is the trees', one past a `u32`
+    // its end.
     if let Ok((read, named)) = fennec_ql::parse_naming(&text) {
-        let walked = read.iter().map(Statement::max_param).max();
-        assert!(walked.unwrap_or(0) <= named.highest as usize);
+        let walked = read.iter().map(Statement::max_param).max().unwrap_or(0);
+        assert!(walked.min(u32::MAX as usize) <= named.highest as usize);
         assert!(named.run <= named.highest);
     }
     // A query string's lists, each read from its first token as no

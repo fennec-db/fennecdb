@@ -897,12 +897,19 @@ summary() {
             rc=1
         fi
     fi
-    # A cut whose boot renumbered the data disk (`boot_check`) found a live
-    # log naming the file under another device than it was written under:
-    # under `--sync always` every cut finds one live.
+    # A cut whose boot renumbered the data disk (2 and 4, `boot_check`) found
+    # a live log naming the file under another device than it was written
+    # under. A cut as a compact ends finds none live: the log of the file
+    # before is spent, the new file's begun by a durable write to come. In
+    # run 51870467026 both did, under data=journal, their verdicts passed:
+    # that run exercised no renumbering, and proves none broken.
     if [ -z "$SYNC_MS" ] && [ -n "$whole" ] && ! grep -q -E '^SYNCLOG .*; written under device [0-9]+, the file now on [0-9]+$' "$VM/summary.txt"; then
-        say "RIG no cut found a log written under another device number than the file's: the spare disk renumbered nothing"
-        rc=1
+        if grep -q -E '^SYNCLOG cut [24] [^:]*: a live log ' "$VM/summary.txt"; then
+            say "RIG no cut found a log written under another device number than the file's: the spare disk renumbered nothing"
+            rc=1
+        else
+            say "SYNCLOG no cut found a log under another device number than its file's: both that renumber the disk came as a compact ended, their logs not begun yet"
+        fi
     fi
     # And `--sync 250`'s window, by a cut that took an acknowledged write:
     # one that took none held nothing to it.
