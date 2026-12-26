@@ -52,6 +52,8 @@
 //! `u64::MAX` and is refused nothing.
 
 use super::*;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+use crate::composite::{KeyBytes, RowKey};
 use std::sync::atomic::AtomicBool;
 
 /// Whether the module's allocator spent its reserve and has not taken it
@@ -774,6 +776,22 @@ pub(super) fn row_holds(
     }
 }
 
+/// Builds `c`'s `@unique` tables nothing has read since the database was opened,
+/// before a write asks them for a clash and for room ([`batch_holds`]): built by
+/// the first clash asked, after the room was, they doubled past the memory, and a
+/// `put` of 1 000 rows into 229 000 stopped the module at each opening again.
+/// Out of the page's module, whose bytes stay as they are.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(never)]
+pub(super) fn uniques(c: &Collection) -> Result<()> {
+    for (name, d) in c.hashes.iter() {
+        if !d.asked() && c.schema.indexed(name).is_some_and(|f| f.index.is_unique()) {
+            c.hash(name).map_err(|_| refused())?;
+        }
+    }
+    Ok(())
+}
+
 /// [`batch_holds`] for a `put` of one document, asked as it is written, of
 /// the collection the write looks up: in line, a look at each table's
 /// length, and a call only where one is full or a graph may take a node.
@@ -843,6 +861,93 @@ impl Collection {
         most
     }
 
+    /// What the first read by each index of keys takes, near enough, those a read
+    /// builds from the rows ([`Derived`]): the most those nothing has read come to
+    /// once built, and the most any holds beside what it makes as it is built, a
+    /// built one's again at the next opening. A table of ints with two `@hash`
+    /// fields and a `@sorted` one, opened again every few writes, was filled to
+    /// 565 000 rows, each answered 200, and then no `get`, `set` or `del` by a
+    /// key was, opened again or compacted: 229 000 had filled it awake.
+    fn unread_keys(&self) -> (usize, usize) {
+        use std::mem::size_of;
+        let n = self.store.len();
+        let (mut most, mut beside) = (0usize, 0usize);
+        if n == 0 {
+            return (0, 0);
+        }
+        let mut add = |asked: bool, held: usize, by: usize| {
+            if !asked {
+                most = most.saturating_add(held);
+            }
+            beside = beside.max(by);
+        };
+        // The text of the keys, no more in all than the rows hold: once for the
+        // fields' own indexes, and again for each over several.
+        let live = self.store.live_bytes();
+        let mut texts = 0usize;
+        let wide = |name: &str| {
+            let text = |f: &crate::schema::Field| matches!(f.ty, DataType::Text | DataType::Json);
+            self.schema.indexed(name).is_none_or(text)
+        };
+        // A table at most seven eighths full, of a power of two of places, each a
+        // key and its rows; the key's own bytes in a piece of 24, and four ids in one
+        // of 40. Made for as many keys as rows, one of few keys is that
+        // beside what it comes to.
+        let places = (n.saturating_mul(8) / 7 + 1)
+            .checked_next_power_of_two()
+            .unwrap_or(usize::MAX);
+        let table = places.saturating_mul(size_of::<(Vec<u8>, Bucket)>() + 1);
+        for (name, d) in self.hashes.iter() {
+            if !d.asked() && wide(name) {
+                texts = live;
+            }
+            let has = d.built().map_or(table, |ix| ix.map.table_bytes());
+            let held = table.saturating_add(n * 64);
+            add(d.asked(), held, table.saturating_sub(has));
+        }
+        // A list of the keys, then the keys again in their chunks; a text's in a
+        // piece of its own.
+        let entry = size_of::<(Box<str>, DocId)>();
+        for (name, d) in &self.sorted {
+            let mut held = n * (entry + 1);
+            if !d.asked() && wide(name) {
+                texts = live;
+                held += n * 16;
+            }
+            add(d.asked(), held, n * entry);
+        }
+        // The rows' points listed first.
+        let point = size_of::<(DocId, (f64, f64))>();
+        for (_, d) in &self.geo {
+            add(d.asked(), n * (entry + 1), n * (point + entry));
+        }
+        // Its rows' keys read first, then put in one at a time, the chunks half
+        // empty as they split.
+        let key = size_of::<(KeyBytes, DocId)>();
+        for (c, d) in &self.composites {
+            let mut held = n * (key * 2 + 16) + n.saturating_mul(c.keys.len() * 12);
+            if !d.asked() && c.keys.iter().any(|(k, _)| wide(k)) {
+                held = held.saturating_add(live);
+            }
+            add(d.asked(), held, n * size_of::<(DocId, RowKey)>());
+        }
+        // The largest list of its words, doubled once more.
+        for ix in self.texts.values().filter_map(|d| d.built()) {
+            add(true, 0, ix.memory_bytes() / 2);
+        }
+        // A dimension met once has a list of its own.
+        for (_, d) in &self.sparse {
+            let by = d.built().map_or(0, |ix| ix.memory_bytes() / 2);
+            add(d.asked(), live.saturating_mul(20), by);
+        }
+        // And what an opening leaves in pieces, 16 bytes a row at most: a list is
+        // made in one.
+        if beside > 0 {
+            beside = beside.saturating_add(n * 16);
+        }
+        (most.saturating_add(texts), beside)
+    }
+
     /// How much of the rows is text past ASCII, in hundredths, by 32 of them
     /// spread over the ids.
     fn unspaced(&self) -> usize {
@@ -857,9 +962,9 @@ impl Collection {
         past * 100 / all
     }
 
-    /// Builds every index of words a first search would.
-    fn searchable(&self) -> bool {
-        self.texts.iter().all(|(name, _)| self.text(name).is_ok())
+    /// Builds every index a first read would.
+    fn read_by_all(&self) -> bool {
+        (self.unbuilt().iter()).all(|(name, kind)| self.warm(name, *kind).is_ok())
     }
 
     /// Lets go of what a read builds again.
@@ -887,21 +992,29 @@ impl Collection {
 
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 impl Database {
-    /// Whether the text stored can be searched in this memory, `aside` bytes of
-    /// it kept free: true at once while the most its indexes come to fits
-    /// ([`Collection::unread`]), and otherwise they are built, here at the write
-    /// rather than at the first search, which had no room for them: a table
-    /// filled until it was refused by a database just opened, whose writes keep
-    /// no index up, was never searched again. Built, they count as held. Indexes
-    /// of keys are left to their first read, which is refused in words.
+    /// Whether what is stored can be read by each of its indexes in this memory,
+    /// `aside` bytes of it kept free: true at once while the most they come to fits
+    /// ([`Collection::unread`], [`Collection::unread_keys`]), and otherwise they are
+    /// built, here at the write rather than at the first read, which had no room
+    /// for them: a table filled until it was refused by a database just opened,
+    /// whose writes keep no index up, was never searched again. Built, they count
+    /// as held, beside what the next opening takes to build one.
     pub fn readable(&self, aside: usize) -> bool {
-        let mut most = 0usize;
-        for c in self.collections.values() {
-            most = most.saturating_add(c.unread());
-        }
-        most == 0
-            || spares(most.saturating_add(aside))
-            || self.collections.values().all(Collection::searchable) && !short()
+        let takes = || {
+            let (mut most, mut beside) = (0usize, 0usize);
+            for c in self.collections.values() {
+                let (keys, by) = c.unread_keys();
+                most = most.saturating_add(c.unread()).saturating_add(keys);
+                beside = beside.max(by);
+            }
+            (most, beside)
+        };
+        let (most, beside) = takes();
+        most == 0 && beside == 0
+            || spares(most.saturating_add(beside).saturating_add(aside))
+            || most > 0
+                && self.collections.values().all(Collection::read_by_all)
+                && spares(takes().1.saturating_add(aside))
     }
 
     /// Room for a compact of `targets` in a Durable Object's module, asked before

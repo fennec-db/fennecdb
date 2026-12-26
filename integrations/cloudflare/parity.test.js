@@ -1320,6 +1320,102 @@ test('a text table filled is searched, by the module that filled it and one just
   }
 });
 
+// An opening builds no index of keys and a write after it none either, so a
+// table filled by an object that slept between its writes was past what the
+// first read of each builds: every `get`, `set` and `del` by a key was refused
+// for good, and a compact gave nothing back.
+test('a table filled by a module opened again every few writes is read by each index', { skip }, async () => {
+  const memory = 24 << 20;
+  const at = (n) => new Date(1.7e12 + n * 1000).toISOString();
+  for (const [name, declared, doc, by] of [
+    ['tables and an order', 'n int @hash, m int @hash, k int @sorted', (n) => ({ n, m: 7 * n, k: -n }), ['n = 5', 'm = 35', 'k = -5']],
+    ['orders', 'a int @sorted, b float @sorted, c timestamp @sorted', (n) => ({ a: n, b: n / 2, c: at(n) }), ['a = 5', 'b < 0.1', `c < "${at(5)}"`]],
+    ['texts', 's text @unique, u text @sorted, w text @hash', (n) => ({ s: `user${n}@example.com`, u: `name ${n}`, w: `w${n % 9}` }), ['s = "user5@example.com"', 'u < "name 1"', 'w = "none"']],
+    ['several fields', 'a int, b text, @sorted(a, b), @unique(b, a)', (n) => ({ a: n, b: `b${n}` }), ['a = 5 and b = "b5"', 'b = "b5" and a = 5']],
+    ['points and words', 'p geo @geo, v sparse<30000> @inverted, n int @hash', (n) => ({ p: [n % 170, n % 80], v: `{${1 + (n % 29_000)}:0.5}/30000`, n }), ['near p [1, 1]', 'near v "{5:1}/30000"', 'n = 5']],
+    ['a text beside a key', 'n int @hash, s text @text', (n) => ({ n, s: `common w${n.toString(36)}` }), ['n = 5', 'match s "common"']],
+  ]) {
+    let db = await Fennec.open(wasm, { memory });
+    const ask = (query, params) => {
+      let a;
+      assert.doesNotThrow(() => (a = db.request('query', line(query, params && JSON.stringify(params)))), `${name}: ${query}`);
+      return { status: a.status, text: text(a.body) };
+    };
+    assert.equal(ask(`create collection t (${declared})`).status, 200, name);
+    const stored = [db.snapshot()];
+    db.journal();
+    db.drain();
+    const open = async () => {
+      db = await Fennec.open(wasm, { memory });
+      await db.loadParts(stored.reduce((n, b) => n + b.length, 0), () => stored);
+      db.journal();
+    };
+    // To the last few rows there is room for, nothing read on the way.
+    let [rows, size, last] = [0, 1000, null];
+    for (let batch = 1; ; batch++) {
+      if (batch % 4 === 0) await open();
+      last = ask('insert t $1', [Array.from({ length: size }, (_, j) => doc(rows + j))]);
+      if (last.status === 200) {
+        stored.push(db.drain().bytes);
+        rows += size;
+      } else if ((size = Math.floor(size / 10)) === 0) break;
+    }
+    assert.equal(last.status, 507, `${name}, ${rows} rows: ${last.text}`);
+    assert.ok(rows > 20_000, `${name}, ${rows} rows`);
+    for (const order of [by, by.toReversed()]) {
+      await open();
+      for (const filter of order) {
+        const a = ask(/^(near|match) /.test(filter) ? `get t select id ${filter} limit 3` : `get t select id where ${filter}`);
+        assert.equal(a.status, 200, `${name}, ${rows} rows, ${filter}: ${a.text}`);
+      }
+    }
+    for (const filter of by.filter((f) => !/^(near|match) /.test(f))) {
+      await open();
+      const gone = ask(`del t where ${filter}`);
+      assert.equal(gone.status, 200, `${name}, ${rows} rows, del where ${filter}: ${gone.text}`);
+    }
+    // Its way back is what is deleted: then it takes writes again.
+    const half = ask('del t where id <= $1', [Math.floor(rows / 2)]);
+    assert.equal(half.status, 200, `${name}: ${half.text}`);
+    stored.push(db.drain().bytes);
+    await open();
+    const more = ask('insert t $1', [doc(rows)]);
+    assert.equal(more.status, 200, `${name}: ${more.text}`);
+  }
+});
+
+// A `@unique` table is built by the first write that asks it for a clash, and
+// was then at its last place: the write's keys doubled it past the memory, and
+// the module stopped at the same request after each opening.
+test('a write a @unique table has no room for is refused by a module just opened', { skip }, async () => {
+  const memory = 36 << 20;
+  let db = await Fennec.open(wasm, { memory });
+  const ask = (query, params) => {
+    let a;
+    assert.doesNotThrow(() => (a = db.request('query', line(query, params && JSON.stringify(params)))), query);
+    return { status: a.status, text: text(a.body) };
+  };
+  ask('create collection t (n int @unique, m int @unique)');
+  let rows = 0;
+  const put = (n) => ask('put t $1', [Array.from({ length: n }, (_, j) => ({ n: rows + j, m: 7 * (rows + j) }))]);
+  // As full as a table of 131 072 places is.
+  for (const n of [...Array(114).fill(1000), 688]) {
+    assert.equal(put(n).status, 200, `${rows} rows`);
+    rows += n;
+  }
+  const image = db.snapshot();
+  for (const n of [1, 1000, 5000]) {
+    db = await Fennec.open(wasm, { memory });
+    db.load(image);
+    assert.equal(put(n).status, 507, `${n} rows`);
+    assert.equal(ask('get t where n = 5 select m').text, '[{"m":35}]');
+  }
+  db = await Fennec.open(wasm, { memory });
+  db.load(image);
+  assert.equal(ask('set t {n: -1, m: -7} where id = 1').status, 507);
+  assert.equal(ask('del t where n = 5').text, '{"affected":1}');
+});
+
 // The keys' room is shared, for each is kept its day: the owner's half is no
 // caller's, and a caller's tenth of the other no more than its own.
 test("a caller's kept keys take its part of the room, and nobody else's", { skip }, async () => {

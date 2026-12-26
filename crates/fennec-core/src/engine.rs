@@ -13678,6 +13678,10 @@ impl Database {
         // of the collection looked up for it there, not looked up again here.
         #[cfg(target_arch = "wasm32")]
         let lone = built.len() == 1;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        if unique {
+            room::uniques(&self.collections[collection])?;
+        }
         #[cfg(target_arch = "wasm32")]
         if !lone {
             room::batch_holds(self.collections.get_mut(collection).unwrap(), &built)?;
@@ -17875,6 +17879,10 @@ impl Database {
         let (mut n, mut made) = (0, Made::default());
         #[cfg(all(target_arch = "wasm32", feature = "statements"))]
         self.remembering(ids.len())?;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        if schema.has_unique() {
+            room::uniques(self.collection(collection)?)?;
+        }
         for &id in ids {
             let row = (id, wake);
             let over = (None, &mut made);
@@ -18391,6 +18399,13 @@ fn hash_of(
     // the reserve given up -- rather than trap, as a `@hash` field's of
     // 120 000 keys did at 48 MiB once loaded, at 44 with the reserve a load
     // had given up, and at 51 as a key's run grew (`room.rs`).
+    // A Durable Object's makes it for every row at once: what the tables before
+    // it doubled left, in pieces, had no room for the list an ordered index is
+    // made from. One of few keys is cut to them after.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    if !ix.map.try_reserve(store.len()) || room::short() {
+        return Err(room::no_room_to_read());
+    }
     #[cfg(target_arch = "wasm32")]
     for id in store.iter_ids() {
         let v = match keys {
@@ -18403,6 +18418,10 @@ fn hash_of(
             }
             ix.add(ix.key(&v), id);
         }
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    if ix.map.capacity() / 4 > ix.map.len() {
+        ix.map.shrink_to_fit();
     }
     Ok(ix)
 }
@@ -18524,18 +18543,40 @@ fn sorted_of(
     pos: usize,
     keys: Option<&str>,
 ) -> Result<SortedIndex> {
-    let mut rows = rows_for(store.len())?;
-    for id in build_ids(store) {
-        stops()?;
-        rows.push((
-            id,
-            match keys {
-                None => store.read_field(id, pos)?,
-                Some(keys) => store.read_path(id, pos, keys)?,
-            },
-        ));
+    // A Durable Object's reads each as its key is made: the list of the rows'
+    // values, 40 bytes a row in one piece, was most of what the index takes, and
+    // had no room beside two tables that did.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    {
+        let mut failed = None;
+        let mut rows = (store.iter_ids().zip(0..store.len())).map_while(|(id, _)| {
+            let v = match keys {
+                None => store.read_field(id, pos),
+                Some(keys) => store.read_path(id, pos, keys),
+            };
+            v.map_err(|e| failed = Some(e)).ok().map(|v| (id, v))
+        });
+        let ix = SortedIndex::build(&field.ty, field.text_order(), &mut rows);
+        match failed {
+            Some(e) => Err(e),
+            None => ix,
+        }
     }
-    SortedIndex::build(&field.ty, field.text_order(), &mut rows.into_iter())
+    #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
+    {
+        let mut rows = rows_for(store.len())?;
+        for id in build_ids(store) {
+            stops()?;
+            rows.push((
+                id,
+                match keys {
+                    None => store.read_field(id, pos)?,
+                    Some(keys) => store.read_path(id, pos, keys)?,
+                },
+            ));
+        }
+        SortedIndex::build(&field.ty, field.text_order(), &mut rows.into_iter())
+    }
 }
 
 /// A build without ordered indexes holds none to build.

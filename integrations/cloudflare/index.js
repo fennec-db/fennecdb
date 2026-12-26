@@ -823,14 +823,22 @@ function arm(storage, at, slack, ringing, now) {
   return run;
 }
 
+/** For object.js alone, whose net sets an alarm of its own: one no later than `at`, kept in the record the library's own are. */
+export const alarmBy = (storage, at) => arm(storage, at, 0, false, Date.now());
+
+/** The alarm that rang is set no more: what is, is read again. For a handler that sets the next without `maintain`. */
+export function rang(storage) {
+  const a = alarms.get(storage);
+  if (a) a.at = undefined;
+}
+
 // ------------------------------------------- a database its memory is short of
 //
 // For object.js alone (`#restored`), and in no .d.ts. A module takes a write
 // only where what is stored would open again in its memory (`opens_again`,
 // crates/fennec-wasm/src/object.rs), but a database may be larger than that: a
-// class's memory lowered, a copy taken in, a shape the count is short of. 3 000
-// vectors of 768 dimensions, 60 MB of them stored and 9.4 alive, open in no 64
-// MiB; opened in a larger one and compacted, they do.
+// class's memory lowered, a shape the count is short of. 3 000 vectors of 768
+// dimensions, 60 MB of them stored and 9.4 alive, open in no 64 MiB; opened in a larger one and compacted, they do.
 
 /**
  * What the database just opened holds that is not alive: null for nothing, or
@@ -877,16 +885,16 @@ export async function compacted(fennec) {
 
 /**
  * Whether the bytes stored now were refused the memory their database is held
- * to, as `setShort` said: null, or `tried`, whether a compact of them was
- * begun. Kept in storage, since the event that finds out may be ended for its
- * processor time before it is done: the next goes on from there. By their
- * number, so that whatever is stored after is tried afresh.
+ * to, as `setShort` said: null, or `tried`, how often a compact of them was
+ * begun, and `at`, when the last was. Kept in storage, since the event that finds
+ * out may be ended for its processor time before it is done: the next goes on
+ * from there. By their number, so that whatever is stored after is tried afresh.
  */
 export function shortOf({ sql }, key = 'fennec') {
   const t = `${key}:short`;
   if (![...sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", t).raw()].length) return null;
-  const [[stored, tried]] = [...sql.exec(`SELECT stored, tried FROM ${table(key, 'short')}`).raw()];
-  return stored === (keptRows(sql, key)?.length ?? 0) ? { tried: tried !== 0 } : null;
+  const [[stored, tried, at]] = [...sql.exec(`SELECT stored, tried, at FROM ${table(key, 'short')}`).raw()];
+  return stored === (keptRows(sql, key)?.length ?? 0) ? { tried, at } : null;
 }
 
 /** Says so of the bytes stored now, or, `tried` null, no more of any; durable once it resolves. */
@@ -894,8 +902,8 @@ export async function setShort(storage, tried, key = 'fennec') {
   const { sql } = storage;
   const t = table(key, 'short');
   storage.transactionSync(() => {
-    sql.exec(`CREATE TABLE IF NOT EXISTS ${t} (id INTEGER PRIMARY KEY, stored INTEGER NOT NULL, tried INTEGER NOT NULL)`);
-    sql.exec(`INSERT OR REPLACE INTO ${t} (id, stored, tried) VALUES (1, ?, ?)`, tried === null ? -1 : (keptRows(sql, key)?.length ?? 0), tried ? 1 : 0);
+    sql.exec(`CREATE TABLE IF NOT EXISTS ${t} (id INTEGER PRIMARY KEY, stored INTEGER NOT NULL, tried INTEGER NOT NULL, at INTEGER NOT NULL)`);
+    sql.exec(`INSERT OR REPLACE INTO ${t} (id, stored, tried, at) VALUES (1, ?, ?, ?)`, tried === null ? -1 : (keptRows(sql, key)?.length ?? 0), tried ?? 0, Date.now());
   });
   await storage.sync();
 }

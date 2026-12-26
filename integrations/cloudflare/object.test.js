@@ -1058,7 +1058,7 @@ test('a database whose live rows its memory cannot hold goes on in a larger one,
   });
 });
 
-test('a compact that stops the module, or ends its event, is not begun again on the same bytes', { skip }, async () => {
+test('a compact that stops the module, or ends its event, is not begun again on the same bytes before an hour is over', { skip }, async () => {
   await over(Small, async ({ actor, disk, query, rows }) => {
     await outgrown(disk, ['create collection t (n int @hash, s text)'], async (db, keep) => {
       for (let i = 0; i < 6; i++) {
@@ -1075,14 +1075,79 @@ test('a compact that stops the module, or ends its event, is not begun again on 
       actor.reset(new Error('evicted'));
       const at = opened.length;
       await count();
-      assert.match(lines.at(-1), /: it goes on there$/);
+      assert.match(lines.at(-1), /: a compact of it did not end, and its alarm begins another$/);
       assert.equal(opened.length - at, 1);
+      assert.equal((await query('put t {n: -1}')).status, 507);
       // Another write brings an image, all of it alive, and it opens as ever.
       assert.equal((await query('del t where n = 1')).status, 200);
       actor.reset(new Error('evicted'));
       const said = lines.length;
       assert.deepEqual(await rows('get t count'), [{ count: 3999 }]);
       assert.equal(lines.length, said, lines.at(-1));
+    });
+  });
+});
+
+/** On `disk`, 2 000 vectors of 768 dimensions in a graph with twice as many retired, an image their only record: a compact alone gives the room back. */
+const wornDown = (disk) => {
+  const next = dice(5).next;
+  const fill = (db) => {
+    for (let i = 0; i < 2000; i += 500) {
+      const docs = Array.from({ length: 500 }, (_, j) => ({ id: i + j + 1, n: i + j, e: Array.from({ length: 768 }, () => Math.fround(next() - 0.5)) }));
+      db.run('put t $1', [docs]);
+    }
+  };
+  return outgrown(disk, ['create collection t (n int @hash, e vector<768> @hnsw(cosine, m=4, ef_construction=8))', fill, fill, fill], async () => {});
+};
+
+// A deploy, a neighbour that fills the isolate or the event's own time ends a
+// compact as any await: the next opening began none on the same bytes, ever,
+// and a database that compacts to a third of them took no write again.
+test('a compact cut off is begun again an hour after, four times at most, and gives the writes back', { skip }, async (t) => {
+  await over(Small, async ({ actor, disk, query, rows }) => {
+    await wornDown(disk);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const cut = () => Object.assign(trap, { next: 'fennec_snapshot_chunks', before: true });
+    const refused = async () => assert.equal((await query('insert t {n: -1}')).status, 507);
+    await quietly(async (lines) => {
+      cut();
+      await refused();
+      assert.equal(trap.next, null);
+      /** Opened again, it waits for its alarm; and the alarm begins the next. */
+      const again = async () => {
+        actor.reset(new Error('evicted'));
+        await refused();
+        assert.match(lines.at(-1), /: a compact of it did not end, and its alarm begins another$/);
+        // An hour after the last was begun, whatever else the alarm rings for before.
+        for (let rung = 0; now < before + 3_600_000; rung++) {
+          assert.ok(disk.alarm !== null && disk.alarm <= before + 3_600_000 && rung < 5, `${rung}: ${disk.alarm - before} ms on`);
+          now = Math.max(now, disk.alarm);
+          if (now >= before + 3_600_000) break;
+          await actor.ring(now);
+        }
+      };
+      let before = now;
+      const copy = disk.db.prepare('SELECT stored, tried, at FROM "fennec:short"').get();
+      assert.deepEqual([copy.tried, copy.at], [1, now]);
+      for (let tries = 2; tries <= 4; tries++) {
+        await again();
+        cut();
+        await actor.ring(now);
+        assert.equal(trap.next, null, `the ${tries}th was not begun`);
+        before = now;
+      }
+      // Given up on: no alarm is set for a fifth, however late.
+      actor.reset(new Error('evicted'));
+      now += 86_400_000;
+      await refused();
+      assert.match(lines.at(-1), /: it goes on there$/);
+      // As after the first, had the second gone well.
+      disk.db.prepare('UPDATE "fennec:short" SET tried = 1').run();
+      actor.reset(new Error('evicted'));
+      assert.deepEqual(await rows('get t count'), [{ count: 2000 }]);
+      assert.match(lines.at(-1), /compacted to \d+\.\d MB, it opens in its own again$/);
+      assert.equal((await query('insert t {n: -1}')).status, 200);
     });
   });
 });
@@ -1140,6 +1205,40 @@ test('a compact that would take the rest of an event is left to the alarm', { sk
       assert.equal(lines.length, 2, lines.join('\n'));
       assert.equal((await query('put t {n: -1, s: "d", e: [1, 1, 1, 1]}')).status, 200);
       assert.equal((await rows(near)).length, 3);
+    });
+  });
+});
+
+test('an alarm that wakes the object opens it and compacts in the next, and what was due stays so', { skip }, async (t) => {
+  class Middling extends Tenant {
+    static limits = { memory: 40 << 20, data: undefined };
+  }
+  await over(Middling, async ({ actor, disk, query, rows }) => {
+    const n = 13_000;
+    const fill = (at) => (db) => {
+      for (let i = 0; i < n; i += 1000) db.run('put t $1', [Array.from({ length: 1000 }, (_, j) => ({ id: i + j + 1, n: i + j, s: 'a'.repeat(400), e: [at, i, j, (i * j) % 7] }))]);
+    };
+    const expiring = (db) => db.run('insert s {n: 1, at: $1}', [new Date().toISOString()]);
+    await outgrown(disk, ['create collection s (n int, at timestamp @ttl(1h))', 'create collection t (n int @hash, s text, e vector<4> @hnsw(cosine))', expiring, fill(1), fill(2)], async (db, keep) => {
+      for (const s of 'bcdef') {
+        db.run('set t {s: $1}', [s.repeat(400)]);
+        await keep();
+      }
+    });
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    await quietly(async (lines) => {
+      disk.alarm = now;
+      await actor.ring(now);
+      assert.equal(lines.length, 1, lines.join('\n'));
+      assert.match(lines[0], /: its alarm compacts it$/);
+      assert.equal(disk.alarm, now, 'the next is an event of its own');
+      await actor.ring(now);
+      assert.match(lines.at(-1), /compacted to \d+\.\d MB, to be opened in its own memory again$/);
+      // The row past its time is swept with no request to ask.
+      for (let rung = 0; rung < 20 && disk.alarm !== null; rung++) await actor.ring((now = Math.max(now, disk.alarm)));
+      assert.deepEqual(await rows('get s where expired() count'), [{ count: 0 }]);
+      assert.equal((await query('put t {n: -1, s: "d", e: [1, 1, 1, 1]}')).status, 200);
     });
   });
 });

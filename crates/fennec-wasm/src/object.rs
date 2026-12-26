@@ -138,7 +138,7 @@ fn live_limit(most: u64, db: &Database) -> Limit {
     let rows = |db: &Database| db.live_bytes().saturating_sub(keys_bytes(db));
     let declared = AtomicU64::new(db.declared_bytes());
     let last = AtomicU64::new(rows(db) + declared.load(Relaxed));
-    // The bytes the rows came to where their words were last found to have no
+    // The bytes the rows came to where their indexes were last found to have no
     // room, and what the module held then: not built again, for a second and more,
     // at each write after it, while the rows are no fewer and the memory no freer.
     #[cfg(target_arch = "wasm32")]
@@ -163,7 +163,7 @@ fn live_limit(most: u64, db: &Database) -> Limit {
             let used = RESERVE.used.load(Relaxed) as u64;
             let still = live >= unread.0.load(Relaxed)
                 && used.saturating_add(1 << 20) > unread.1.load(Relaxed);
-            // In a larger memory too, where its own could be searched.
+            // In a larger memory too, where its own could be read.
             let aside = TO_OPEN - ASIDE + RESERVE.beyond.load(Relaxed);
             if still || !db.readable(aside) {
                 if !still {
@@ -171,8 +171,8 @@ fn live_limit(most: u64, db: &Database) -> Limit {
                     unread.1.store(used, Relaxed);
                 }
                 return Err(
-                    "the module's memory has no room for the words the text would be \
-                     searched by: delete rows, or raise the memory"
+                    "the module's memory has no room for the indexes the rows would be \
+                     read by: delete rows, or raise the memory"
                         .into(),
                 );
             }

@@ -20,7 +20,7 @@ import { FennecError } from '@fennecdb/web';
 import wasm from './fennec.wasm';
 import { BEFORE, READS, Refused, answer, bodyOf, idOf, later, pathOf, refusal, said, textsOf, unknown } from './answers.js';
 import { CLAIMS } from './front.js';
-import { compacted, imageNow, loose, maintain, persist, release, restore, schedule, setShort, shortOf } from './index.js';
+import { alarmBy, compacted, imageNow, loose, maintain, persist, rang, release, restore, schedule, setShort, shortOf } from './index.js';
 import { Checked, open, stopped } from './module.js';
 
 export { front } from './front.js';
@@ -57,6 +57,18 @@ const ROOM = 112 << 20;
  */
 const LINK = 0.7;
 const SPEND = 20_000;
+
+/**
+ * How often a compact of the same bytes is begun, and how long after the last
+ * begun. One cut off -- its processor time, a deploy, a neighbour that filled the
+ * isolate -- may end the next time; begun once for good, a database that would
+ * have been compacted to 6.6 MB of its 16.9 took no more writes.
+ */
+const TRIES = 4;
+const PAUSE = 3_600_000;
+
+/** When the next compact of the bytes `was` speaks of is due, or null for never. */
+const dueOf = (was) => (!was?.tried ? Date.now() : was.tried < TRIES ? was.at + PAUSE : null);
 
 /** Null for what the module refused for its memory, or was stopped by it; anything else -- a file it cannot read, the storage -- thrown on. */
 function ifNoRoom(e) {
@@ -175,18 +187,22 @@ export class FennecObject extends DurableObject {
    * where it was the storage that failed.
    */
   async alarm() {
-    // Opened again in this event, which has no one waiting, rather than in the next request's.
-    if (await this.#maintained()) await this.#with(() => {});
+    // Opened again in this event, which has no one waiting, rather than in the
+    // next request's; and what is due of it asked, whose alarm the net's was set over.
+    if (await this.#maintained(!this.#opening)) await this.#with((kept) => this.#schedule(kept));
   }
 
-  /** The alarm's work; whether the database is to be opened again for it. */
-  #maintained() {
+  /** The alarm's work, `woke` where the database is opened for it; whether it is to be opened again. */
+  #maintained(woke) {
     return this.#with(async (kept) => {
       if (empty(kept)) return false;
-      if (kept.loose) {
-        // Left to it by the opening (`#restored`).
-        kept.loose = false;
-        const bytes = await this.#compacted(kept.db, true);
+      if (kept.loose !== null && kept.loose <= Date.now()) {
+        // Left to it by the opening (`#restored`), whose own event it is not to
+        // be: where this one opened it, the alarm set there rings after it.
+        if (woke) return false;
+        kept.loose = null;
+        rang(this.ctx.storage);
+        const bytes = await this.#compacted(kept, true);
         this.#log(bytes ? `compacted to ${mb(bytes)}, to be opened in its own memory again` : 'not compacted: it goes on in the larger memory');
         if (bytes || stopped(kept.db)) {
           this.#retire(kept);
@@ -205,8 +221,9 @@ export class FennecObject extends DurableObject {
       // No room for the image that would leave out what is dead: opened in a
       // larger memory, as one that no longer opens in its own is.
       const short = done.refused && !kept.larger && this.#limits.memory < ROOM;
-      if (short) await setShort(this.ctx.storage, false);
+      if (short) await setShort(this.ctx.storage, 0);
       if (done.reload || short) this.#retire(kept);
+      else if (kept.loose !== null) await alarmBy(this.ctx.storage, kept.loose);
       // What it did is stored, and no alarm was set for what comes next.
       if (done.error) throw done.error;
       return short;
@@ -376,26 +393,29 @@ export class FennecObject extends DurableObject {
     if (!was) {
       const kept = await this.#opened(memory).catch(ifNoRoom);
       if (kept) return kept;
-      await setShort(storage, false);
+      await setShort(storage, 0);
     }
     let kept = await this.#opened(memory, ROOM);
     let said = 'it goes on there';
     try {
-      const more = was?.tried || kept.fresh ? null : loose(kept.db);
+      const due = dueOf(was);
+      const more = due === null || kept.fresh ? null : loose(kept.db);
+      const later = due > Date.now();
+      kept.tried = was?.tried ?? 0;
       // Its vectors linked are stored first, for the event after this one.
-      if (more?.links && more.linked) await imageNow(kept.db);
-      if (more?.links && (more.linked * (was ? 1 : 2) + more.links) * LINK > SPEND) {
-        kept.loose = true;
-        await storage.setAlarm(Date.now());
-        said = 'its alarm compacts it';
+      if (more?.links && more.linked && !later) await imageNow(kept.db);
+      if (more && (later || (more.links && (more.linked * (was ? 1 : 2) + more.links) * LINK > SPEND))) {
+        kept.loose = due;
+        await alarmBy(storage, due);
+        said = later ? 'a compact of it did not end, and its alarm begins another' : 'its alarm compacts it';
       } else if (more) {
-        const bytes = await this.#compacted(kept.db, more.links > 0);
+        const bytes = await this.#compacted(kept, more.links > 0);
         said = bytes ? `compacted to ${mb(bytes)}, it goes on there` : 'not compacted, it goes on there';
         if (bytes || stopped(kept.db)) {
           await this.#closed(kept);
           const own = bytes ? await this.#opened(memory).catch(ifNoRoom) : null;
           if (own) said = `compacted to ${mb(bytes)}, it opens in its own again`;
-          else if (bytes) await setShort(storage, true);
+          else if (bytes) await setShort(storage, TRIES);
           kept = own ?? (await this.#opened(memory, ROOM));
         }
       }
@@ -414,7 +434,7 @@ export class FennecObject extends DurableObject {
     try {
       db.hold({ answer, rows, data });
       const stored = await restore(db, this.ctx.storage);
-      return { db, version: db.version, fresh: !stored, scheduled: false, holders: 0, gone: false, idle: null, larger: room > memory, loose: false };
+      return { db, version: db.version, fresh: !stored, scheduled: false, holders: 0, gone: false, idle: null, larger: room > memory, loose: null, tried: 0 };
     } catch (e) {
       db.close();
       throw e;
@@ -425,10 +445,11 @@ export class FennecObject extends DurableObject {
    * The database stored with nothing in it but what is alive, its graphs
    * linked again where they are `worn`: resolves to its bytes, 0 where the
    * module refused it or stopped. Said first to have been tried: ended half
-   * way, it is not begun again on the same bytes.
+   * way, it is not begun again on the same bytes before `PAUSE`.
    */
-  async #compacted(db, worn) {
-    await setShort(this.ctx.storage, true);
+  async #compacted(kept, worn) {
+    const { db } = kept;
+    await setShort(this.ctx.storage, ++kept.tried);
     const bytes = (await (worn ? compacted(db) : imageNow(db)).catch(ifNoRoom)) ?? 0;
     // As many bytes may be other ones.
     if (bytes) await setShort(this.ctx.storage, null);
