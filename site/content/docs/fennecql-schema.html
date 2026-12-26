@@ -219,8 +219,11 @@ names at most 64 keys past its field: past either a write or a query is
 refused, never cut.</p>
 
 <p>A path is a field's name, a dot, and keys, each a name as a field's is
-(<code>meta.source.rank</code>); a key with a space or a dash in it cannot
-be named, and is reached by reading the whole field. It works in every
+(<code>meta.source.rank</code>): a letter or <code>_</code>, then letters,
+digits and <code>_</code>. A key with a space, a dash or a colon in it, or
+a digit first, no path names: read the whole field, <code>select
+meta</code>, or over REST name the key as it stands,
+<code>?meta.order-id=eq.7</code>. A path works in every
 comparison, <code>in</code>, <code>has</code>, <code>~</code> and
 <code>is null</code>, in <code>select</code> — answering under the path's
 text as its column's name — in <code>order</code>, and in

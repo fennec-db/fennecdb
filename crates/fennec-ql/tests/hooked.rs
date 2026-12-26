@@ -470,12 +470,32 @@ fn a_hook_s_refusals() {
     );
     // A quoted key is a hook's alone; SQL's quoted column is a name here,
     // refused as `Parser::quoted` refuses `"total"` -- the path as read,
-    // never the fix as the offence.
+    // never the fix as the offence. A key no name reads as is told what does
+    // read it, never to stand bare, which is refused too.
+    let no_path = "is a key no path names, which are a letter or `_`, then letters, digits and `_`";
     for (text, words, at) in [
         (
-            "get t where meta.\"a-b\" = 1",
-            "`meta.a-b`, its keys bare",
+            "get t where meta.\"plan\" = 1",
+            "`meta.plan`, its keys bare",
             "meta.",
+        ),
+        (
+            "get t where meta.\"a-b\" = 1",
+            &format!(
+                "`a-b` {no_path}: read the whole field, `select meta`, or over REST the key as it \
+                 stands, `?meta.a-b=eq.1`"
+            ),
+            "meta.",
+        ),
+        (
+            "get t where props.\"full:x\".y = 1",
+            &format!("`full:x` {no_path}: read the whole field, `select props`"),
+            "props.",
+        ),
+        (
+            "del t where a = 1 and props.x.\"1\" = 1",
+            &format!("`1` {no_path}: read the whole field, `select props`"),
+            "props.",
         ),
         (
             "select o.\"total\" from orders o",
@@ -483,7 +503,7 @@ fn a_hook_s_refusals() {
             "o.\"",
         ),
         (
-            "create statement s() public as set t {a: 1} where meta.\"a-b\" = 1",
+            "create statement s() public as set t {a: 1} where meta.\"ab\" = 1",
             "its keys bare, not in double quotes",
             "meta.",
         ),
@@ -540,7 +560,8 @@ fn a_key_holds_no_control_character() {
     }
     refused_at(
         "create statement s($p int from event.items.0.price) on hook h as insert t {a: $p}",
-        "a key that starts with a digit is quoted, `.\"0\"`",
+        "a key that starts with a digit is quoted, `.\"0\"`, in a webhook's event, and named by no \
+         other path: read the whole field",
         ".0",
     );
 }

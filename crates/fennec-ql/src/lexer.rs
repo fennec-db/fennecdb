@@ -262,7 +262,8 @@ fn quoted_keys(src: &str, out: &mut [Token], mut i: usize, start: usize) -> Resu
                     .count();
                 return Err(Error::Query(format!(
                     "position {start}: unexpected character `.`: a key that starts with a digit \
-                     is quoted, `.\"{}\"`",
+                     is quoted, `.\"{}\"`, in a webhook's event, and named by no other path: \
+                     read the whole field",
                     src.get(s..j).unwrap_or_default()
                 )));
             }
@@ -2431,7 +2432,8 @@ mod tests {
                                 .collect();
                             format!(
                                 "unexpected character `.`: a key that starts with a digit is \
-                                 quoted, `.\"{key}\"`"
+                                 quoted, `.\"{key}\"`, in a webhook's event, and named by no \
+                                 other path: read the whole field"
                             )
                         };
                         if b.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {

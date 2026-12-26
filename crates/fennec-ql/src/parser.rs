@@ -6249,7 +6249,7 @@ impl Parser {
     /// consumer's condition the event's path, as a name is; in its body
     /// refused naming where a hook reads one; anywhere else refused as
     /// SQL's quoted name is ([`Parser::quoted`]) -- `o."total"` is
-    /// written `o.total`.
+    /// written `o.total` -- and a key no name reads as, told what reads it.
     #[cfg(feature = "statements")]
     #[cold]
     #[inline(never)]
@@ -6259,12 +6259,25 @@ impl Parser {
             self.skip();
             return self.hooked_field(path, true);
         }
+        let named = |key: &str| {
+            let mut c = key.chars();
+            c.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                && c.all(|c| c.is_alphanumeric() || c == '_')
+        };
         self.err(match hooked {
             Some(Hooked::Body) => "a quoted key reads a webhook's event, in its condition and its \
                                    parameters' `from`: the body reads the event through its \
                                    parameters, `$id text from event.metadata.\"order-id\"`"
                 .to_string(),
-            _ => format!("`{path}`, its keys bare, not in double quotes: {QUOTED}"),
+            _ => match path.split('.').find(|k| !named(k)) {
+                Some(key) => format!(
+                    "`{key}` is a key no path names, which are a letter or `_`, then letters, \
+                     digits and `_`: read the whole field, `select {}`, or over REST the key as \
+                     it stands, `?{path}=eq.1`",
+                    path.split('.').next().unwrap_or_default()
+                ),
+                None => format!("`{path}`, its keys bare, not in double quotes: {QUOTED}"),
+            },
         })
     }
 
