@@ -1424,6 +1424,8 @@ fn a_replacement_widening_by_a_put_or_an_upsert_is_refused() {
     };
     let put = with(false, false, false);
     let absent = with(true, true, false);
+    // The same, written `put ... if absent`.
+    let put_absent = with(false, true, false);
     let upsert = with(true, true, true);
     let set = bound("set likes {user: new.by} where post = new.src");
     let sets = "statement `mirror` sets rows of `likes`, which it did not";
@@ -1435,14 +1437,15 @@ fn a_replacement_widening_by_a_put_or_an_upsert_is_refused() {
 
     // Bound with an `insert` (or `if absent`): a `put` or an upsert may set
     // a row.
-    for old in [&insert, &absent] {
+    for old in [&insert, &absent, &put_absent] {
         refused_as(&put, old, sets);
         refused_as(&upsert, old, sets);
         assert_eq!(absent.breaks_contract(old), None);
+        assert_eq!(put_absent.breaks_contract(old), None);
         assert_eq!(insert.breaks_contract(old), None);
     }
     // Bound with a `set`: each of them may make one.
-    for new in [&put, &upsert, &insert, &absent] {
+    for new in [&put, &upsert, &insert, &absent, &put_absent] {
         refused_as(new, &set, inserts);
     }
     // Bound with a `put` or an upsert, each writes what it wrote, or less.

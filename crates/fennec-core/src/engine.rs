@@ -12236,7 +12236,8 @@ impl Database {
                     collection,
                     docs,
                     *docs_param,
-                    *insert,
+                    // `if absent` writes over no row, under either word.
+                    *insert || *if_absent,
                     *if_absent,
                     else_set.as_deref(),
                     pick.as_deref(),

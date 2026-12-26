@@ -457,7 +457,8 @@ field the replica has not got, has the collection made again from `GET
 seeded whole (`Shape::fresh`): applied as they came, the rows of an alter
 failed the put and the stream retried the same change for good.
 
-An insert `if absent` goes a line a document (`Sync::if_absent`). A
+An insert `if absent` goes a line a document (`Sync::if_absent`), under the
+word the app wrote, `put` or `insert`, as the page's does. A
 document whose id, or the shape's key, a row of the replica holds is passed
 over there at once, and the count the write answers says so: it was the
 documents given, so a lock held was told taken. The server passes over more

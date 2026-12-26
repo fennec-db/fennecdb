@@ -1658,11 +1658,12 @@ impl Definition {
                 Statement::Put {
                     collection,
                     insert,
+                    if_absent,
                     else_set,
                     ..
                 } => (
                     collection,
-                    match *insert && else_set.is_none() {
+                    match (*insert || *if_absent) && else_set.is_none() {
                         true => Binding::INSERT,
                         false => Binding::INSERT | Binding::SET,
                     },
@@ -2324,6 +2325,7 @@ fn body_refused(s: &Statement) -> Option<&'static str> {
         Statement::Select(_) => return None,
         Statement::Put {
             insert,
+            if_absent,
             docs_param,
             else_set,
             ..
@@ -2335,7 +2337,7 @@ fn body_refused(s: &Statement) -> Option<&'static str> {
             } else if else_set.is_some() {
                 "`if absent else set` finds its row by a key the caller's document names: a \
                  body writes `insert ... if absent`, or `set ... where` the row it means"
-            } else if !insert {
+            } else if !insert && !if_absent {
                 "a `put` naming an id writes over whatever row holds it, and an argument could \
                  name anyone's: a body writes `insert`, which never writes over a row, or `set \
                  ... where` the row it means"
@@ -3135,7 +3137,8 @@ impl Canon {
                     }
                 });
                 self.opt_num(3, docs_param.map(|i| i as u64));
-                self.flag(4, *insert);
+                // `put ... if absent` and `insert ... if absent` are one.
+                self.flag(4, *insert || *if_absent);
                 self.flag(5, *if_absent);
                 if let Some(set) = else_set {
                     self.tag(6);

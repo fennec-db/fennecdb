@@ -3048,7 +3048,7 @@ impl Sync {
         key: Option<&str>,
         docs: Vec<Vec<(String, Value)>>,
         set: &[(String, Expr)],
-        require: Option<Require>,
+        (inserts, require): (bool, Option<Require>),
         (text, params): (&str, &[Value]),
         mut undo: String,
     ) -> Result<Applied> {
@@ -3136,7 +3136,7 @@ impl Sync {
             ..
         } = &mut st
         {
-            (*insert, *if_absent) = (true, true);
+            (*insert, *if_absent) = (inserts, true);
             *else_set = Some(set.to_vec());
             *req = require;
         }
@@ -3169,11 +3169,13 @@ impl Sync {
     /// the write's, and its undo names it: the row made here for one the
     /// server did not write is taken back once it answers ([`passed_over`]),
     /// where one under an id of its own stayed for good. As the browser's
-    /// sync does.
+    /// sync does. `inserts` where the app wrote `insert` and not `put`, one
+    /// here but for the word its refusal says.
     fn if_absent(
         &mut self,
         db: &mut Database,
         (c, key): (&str, Option<&str>),
+        inserts: bool,
         docs: Vec<Vec<(String, Value)>>,
         require: Option<&Require>,
         first: usize,
@@ -3197,7 +3199,7 @@ impl Sync {
             r => r.cloned(),
         };
         let line = |d: &Vec<(String, Value)>| {
-            let (mut text, params) = render_put(c, true, std::slice::from_ref(d));
+            let (mut text, params) = render_put(c, inserts, std::slice::from_ref(d));
             text.push_str(" if absent");
             if let Some(r) = &each {
                 r.clause_into(&mut text);
@@ -3268,7 +3270,7 @@ impl Sync {
             ..
         } = &mut st
         {
-            (*insert, *if_absent) = (true, true);
+            (*insert, *if_absent) = (inserts, true);
             *req = require.cloned();
         }
         Ok(Applied {
@@ -3350,8 +3352,8 @@ impl Sync {
                 }
                 if let Some(set) = else_set {
                     let (key, set) = (key.as_deref(), set.as_slice());
-                    let require = require.clone();
-                    return self.upsert(db, &c, key, docs, set, require, (text, params), undo);
+                    let how = (*insert, require.clone());
+                    return self.upsert(db, &c, key, docs, set, how, (text, params), undo);
                 }
                 if let Some(k) = &key {
                     for d in &mut docs {
@@ -3363,7 +3365,7 @@ impl Sync {
                 }
                 if *if_absent {
                     let of = (c.as_str(), key.as_deref());
-                    return self.if_absent(db, of, docs, require.as_ref(), first);
+                    return self.if_absent(db, of, *insert, docs, require.as_ref(), first);
                 }
                 let (mut line, line_params) = render_put(&c, *insert, &docs);
                 if let Some(r) = require {

@@ -3589,7 +3589,7 @@ impl Parser {
             collection,
             docs,
             docs_param,
-            insert: insert || if_absent,
+            insert,
             if_absent,
             else_set,
             require,

@@ -4678,13 +4678,15 @@ pub enum Statement {
         /// object or a list of objects, each member a field -- read as a
         /// body's are, a json field's numbers as written. `docs` is empty.
         docs_param: Option<usize>,
-        /// `insert`: a document naming an id that is taken is refused
-        /// (`Error::Duplicate`), where `put` writes over it.
+        /// `insert`, as it is written: a document naming an id that is taken
+        /// is refused (`Error::Duplicate`), where `put` writes over it. With
+        /// `if absent` the two are one, neither writing over a row, and it is
+        /// the word a refusal says alone.
         insert: bool,
         /// `put ... if absent`: a document whose id, or a `@unique` value
         /// of, a live row holds already is passed over rather than
         /// refused, and not counted -- `SET NX`, whose answer (0 or 1) says
-        /// whether the write was made. The parser sets `insert` with it.
+        /// whether the write was made.
         if_absent: bool,
         /// `put ... if absent else set {..}`: the row holding the id or the
         /// `@unique` value is set as a `set` sets it, each value over that

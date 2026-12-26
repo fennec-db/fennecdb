@@ -252,6 +252,45 @@ fn a_write_that_misses_its_count_is_refused_and_put_back() {
     assert!(run(&mut db, "del accounts where balance < 0 require 0").is_ok());
 }
 
+/// `put ... if absent` is an insert by what it does, and one with it but for
+/// its word, which is what its refusal says it is: it said `insert`, a
+/// statement no one wrote.
+#[test]
+fn a_refused_count_says_the_word_it_was_written_with() {
+    let mut db = ledger(1, 100);
+    for (write, said) in [
+        ("put accounts {name: 'a0', balance: 5} if absent require 1", "`put accounts` wrote 0 rows"),
+        ("insert accounts {name: 'a0', balance: 5} if absent require 1", "`insert accounts` wrote 0 rows"),
+        (
+            "insert into accounts (name, balance) values ('a0', 5) on conflict do nothing require 1",
+            "`insert accounts` wrote 0 rows",
+        ),
+        (
+            "put accounts {name: 'a0'} if absent else set {balance: 1} require 1 else 'taken'",
+            "",
+        ),
+        (
+            "put accounts {name: 'a0'} if absent else set {balance: 1} require 0",
+            "`put accounts` wrote 1 row",
+        ),
+        ("put accounts {name: 'a7', balance: 5} require 0", "`put accounts` wrote 1 row"),
+        ("insert accounts {name: 'a7', balance: 5} require 0", "`insert accounts` wrote 1 row"),
+    ] {
+        match run(&mut db, write) {
+            Ok(_) => assert_eq!(said, "", "{write}"),
+            Err(e) => assert!(e.to_string().contains(&format!("{said}, and requires")), "{e}"),
+        }
+    }
+    let digest = |word: &str| {
+        let text = format!(
+            "create statement s() public as {word} accounts {{name: 'a', balance: 1}} if absent \
+             require 1"
+        );
+        fennec_ql::definition(&text).unwrap().digest().unwrap()
+    };
+    assert_eq!(digest("put"), digest("insert"));
+}
+
 /// The whole block goes back: the debit made before the credit that found
 /// no account, and the journal's legs after it never run.
 #[test]

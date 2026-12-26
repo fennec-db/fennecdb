@@ -135,7 +135,8 @@ record holds the document written, never the expression: replicas,
 replica's optimistic apply works the same text out over its own row while
 the server works it out again -- two replicas' offline increments both land
 (the scenario file holds it). `put ... if absent` (`Statement::Put`'s
-`if_absent`, which sets `insert`) passes over a document whose id or
+`if_absent`, beside which its `insert` is the word a refusal says and
+nothing else: neither writes over a row) passes over a document whose id or
 `@unique` value a live row holds and counts what it wrote -- `SET NX`
 without a 409 that aborts a `/batch` or an exception to catch. A row past
 its `@ttl` is out of a write's way as of every read: an insert naming its
