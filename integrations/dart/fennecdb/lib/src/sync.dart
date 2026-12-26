@@ -419,7 +419,7 @@ class Replica {
                 onError: (Object e) => _provided(null, '$e'));
           }
         case 'changed':
-          _db.lives.touch();
+          _db._lives.touch();
         case 'refused':
           if (!_refusals.isClosed) {
             _refusals.add(Refusal(a['status'] as int, a['message'] as String, a['query'] as String,

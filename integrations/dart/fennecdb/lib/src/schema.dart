@@ -76,7 +76,7 @@ extension FennecSchema on Fennec {
     final out = Fennec._answer(
       await _worker.call('schema', [_handle, request, apply ? 1 : 0]),
     );
-    lives.touch();
+    _lives.touch();
     final plan = SchemaPlan._(jsonDecode(out) as Map<String, Object?>);
     if (plan.refusals.isNotEmpty) throw SchemaException(plan.refusals);
     return plan;
