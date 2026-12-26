@@ -239,8 +239,8 @@ public sealed partial class FennecClient : IDisposable
             throw new InvalidOperationException("the statement answered rows, not a write: use QueryAsync");
         var r = doc.RootElement;
         return new ExecResult(
-            r.TryGetProperty("affected", out var a) ? a.GetInt64() : 0,
-            r.TryGetProperty("message", out var m) ? m.GetString() : null,
+            r.TryGetProperty("affected"u8, out var a) ? a.GetInt64() : 0,
+            r.TryGetProperty("message"u8, out var m) ? m.GetString() : null,
             head.Seq, head.Replayed);
     }
 

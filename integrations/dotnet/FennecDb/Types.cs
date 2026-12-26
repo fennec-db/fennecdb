@@ -41,7 +41,7 @@ public sealed record Answer(IReadOnlyList<JsonElement> Rows, IReadOnlyDictionary
     // object too, holds no such list, and stays the one row it was.
     internal static bool IsAnswer(JsonElement body) =>
         body.ValueKind == JsonValueKind.Object
-        && body.TryGetProperty("rows", out var v) && v.ValueKind == JsonValueKind.Array;
+        && body.TryGetProperty("rows"u8, out var v) && v.ValueKind == JsonValueKind.Array;
 
     static IReadOnlyDictionary<string, IReadOnlyList<FacetCount>> FacetsOf(JsonElement body)
     {
