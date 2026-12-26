@@ -2331,12 +2331,13 @@ makes it what its token may run in place, `api::route`'s answer stays where
 it was made, and a statement made anew -- its collection's rows expire, an
 inner `get` answered -- goes into a slot of its caller's. A box, which needs
 no slot, was four blocks and 1.9 KB of heap more a keyed write, the `get` of
-its key being one of those. In instructions a request against the commit
-before (the gate's workloads run natively on an M1, the median of 7 runs):
-`http-get-row` 11 804 -> 10 157, `http-patch` 13 983 -> 12 424,
-`http-scoped-get` 16 331 -> 15 985, `core-get-id` 6 111 -> 5 693, with what
-[the kinds' check](indexes.md#between-kinds) and the parameters' count ask
-in it.
+its key being one of those. In instructions a request, by
+[the gate](benchmarks.md#the-gate)'s count on aarch64 musl against main
+before the change: `http-get-row` 17 532 -> 16 175, `http-patch`
+18 570 -> 17 345, `http-scoped-get` 21 684 -> 21 402, `core-get-id`
+9 799 -> 9 448, with what [the kinds' check](indexes.md#between-kinds) and
+the parameters' count ask in it, which alone had put the first three 1.3 to
+2.3% past main's.
 
 *Its size.* fennec-server's release binary, stripped, 6 792 432 bytes on
 main and 6 809 024 here: +16 592 (+0.24%; macOS arm64, its text in 16 KiB
