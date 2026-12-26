@@ -285,6 +285,7 @@ ACCEPTED = [
     {"text": "get t select count(*) as n order 1", "base": ["ok c94f43fb7cc34e70e", "ok c94f43fb7cc34e70e", "-"], "head": ["err", "err", "-"], "pr": "#1021", "why": "a number with no `by` as a key, the same in every row, ordered nothing: refused now, naming `by` where the list has such an item"},
     {"text": "del jobs order 1 desc limit 1", "base": ["ok c281cd0e771027400", "ok c281cd0e771027400", "-"], "head": ["err", "err", "-"], "pr": "#1021", "why": "a number with no `by` as a key, the same in every row, ordered nothing: refused now, naming `by` where the list has such an item"},
     {"text": "get tw order 1 + 1 limit 3", "base": ["ok cae67ced4bdd121af", "ok cae67ced4bdd121af", "-"], "head": ["err", "err", "-"], "pr": "#1021", "why": "an expression that reads no field as a key, the same in every row, ordered nothing: refused now"},
+    {"text": "get t where a = 'C:\\backup\\files' select a", "base": ["ok c63ce3961f8f18096", "ok c63ce3961f8f18096", "-"], "head": ["err", "err", "-"], "pr": "#PR", "why": "a `\\b` or a `\\f` in single quotes, read as JSON's backspace and form feed since #1021: refused now as every other letter after a `\\` is, JSON's own in double quotes; a stored definition reads as it did"},
 ]
 
 # The words a statement begins with: FennecQL's, SQL's that it reads, and

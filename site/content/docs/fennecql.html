@@ -312,10 +312,12 @@ collections | describe &lt;name&gt; | compact [&lt;name&gt;]
     one inside single quotes doubled as SQL doubles it, <code>'it''s'</code>.
     A <code>\</code> escapes as in JSON — <code>\"</code>, <code>\\</code>,
     <code>\/</code>, <code>\n</code>, <code>\t</code>, <code>\r</code>,
-    <code>\b</code>, <code>\f</code>, <code>\u00e9</code> — and <code>\0</code>
-    and <code>\'</code> are read too. Any other mark after one is the mark;
+    <code>\u00e9</code>, and in double quotes, as JSON writes a text,
+    <code>\b</code> and <code>\f</code> — and <code>\0</code> and
+    <code>\'</code> are read too. Any other mark after one is the mark;
     any other letter or digit is refused, where <code>'C:\Users'</code> would
-    lose its <code>\</code>, and so are <code>\%</code> and
+    lose its <code>\</code> and <code>'C:\backup'</code> hold a backspace,
+    and so are <code>\%</code> and
     <code>\_</code>: a pattern of <code>like</code> has no escape but the one
     it names (<a href="sql.html#like">LIKE</a>). A backslash is written
     <code>\\</code>, or the text handed as a parameter.

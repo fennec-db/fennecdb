@@ -162,7 +162,9 @@ as a break:</p>
     request and an import too. A letter after a <code>\</code> lost it,
     <code>'C:\Users'</code>, and so did a pattern's <code>%</code>:
     <code>like '50\%'</code> took <code>500 euros</code>.
-    <code>\u00e9</code>, <code>\b</code> and <code>\f</code> are JSON's now
+    <code>\u00e9</code> is JSON's now, and <code>\b</code> and
+    <code>\f</code> in double quotes; in single quotes the two are refused,
+    <code>'C:\backup'</code> as <code>'C:\Users'</code> is
     (<a href="fennecql.html#escapes">Statements</a>). <code>1M</code> was a
     minute in <code>@ttl</code>, <code>bucket</code> and <code>every</code>.
     A text, a parameter, a number with no <code>by</code> or an expression

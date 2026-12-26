@@ -245,7 +245,12 @@ at a `-`, and `2026 - 1 - 1` is the subtraction it says. A letter after a `\`
 was the letter, so `C:\Users` lost its `\` and what `json.dumps` wrote for `é`
 was stored as `u00e9`: JSON's escapes are read as the JSON reader reads them,
 a `\u` by its own code (`json::unicode_escape`), and any other letter or digit
-is refused. A mark after one stays the mark, `\/`, but for `\%` and `\_`,
+is refused. So are `\b` and `\f` in single quotes, which nothing that writes
+JSON puts a text in, and a path or a pattern stands in: while the two were
+JSON's in both, `'C:\backup\files'`, `C:backupfiles` in v0.2.0, held a
+backspace and a form feed in silence, where `'C:\Users'` was refused. `\n`,
+`\t`, `\r` and `\0`, always read in both, stay. A mark after one stays the
+mark, `\/`, but for `\%` and `\_`,
 PostgreSQL's in a pattern: a pattern here has no escape but the one it names,
 so `like '50\%'` was `like '50%'` and took `500 euros`. Refused wherever a
 text stands, since a text says nothing of what reads it, in words that name
