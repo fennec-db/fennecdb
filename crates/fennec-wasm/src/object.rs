@@ -351,10 +351,11 @@ fn status_of(e: &Error) -> u16 {
 /// scoped token's, and a caller with claims is told of its call alone
 /// ([`told`]).
 fn words(e: &Error) -> std::borrow::Cow<'_, str> {
+    // Looked for in the bytes: `str::contains` of a text brings the panic of a
+    // `str` sliced off a boundary into the module (tools/module_bytes.py).
+    let broken = |m: &str| m.as_bytes().windows(12).any(|w| w == b" is broken: ");
     match e {
-        Error::NotFound(m) | Error::Exists(m) if !m.contains(" is broken: ") => {
-            e.to_string().into()
-        }
+        Error::NotFound(m) | Error::Exists(m) if !broken(m) => e.to_string().into(),
         _ => e.message().into(),
     }
 }
