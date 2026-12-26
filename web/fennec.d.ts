@@ -1261,7 +1261,7 @@ export interface CallOptions extends CallClaims {
  * changed.
  */
 export type CallAnswer<R = Record<string, unknown>> =
-  | { rows: R[]; seq?: number | null; history?: string | null; replayed?: boolean }
+  | { rows: R[]; facets?: Facets; seq?: number | null; history?: string | null; replayed?: boolean }
   | { kind: 'affected'; count: number; seq: number | null; history: string | null; replayed: boolean };
 
 /**
