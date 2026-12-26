@@ -1003,7 +1003,12 @@ impl Database {
         if (path.is_some() && f.index != IndexKind::None) || with.add_index(kind.clone()).is_err() {
             let at = format!("an index on field `{field}`");
             if if_not_exists {
-                crate::schema::rule_kept(&at, f.own_index(), kind)?;
+                let text = f.text_index().map(IndexKind::Text);
+                let have = match (kind, &text) {
+                    (IndexKind::Text(_), Some(text)) => text,
+                    _ => f.own_index(),
+                };
+                crate::schema::rule_kept(&at, have, kind)?;
                 return Ok(Some(Response::Ok(format!("`{field}` is already indexed"))));
             }
             return Err(Error::Exists(at));

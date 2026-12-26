@@ -70,6 +70,7 @@ mod hooked;
 #[cfg(feature = "statements")]
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod kinds;
+pub(crate) use kinds::answers_alike;
 pub use kinds::{compares_kinds, kinds_held_over};
 mod maintenance;
 mod room;
@@ -7197,7 +7198,7 @@ impl RowAccess for NoRow {
     }
     fn field(&mut self, name: &str) -> Result<Value> {
         Err(Error::Query(format!(
-            "field `{name}` cannot be accessed in this context"
+            "field `{name}` cannot be accessed in this context: a text goes in quotes, `'{name}'`"
         )))
     }
 }
@@ -19645,11 +19646,12 @@ fn expired(c: &Collection, id: DocId, cut: (usize, i64)) -> Result<bool> {
 /// One pair of a `set`, bound to its collection once a statement, as a
 /// [`Filter`] is: the field it writes by its position, and its value as a
 /// [`Calc`] -- a constant worked out once rather than a row, a field the
-/// expression reads by its position in the document. What it cannot bind,
-/// or a constant whose working out failed, it works out as `eval` does, so
-/// a value's error comes where and as it came before: at the first row, and
-/// never over no rows. A name is no value's: one the collection has not is
-/// refused as the pairs are bound ([`assigned`]).
+/// expression reads by its position in the document, a function found once.
+/// What it cannot bind it works out as `eval` does. What is the same on
+/// every row is refused as the pairs are bound, over none too: a name the
+/// collection has not, a function there is none of, a constant that cannot
+/// be worked out or its field cannot hold ([`assigned`]). A value read off
+/// the row is refused at the first row it is wrong for.
 struct Assign<'q> {
     key: &'q str,
     /// The field's position, for a field rather than a path into one.
@@ -19664,6 +19666,7 @@ enum Calc<'q> {
     /// `new.f` in an upsert's `else set`: the document's `f`.
     New(&'q str),
     Arith(ArithOp, Box<Calc<'q>>, Box<Calc<'q>>),
+    Call(Arc<dyn crate::plugin::ScalarFn>, Vec<Calc<'q>>),
     Eval(&'q Expr),
 }
 
@@ -19673,7 +19676,8 @@ const NEW: &str = "new.";
 
 /// A `set`'s pairs bound to `schema`, or an upsert's (`upsert`), whose
 /// values read the document put as `new.f` beside the row: every name they
-/// write and read held to the collection's before a row is read or a
+/// write and read held to the collection's, every function to the
+/// registry's, and every constant to its field, before a row is read or a
 /// document written, over no rows too. A filter's is asked at its first row
 /// (docs/design/indexes.md); one of these left to the row a write changes
 /// was an upsert that landed until its first conflict.
@@ -19692,10 +19696,45 @@ fn assigned<'q>(
                 schema.name
             )));
         }
-        let calc = Calc::bound(schema, e, ctx, upsert)?;
+        let mut calc = Calc::bound(schema, e, ctx, upsert)?;
+        if let (Calc::Value(v), Some(p)) = (&mut calc, at) {
+            *v = held_by(&schema.fields[p], std::mem::replace(v, Value::Null))?;
+        }
         out.push(Assign { key, at, calc });
     }
     Ok(out)
+}
+
+/// `v` as the field `f` holds it, or why it cannot.
+#[inline]
+fn held_by(f: &crate::schema::Field, v: Value) -> Result<Value> {
+    if f.required && matches!(v, Value::Null) {
+        return Err(not_null(&f.name));
+    }
+    v.coerce(&f.ty).map_err(|e| in_field(&f.name, e))
+}
+
+/// Whether `eval` works the call out itself, no function of the registry's:
+/// `case`, and SQL's `like`.
+fn is_own(name: &str, args: &[Expr]) -> bool {
+    name == "case" || matches!(name, "like" | "ilike") && args.len() > 1
+}
+
+/// Each function called in `e`, which `eval` is left, held to the
+/// registry's as [`Calc::Call`]'s is.
+fn calls_held(e: &Expr, registry: &Registry) -> Result<()> {
+    if let Expr::Call(name, args) = e {
+        if !is_own(name, args) {
+            registry.callable(name, args.len())?;
+        }
+    }
+    let mut held = Ok(());
+    e.each_child(&mut |c| {
+        if held.is_ok() {
+            held = calls_held(c, registry);
+        }
+    });
+    held
 }
 
 /// `name`, read by a `set`'s value, held to be `id`, a field or a path into
@@ -19708,10 +19747,15 @@ fn read_held(schema: &Schema, name: &str, upsert: bool) -> Result<()> {
     if f == "id" || schema.field_pos(f).is_some() || schema.path_of(f)?.is_some() {
         return Ok(());
     }
-    Err(match new {
-        Some(f) => Error::NotFound(format!("field `{f}`, read as `{name}`")),
-        None => crate::schema::no_field(name),
-    })
+    let hint = match (new, crate::schema::field_hint(name)) {
+        (Some(_), _) => crate::declared::cat(&[", read as `", name, "`"]),
+        (None, "") => crate::declared::cat(&[": a text goes in quotes, `'", name, "'`"]),
+        (None, hint) => hint.to_string(),
+    };
+    Err(Error::NotFound(format!(
+        "field `{f}` in collection `{}`{hint}",
+        schema.name
+    )))
 }
 
 impl<'q> Calc<'q> {
@@ -19724,6 +19768,7 @@ impl<'q> Calc<'q> {
             Calc::Field(_) => 0,
             Calc::New(f) => new.and_then(|d| d.get(f)).map_or(0, |v| v.held(SLOT)),
             Calc::Arith(_, a, b) => a.given(params, new) + b.given(params, new),
+            Calc::Call(_, args) => args.iter().map(|a| a.given(params, new)).sum(),
             Calc::Eval(e) => e.given(params) + new.map_or(0, |d| d.held(SLOT)),
         }
     }
@@ -19746,25 +19791,36 @@ impl<'q> Calc<'q> {
                 Some(p) if name != "id" => Calc::Field(p),
                 _ => read_held(schema, name, false).map(|()| Calc::Eval(e))?,
             },
-            Expr::Arith(op, a, b) => Calc::Arith(
-                *op,
-                Box::new(Calc::bound(schema, a, ctx, upsert)?),
-                Box::new(Calc::bound(schema, b, ctx, upsert)?),
-            ),
-            // Reading no field, the same on every row: `now()` is the one
-            // time for the whole statement.
+            Expr::Arith(op, a, b) => {
+                let a = Calc::bound(schema, a, ctx, upsert)?;
+                let b = Calc::bound(schema, b, ctx, upsert)?;
+                match (&a, &b) {
+                    (Calc::Value(x), Calc::Value(y)) => Calc::Value(arith(*op, x, y)?),
+                    _ => Calc::Arith(*op, Box::new(a), Box::new(b)),
+                }
+            }
             _ => {
                 let mut fields = Vec::new();
                 e.referenced_fields(&mut fields);
+                // Reading no field, the same on every row: `now()` is the
+                // one time for the whole statement.
+                if fields.is_empty() {
+                    return eval(e, &mut NoRow, ctx).map(Calc::Value);
+                }
                 for f in &fields {
                     read_held(schema, f, upsert)?;
                 }
-                match fields.is_empty() {
-                    true => match eval(e, &mut NoRow, ctx) {
-                        Ok(v) => Calc::Value(v),
-                        Err(_) => Calc::Eval(e),
-                    },
-                    false => Calc::Eval(e),
+                match e {
+                    // Found here rather than at each row.
+                    Expr::Call(name, args) if !is_own(name, args) => {
+                        let f = Arc::clone(ctx.registry.taking(name, args.len())?);
+                        let mut of = Vec::with_capacity(args.len());
+                        for a in args {
+                            of.push(Calc::bound(schema, a, ctx, upsert)?);
+                        }
+                        Calc::Call(f, of)
+                    }
+                    e => calls_held(e, ctx.registry).map(|()| Calc::Eval(e))?,
                 }
             }
         })
@@ -19786,6 +19842,13 @@ impl<'q> Calc<'q> {
                 &a.value(schema, row, ctx, new)?,
                 &b.value(schema, row, ctx, new)?,
             )?,
+            Calc::Call(f, args) => {
+                let mut of = Vec::with_capacity(args.len());
+                for a in args {
+                    of.push(a.value(schema, row, ctx, new)?);
+                }
+                crate::plugin::run(f, &of)?
+            }
             Calc::Eval(e) => match new {
                 Some(new) => eval(e, &mut Upserting(DocRow(row, schema), new), ctx)?,
                 None => eval(e, &mut DocRow(row, schema), ctx)?,
@@ -19857,13 +19920,9 @@ fn updated(
             }
         }
         match a.at {
-            Some(p) => {
-                let f = &schema.fields[p];
-                if f.required && matches!(v, Value::Null) {
-                    return Err(not_null(&f.name));
-                }
-                doc.fields[p].1 = v.coerce(&f.ty).map_err(|e| in_field(&f.name, e))?
-            }
+            // Its field's already, where the pairs were bound.
+            Some(p) if matches!(a.calc, Calc::Value(_)) => doc.fields[p].1 = v,
+            Some(p) => doc.fields[p].1 = held_by(&schema.fields[p], v)?,
             None => set_field(schema, &mut doc, a.key, v)?,
         }
     }

@@ -376,6 +376,19 @@ impl Expr {
         any
     }
 
+    /// Whether it is one answer over every row: it reads no field of one, and
+    /// calls no function but the engine's that answer by what they are given
+    /// (`answers_alike`).
+    pub fn same_every_row(&self) -> bool {
+        let mut same = match self {
+            Expr::Field(_) => false,
+            Expr::Call(name, _) => crate::engine::answers_alike(name),
+            _ => true,
+        };
+        self.each_child(&mut |c| same = same && c.same_every_row());
+        same
+    }
+
     /// Whether an `in (get ...)` is anywhere in it.
     pub fn has_subquery(&self) -> bool {
         match self {

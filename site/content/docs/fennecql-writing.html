@@ -92,7 +92,10 @@ insert journal {entry: $1 + ":dr", amount: 0 - $2}           -- two texts joined
     is refused (404) before a row is read, whatever rows there are: the
     field a <code>set</code>, an <code>else set</code> or a <code>do update
     set</code> writes, and one its value reads, so a forgotten quote never
-    writes <code>null</code>. A path into a json field that leads nowhere is
+    writes <code>null</code>. So is a function there is none of, and a value
+    the field cannot hold whatever the row, <code>{n: 'x'}</code> over an
+    <code>int</code>: an upsert's before its first document is written, not
+    at its first conflict. A path into a json field that leads nowhere is
     <code>null</code>, as anywhere.</li>
   <li><b><code>null</code> stays <code>null</code>.</b> <code>n + 1</code>
     over a row with no <code>n</code> is <code>null</code>, as in SQL; write
@@ -121,8 +124,10 @@ texts (<code>$1 + ":dr"</code>), and only two texts. Anything else — text
 and a number, either way round, or <code>-</code> between texts — is a type
 error: a number turned into text without asking would hide the mistake a
 typed field is there to catch. An error refuses the statement whole, a
-block of one, so nothing of it is written; over no rows a value has no
-error, as there is no row to work it out over.</p>
+block of one, so nothing of it is written. One that is the same on every row
+— <code>1 / 0</code>, a literal or a parameter the field cannot hold — is
+refused over no rows too; what a row's own fields come to has no error where
+there is no row to work it out over.</p>
 
 <p><b>Precedence.</b> <code>*</code> and <code>/</code> bind tighter than
 <code>+</code> and <code>-</code>, and all four tighter than a comparison:

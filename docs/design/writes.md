@@ -92,15 +92,24 @@ into it, so every text that parsed before parses to the same tree;
 so `primary` is in one place (inlined three times it was 2.9 KB of the
 browser module). A `set`'s pairs are bound once a statement
 (`Assign`, `Calc`, as `Filter` binds a filter): a field by its position, a
-value reading no field -- a literal, a parameter, `now()` -- worked out
-once, the rest `eval` over the row, so a value's error comes at the first
-row and never over none. A name is refused as the pairs are bound
-(`assigned`, `read_held`), before a row is looked for, over none too: the
-one a pair writes, as a `select`'s is, and each its value reads, which must
-be `id`, a field or a path into a json one. Read as null, `set docs {w:
-wx}` -- a text whose quotes were forgotten, a field misspelt -- wrote null
-over every `w` and answered how many, where every other clause, an
-`excluded.wx` and a named statement's definition refused the name. A
+function found once (`Calc::Call`), a value reading no field -- a literal, a
+parameter, `now()` -- worked out once and made its field's, the rest `eval`
+over the row. What is the same on every row is refused as they are bound
+(`assigned`), before a row is looked for, over none too: a name the
+collection has not, the one a pair writes, as a `select`'s is, and each its
+value reads (`read_held`), which must be `id`, a field or a path into a json
+one; a function there is none of, or handed another count of arguments
+(`Registry::taking`, `calls_held` inside a `case` or a test); and a constant
+that cannot be worked out, `1 / 0`, or that its field cannot hold. Read as
+null, `set docs {w: wx}` -- a text whose quotes were forgotten, a field
+misspelt -- wrote null over every `w` and answered how many, where every
+other clause, an `excluded.wx` and a named statement's definition refused
+the name; and left to the first row, `{n: grater(n, 1)}` and `{n: 'x'}` said
+that no row was written until one was, an upsert's `else set` landing every
+document until its first conflict. A value read off the row is still wrong
+at the row it is wrong for. None of it is a kept statement's to pay for: the
+look for a function, and a constant's reading by its field, moved from the
+row to the statement. A
 filter's name is still asked at the first row it reads (indexes.md,
 *Bound filters*), which a stream and a policy rest on. A `set` by id costs
 97 instructions more for it through `Database::execute` (7 468 -> 7 565).
@@ -273,9 +282,10 @@ n + $k}` -- or a read of which keys exist before the block. `else set`
 holding a document's id or first `@unique` value as `set` sets a row
 (`Database::set_row`, which `update_rows` now calls a row), its values
 over that row and `new.f` the document's `f` (`Calc::New`, `Upserting` for
-an expression; `new.id` the id it names, or null; a name the collection
-does not have refused, never read as null, and before a document is
-written: refused at the row it set, a misspelt one landed until the first
+an expression; `new.id` the id it names, or null; what a `set` refuses
+whatever the row holds -- a name the collection does not have, a function
+there is none of, a constant its field cannot hold -- refused before a
+document is written: refused at the row it set, it landed until the first
 conflict), and counts it with the rows made; a row past its `@ttl` is made
 again, not set. The document's own
 hooks run as an insert's, the row's as a `set`'s. A key twice in one

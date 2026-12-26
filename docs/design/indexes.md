@@ -120,12 +120,17 @@ indexed", with nothing done, but for a `@unique` or a `@ttl`
 (`schema::rule_kept`, one field's and several fields' alike): those are
 rules, not ways to read faster, and told a `@unique` stood over a `@hash`,
 or a `@ttl(2h)` over a `@ttl(1h)`, a setup script went on over duplicates,
-or rows gone early. It is the 409 the statement is without `if not exists`,
-saying what stands: `an index on field b: it holds @hash, not the @unique
-asked for`. SQL goes by the index's name, which fennecdb keeps none of, so
-the kind is all there is to go by. A `@hash` over a `@unique` or a
-`@sorted` gives what was asked; a metric or a tuning that differs is shown
-by `describe`, and refused would stop scripts whose rows are right.
+or rows gone early. Nor over an index that answers other rows than the one
+asked for would: `near` by another metric -- over `[1, 0]`, `[3, 0]` and
+`[1, 1]` the two nearest `[1, 0]` are the first two by `cosine` and the first
+and the last by `l2` -- and `match` over other words, a text index's
+`prefix`, `chars` and `accents`. It is the 409 the statement is without `if
+not exists`, saying what stands: `an index on field b: it holds @hash, not
+the @unique asked for`. SQL goes by the index's name, which fennecdb keeps
+none of, so the kind is all there is to go by. A `@hash` over a `@unique` or a
+`@sorted` gives what was asked; a tuning that differs -- `m`, a beam,
+`quant`, `k1`, `b` -- says how well or how fast the same rows are found, is
+shown by `describe`, and refused would stop scripts whose rows are right.
 
 The corpus (`make fennecql-corpus`), 10 095 texts against main: 13 read
 as another tree and 2 are refused that parsed, every one this change's

@@ -494,7 +494,7 @@ impl RowAccess for NoRow {
     }
     fn field(&mut self, name: &str) -> Result<Value> {
         Err(Error::Query(format!(
-            "field `{name}` cannot be accessed in this context"
+            "field `{name}` cannot be accessed in this context: a text goes in quotes, `'{name}'`"
         )))
     }
 }

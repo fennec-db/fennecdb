@@ -237,8 +237,9 @@ fn create_index_adds_one_beside_the_other_and_refuses_what_cannot_stand_beside()
 
 /// A `@unique` or a `@ttl` asked for is a rule: `if not exists` says it
 /// stands only where it does. Told "already indexed" over a `@hash`, a setup
-/// script went on, and duplicates were taken. Another kind, metric or tuning
-/// gives the same rows and is let be.
+/// script went on, and duplicates were taken. So is a metric, which `near`
+/// finds other rows by, and the words a text index holds, `match`'s. Another
+/// kind or tuning gives the same rows and is let be.
 #[test]
 fn if_not_exists_says_a_rule_stands_only_where_it_does() {
     let mut db = Database::new();
@@ -262,6 +263,18 @@ fn if_not_exists_says_a_rule_stands_only_where_it_does() {
         ("j.k", "@unique", "@hash"),
         ("at", "@ttl(2h)", "@ttl(1h)"),
         ("on", "@ttl(1h)", "@sorted"),
+        (
+            "e",
+            "@hnsw(cosine, m=16, ef_construction=200, ef_search=100)",
+            "@hnsw(l2, m=16, ef_construction=200, ef_search=100)",
+        ),
+        (
+            "w",
+            "@text(k1=0.9, b=0.4, prefix=6)",
+            "@text(k1=0.9, b=0.4)",
+        ),
+        ("w", "@text(k1=0.9, b=0.4, chars)", "@text(k1=0.9, b=0.4)"),
+        ("w", "@text(k1=0.9, b=0.4, accents)", "@text(k1=0.9, b=0.4)"),
     ] {
         let r = run(
             &mut db,
@@ -282,7 +295,9 @@ fn if_not_exists_says_a_rule_stands_only_where_it_does() {
         ("at", "@ttl(1h)"),
         ("at", "@ttl(60m)"),
         ("at", "@sorted"),
-        ("e", "@hnsw(cosine, m=8)"),
+        ("e", "@hnsw(l2, m=8, quant=int8)"),
+        ("w", "@text(k1=1.2)"),
+        ("w", "@sorted"),
         ("j.k", "@sorted"),
         ("b, s", "@sorted"),
         ("b, u", "@sorted"),

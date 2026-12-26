@@ -784,18 +784,21 @@ pub fn one_expiry<'a>(collection: &str, fields: impl Iterator<Item = &'a Field>)
 }
 
 /// Refuses what `create index if not exists` would call indexed already
-/// where the index there, `have`, does not keep the rule `want` is: a
-/// `@unique` refuses a value held twice and a `@ttl` takes a row away at its
-/// time, and a setup script told they stood went on over duplicates and rows
-/// that stayed. Any other kind, metric or tuning answers the same rows.
+/// where the index there, `have`, does not keep the rule `want` is, or
+/// answers other rows. A `@unique` refuses a value held twice and a `@ttl`
+/// takes a row away at its time, and a setup script told they stood went on
+/// over duplicates and rows that stayed; `near` finds other rows by another
+/// metric, and `match` by other words. Any other kind answers the same rows,
+/// and a tuning -- `m`, `quant`, `k1` -- says how well or how fast.
 pub(crate) fn rule_kept(at: &str, have: &IndexKind, want: &IndexKind) -> Result<()> {
-    let rule = |k: &IndexKind| {
-        matches!(
-            k,
-            IndexKind::Hash { unique: true } | IndexKind::Sorted { ttl: Some(_) }
-        )
+    let words = |s: &TextIndexSpec| (s.prefix_max, s.prefix_min, s.chars, s.accents);
+    let kept = match (have, want) {
+        (IndexKind::Vector(a), IndexKind::Vector(b)) => a.metric == b.metric,
+        (IndexKind::Text(a), IndexKind::Text(b)) => words(a) == words(b),
+        (a, IndexKind::Hash { unique: true } | IndexKind::Sorted { ttl: Some(_) }) => a == want,
+        _ => true,
     };
-    if !rule(want) || have == want {
+    if kept {
         return Ok(());
     }
     let named = |k| crate::declared::index_text(k).unwrap_or_default();
@@ -911,13 +914,18 @@ pub struct Schema {
 /// MongoDB's `_id`, which an agent reaches for, told the id is `id`.
 #[inline(never)]
 pub fn no_field(name: &str) -> Error {
-    let hint = match name {
+    let hint = field_hint(name);
+    Error::NotFound(format!("field `{name}`{hint}"))
+}
+
+/// What whoever wrote `name`, which is no field, may have meant.
+pub(crate) fn field_hint(name: &str) -> &'static str {
+    match name {
         "rowid" | "_id" | "oid" | "_rowid_" => ": a row's id is `id`",
         // `orders.total`: a `lookup` level's, named with its collection.
         _ if name.contains('.') => AFTER_LOOKUP,
         _ => "",
-    };
-    Error::NotFound(format!("field `{name}`{hint}"))
+    }
 }
 
 /// What a field a `lookup` level does not hold is said with: agents put

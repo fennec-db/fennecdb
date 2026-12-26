@@ -197,6 +197,16 @@ const ANSWERS: [(&str, u8); 32] = [
     ("case", THENS),
 ];
 
+/// Whether `name` is a function of the engine's that answers by what it is
+/// given alone, or by the statement's one time. None of an aggregate, which
+/// answers by its group, of `expired()`, which reads the row's time, and of
+/// one an embedder registered, a random draw for all that is known of it.
+pub(crate) fn answers_alike(name: &str) -> bool {
+    !crate::query::AGGREGATES.contains(&name)
+        && name != crate::query::EXPIRED
+        && ANSWERS.iter().any(|(n, _)| *n == name)
+}
+
 /// What the walk asks a comparison by: the collections' schemas, and what
 /// the parameters hold.
 struct Asked<'a> {
