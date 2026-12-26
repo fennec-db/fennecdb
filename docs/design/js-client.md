@@ -1657,7 +1657,7 @@ A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 290 244 bytes, 563 975 as gzip and 467 767 as brotli,
+*What it weighs.* 1 291 187 bytes, 564 404 as gzip and 468 456 as brotli,
 against 905 705, 377 169 and 311 156 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its
