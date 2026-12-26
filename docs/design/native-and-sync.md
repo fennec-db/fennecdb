@@ -196,7 +196,7 @@ timeout, Kotlin's on the executor's refusal and on its wait at the close,
 which a bound ends. The
 libraries are built alone
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
-the shared one 4% larger. 3.38 MB stripped on aarch64-apple-darwin, 3.92 on
+the shared one 4% larger. 3.48 MB stripped on aarch64-apple-darwin, 4.05 on
 x86_64 Linux with JNI (CI's figures, `integrations/ffi-sizes.md`, held by
 `site/build.py`; where the bytes went since v0.1.8 is
 [below](#where-the-librarys-bytes-went)), the sync (below) 165 and 198 KB
