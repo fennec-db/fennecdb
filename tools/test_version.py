@@ -856,13 +856,13 @@ def the_sites_build_takes_a_candidate():
             # its page would say from the hour its app is attached until it
             # is moved.
             for where, words, of in ((page.split("The app</h3>")[1], r"too \(release (\S+)'s: the first line takes <", app),
-                                     (ways.split('id="checking"')[1], r"too: for those named above, release (\S+)'s, the first line takes <", latest)):
+                                     (ways.split('id="checking"')[1], r"files named above are release (\S+)'s, listed in its own: for them the first line takes <", latest)):
                 assert re.findall(words, where) == ([of] if of != v else []), f"{at}: the app's sums"
                 assert re.findall(r"/v([^/]+)/SHA256SUMS</code>", where) == ([of] if of != v else []), f"{at}: the app's sums"
             note = re.findall(r'<p class="dl-note">(fennec studio.*?)</p>', page)
             if v == latest:
                 assert not note and "GitHub's Latest" not in page + ways, at
-                assert f"The commands here install release <b>{v}</b>" in ways, at
+                assert f"The commands here install release <b>{v}</b>" in ways and "The studio app's files are listed there too." in ways, at
                 continue
             assert note == [(f"fennec studio here is release {app}'s; the" if app != v else "fennec studio, the")
                             + f" tarballs, the .deb and .rpm packages and the image tag below are the {v} candidate's. Homebrew, and an"

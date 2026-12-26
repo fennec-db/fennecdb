@@ -676,7 +676,8 @@ def filled(raw, page=None):
                f"The commands here install release <b>{v}</b>, so what they print is what that release prints.")
     return (raw.replace("{{app_note}}", note)
                .replace("{{app_sums}}", f" (release {app}'s: {first_line(app)})" if app != v else "")
-               .replace("{{latest_sums}}", f": for those named above, release {last}'s, {first_line(last)}" if last != v else "")
+               .replace("{{latest_sums}}", f"named above are release {last}'s, listed in its own: for them {first_line(last)}"
+                        if last != v else "are listed there too")
                .replace("{{install_note}}", install)
                .replace("{{app_pin}}", f"FENNEC_VERSION={app} " if app != last else "")
                .replace("{{app_pin_ps}}", f"$env:FENNEC_VERSION = '{app}'; " if app != last else "")
