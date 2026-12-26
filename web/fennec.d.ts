@@ -1043,6 +1043,12 @@ export declare class Query<
   run(): Promise<{ columns?: string[]; rows: P[]; facets?: Fa }>;
   /** The rows -- with what `facet` counted as `facets`, when it was asked. */
   rows(): Promise<Rows<P, Fa>>;
+  /**
+   * The first row, or `null`: `limit 1`, but over an ungrouped aggregate,
+   * which answers one row as it is. An aggregate this builder does not know,
+   * written through `expr()`, is read with `rows()`: a limit over one picks
+   * the rows it folds.
+   */
   first(): Promise<P | null>;
   /** Number of matching rows (`get ... count`); rows are not decoded. */
   count(): Promise<number>;
