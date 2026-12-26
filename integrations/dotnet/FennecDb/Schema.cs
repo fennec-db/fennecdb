@@ -5,7 +5,8 @@ using System.Text.Json.Serialization;
 namespace FennecDb;
 
 /// <summary>A difference no open applies -- one that would lose data or could mean two things -- and how to
-/// resolve it, as the engine writes them.</summary>
+/// resolve it, as the engine writes them. <see cref="Kind"/> names which, a string later releases may add
+/// to.</summary>
 public sealed record SchemaRefusal(string Kind, string Collection, string? Field, string Message, string Fix);
 
 /// <summary>What the engine found comparing the server's schema with the one the code declares, and did: the

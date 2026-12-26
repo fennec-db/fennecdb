@@ -162,7 +162,8 @@ class FennecError(Exception):
     and "write_bytes" answer 429, with the seconds to wait before sending
     again (`retry_after`) -- to the millisecond, as the server says it in
     `retry_after_ms` -- as a tenant being moved or failed over answers its
-    writes 503, in whole seconds. None otherwise.
+    writes 503, in whole seconds. A string that later releases may add to;
+    None otherwise.
 
     A 500 whose `outcome` is "unknown" is a write a tenant's node landed and
     answered after its lease from the router lapsed: its tenant may have
@@ -213,7 +214,8 @@ class FennecError(Exception):
 class SchemaError(FennecError):
     """The schema the code declares and the server's differ in what no
     open applies: each difference and how to resolve it, as the engine
-    writes them, in `refusals`."""
+    writes them, in `refusals`, each a dict whose `kind` names which, a
+    string that later releases may add to."""
 
     def __init__(self, refusals: list, status: int):
         self.refusals = refusals
@@ -237,7 +239,8 @@ class LastRun(NamedTuple):
     lists it: the slot it ran for (what `slot()` read), `"ran"` or
     `"refused"` -- the statement's own refusal, a `require` not met or a
     broken statement, which marks the slot as run -- its status and the
-    `reason` its `require` gave, and the slots passed over before it."""
+    `reason` its `require` gave, and the slots passed over before it.
+    `outcome` is a string that later releases may add to."""
 
     slot: datetime
     outcome: str
@@ -729,8 +732,10 @@ class Client:
     ) -> Changes:
         """The writes on the server's disk after `since` -- or after where
         `consumer` stands, or from now with neither -- at most `limit`, each
-        `{"seq", "at", "collection", "op", "id", "doc"}`. With `wait`, an
-        answer with nothing in it waits that many seconds for a write."""
+        `{"seq", "at", "collection", "op", "id", "doc"}`. `op` is "put",
+        "del", "create", "alter" or "drop", a string that later releases may
+        add to: pass over one you do not know. With `wait`, an answer with
+        nothing in it waits that many seconds for a write."""
         query = {"since": since, "consumer": consumer, "limit": limit}
         if wait is not None:
             query["wait"] = int(wait * 1000)

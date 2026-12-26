@@ -90,7 +90,8 @@ type Error struct {
 	// and no name; "" otherwise.
 	Binding string
 	// Quota is the tenant's quota that refused the request, one of the
-	// Quota constants; "" for any other refusal.
+	// Quota constants, a string later releases may add to; "" for any other
+	// refusal.
 	Quota string
 	// RetryAfter is how long to wait before sending again, where the
 	// server said -- a quota's 429 to the millisecond, the 503 of a tenant

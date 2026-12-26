@@ -587,7 +587,8 @@ type LastRun struct {
 	// Slot is the slot it ran for: what slot() read.
 	Slot time.Time `json:"slot"`
 	// Outcome is "ran", or "refused": the statement's own refusal -- a
-	// require not met, a broken statement -- which marks the slot as run.
+	// require not met, a broken statement -- which marks the slot as run. A
+	// string later releases may add to.
 	Outcome string `json:"outcome"`
 	// Status is a refusal's status: 412 a require not met, 409 broken or a
 	// value taken; 0 for a run.

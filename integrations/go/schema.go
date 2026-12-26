@@ -20,7 +20,8 @@ type SchemaPlan struct {
 }
 
 // SchemaRefusal is a difference no open applies: one that would lose data
-// or could mean two things.
+// or could mean two things. Kind names which, a string later releases may add
+// to; Message and Fix say it in words.
 type SchemaRefusal struct {
 	Kind       string  `json:"kind"`
 	Collection string  `json:"collection"`

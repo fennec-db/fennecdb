@@ -3,6 +3,7 @@ part of 'fennec.dart';
 /// A difference no open applies -- one that would lose data or could mean
 /// two things -- and how to resolve it, as the engine writes them.
 class SchemaRefusal {
+  /// Which difference it is, a string later releases may add to.
   final String kind;
   final String collection;
 

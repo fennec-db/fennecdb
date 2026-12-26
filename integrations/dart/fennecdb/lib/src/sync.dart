@@ -214,7 +214,7 @@ class Refusal {
 
   /// The tenant's quota that refused it -- "bytes" or "rows", a 507 --
   /// null for any other refusal: room is made by deleting, and the writes
-  /// behind it went on.
+  /// behind it went on. A string later releases may add to.
   final String? quota;
 
   /// What the write's `require n else '<reason>'` said, where one refused

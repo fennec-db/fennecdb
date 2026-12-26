@@ -41,7 +41,8 @@ class FennecException implements Exception {
   /// The tenant's quota a server refused with ([FennecRemote] to a tenant
   /// node): "bytes" and "rows" answer 507, and room is made by deleting;
   /// "streams", "held", "requests", "writes" and "write_bytes" answer 429
-  /// with [retryAfter]. Null for any other refusal.
+  /// with [retryAfter]. A string later releases may add to; null for any
+  /// other refusal.
   final String? quota;
 
   /// How long to wait before sending again, where the server said: a
@@ -275,7 +276,7 @@ class NamedStatement {
 /// ran for (what `slot()` read); `ran`, or `refused` -- the statement's own
 /// refusal, a `require` not met or a broken statement, which marks the slot
 /// as run -- its status and the `reason` its `require` gave; and the slots
-/// passed over before it.
+/// passed over before it. [outcome] is a string later releases may add to.
 class LastRun {
   final DateTime slot;
   final String outcome;
