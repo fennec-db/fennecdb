@@ -549,9 +549,26 @@ def a_candidate_is_written_everywhere_and_over(tree=HERE.parent):
 
         before = texts()
         # What a change a user must act on left under `## Unreleased`, up
-        # to the entry below it (`changelogs`).
-        unreleased = {path: m.group(1) for path in CHANGELOGS
+        # to the entry below it (`changelogs`), and the version written
+        # below that carries it, the first its changelog has no entry of: a
+        # tree past its first candidate has that one's already.
+        unreleased = {path: (m.group(1), next((v for v in ("1.0.0-rc.1", "1.0.0-rc.2", "1.0.0")
+                                               if f"\n## {v}\n" not in before[path]), None))
+                      for path in CHANGELOGS
                       for m in [re.search(r"^## Unreleased\n\n((?:.*\n)*?)(?=## )", before[path], flags=re.M)] if m}
+
+        def carried(*made):
+            """After the versions `made`, in turn, the unreleased notes are
+            the entry of the first of them their changelog had none of, its
+            notes' link first, each later entry its notes' link alone."""
+            for path, (notes, first) in unreleased.items():
+                text = (repo / path).read_text(encoding="utf-8")
+                if first in made:
+                    head = "".join(link(v) for v in reversed(made[made.index(first):]))
+                    assert head + notes in text and "## Unreleased" not in text, f"{path}: its unreleased notes"
+                else:
+                    assert f"## Unreleased\n\n{notes}" in text, f"{path}: its unreleased notes, no version theirs yet"
+
         for bad in ("1.0.0-beta.1", "v1.0.0-rc.1", "1.0.0-rc.0", "1.0.0+b"):
             r = run(bad)
             assert r.returncode != 0 and f"{bad!r} is refused: a version is X.Y.Z, or X.Y.Z-rc.N" in r.stderr, \
@@ -565,17 +582,14 @@ def a_candidate_is_written_everywhere_and_over(tree=HERE.parent):
         assert "pyproject.toml (1.0.0rc1)" in r.stdout, r.stdout
         written("1.0.0-rc.1", "1.0.0rc1", f"{floor} || >=1.0.0-rc.1")
         assert re.findall(claim.group(1), (repo / "README.md").read_text()) == ["1.0.0-rc.1"], "the site reads another tag"
-        # The first candidate is the first version to carry what was under
-        # `## Unreleased`: its entry, the notes' link first.
-        for path, notes in unreleased.items():
-            text = (repo / path).read_text(encoding="utf-8")
-            assert link("1.0.0-rc.1") + notes in text and "## Unreleased" not in text, f"{path}: its unreleased notes"
+        carried("1.0.0-rc.1")
 
         # The next candidate, the first never tagged: nothing asked of it.
         r = run("1.0.0-rc.2")
         assert r.returncode == 0, f"a candidate after one with no tag refused: {r.stderr}"
         written("1.0.0-rc.2", "1.0.0rc2", f"{floor} || >=1.0.0-rc.2")
         gone("1.0.0-rc.1", "1.0.0rc1")
+        carried("1.0.0-rc.1", "1.0.0-rc.2")
 
         # 1.0.0 itself waits for the freeze, the candidates' tags in the
         # clone or not.
@@ -594,11 +608,8 @@ def a_candidate_is_written_everywhere_and_over(tree=HERE.parent):
         written("1.0.0", "1.0.0", floor)
         gone("1.0.0-rc", "1.0.0rc")
         assert re.findall(claim.group(1), (repo / "README.md").read_text()) == ["1.0.0"], "the site reads another tag"
-        # The notes stay under the candidate that first carried them, each
-        # later entry its notes' link alone, 1.0.0's too.
-        for path, notes in unreleased.items():
-            text = (repo / path).read_text(encoding="utf-8")
-            assert link("1.0.0") + link("1.0.0-rc.2") + link("1.0.0-rc.1") + notes in text, f"{path}: its entries"
+        # The notes stay under the candidate that first carried them.
+        carried("1.0.0-rc.1", "1.0.0-rc.2", "1.0.0")
 
         # The release is asked for its own tag: its candidates' are not it.
         # Where the tree itself holds 1.0.0, this repository was given that
