@@ -109,7 +109,9 @@ at its token's <code>exp</code> -- is a <code>FennecError</code> of status
 open it again with a fresh token: its <code>errorCode</code> is
 <code>'token_expired'</code> where the token's <code>exp</code> passed, and
 missing where the server named no code -- which a fresh token from the
-issuer may cure as well (<a href="/docs/auth#expiry">Expiry</a>).</p>
+issuer may cure as well (<a href="/docs/auth#expiry">Expiry</a>). It stops
+as well at a server without streams, as a database in a Durable Object is
+(501, told once): <code>{ poll: 1000 }</code> asks it every second instead.</p>
 </details>
 
 <p>Each way in the table has a full example in the repository, the same Notes app:
@@ -187,7 +189,8 @@ const stop = db.subscribe('tasks', { team: 'eq.design', select: ['title', 'statu
 <p>A stream that ends -- a tenant moved, the network -- is opened again
 (250 ms, doubling to 15 s, or the wait a 503 or the error ending it names
 where that is longer; the count starts again once a stream stayed open
-20 s) and seeds again; one refused or ended for its token is not. Its
+20 s) and seeds again; one refused or ended for its token is not, nor one
+a server without streams refuses (501). Its
 <code>timeout</code> is to its head alone: a stream with nothing to say
 stays open. A callback that throws is the page's error, never the
 stream's. <code>sseEvents(res)</code>, the reader under it, takes any

@@ -1527,8 +1527,10 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * after every write to one of them, the query run on the server each
    * time. A text names what it reads with `{collections}`, or is refused.
    * On a client reading near the streams stay home and each run is a read
-   * near, sent after the change that ran it. Returns the function that
-   * stops it.
+   * near, sent after the change that ran it. A refusal that stands is told
+   * to `onError` once and ends it: 401 the token's, 501 a server without
+   * streams, as a database in a Durable Object is, which `{ poll }` asks
+   * instead. Returns the function that stops it.
    */
   live<F extends Fields, P, L extends readonly string[], R2 extends Relations, A extends string, Fa extends Facets>(
     query: Query<F, P, L, R2, A, Fa>,
@@ -1546,7 +1548,8 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * a `seed` first, the whole shape, then each `change` as it lands. A
    * stream that ends is opened again and seeds again; one refused or ended
    * for its token (a `FennecError` of status 401 to `onError`, as the server
-   * ends one at its token's `exp`) is not. Returns the function that stops it.
+   * ends one at its token's `exp`) is not, nor one a server without streams
+   * refuses (501). Returns the function that stops it.
    */
   subscribe<K extends keyof S & string>(
     collection: K,

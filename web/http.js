@@ -485,8 +485,9 @@ export class FennecHttp {
    * write to a row the token may read and at no other; the writes of one burst run it once, after the run under
    * way. A stream that ends is opened again (250 ms, doubling to 15 s, the
    * count started again once one stayed open 20 s: `PROVED_MS`), and its
-   * seed runs the query, since writes may have come between. A throw out of
-   * `onError` is the page's (`heard`), never the stream's.
+   * seed runs the query, since writes may have come between; one whose
+   * refusal `stands` is not. A throw out of `onError` is the page's
+   * (`heard`), never the stream's.
    *
    * Reading near, the streams stay home and each run is a read near, sent
    * after the furthest position they named, or the client's own: a read
@@ -601,11 +602,9 @@ export class FennecHttp {
         } catch (err) {
           wait = err?.retryAfter * 1000 || 0;
           report(err);
-          // A token refused -- or lapsed under an open stream, which the
-          // server ends at its `exp` -- is refused again however often it
-          // is sent, and each refusal waits longer: the live query stops
-          // there, for the app to open it again with a fresh token.
-          if (err?.status === 401) return stop.abort();
+          // Opened again, each refusal would wait longer: the live query
+          // stops there, for the app to open it again with a fresh token.
+          if (stands(err)) return stop.abort();
         } finally {
           c.end();
         }
@@ -636,7 +635,8 @@ export class FennecHttp {
    * page's, never the stream's) and seeds
    * again; one refused or ended for its token (401, as the server ends one
    * at its token's `exp`, the error's `errorCode` then `token_expired`) is
-   * not, for the app to subscribe again with a fresh one. `onError` hears
+   * not, for the app to subscribe again with a fresh one, nor one a server
+   * without streams refuses (501: `stands`). `onError` hears
    * why a stream ended, `onState` `'open'` at each seed's first part and
    * `'retry'` as it waits to open again. Returns the function that stops it.
    *
@@ -694,8 +694,7 @@ export class FennecHttp {
           wait = err?.retryAfter * 1000 || 0;
           if (onError) heard(onError, err);
           else Promise.reject(err);
-          // A token refused is refused again: stopped, for a fresh one.
-          if (err?.status === 401) return stop.abort();
+          if (stands(err)) return stop.abort();
         } finally {
           b.end();
         }
@@ -750,8 +749,7 @@ export class FennecHttp {
         if (stop.signal.aborted) return;
         if (onError) onError(err);
         else Promise.reject(err);
-        // As a stream's: a refused token is not asked again.
-        if (err?.status === 401) stop.abort();
+        if (stands(err)) stop.abort();
       }
     };
     (async () => {
@@ -926,6 +924,14 @@ function pause(ms, signal) {
  * and the native core's too.
  */
 export const PROVED_MS = 20000;
+
+/**
+ * Whether a refusal is the same however often it is asked: a token's (401),
+ * one lapsed under an open stream too, which the server ends at its `exp`,
+ * and that of what the server does not do (501), as a database in a Durable
+ * Object has no streams. Asked again it was refused every 15 s for good.
+ */
+const stands = (err) => err?.status === 401 || err?.status === 501;
 
 /** Whether a stream opened at `opened` (0 for one that never did) stayed open `PROVED_MS`. */
 function proved(opened) {

@@ -111,7 +111,10 @@ went 29 684 -> 30 124 bytes, 9 728 -> 9 891 brotli; `http.js` 26 412 ->
 KB, 51 brotli, and the studio's first load to 66 KB gzipped.
 `db.subscribe(collection, shape, onEvent, { onError, onState })`
 keeps a shape over a server -- a seed, then each change -- opened again with
-backoff and seeding again, stopped by a 401; `sseEvents` is exported with
+backoff and seeding again, stopped by a refusal that is the same however
+often it is asked, as `live` and its poll are (`stands`): a 401, and a 501,
+which a database in a Durable Object answers a stream with, asked again every
+15 s for good and told each time before. `sseEvents` is exported with
 it, the types beside (`ShapeFilter`, `ShapeEvent`, `SubscribeOptions`; a
 sync shape was `Shape` already), and an app bundling `connect`, rows and
 `live` went 7 905 -> 8 277 bytes brotli, `FennecHttp` one class a bundler

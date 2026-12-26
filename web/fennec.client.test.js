@@ -195,6 +195,48 @@ test("a stream ended at its token's exp is an auth error, and is not opened agai
   assert.equal(server.streams.length, 1, 'opened again with the token refused');
 });
 
+// A database in a Durable Object has no streams, and says so (501): each
+// loop asked it again every 15 s for good, `onError` told every time. A
+// refusal that names a wait, or none, is still asked again (a 503, a 500).
+test('a server without streams is told to onError once, and not asked again', async (t) => {
+  const clock = backoffs(t);
+  let status = 501;
+  const asked = [];
+  const fetch = async (url) => {
+    asked.push(new URL(url).pathname);
+    return new Response('{"error":"change streams are a fennec-server\'s"}', { status, headers: { 'content-type': 'application/json' } });
+  };
+  const db = client.connect('http://db.test', { fetch, retry: false });
+  const never = () => assert.fail('called back');
+  const loops = {
+    live: (onError) => db.live(db.from('docs').lookup('notes', { on: 'doc' }), never, { onError }),
+    subscribe: (onError) => db.subscribe('docs', {}, never, { onError, onState: never }),
+    poll: (onError) => db.live('get docs', never, { poll: 250, onError }),
+  };
+  for (const [name, start] of Object.entries(loops)) {
+    asked.length = clock.waits.length = 0;
+    const errors = [];
+    t.after(start((e) => errors.push(e)));
+    await until(() => errors.length > 0);
+    for (let i = 0; i < 20; i++) await tick();
+    assert.equal(errors.length, 1, `${name} told ${errors.length} times`);
+    assert.ok(errors[0] instanceof client.FennecError);
+    assert.equal(errors[0].status, 501);
+    assert.match(errors[0].message, /change streams are a fennec-server's$/);
+    // live's two streams were asked at once, each once.
+    assert.deepEqual(asked, { live: ['/docs/changes', '/notes/changes'], subscribe: ['/docs/changes'], poll: ['/query'] }[name]);
+    // The poll's own round, which finds it stopped.
+    assert.deepEqual(clock.waits, name === 'poll' ? [250] : []);
+  }
+  for (status of [500, 503]) {
+    const errors = [];
+    const stop = db.subscribe('docs', {}, never, { onError: (e) => errors.push(e) });
+    t.after(stop);
+    await until(() => errors.length > 2);
+    stop();
+  }
+});
+
 // A shape's subscription through the client: Trellis and its tests each
 // carried a reader of their own, the client keeping its own to itself.
 test('subscribe hands a shape its seed and changes, opens it again, and stops at a 401', async () => {
