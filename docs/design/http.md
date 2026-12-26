@@ -2121,6 +2121,17 @@ refused, as a scoped token is told it (404 or 409, by what the binding met).
 They go out as they are. A batch and the shell, which say every error's
 kind, say it before these too.
 
+*A kind is said once, and is one of what happened.* The parser asks an
+engine's checks and passes their refusals on with the place in the text, and
+it wrote them whole: `get t group a` was `query error: position 13: query
+error: ...` in the shell and over HTTP, and a key given twice in an object
+`query error: position 22: type error: ...`. Its words are the check's alone
+now (`parser::Words`, `Error::message`). And a field named twice in one
+`create collection` was `already exists: duplicate field`, a 409 where the
+schema came whole (`/_schema/apply`), though nothing is there: it is a query
+error, a 400, as the parser's own of `create table t (id int, id int)`. An
+`alter collection ... add` of a field the collection holds stays a 409.
+
 *Who reads the words.* Two readers of ours tell an answer by them. A global
 router told a tenant its region holds already by `already exists` anywhere
 in a 409 (`region::EXISTS`), which an engine's refusal may begin with now,

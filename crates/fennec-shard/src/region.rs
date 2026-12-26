@@ -2624,7 +2624,7 @@ mod tests {
         }
         for why in [
             "already exists: an index on `notes` (a, b)",
-            "already exists: duplicate field `title`",
+            "already exists: collection `notes`",
             "another operation on `a1` is in progress",
         ] {
             assert!(!its_own("a1", &said(409, why)), "{why}");

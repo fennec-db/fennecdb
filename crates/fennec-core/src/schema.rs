@@ -1145,7 +1145,14 @@ impl Schema {
             #[cfg(target_arch = "wasm32")]
             let again = seen.contains(&f.name);
             if again {
-                return Err(Error::Exists(format!("duplicate field `{}`", f.name)));
+                let twice = format!("duplicate field `{}`", f.name);
+                // A `create` that names a field twice is no statement, as
+                // the parser says of `(id int, id int)`: nothing is there
+                // yet. The field an alter adds again is.
+                return Err(match counted {
+                    true => Error::Query(twice),
+                    false => Error::Exists(twice),
+                });
             }
             if let Some(c) = f.collate.filter(|_| !collatable(&f.ty)) {
                 return Err(Error::Query(format!(
@@ -1955,7 +1962,11 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let refused = |names: &[&str]| Schema::new("t", fields(names)).unwrap_err().to_string();
-        assert!(refused(&["a", "b", "c", "b", "a"]).contains("duplicate field `b`"));
+        // A `create`'s is no 409: nothing is there. An alter's below is one.
+        assert_eq!(
+            refused(&["a", "b", "c", "b", "a"]),
+            "query error: duplicate field `b`"
+        );
         assert!(refused(&["a", "a", "id"]).contains("duplicate field `a`"));
         assert!(refused(&["a", "id", "a"]).contains("`id` is a reserved field"));
         assert!(refused(&["a", "a.b", "a"]).contains("`a.b` cannot name a field"));
