@@ -126,15 +126,24 @@ pub fn tail() -> Vec<String> {
 }
 
 /// The sync subject's checks.
-mod sync_checks {
+pub(crate) mod sync_checks {
     use super::Failure;
     use crate::sync::{rows_of, Land, World};
     use fennec_abi::sync::{shape::member, TEMP_BASE};
+    use fennec_core::declared;
     use fennec_core::json;
     use fennec_core::prelude::*;
 
     fn fail(what: &str, message: impl Into<String>) -> std::result::Result<(), Failure> {
         Err(Failure::new(what, message))
+    }
+
+    /// The statements that make `db`'s `tasks` as it is, a `@unique` as the
+    /// `@hash` a replica holds in its place.
+    pub(crate) fn made(db: &Database) -> String {
+        let c = db.collection("tasks");
+        let made = c.map(|c| declared::create(&c.schema)).unwrap_or_default();
+        made.join("; ").replace("@unique", "@hash")
     }
 
     impl World {
@@ -177,8 +186,8 @@ mod sync_checks {
             }
         }
 
-        /// What must hold once the run has settled (S-end-1 to S-end-4).
-        pub(crate) fn check_end(&self) -> std::result::Result<(), Failure> {
+        /// What must hold once the run has settled (S-end-1 to S-end-5).
+        pub(crate) fn check_end(&mut self) -> std::result::Result<(), Failure> {
             if let Some(v) = self.violations.first() {
                 let mut v = v.clone();
                 v.message = format!(
@@ -343,6 +352,21 @@ mod sync_checks {
                     format!(
                         "the server refused a write the app made: {:?}",
                         self.refused
+                    ),
+                );
+            }
+            // S-end-5: the replica's collection is made as the server's is
+            // now, whatever changed that while no stream stood to say so.
+            let (ours, theirs) = (made(&self.client), made(&self.server.read()));
+            if ours != theirs {
+                if self.unseen {
+                    self.window("the server's schema changed as the app's first rows came");
+                    return Ok(());
+                }
+                return fail(
+                    "schema",
+                    format!(
+                        "the replica's collection is not the server's:\n  replica {ours}\n  server  {theirs}"
                     ),
                 );
             }
