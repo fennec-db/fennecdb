@@ -669,13 +669,17 @@ const NAME = /^[\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*$/u;
 
 const UNIT = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
-/** The collections whose rows expire: their field and its `@ttl`, from the schemas the module answers. */
+/**
+ * The collections whose rows expire: their field and its `@ttl`, from the
+ * schemas the module answers. The duration alone is read: a `@ttl` told with an
+ * option after it would else be one no alarm is set for, its rows kept for good.
+ */
 function expiring(fennec) {
   const out = [];
   for (const c of fennec.schemas()) {
     if (!NAME.test(c.name)) continue;
     for (const f of c.fields) {
-      const m = /^ttl\(([0-9]+)(ms|s|m|h|d)\)$/.exec(f.index);
+      const m = /^ttl\(([0-9]+)(ms|s|m|h|d)\b/.exec(f.index);
       if (m && NAME.test(f.name)) out.push({ name: c.name, field: f.name, ttl: Number(m[1]) * UNIT[m[2]] });
     }
   }

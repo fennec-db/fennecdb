@@ -894,6 +894,39 @@ test('the alarm deletes what expired, and an object with nothing due sets none',
   }
 });
 
+// An index is told as its declaration reads. Read to its closing bracket, a
+// `@ttl` that takes an option after its duration one day would be one the alarm
+// knows nothing of: none set, its rows never deleted.
+test('a @ttl told with an option after its duration sets the alarm, and its rows are deleted', { skip }, async () => {
+  const clock = new Clock();
+  clock.install();
+  const { schemas } = Fennec.prototype;
+  let told = 0;
+  Fennec.prototype.schemas = function () {
+    const named = (f) => (f.index === 'ttl(1h)' ? (told++, { ...f, index: 'ttl(1h, x=1)' }) : f);
+    return schemas.call(this).map((c) => ({ ...c, fields: c.fields.map(named) }));
+  };
+  try {
+    await over(Tenant, async ({ actor, disk, query, rows, begun }) => {
+      const ago = (hours) => new Date(clock.now - hours * 3600_000).toISOString();
+      await begun('create collection seen (at timestamp @ttl(1h))');
+      assert.equal((await query('put seen [{at: $1}, {at: $2}]', [ago(2), ago(0)])).status, 200);
+      await turns();
+      assert.ok(told > 0, 'the schemas were not asked');
+      assert.ok(disk.alarm > clock.now && disk.alarm <= clock.now + 60_000, `${disk.alarm && disk.alarm - clock.now} ms`);
+      const { rows: stored } = disk;
+      clock.now = disk.alarm;
+      assert.equal(await actor.ring(clock.now), true);
+      assert.ok(disk.rows > stored, 'nothing was stored of the sweep');
+      assert.ok(disk.alarm > clock.now + 50 * 60_000, `${disk.alarm && disk.alarm - clock.now} ms`);
+      assert.deepEqual(await rows('get seen count'), [{ count: 1 }]);
+    });
+  } finally {
+    Fennec.prototype.schemas = schemas;
+    clock.restore();
+  }
+});
+
 test('an alarm that could not be set is set by the next request, or by the first of the database opened next', { skip }, async () => {
   const clock = new Clock();
   clock.install();
