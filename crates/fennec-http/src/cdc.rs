@@ -39,7 +39,7 @@
 
 use crate::http::{Method, Request, Response};
 use crate::replication::{Feed, Tail};
-use crate::Config;
+use crate::{api, conditional, Config};
 use fennec_core::engine::{Change, ChangeKind};
 use fennec_core::json;
 use fennec_core::prelude::*;
@@ -58,8 +58,38 @@ const READ: usize = 4 << 20;
 /// own.
 pub const CONSUMERS: &str = fennec_core::declared::CONSUMERS;
 
+/// What a page's query string names: `since` beside `consumer` is a place
+/// to read from once, its own left where it stands.
+const PAGE: [&str; 4] = ["since", "consumer", "limit", "wait"];
+
+/// What `req` sends that its route does not read ([`api::parameters`]): a
+/// page asked with a misspelt `since` began at the last write, and its
+/// reader took every write before it as read; a consumer's place is no row
+/// a precondition holds.
+fn unread(req: &Request) -> Option<Response> {
+    let refused = match (req.method, req.segments().as_slice()) {
+        (Method::Get, ["_changes"]) => api::parameters(req, "/_changes", &PAGE),
+        (Method::Post | Method::Patch | Method::Delete, ["_changes", "consumers", _]) => {
+            if conditional::asked(req) {
+                return Some(conditional::off_row(
+                    "If-Match and If-None-Match hold a write to one row: PATCH, PUT or DELETE \
+                     /<name>/<id>, never /_changes",
+                ));
+            }
+            let why =
+                "`/_changes/consumers/<name>` takes no query string: `since` goes in its body";
+            api::no_parameters(req, why)
+        }
+        _ => Ok(()),
+    };
+    refused.err().map(|e| crate::error_response(&e))
+}
+
 /// `/_changes` and `/_changes/consumers/...`.
 pub fn route(db: &Arc<RwLock<Database>>, feed: &Feed, cfg: &Config, req: &Request) -> Response {
+    if let Some(refused) = unread(req) {
+        return refused;
+    }
     match (req.method, req.segments().as_slice()) {
         (Method::Get, ["_changes"]) => {
             let consumer = req.query.iter().find(|(k, _)| k == "consumer");
@@ -150,25 +180,35 @@ fn list(db: &Arc<RwLock<Database>>, feed: &Feed) -> Response {
 }
 
 /// The `since` a consumer's body names: `None` for no body, `{}` or a
-/// `since` of `null`.
+/// `since` of `null`. A member beside it is refused by its name: passed
+/// over, `{"sinse": 0}` made a consumer at the last write, which no write
+/// before it ever reached.
 fn since_in(req: &Request) -> std::result::Result<Option<i64>, Response> {
-    let body = std::str::from_utf8(&req.body).unwrap_or("").trim();
-    if body.is_empty() {
+    let Ok(body) = std::str::from_utf8(&req.body) else {
+        return Err(Response::error(400, "the body is not UTF-8"));
+    };
+    if body.trim().is_empty() {
         return Ok(None);
     }
-    let named = match json::parse_object(body) {
-        Ok(o) => o.into_iter().find(|(k, _)| k == "since").map(|(_, v)| v),
-        Err(e) => return Err(crate::error_response(&e)),
-    };
-    match named {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Int(n)) if n >= 0 => Ok(Some(n)),
-        Some(_) => Err(Response::error(
-            400,
-            "the body is {\"since\": <the last write done with>}",
-        )),
+    let mut since = None;
+    for (name, v) in json::parse_object(body).map_err(|e| crate::error_response(&e))? {
+        match (name.as_str(), v) {
+            ("since", Value::Null) => {}
+            ("since", Value::Int(n)) if n >= 0 => since = Some(n),
+            ("since", _) => return Err(Response::error(400, SINCE_BODY)),
+            (other, _) => {
+                return Err(Response::error(
+                    400,
+                    &format!("{SINCE_BODY}, not `{other}`"),
+                ))
+            }
+        }
     }
+    Ok(since)
 }
+
+/// What a consumer's body is, as its refusals say it.
+const SINCE_BODY: &str = "the body is {\"since\": <the last write done with>}";
 
 /// `name` refused as a consumer's.
 fn misnamed(name: &str) -> Option<Response> {
@@ -279,9 +319,7 @@ fn make(
 fn commit(db: &Arc<RwLock<Database>>, cfg: &Config, name: &str, req: &Request) -> Response {
     let since = match since_in(req) {
         Ok(Some(n)) => n,
-        Ok(None) => {
-            return Response::error(400, "the body is {\"since\": <the last write done with>}")
-        }
+        Ok(None) => return Response::error(400, SINCE_BODY),
         Err(r) => return r,
     };
     if let Some(r) = misnamed(name) {

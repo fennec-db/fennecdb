@@ -145,6 +145,55 @@ fn the_schema_is_described_compared_and_applied_by_its_owner() {
     assert_eq!(status, 400, "{e}");
 }
 
+/// `/_schema`'s routes read the one word each takes, or refuse the query
+/// string: an apply asked to follow, or to try, changed the schema, and a
+/// plan with `mode` misspelt told a client whose schema was not there of
+/// nothing refused.
+#[test]
+fn the_schema_routes_read_their_query_string_or_refuse_it() {
+    let n = start();
+    let new = TODOS.replace(r#""name":"todos""#, r#""name":"fresh""#);
+    let apply = "`/_schema/apply` takes no query string: what it applies is its body";
+    let plan = |name: &str| format!("`/_schema/plan` takes `mode` alone, not `{name}`");
+    let read = |name: &str| format!("`/_schema` takes `as` alone, not `{name}`");
+    for (method, target, words) in [
+        ("POST", "/_schema/apply?mode=follow", apply.to_string()),
+        ("POST", "/_schema/apply?dry_run=1", apply.to_string()),
+        (
+            "POST",
+            "/_schema/plan?mode=folow",
+            "`mode` is `follow`, not `folow`".into(),
+        ),
+        (
+            "POST",
+            "/_schema/plan?mode=apply",
+            "`mode` is `follow`, not `apply`".into(),
+        ),
+        ("POST", "/_schema/plan?mod=follow", plan("mod")),
+        (
+            "POST",
+            "/_schema/plan?mode=follow&mode=follow",
+            "`mode` is given twice".into(),
+        ),
+        (
+            "GET",
+            "/_schema?as=sql",
+            "`as` is `fennecql`, not `sql`".into(),
+        ),
+        ("GET", "/_schema?collection=todos", read("collection")),
+    ] {
+        let (status, a) = n.call(ROOT, method, target, &new);
+        assert_eq!((status, a), (400, format!("{{\"error\":\"{words}\"}}")));
+    }
+    let (_, all) = n.call(ROOT, "GET", "/_schema", "");
+    assert!(!all.contains("fresh"), "nothing was applied: {all}");
+    let (status, f) = n.call(ROOT, "POST", "/_schema/plan?mode=follow", &new);
+    assert_eq!(status, 200);
+    assert!(f.contains(r#""kind":"collection_missing""#), "{f}");
+    let (status, a) = n.call(ROOT, "POST", "/_schema/apply", &new);
+    assert_eq!(status, 200, "{a}");
+}
+
 #[test]
 fn the_schema_is_described_as_the_statements_that_make_it() {
     let n = start();

@@ -131,9 +131,14 @@ fn render(w: &Value, params: &mut Vec<Value>) -> String {
             panic!("an insert has docs")
         };
         let body: Vec<String> = docs.iter().map(|d| doc(d, params, &mut bind)).collect();
+        // `"if_absent": true`: the builders' `{ ifAbsent: true }`.
+        let absent = match member(w, "if_absent") {
+            Some(Value::Bool(true)) => " if absent",
+            _ => "",
+        };
         return match body.as_slice() {
-            [one] => format!("{verb} {c} {one}{pick}{required}"),
-            _ => format!("{verb} {c} [{}]{pick}{required}", body.join(", ")),
+            [one] => format!("{verb} {c} {one}{absent}{pick}{required}"),
+            _ => format!("{verb} {c} [{}]{absent}{pick}{required}", body.join(", ")),
         };
     }
     if let Some(Value::Text(c)) = member(w, "upsert") {

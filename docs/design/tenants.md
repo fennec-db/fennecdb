@@ -714,7 +714,10 @@ counted it a standby still, and on a node without `--lease` took writes
 beside its primary. No router called it. A tenant node answers it 404, as
 any path it does not serve (`replication::handle_tenant`, G14's review,
 area D, a break before 1.0: [compatibility.md](compatibility.md)); a
-file's server and a router's directory keep theirs. Nor does a copy stop
+file's server and a router's directory keep theirs, which read nothing past
+the path and refuse a request that says more (400, `replication::promoting`):
+`?dry_run=1`, or the `lineage` this route is held to, was a promotion there,
+and nothing takes one back. Nor does a copy stop
 following any other way and stay promotable as though current: its
 follower ends for good only where its database failed -- its disk, or a
 panic that may have left it part way ([replication.md](replication.md#replication),

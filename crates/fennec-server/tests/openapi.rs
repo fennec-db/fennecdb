@@ -7,7 +7,10 @@
 //! with its token, its body and, for a hook, its sender's signature, every
 //! operation reaches its handler -- none is refused before it, 401 -- and
 //! one the document marks `deprecated` answers `Deprecation` whatever its
-//! status, no other ever. A row of the document with no route behind it
+//! status, no other ever. Each answer is one the document lists -- its
+//! status, a success's by name, and its JSON of the schema there -- and a
+//! body the document closes (`additionalProperties` false) is refused for a
+//! member it does not list. A row of the document with no route behind it
 //! fails here; a route with no row, fennec-http's
 //! `every_route_the_server_matches_is_documented`.
 //! fennec-shard's `tests/openapi.rs` sends the router's.
@@ -20,7 +23,7 @@ use crate::support::{start, tmp, Http, Server};
 use fennec_core::value::Value;
 use fennec_http::crypto::hmac_sha256;
 use fennec_http::openapi::{document, Kind};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -48,6 +51,110 @@ fn members(v: Option<&Value>) -> &[(String, Value)] {
     }
 }
 
+/// `schema`, or a parameter or an answer, its `$ref` followed within `doc`.
+fn resolved<'a>(doc: &'a Value, mut schema: &'a Value) -> &'a Value {
+    while let Some(Value::Text(pointer)) = get(schema, "$ref") {
+        schema = (pointer.trim_start_matches("#/").split('/'))
+            .try_fold(doc, |v, part| get(v, part))
+            .unwrap_or_else(|| panic!("{pointer} resolves to nothing"));
+    }
+    schema
+}
+
+/// The schemas of `key`, a list of them (`oneOf`, `allOf`).
+fn listed<'a>(schema: &'a Value, key: &str) -> &'a [Value] {
+    match get(schema, key) {
+        Some(Value::List(all)) => all,
+        _ => &[],
+    }
+}
+
+/// What `v`, at `at`, holds that `schema` does not say, if anything: the
+/// keywords the document writes, a `oneOf` met by one at the least -- a
+/// count is a `Faceted` and an `Outcome` both.
+fn unsaid(doc: &Value, schema: &Value, v: &Value, at: &str) -> Option<String> {
+    let schema = resolved(doc, schema);
+    let one_of = listed(schema, "oneOf");
+    if !one_of.is_empty() {
+        let all: Option<Vec<String>> = one_of.iter().map(|s| unsaid(doc, s, v, at)).collect();
+        if let Some(all) = all {
+            return Some(all.join("; or "));
+        }
+    }
+    if let Some(why) = (listed(schema, "allOf").iter()).find_map(|s| unsaid(doc, s, v, at)) {
+        return Some(why);
+    }
+    let types: Vec<&str> = match get(schema, "type") {
+        Some(Value::Text(t)) => vec![t],
+        Some(Value::List(all)) => (all.iter())
+            .filter_map(|t| match t {
+                Value::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let of = match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Int(_) => "integer",
+        Value::Float(_) => "number",
+        Value::Text(_) => "string",
+        Value::List(_) => "array",
+        _ => "object",
+    };
+    let fits = |t: &&str| *t == of || (*t == "number" && of == "integer");
+    if !types.is_empty() && !types.iter().any(fits) {
+        return Some(format!("{at} is {of}, not {}", types.join("|")));
+    }
+    if !listed(schema, "enum").is_empty() && !listed(schema, "enum").contains(v) {
+        return Some(format!("{at} is none of its enum: {v:?}"));
+    }
+    match v {
+        Value::Object(have) => {
+            for name in listed(schema, "required") {
+                if !have.iter().any(|(k, _)| Value::Text(k.clone()) == *name) {
+                    return Some(format!("{at} has no {name:?}"));
+                }
+            }
+            let known = get(schema, "properties");
+            have.iter().find_map(|(k, v)| {
+                let at = format!("{at}.{k}");
+                match known.and_then(|p| get(p, k)) {
+                    Some(s) => unsaid(doc, s, v, &at),
+                    None => match get(schema, "additionalProperties") {
+                        Some(Value::Bool(false)) => Some(format!("{at} is not listed")),
+                        Some(s @ Value::Object(_)) => unsaid(doc, s, v, &at),
+                        _ => None,
+                    },
+                }
+            })
+        }
+        Value::List(items) => {
+            let of = get(schema, "items")?;
+            items
+                .iter()
+                .find_map(|v| unsaid(doc, of, v, &format!("{at}[]")))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `schema`, a request's, lists every member it takes: each of its
+/// alternatives closed.
+fn closed(doc: &Value, schema: &Value) -> bool {
+    let schema = resolved(doc, schema);
+    match listed(schema, "oneOf") {
+        [] => get(schema, "additionalProperties") == Some(&Value::Bool(false)),
+        all => all.iter().all(|s| closed(doc, s)),
+    }
+}
+
+/// The schema of `answer`'s or `request`'s JSON, where it has any.
+fn json_of(v: &Value) -> Option<&Value> {
+    get(get(get(v, "content")?, "application/json")?, "schema")
+}
+
 struct Operation {
     method: String,
     path: String,
@@ -61,6 +168,10 @@ struct Operation {
     /// takes, the server's flags deciding.
     unauthorized: Option<bool>,
     body: bool,
+    /// Its body's members are the ones the document lists, and no other.
+    closed: bool,
+    /// Each status it answers, and the schema of its JSON.
+    answers: Vec<(String, Option<Value>)>,
     /// The document marks it `deprecated`: its answer carries
     /// `Deprecation` (RFC 9745).
     deprecated: bool,
@@ -159,6 +270,10 @@ fn operations(doc: &Value) -> Vec<Operation> {
                 token,
                 unauthorized,
                 body: get(op, "requestBody").is_some(),
+                closed: (get(op, "requestBody").and_then(json_of)).is_some_and(|s| closed(doc, s)),
+                answers: (members(get(op, "responses")).iter())
+                    .map(|(status, r)| (status.clone(), json_of(resolved(doc, r)).cloned()))
+                    .collect(),
                 deprecated: get(op, "deprecated") == Some(&Value::Bool(true)),
             });
         }
@@ -193,6 +308,9 @@ fn body(id: &str) -> &'static str {
         "nearRows" => r#"{"vector":[1,0],"limit":1,"where":"t != \"z\"","select":["t"]}"#,
         "query" | "adminQuery" => r#"{"query":"get c"}"#,
         "batch" => "{\"query\":\"get c\"}\n",
+        // One that lacks a field the collection has: planned, and refused.
+        "schemaPlan" | "schemaApply" => r#"{"format":1,"fennecql":"create collection c (t text)"}"#,
+        "adminSchema" => r#"{"format":1,"fennecql":"create collection d (n int)"}"#,
         "moveConsumer" => r#"{"since":0}"#,
         "mcp" => r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
         "adminSetHook" => r#"{"scheme":"stripe","secrets":["whsec_a_secret_stripe_shows"]}"#,
@@ -234,9 +352,9 @@ fn status(port: u16, method: &str, path: &str, token: Option<&str>, body: &str) 
     answer(port, method, path, token, body, &[]).0
 }
 
-/// The status `method path` is answered with, sent `headers` too, and
-/// whether its head carries `Deprecation`: the head alone, read to its
-/// blank line.
+/// The status `method path` is answered with, sent `headers` too, whether
+/// its head carries `Deprecation`, and its body where it is JSON of a
+/// length: the head read to its blank line, a stream's body never.
 fn answer(
     port: u16,
     method: &str,
@@ -244,7 +362,7 @@ fn answer(
     token: Option<&str>,
     body: &str,
     headers: &[(&str, String)],
-) -> (u16, bool) {
+) -> (u16, bool, Option<Value>) {
     let target = filled(path);
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
@@ -267,22 +385,27 @@ fn answer(
         .nth(1)
         .and_then(|c| c.parse().ok())
         .unwrap_or_else(|| panic!("{method} {target}: no status line: {line:?}"));
-    (status, deprecation(&mut head))
-}
-
-/// Whether the head left on `head`, past its status line, carries
-/// `Deprecation`: read to its blank line, never into a stream's body.
-fn deprecation(head: &mut impl BufRead) -> bool {
-    let mut marked = false;
+    let (mut marked, mut json, mut len) = (false, false, 0);
     loop {
         let mut h = String::new();
         if head.read_line(&mut h).unwrap_or(0) == 0 || h.trim_end().is_empty() {
-            return marked;
+            break;
         }
-        marked |= h
-            .split_once(':')
-            .is_some_and(|(name, _)| name.eq_ignore_ascii_case("deprecation"));
+        let (name, value) = h.split_once(':').unwrap_or((&h, ""));
+        marked |= name.eq_ignore_ascii_case("deprecation");
+        json |= name.eq_ignore_ascii_case("content-type") && value.contains("application/json");
+        if name.eq_ignore_ascii_case("content-length") {
+            len = value.trim().parse().unwrap();
+        }
     }
+    let read = json && len > 0 && method != "HEAD";
+    let body = read.then(|| {
+        let mut body = vec![0; len];
+        head.read_exact(&mut body).unwrap();
+        let body = String::from_utf8(body).unwrap();
+        fennec_core::json::parse_json(&body).unwrap_or_else(|e| panic!("{target}: {e}: {body}"))
+    });
+    (status, marked, body)
 }
 
 /// Holds the server on `port` to `doc`, the fixtures made: what a token
@@ -306,6 +429,22 @@ fn every_operation_is_answered(port: u16, doc: &Value, least: usize) {
             ));
         }
     }
+    // A body the document closes, a member it does not list beside what it
+    // does: refused for it by name, nothing of the request run.
+    for op in ops.iter().filter(|o| o.closed) {
+        let sent = match body(&op.id).trim_end() {
+            "{}" => r#"{"nosuch":1}"#.to_string(),
+            body => body.replacen('{', r#"{"nosuch":1,"#, 1),
+        };
+        let (s, _, why) = answer(port, &op.method, &op.path, op.token, &sent, &[]);
+        let why = format!("{why:?}");
+        if s != 400 || !why.contains("nosuch") {
+            wrong.push(format!(
+                "{s} {} {} with a member the document does not list: {why}",
+                op.method, op.path
+            ));
+        }
+    }
     // HEAD where the document lists none beside a GET: refused, as the
     // document says, while the fixtures it would read are there.
     for op in ops.iter().filter(|o| o.method == "GET") {
@@ -323,8 +462,23 @@ fn every_operation_is_answered(port: u16, doc: &Value, least: usize) {
     let mut unrouted = false;
     for op in &ops {
         let body = if op.body { body(&op.id) } else { "" };
-        let (s, marked) = answer(port, &op.method, &op.path, op.token, body, &signed(&op.id));
+        let (s, marked, said) = answer(port, &op.method, &op.path, op.token, body, &signed(&op.id));
         unrouted |= s == 404 || s == 405;
+        // A refusal may be `default`'s; a success is its own.
+        let mut answers = op.answers.iter();
+        let listed = answers.find(|(a, _)| *a == s.to_string() || (s >= 400 && a == "default"));
+        match (listed, &said) {
+            (None, _) => wrong.push(format!(
+                "{s} {} {}: a status the document does not list",
+                op.method, op.path
+            )),
+            (Some((_, Some(schema))), Some(said)) => {
+                if let Some(why) = unsaid(doc, schema, said, "the answer") {
+                    wrong.push(format!("{s} {} {}: {why}", op.method, op.path));
+                }
+            }
+            _ => {}
+        }
         answered.push(format!("{s} {} {} ({})", op.method, op.path, op.id));
         // A token and a hook's signature are what is asked before a
         // handler runs: each given, every answer is its handler's, which a

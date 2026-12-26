@@ -2578,10 +2578,17 @@ fn answer(
 }
 
 /// `POST /_replication/promote`: a file's server's and a router's
-/// directory's, never a tenant's ([`handle_tenant`]).
+/// directory's, never a tenant's ([`handle_tenant`]). It reads nothing past
+/// its path, and says so of what is sent beside it: a `dry_run`, or the
+/// `lineage` a tenant's promotion is held to, was passed over and the
+/// replica promoted, which nothing takes back.
 fn promoting(repl: &Replication, req: &Request) -> Response {
     use crate::http::Method;
     match (req.method, req.segments().as_slice()) {
+        (Method::Post, ["_replication", "promote"]) if !crate::admin::bare(req) => Response::error(
+            400,
+            "`POST /_replication/promote` takes no query string and no body",
+        ),
         (Method::Post, ["_replication", "promote"]) => match &repl.follower {
             None => Response::error(409, "this server is not a replica"),
             Some(f) => match f.promote(fresh_id()) {

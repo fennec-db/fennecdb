@@ -47,6 +47,7 @@ pub mod records;
 pub mod root;
 pub mod writer;
 
+use crate::archive::KEY_FLAGS;
 use crate::seal::{self, Binding, Key, Role};
 use fennec_http::objects::{Created, Objects};
 use names::Name;
@@ -245,9 +246,9 @@ impl Line {
 
     fn held(objects: Arc<dyn Objects>, key: Option<Key>, record: LineRecord) -> io::Result<Line> {
         match (record.sealed, key.is_some()) {
-            (true, false) => Err(io::Error::other(
-                "the line is sealed: its key is needed (--key-file)",
-            )),
+            (true, false) => Err(io::Error::other(format!(
+                "the line is sealed: its key is needed ({KEY_FLAGS})"
+            ))),
             (false, true) => Err(io::Error::other(
                 "the line is not sealed: a key was given for a plain line",
             )),

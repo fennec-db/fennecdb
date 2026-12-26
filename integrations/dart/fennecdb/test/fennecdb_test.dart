@@ -6,7 +6,7 @@ import 'dart:typed_data';
 import 'package:fennecdb/fennecdb.dart';
 import 'package:fennecdb/src/fennec.dart' show askedPlaces, namedStatement;
 import 'package:fennecdb/src/native.dart' show Worker;
-import 'package:fennecdb/src/values.dart' show iso, number, writeJson;
+import 'package:fennecdb/src/values.dart' show iso, normalize, number, writeJson;
 import 'package:test/test.dart';
 
 /// A file of its own in a directory of its own, as an app's documents
@@ -579,10 +579,151 @@ void main() {
     await db.close();
   });
 
+  // JSON has no word for a NaN or an infinity, and each went as `null`: over
+  // the value it was stored on, and in a filter as the rows whose field is
+  // null. Refused by its field before anything is run.
+  test('a NaN or an infinity is refused where a null was sent', () async {
+    final db = await Fennec.memory();
+    await db.execute('create collection docs (x float, xs [float], v vector<2>, meta json)');
+    await db.execute('put docs [{id: 1, x: 3, xs: [1], v: [1, 2], meta: {a: 1}}, {id: 2}]');
+    final kept = await db.query('get docs');
+    final docs = db.from('docs');
+    for (final n in [double.nan, double.infinity, double.negativeInfinity]) {
+      Matcher refused(String what) => throwsA(isA<FennecException>()
+          .having((e) => e.code, 'code', FennecCode.builder)
+          .having((e) => e.message, 'message', "$what is $n, a number JSON cannot carry -- did you mean 'null'?"));
+      for (final (what, make) in <(String, Object? Function())>[
+        ('x', () => docs.where('id', 1).toUpdate({'x': n})),
+        ('x', () => docs.toInsert({'x': n})),
+        (
+          'x',
+          () => docs.toUpsert({
+                'id': 1
+              }, {
+                'x': Computed.expr('x + ?', [n])
+              })
+        ),
+        (
+          'xs',
+          () => docs.toInsert({
+                'xs': [1, n]
+              })
+        ),
+        (
+          'v',
+          () => docs.toInsert({
+                'v': Float32List.fromList([1, n])
+              })
+        ),
+        (
+          'v',
+          () => docs.toInsert({
+                'v': Float64List.fromList([1, n])
+              })
+        ),
+        (
+          'meta',
+          () => docs.toInsert({
+                'meta': {
+                  'a': {'b': n}
+                }
+              })
+        ),
+        ('x', () => docs.where('x', n).toDelete()),
+        ('x', () => docs.where('x', '!=', n).toDelete()),
+        (
+          'x',
+          () => docs.where({
+                'x': {
+                  'in': [n, 3]
+                }
+              }).toDelete()
+        ),
+        ('x', () => docs.where({'x': Param(n)}).toDelete()),
+        ('raw', () => docs.where(Cond.raw('x > ?', [n])).toFennecQL()),
+        ('v', () => docs.near('v', Float32List.fromList([n, 0])).toFennecQL()),
+        ('argument', () => Call('stamp', args: {'x': n}).toCall()),
+      ]) {
+        expect(make, refused(what), reason: what);
+      }
+      // A text's parameters, by the name of the member holding it.
+      for (final (what, text, param) in <(String, String, Object?)>[
+        ('value', r'set docs {x: $1} where id = 1', n),
+        ('value', r'del docs where x != $1', n),
+        ('value', r'set docs {xs: $1} where id = 1', [1, n]),
+        ('value', r'set docs {v: $1} where id = 1', Float32List.fromList([1, n])),
+        (
+          'x',
+          r'put docs $1',
+          [
+            {'id': 1, 'x': n}
+          ]
+        ),
+        ('a', r'set docs {meta: $1} where id = 1', {'a': n}),
+      ]) {
+        await expectLater(db.run(text, [param]), refused(what), reason: text);
+      }
+      // A replica of the rows whose field is null.
+      await expectLater(
+          Fennec.openSynced(
+              url: 'http://127.0.0.1:9',
+              shapes: [
+                Shape('docs', where: {'x': n})
+              ],
+              path: scratch()),
+          refused('x'));
+    }
+    expect(await db.query('get docs'), kept);
+    // The nearest that stays taken.
+    expect(
+        await docs.where('id', 1).update({
+          'x': 1e300,
+          'xs': [-0.0],
+          'meta': null
+        }),
+        1);
+    expect(await docs.where('x', null).count(), 1);
+    await db.close();
+  });
+
+  test('a NaN is found wherever it stands in a list of numbers', () {
+    for (var at = 0; at < 9; at++) {
+      final from = Float32List(10)..fillRange(0, 10, 3.4e38);
+      // Four at a time where the list lies so, one at a time past them and in
+      // a view that begins between them.
+      List<List<double>> lists() => [
+            Float32List.sublistView(from, 1),
+            from.sublist(1),
+            from.sublist(1).asUnmodifiableView(),
+            Float64List.fromList(from.sublist(1)),
+            [...from.sublist(1)],
+          ];
+      for (final l in lists()) {
+        expect(normalize(l, 'v'), l);
+      }
+      from[at + 1] = double.nan;
+      for (final l in lists()) {
+        expect(() => normalize(l, 'v'),
+            throwsA(isA<FennecException>().having((e) => e.message, 'message', startsWith('v is NaN'))),
+            reason: '${l.runtimeType} at $at');
+      }
+    }
+    // A list of the caller's is copied, so one changed after is not the statement's.
+    final mine = [0.5, 1.5];
+    expect(normalize(mine), isNot(same(mine)));
+  });
+
   test('values write as JSON the engine reads', () {
     expect(writeJson({'s': 'a"b\n\u0001ç😀', 'n': -1, 'f': 0.5, 'w': 2024.0, 'ok': true, 'none': null}),
         '{"s":"a\\"b\\n\\u0001ç😀","n":-1,"f":0.5,"w":2024,"ok":true,"none":null}');
     expect(number(double.nan), 'null');
+    expect(() => Computed.inc(double.nan),
+        throwsA(isA<FennecException>().having((e) => e.message, 'message', 'inc() takes a number: NaN')));
+    // A list of bytes is a bytes field's; what is no list was written into
+    // until the stack ran out.
+    expect(writeJson(normalize(Uint8List.fromList([104, 105]))), '[104,105]');
+    expect(() => writeJson(normalize(ByteData(2))),
+        throwsA(isA<FennecException>().having((e) => e.code, 'code', FennecCode.builder)));
     expect(iso(DateTime.fromMillisecondsSinceEpoch(-1, isUtc: true)), '1969-12-31T23:59:59.999Z');
   });
 

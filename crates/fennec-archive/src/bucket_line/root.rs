@@ -646,20 +646,11 @@ fn away_at(line: &Line, at: u64) -> io::Result<Option<u64>> {
 
 /// The oldest image of `line` a restore may start from: its time.
 fn oldest_image(line: &Line, view: &View) -> io::Result<Option<u64>> {
-    let mut images = Vec::new();
-    line.objects.list(names::IMAGES, "", &mut |k, _| {
-        if let Some(Name::Image { seq, time, gen }) = Name::parse(k) {
-            images.push((seq, time, gen));
-        }
-        true
-    })?;
-    let mut oldest: Option<(u64, u64)> = None;
-    for (seq, time, gen) in images {
-        if view.holds_image(gen, seq)? && oldest.is_none_or(|o| (seq, time) < o) {
-            oldest = Some((seq, time));
-        }
-    }
-    Ok(oldest.map(|o| o.1))
+    let images = read::images(line, view)?;
+    Ok(images.first().and_then(|p| match p.name {
+        Name::Image { time, .. } => Some(time),
+        _ => None,
+    }))
 }
 
 /// Every tenant of the root as it stood at `to` -- the end, or a moment --
@@ -742,18 +733,13 @@ pub fn restore_all(
     Ok(done)
 }
 
-/// One line verified as a restore reads it: the objects from its oldest
-/// image to its end fetched into `scratch`, each held to its size and
-/// range, and the directory's verify run on them.
+/// One line verified as a restore reads it: its objects fetched into
+/// `scratch` ([`read::fetch_whole`]), each held to its size and range, and
+/// the directory's verify run on them.
 pub fn verify_line(line: &Line, scratch: &Path) -> io::Result<Verified> {
-    let view = View::read(line)?;
-    let Some(oldest) = oldest_image(line, &view)? else {
-        return Err(io::Error::other("the line holds no image to start from"));
-    };
-    let sel = read::select(line, &view, Target::Time(oldest))?;
     let _ = std::fs::remove_dir_all(scratch);
     let done = (|| {
-        read::fetch(line, &sel, scratch)?;
+        read::fetch_whole(line, scratch, false)?;
         read::scratch_archive(line, scratch)?.verify()
     })();
     let _ = std::fs::remove_dir_all(scratch);

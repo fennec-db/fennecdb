@@ -102,7 +102,12 @@ A replica node opens every tenant it holds at start and keeps them open — a
 follower that is not running is a replica falling behind — so
 <code>--idle-close</code> does not apply to them. No tenant is placed on a
 standby or moved to one: it would open there as a replica of a tenant the
-other node does not have.</p>
+other node does not have. Besides a failover, what ends a pair is taking
+either node out of the directory (<code>DELETE /_shard/nodes/&lt;n&gt;</code>):
+recording the node again without its <code>standby</code> leaves the pair as it
+was. The copies a standby held stay on it: delete them there (<code>DELETE
+/_admin/tenants/&lt;t&gt;</code>) before it is recorded again and takes those
+tenants.</p>
 
 <p>A tenant's role is its file's, not the node's. On a node started with
 <code>--replica-of</code>, a replica's file follows and a new one follows,
@@ -119,7 +124,8 @@ is not its tenant as the directory knows it — of another lineage, or an old
 primary's copy that never heard from the new one — is refused by its node
 and listed as not promoted, the tenant left where its rows are; with
 <code>-d '{"force": true}'</code> it is promoted whatever it holds, which
-the audit log records. Under <code>--auto-failover</code> the router grants
+the audit log records. The request takes nothing else: there is no dry run,
+and one asked for is refused (<code>400</code>), nothing moved. Under <code>--auto-failover</code> the router grants
 each node the tenants went to its lease over them before it answers, so
 they take writes as soon as the answer comes: left to the next round, a
 promoted copy refused them for up to a third of a lease.</p>
@@ -425,7 +431,8 @@ fennec-shard --listen 127.0.0.1:8091 --directory standby.fennec --replication-to
 
 <ul>
   <li><b>Promote:</b> <code>POST /_replication/promote</code> on the
-    standby.</li>
+    standby, with no body and no query string (<code>400</code>): nothing
+    takes a promotion back.</li>
   <li><b>Over HTTPS:</b> <code>--replica-of https://host:port</code> follows a
     primary router that serves it, its certificate held to Mozilla's roots or to
     <code>--tls-ca</code>'s CAs. Upgrade a standby before any node is recorded

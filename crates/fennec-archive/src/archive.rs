@@ -350,8 +350,6 @@ fn ended(took: io::Result<()>, synced: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// A file of the other kind than the archive: a sealed one with no key, or
-/// a plain one where the archive is sealed.
 /// A restore's refusal of a write between its image and its stop that no
 /// segment holds ([`Archive::plan`], and `assemble_into` as it copies).
 fn lacks(want: u64, image: u64, stop: u64) -> io::Error {
@@ -361,10 +359,16 @@ fn lacks(want: u64, image: u64, stop: u64) -> io::Error {
     ))
 }
 
+/// The flags a sealed archive's key is given with, as its refusals name
+/// them: the shell's, and the one a server reads its own archive's with.
+pub(crate) const KEY_FLAGS: &str = "--key-file, or a server's --archive-key-file";
+
+/// A file of the other kind than the archive: a sealed one with no key, or
+/// a plain one where the archive is sealed.
 fn mixed(path: &Path, sealed: bool) -> io::Error {
     corrupt(match sealed {
         true => format!(
-            "{}: sealed; give the key it was sealed with (--key-file)",
+            "{}: sealed; give the key it was sealed with ({KEY_FLAGS})",
             path.display()
         ),
         false => format!("{}: not sealed, where the archive is", path.display()),
@@ -908,31 +912,45 @@ pub(crate) fn written_into(
 pub(crate) enum Took {
     /// It goes on from where the hello says, from an image or not.
     Went,
-    /// The image is of a history that does not lead from the archive's
-    /// place, and at or before it: a database restored to an earlier
-    /// moment, or another of the same name. Taken here, its writes would
-    /// land among changes of the same numbers the archive holds -- a
-    /// segment of the same name written over -- so it is not taken.
+    /// The image is not of the database the archive holds, as it stood at
+    /// the archive's place: of a history that does not lead from the place,
+    /// at or before it -- a database restored to an earlier moment, or
+    /// another of the same name -- or another database's, wherever it is.
+    /// Taken here, its writes would land among changes of the same numbers
+    /// the archive holds -- a segment of the same name written over -- or
+    /// after them, one archive then holding two databases; so it is not
+    /// taken.
     Diverged,
 }
 
 impl Took {
     /// A stream's hello judged against an archive's place, wherever the
-    /// archive is: at `at` on `history` (its id), holding an image or not;
+    /// archive is: at `at` on the history `ours`, holding an image or not;
     /// the hello at `seq` of `theirs`, bringing an image or not. An image
     /// on a history that does not lead from the place, at or before it, is
     /// [`Took::Diverged`] -- unless the archive ends on an image whose own
     /// history `theirs` goes on from, which `ends_on_image` answers from
-    /// the archive's own store, asked last and only then. Without an
-    /// image, a hello somewhere else than the place is refused. A
-    /// directory's archive ([`Archive::hello_with`]) and a node's root in a
-    /// bucket (`node_archive::bucket`) both call it.
+    /// the archive's own store, that image's history or none, asked last
+    /// and only then. Past the place nothing of it lands among the
+    /// archive's changes, and a fork of the database it holds goes on from
+    /// its image: a replica promoted short of the archive's last writes
+    /// does. Another database's is diverged there too, told by its
+    /// lineage's first id, which every fork keeps
+    /// ([`fennec_core::history::History::forked`]): an archiver of B given
+    /// A's archive, B further on than A ever was, ended it on B's image,
+    /// and A's own was refused from then on. A history of no lineage names
+    /// no database: a primary's before it had one of its own, and an
+    /// archive's of backups alone, whose last image's is asked for it.
+    /// Without an image, a hello somewhere else than the place is refused.
+    /// A directory's archive ([`Archive::hello_with`]), a line in a bucket
+    /// (`bucket_line::follow`) and a node's root there
+    /// (`node_archive::bucket`) each call it.
     pub(crate) fn judge(
-        (at, history, holds_image): (u64, u64, bool),
+        (at, ours, holds_image): (u64, &History, bool),
         theirs: &History,
         seq: u64,
         brings_image: bool,
-        ends_on_image: &mut dyn FnMut() -> io::Result<bool>,
+        ends_on_image: &mut dyn FnMut() -> io::Result<Option<History>>,
     ) -> io::Result<Took> {
         if !brings_image {
             return match seq == at {
@@ -940,10 +958,43 @@ impl Took {
                 false => Err(io::Error::other("the primary started somewhere else")),
             };
         }
-        if holds_image && seq <= at && !theirs.continues(history, at, seq) && !ends_on_image()? {
-            return Ok(Took::Diverged);
+        if !holds_image {
+            return Ok(Took::Went);
         }
-        Ok(Took::Went)
+        let diverged = if seq > at {
+            let another = |ours: &History| match (ours.lineage.first(), theirs.lineage.first()) {
+                (Some(a), Some(b)) => a.0 != b.0,
+                _ => false,
+            };
+            match ours.lineage.is_empty() {
+                true => ends_on_image()?.is_some_and(|ours| another(&ours)),
+                false => another(ours),
+            }
+        } else {
+            let leads = |ours: &History| theirs.continues(ours.current(), at, seq);
+            !leads(ours) && !ends_on_image()?.is_some_and(|ours| leads(&ours))
+        };
+        Ok(match diverged {
+            true => Took::Diverged,
+            false => Took::Went,
+        })
+    }
+
+    /// The refusal of a hello [`Took::Diverged`] from the place `at`: `what`
+    /// it is, an archive or a line, `at`, and `own`, where to archive the
+    /// primary instead.
+    pub(crate) fn refused(seq: u64, at: u64, (what, own): (&str, &str)) -> io::Error {
+        let why = match seq > at {
+            true => format!("it is another database, and {what} holds one"),
+            false => format!(
+                "it was restored to an earlier moment, or is another database. Its writes would \
+                 land among those {what} holds"
+            ),
+        };
+        corrupt(format!(
+            "the primary is at change {seq} on a history that does not lead from {what}'s \
+             change {at}: {why}; archive it {own} of its own"
+        ))
     }
 }
 
@@ -1445,7 +1496,18 @@ impl Archive {
     /// A file of the kind this archive is, as it was written: sealed, held
     /// to `role` and the numbers its name says ([`Self::held`]).
     fn read_whole(&self, path: &Path, role: Role, change: u64, time: u64) -> io::Result<Vec<u8>> {
-        let bytes = fs::read(path)?;
+        self.opened(path, fs::read(path)?, role, change, time)
+    }
+
+    /// [`Self::read_whole`] of the bytes read off `path`.
+    fn opened(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        role: Role,
+        change: u64,
+        time: u64,
+    ) -> io::Result<Vec<u8>> {
         match (seal::is_sealed(&bytes), &self.key) {
             (true, Some(key)) => {
                 let (plain, bound) = seal::open_whole(key, &bytes)
@@ -1802,16 +1864,163 @@ impl Archive {
         self.put_with(&self.image_path(seq, time), Role::Image, seq, time, write)
     }
 
+    /// The history the archive is on, as its `history` says it, read as the
+    /// archive is about to be written to ([`Self::position`],
+    /// [`Self::leads`]): `None` where it has none -- an archive of backups
+    /// alone, one a crash cut as it began, one not begun.
+    ///
+    /// Every file of an archive is sealed or none is, so its kind is held to
+    /// what is there first, by the head of `history`, or of the newest image
+    /// where there is none ([`Self::alike`]): with no look at the images, an
+    /// archiver given no key wrote a sealed archive's rows in the clear
+    /// beside its backups, and no restore read either after. A node's root
+    /// is refused before that ([`Self::no_root`]).
+    fn history(&self) -> io::Result<Option<History>> {
+        self.no_root()?;
+        let path = self.dir.join("history");
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Some((path, head)) = self.kind()? {
+                    self.alike(&path, &head)?;
+                }
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        self.alike(&path, &bytes)?;
+        let plain = self.opened(&path, bytes, Role::History, 0, 0)?;
+        (History::decode(&plain).map(Some)).map_err(|e| corrupt(format!("{}: {e}", path.display())))
+    }
+
+    /// The file that says whether the archive is sealed, and how it begins:
+    /// its `history`, or its newest image where it has none. `None` where it
+    /// holds neither.
+    fn kind(&self) -> io::Result<Option<(PathBuf, Vec<u8>)>> {
+        let head = |path: PathBuf| -> io::Result<Option<(PathBuf, Vec<u8>)>> {
+            let mut head = Vec::new();
+            match File::open(&path) {
+                Ok(f) => f.take(seal::HEAD_MAX as u64).read_to_end(&mut head)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            Ok(Some((path, head)))
+        };
+        if let Some(said) = head(self.dir.join("history"))? {
+            return Ok(Some(said));
+        }
+        match self.images()?.last() {
+            Some(&(seq, time)) => head(self.image_path(seq, time)),
+            None => Ok(None),
+        }
+    }
+
+    /// The file of the archive that says it is sealed, if it is: what a
+    /// node's root given no key is held to ([`NodeArchive::new`]).
+    ///
+    /// [`NodeArchive::new`]: crate::node_archive::NodeArchive::new
+    pub(crate) fn sealed(&self) -> io::Result<Option<PathBuf>> {
+        let said = self.kind()?;
+        Ok(said.and_then(|(path, head)| seal::is_sealed(&head).then_some(path)))
+    }
+
+    /// Whether what the archive holds opens with its key, read as little as
+    /// says so, nothing written: `false` where it holds nothing yet, the
+    /// refusal of what does not open. What a node's root given a key is held
+    /// to, one line of it opening enough.
+    pub(crate) fn opens(&self) -> io::Result<bool> {
+        if self.history()?.is_some() {
+            return Ok(true);
+        }
+        match self.images()?.last() {
+            Some(&(seq, time)) => self.image_history(seq, time).map(|_| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Refuses one database's archive in a node's root, whose tenants'
+    /// archives are each in a directory of their own: written into the root
+    /// itself, a backup was read by no `--tenants` command, and `verify
+    /// --tenants` went on saying every one of them whole. A bucket's prefix
+    /// refuses it too (`bucket_line::Line::open_or_make`), and a root begun
+    /// in one database's archive is refused the other way round
+    /// ([`one_databases_file`]).
+    fn no_root(&self) -> io::Result<()> {
+        if self.tenant.is_some() {
+            return Ok(());
+        }
+        for mark in [
+            crate::node_archive::NODE_FILE,
+            crate::node_archive::LOCK_FILE,
+        ] {
+            if self.dir.join(mark).exists() {
+                return Err(corrupt(format!(
+                    "{}: a node's root (`{mark}`), its tenants' archives each in a directory of \
+                     its own there: one database's archive goes into another directory",
+                    self.dir.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the file at `path`, which begins with `head`, is sealed as
+    /// what this archive is about to write would be.
+    fn alike(&self, path: &Path, head: &[u8]) -> io::Result<()> {
+        match (seal::is_sealed(head), &self.key) {
+            (true, None) => Err(mixed(path, true)),
+            (false, Some(_)) => Err(corrupt(format!(
+                "{}: not sealed, and a key was given: an archive is sealed whole or not at \
+                 all, so make a directory of its own (mkdir) for a sealed one",
+                self.dir.display()
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the archive goes on from its end to change `seq` of `theirs`,
+    /// or already held it there: what a backup's image is held to before it
+    /// is added ([`backup_into`]), as a line in a bucket holds it
+    /// (`bucket_line::follow::backup_image`), an archive holding nothing
+    /// taking any. Added unasked, another database's image was the one the
+    /// next restore gave, and one of this database restored to an earlier
+    /// moment had the writes the archive held after it laid over it: a
+    /// database that never was, `verify` finding nothing wrong. Read alone,
+    /// an archiver perhaps running beside it: nothing is cut or removed, as
+    /// `position` does.
+    fn leads(&self, theirs: &History, seq: u64) -> io::Result<()> {
+        let history = self.history()?;
+        let Some(&(image, time)) = self.images()?.last() else {
+            return Ok(());
+        };
+        let (end, _, reached) = self.ends()?;
+        let at = end.min(seq);
+        let ours = history.map_or(0, |h| h.current());
+        // Where the last image is the end, no segment reaching it, its own
+        // history is asked too: a backup writes no `history`, so one left by
+        // an archiver is behind the images added since.
+        if theirs.continues(ours, at, seq)
+            || !reached && theirs.continues(self.image_history(image, time)?.current(), at, seq)
+        {
+            return Ok(());
+        }
+        // `fennec backup` makes a file of a name with nothing at it, where
+        // `fennec archive` makes a directory: told of "a directory of its
+        // own" alone, a user named one, had a file, and was refused the
+        // next night.
+        Err(io::Error::other(format!(
+            "the primary is at change {seq} on a history that does not lead from this \
+             archive's change {end}: it was restored to an earlier moment, or is another \
+             database; make a directory of its own (mkdir) and back it up into that"
+        )))
+    }
+
     /// The last change the archive holds, the history it is on, the
     /// segment that ends there, opened to go on -- its torn tail, if a crash
     /// left one, cut off -- and the latest time the last segment holding a
     /// write archived one at.
     fn position(&self) -> io::Result<(u64, History, Option<Segment>, u64)> {
-        let history = match self.read_whole(&self.dir.join("history"), Role::History, 0, 0) {
-            Ok(b) => History::decode(&b).map_err(|e| corrupt(e.to_string()))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => History::default(),
-            Err(e) => return Err(e),
-        };
+        let history = self.history()?.unwrap_or_default();
         let mut at = self.images()?.last().map_or(0, |i| i.0);
         let mut open = None;
         let mut removed = false;
@@ -2025,12 +2234,7 @@ impl Archive {
         let mut take = |out: &mut dyn Write| rx.take_image(len.unwrap_or(0), out);
         let incoming = len.map(|_| &mut take as Incoming<'_>);
         if self.hello_with(&mut w, incoming, seq, lineage)? == Took::Diverged {
-            return Err(corrupt(format!(
-                "the primary is at change {seq} on a history that does not lead from \
-                 this archive's change {at}: it was restored to an earlier moment, or \
-                 is another database. Its writes would land among those the archive \
-                 holds; archive it into a directory of its own"
-            )));
+            return Err(Took::refused(seq, at, ("this archive", "into a directory")));
         }
         if let Some(len) = len {
             report(&format!(
@@ -2311,8 +2515,8 @@ impl Archive {
             lineage,
             following: true,
         };
-        let place = (w.at, w.history.current(), w.images);
-        let mut ends_on_image = || self.ends_on_image_of(w, &theirs, seq);
+        let place = (w.at, &w.history, w.images);
+        let mut ends_on_image = || self.ends_on_image(w);
         let took = Took::judge(place, &theirs, seq, image.is_some(), &mut ends_on_image)?;
         if took == Took::Diverged {
             return Ok(Took::Diverged);
@@ -2349,7 +2553,7 @@ impl Archive {
             // image needs nothing, so a node's first pass pays no sync a
             // tenant: without its history a new archive asks for an image
             // again, and an image without one is read for it
-            // (`ends_on_image_of`).
+            // (`ends_on_image`).
             if taken && had {
                 self.sync_dir()?;
             }
@@ -2373,14 +2577,16 @@ impl Archive {
         Ok(Took::Went)
     }
 
-    /// Whether the archive ends at an image, no segment reaching it, whose
-    /// own history `theirs` goes on from: a crash landed a hello's image and
-    /// not the `history` written after it, which a new archive lacks or an
-    /// old one has a lineage behind. Without this, the primary sending that
-    /// image again, nothing written since, was refused as another database.
-    /// Read only where the `history` file would refuse it, so a hello pays
-    /// nothing for it; an image `consolidate` took is not asked, since a
-    /// segment reaches it and its history is its base image's.
+    /// The history of the image the archive ends at, where no segment
+    /// reaches that end: a crash landed a hello's image and not the
+    /// `history` written after it, which a new archive lacks or an old one
+    /// has a lineage behind, and an archive of backups alone has none.
+    /// Without this, the primary sending that image again, nothing written
+    /// since, was refused as another database. Read only where the
+    /// `history` file would refuse the primary, or says nothing
+    /// ([`Took::judge`]), so a hello pays nothing for it; an image
+    /// `consolidate` took is not asked, since a segment reaches it and its
+    /// history is its base image's.
     ///
     /// It also takes a sibling fork: the history file moved by `lineage`
     /// (a promotion here) with nothing written after it, and a hello from
@@ -2391,17 +2597,40 @@ impl Archive {
     /// write of which is here to be mixed with `theirs`. It is the archive a
     /// crash before `lineage`'s sync leaves, which the `history` file takes
     /// anyway; the other fork saying hello later is refused, as any is.
-    fn ends_on_image_of(&self, w: &Writer, theirs: &History, seq: u64) -> io::Result<bool> {
+    fn ends_on_image(&self, w: &Writer) -> io::Result<Option<History>> {
         if w.segment.is_some() {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(&(_, time)) = self.images()?.iter().rev().find(|i| i.0 == w.at) else {
-            return Ok(false);
+            return Ok(None);
         };
-        // Held to its change as `verify` holds it: a history read from an
-        // image of another change says nothing of `w.at`.
-        let db = self.open_image(w.at, time)?;
-        Ok(theirs.continues(db.history().current(), w.at, seq))
+        self.image_history(w.at, time).map(Some)
+    }
+
+    /// The history the image of change `seq` taken at `time` holds, read off
+    /// its front alone (`engine::image_front`): read whole for it, a sealed
+    /// one was the database in memory twice over. Held to its change as
+    /// `verify` holds it: a history read from an image of another change
+    /// says nothing of `seq`.
+    fn image_history(&self, seq: u64, time: u64) -> io::Result<History> {
+        let path = self.image_path(seq, time);
+        let damaged = |e: &dyn std::fmt::Display| corrupt(format!("{}: {e}", path.display()));
+        let mut front = Vec::new();
+        (File::open(&path)?.take(seal::FIRST_MAX as u64)).read_to_end(&mut front)?;
+        let front = match (seal::is_sealed(&front), &self.key) {
+            (true, Some(key)) => {
+                let (plain, bound) = seal::open_front(key, &front).map_err(|e| damaged(&e))?;
+                self.held(&path, bound.as_ref(), Role::Image, seq, time)?;
+                plain
+            }
+            (false, None) => front,
+            (sealed, _) => return Err(mixed(&path, sealed)),
+        };
+        let (at, history) = fennec_core::engine::image_front(&front).map_err(|e| damaged(&e))?;
+        match at == seq {
+            true => Ok(history),
+            false => Err(damaged(&format!("the image is at change {at}, not {seq}"))),
+        }
     }
 
     /// The image of change `seq` taken at `time`, opened, and refused where
@@ -2627,7 +2856,7 @@ impl Archive {
         // share -- leaves `.saving` whole and done, which the open finishes
         // as a swap's image; at `<stem>.restoring`, which no open looked at,
         // the next open made an empty database beside it.
-        let tmp = fennec_core::fs::beside(&out, "restoring");
+        let tmp = side_of(&out, RESTORING)?;
         let (r, file) = self.assemble_into(&tmp, plan, let_go)?;
         Ok(Restoring {
             given,
@@ -2943,15 +3172,16 @@ impl Archive {
         if self.learned()?.and_then(|id| id.newer).is_some() || self.images()?.is_empty() {
             return Ok(None);
         }
-        let (at, latest) = self.ends()?;
+        let (at, latest, _) = self.ends()?;
         self.seal_end_at(at, latest).map(|()| Some(at))
     }
 
-    /// Where the archive ends and the latest time the last segment holding
-    /// a write archived one at, as [`Self::position`] reads them, cutting,
-    /// removing and opening nothing: a segment holding no write is passed
+    /// Where the archive ends, the latest time the last segment holding a
+    /// write archived one at, as [`Self::position`] reads them, and whether
+    /// a segment reaches that end, or its last image alone does: cutting,
+    /// removing and opening nothing, a segment holding no write passed
     /// over, as `position` removes it, and a torn tail left out.
-    fn ends(&self) -> io::Result<(u64, u64)> {
+    fn ends(&self) -> io::Result<(u64, u64, bool)> {
         let at = self.images()?.last().map_or(0, |i| i.0);
         for &first in self.segments()?.iter().rev() {
             let plain = self.read_segment(&self.segment_path(first), first)?.plain;
@@ -2961,9 +3191,9 @@ impl Archive {
             }
             let last = first + list.iter().map(|e| e.3).sum::<u64>() - 1;
             let latest = list.iter().map(|e| e.0).max().unwrap_or(0);
-            return Ok((at.max(last), latest));
+            return Ok((at.max(last), latest, last >= at));
         }
-        Ok((at, 0))
+        Ok((at, 0, false))
     }
 
     /// The image of the end at change `at`, assembled, timed after `latest`
@@ -3276,6 +3506,8 @@ impl Archive {
         // asked for there is the one before the block.
         let mut last = last_image;
         let mut kept: Option<(u64, u64)> = None;
+        // The first write past the moment asked for.
+        let mut after: Option<u64> = None;
         // The change before the record that holds the one asked for, when
         // that one is not the record's last.
         let mut inside: Option<u64> = None;
@@ -3298,8 +3530,9 @@ impl Archive {
                 if let Target::Time(t) = to {
                     // The first write appended after `t` ends it.
                     past |= time > t;
-                    if !past {
-                        kept = Some((seq, time));
+                    match past {
+                        true => after = after.or(Some(from)),
+                        false => kept = Some((seq, time)),
                     }
                 }
             }
@@ -3313,18 +3546,29 @@ impl Archive {
                 )))
             }
             Target::Change(c) => (inside.unwrap_or(c), None),
-            Target::Time(t) => match kept {
-                Some((seq, time)) => (seq, Some(time)),
-                // Before any write, an image taken by then is the answer.
-                None => match images.iter().rev().find(|i| i.1 <= t) {
-                    Some(i) => (i.0, None),
-                    None => {
+            Target::Time(t) => {
+                // An image taken by then is the answer before any write, and
+                // past the last write kept where no segment holds one between
+                // the two: it ends the gap an archiver left that was away, or
+                // a backup put there, and the writes before the gap are the
+                // older database. Answered by the write alone, a restore to
+                // now of an archiver's archive given a backup since went back
+                // to where the archiver stopped. An image of a change a
+                // segment holds says nothing of the moment: its time is this
+                // machine's clock, the writes' the primary's.
+                let image = (images.iter().rev().find(|i| i.1 <= t))
+                    .filter(|i| after.is_none_or(|first| i.0 < first));
+                match (kept, image) {
+                    (Some((seq, _)), Some(i)) if i.0 > seq => (i.0, None),
+                    (Some((seq, time)), _) => (seq, Some(time)),
+                    (None, Some(i)) => (i.0, None),
+                    (None, None) => {
                         return Err(io::Error::other(
                             "the archive holds nothing from before that time",
                         ))
                     }
-                },
-            },
+                }
+            }
         };
         let Some(&(image, taken)) = images.iter().rev().find(|i| i.0 <= stop) else {
             return Err(io::Error::other(format!(
@@ -3659,6 +3903,50 @@ pub fn backup_from(upstream: &Upstream) -> io::Result<Taking> {
     })
 }
 
+/// `<out>.<suffix>`, what a copy is written at before it is renamed over
+/// `out`: what a copy cut before this one left there let go of, and said
+/// here alone, the shell's refusals leaving it to this; one with a lock file
+/// beside it, which is a database a user named so
+/// (`fennec_core::fs::remove_left`), kept and the copy refused.
+fn side_of(out: &Path, suffix: &str) -> io::Result<PathBuf> {
+    let side = fennec_core::fs::beside(out, suffix);
+    if let Some(left) = fennec_core::fs::remove_left(&side) {
+        if left.kept {
+            let said = left.said(&out.display());
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, said));
+        }
+        let whose = match suffix {
+            RESTORING => "a restore's",
+            _ => "a backup's",
+        };
+        fennec_http::log!(
+            "{}: {whose} file, cut before it was done ({} bytes): written anew",
+            side.display(),
+            left.bytes
+        );
+    }
+    Ok(side)
+}
+
+/// The names a copy is written at beside its file ([`side_of`]).
+const RESTORING: &str = "restoring";
+const COPYING: &str = "copying";
+
+/// The first file of one database's archive in `dir`, by name, if any: what
+/// a node's root is not begun beside.
+pub(crate) fn one_databases_file(dir: &Path) -> io::Result<Option<String>> {
+    let mut found: Option<String> = None;
+    for e in fs::read_dir(dir)? {
+        let name = e?.file_name().to_string_lossy().into_owned();
+        let of_one =
+            name == "history" || image_name(&name).is_some() || segment_name(&name).is_some();
+        if of_one && found.as_ref().is_none_or(|f| name < *f) {
+            found = Some(name);
+        }
+    }
+    Ok(found)
+}
+
 /// [`backup`]'s second half: the image `taking` holds, taken into `out`.
 pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<u64> {
     let Taking {
@@ -3678,26 +3966,31 @@ pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<
     // streams ([`fennec_http::replication::take_image`]): read whole, the backup
     // was the database in the memory of the machine taking it, and one
     // larger than that memory was never backed up.
+    let history = History {
+        lineage,
+        following: false,
+    };
     if out.is_dir() {
         // Durable once said taken, as a backup into a file.
         let archive = Archive::with_key(out, key.cloned())?;
+        archive.leads(&history, seq)?;
         archive.add_image_with(seq, &mut |w| rx.take_image(len, w))?;
         archive.sync_dir()?;
     } else {
-        let history = History {
-            lineage,
-            following: false,
-        };
         let id = fennec_http::replication::fork_id(&history, fresh_id());
         let forked = history.forked(id, seq).record();
         // Sealed, its head before the side file is made: a seal the
-        // system's randomness refused left an empty `.tmp` a try.
+        // system's randomness refused left an empty one a try.
         let mut head = Vec::new();
         let frames = match key {
             Some(key) => Some(seal::begin(key, &Binding::backup(), &mut head)?),
             None => None,
         };
-        let tmp = out.with_extension("tmp");
+        // At `<file>.copying`: at `<stem>.tmp` a backup into `app.fennec`
+        // removed `app.tmp`, a file of the user's, another server's
+        // database among them, and one into `app.sealed` beside it wrote
+        // the same side file.
+        let tmp = side_of(out, COPYING)?;
         let f = fennec_core::fs::create_like(&tmp, out)?;
         let written = (|| -> io::Result<()> {
             match frames {
@@ -3833,7 +4126,7 @@ pub fn unseal_into_by(
     // refuses -- a backup's image and its records read whole cut between
     // two records -- then `.saving`, done, which it finishes where a cut in
     // the rename left the name gone.
-    let tmp = fennec_core::fs::beside(out, "restoring");
+    let tmp = side_of(out, RESTORING)?;
     let mut f = fennec_core::fs::create_like(&tmp, out)?;
     write(&mut f)?;
     #[cfg(test)]
@@ -3938,8 +4231,12 @@ fn names_synced(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    /// Every case of a hello against a place, wherever the place is kept:
-    /// a directory's and a bucket's archives both judge by it.
+    /// Every case of a hello against a place, wherever the place is kept: a
+    /// directory's archive, a line in a bucket and a node's root there each
+    /// judge by it. Mutations: a hello past the place taken whatever its
+    /// lineage; judged there by `continues`, which refuses the fork of a
+    /// replica promoted short of it; a history of no lineage held to be
+    /// another database's.
     #[test]
     fn a_hello_is_judged_against_a_place() {
         let h = |lineage: Vec<(u64, u64)>| History {
@@ -3948,43 +4245,79 @@ mod tests {
         };
         let ours = h(vec![(7, 0)]);
         let forked = h(vec![(7, 0), (9, 10)]);
-        let other = h(vec![(8, 0)]);
-        let mut never = || -> io::Result<bool> { panic!("asked where it need not be") };
-        let mut yes = || -> io::Result<bool> { Ok(true) };
-        let mut no = || -> io::Result<bool> { Ok(false) };
+        let (other, root) = (h(vec![(8, 0)]), h(vec![]));
+        let mut never = || -> io::Result<Option<History>> { panic!("asked where it need not be") };
+        let mut none = || -> io::Result<Option<History>> { Ok(None) };
+        let ends_on = |h: &History| {
+            let h = h.clone();
+            move || -> io::Result<Option<History>> { Ok(Some(h.clone())) }
+        };
+        let (mut on_ours, mut on_other) = (ends_on(&ours), ends_on(&other));
+        let judge = |held: (&History, bool),
+                     theirs: &History,
+                     seq,
+                     brings,
+                     image: &mut dyn FnMut() -> io::Result<Option<History>>| {
+            Took::judge((20, held.0, held.1), theirs, seq, brings, image)
+        };
         // No image: at the place, or refused.
         assert_eq!(
-            Took::judge((20, 7, true), &ours, 20, false, &mut never).unwrap(),
+            judge((&ours, true), &ours, 20, false, &mut never).unwrap(),
             Took::Went
         );
-        assert!(Took::judge((20, 7, true), &ours, 21, false, &mut never).is_err());
-        // An image past the place, or at it on a history leading from it.
-        assert_eq!(
-            Took::judge((20, 7, true), &other, 21, true, &mut never).unwrap(),
-            Took::Went
-        );
-        assert_eq!(
-            Took::judge((20, 7, true), &ours, 20, true, &mut never).unwrap(),
-            Took::Went
-        );
+        assert!(judge((&ours, true), &ours, 21, false, &mut never).is_err());
         // No image held: any image goes.
+        for (theirs, seq) in [(&other, 5), (&other, 21), (&forked, 5)] {
+            assert_eq!(
+                judge((&ours, false), theirs, seq, true, &mut never).unwrap(),
+                Took::Went
+            );
+        }
+        // An image past the place: of the database the archive holds, a fork
+        // that left it short of the place too; another's is not taken.
+        for (theirs, took) in [
+            (&ours, Took::Went),
+            (&forked, Took::Went),
+            (&root, Took::Went),
+            (&other, Took::Diverged),
+        ] {
+            assert_eq!(
+                judge((&ours, true), theirs, 21, true, &mut never).unwrap(),
+                took
+            );
+        }
+        // On an archive that names no lineage, by the image it ends on, or
+        // not at all.
+        for (image, took) in [
+            (&mut on_ours as &mut dyn FnMut() -> _, Took::Went),
+            (&mut on_other, Took::Diverged),
+            (&mut none, Took::Went),
+        ] {
+            assert_eq!(
+                judge((&root, true), &forked, 21, true, image).unwrap(),
+                took
+            );
+        }
+        // At the place on a history leading from it.
         assert_eq!(
-            Took::judge((20, 7, false), &other, 5, true, &mut never).unwrap(),
+            judge((&ours, true), &ours, 20, true, &mut never).unwrap(),
             Took::Went
         );
         // At or before the place on another history: diverged, unless the
         // archive ends on an image of a history it goes on from.
+        for (theirs, seq) in [(&other, 20), (&forked, 5), (&forked, 20)] {
+            assert_eq!(
+                judge((&ours, true), theirs, seq, true, &mut none).unwrap(),
+                Took::Diverged
+            );
+        }
         assert_eq!(
-            Took::judge((20, 7, true), &other, 20, true, &mut no).unwrap(),
-            Took::Diverged
-        );
-        assert_eq!(
-            Took::judge((20, 7, true), &forked, 5, true, &mut no).unwrap(),
-            Took::Diverged
-        );
-        assert_eq!(
-            Took::judge((20, 7, true), &other, 20, true, &mut yes).unwrap(),
+            judge((&ours, true), &other, 20, true, &mut on_other).unwrap(),
             Took::Went
+        );
+        assert_eq!(
+            judge((&ours, true), &other, 20, true, &mut on_ours).unwrap(),
+            Took::Diverged
         );
     }
 

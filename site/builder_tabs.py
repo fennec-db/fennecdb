@@ -181,10 +181,30 @@ def _num(v):
     return repr(v) if isinstance(v, float) else str(v)
 
 
+def _raws(v):
+    """The texts of a chain's `raw()`s."""
+    if isinstance(v, dict) and "$raw" in v:
+        yield v["$raw"][0]
+    for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
+        yield from _raws(x)
+
+
+def unwrapped(c):
+    """The case's text without the parentheses a builder writes round a
+    `raw()` beside another condition. A page writes none: round a raw with
+    no `or` in it they change nothing the statement says."""
+    text = c["text"]
+    for sql in _raws(c["steps"]):
+        if not re.search(r"\bor\b", sql, re.I):
+            text = re.sub(r"\((" + r"\$\d+".join(map(re.escape, sql.split("?"))) + r")\)", r"\1", text)
+    return text
+
+
 def made(c, stmt):
-    """Whether the case's statement is the page's: its text, each `$k` there
-    the parameter written in or a `$m` of the page's, one for one."""
-    parts = re.split(r"(\$\d+)", c["text"])
+    """Whether the case's statement is the page's: its text (`unwrapped`),
+    each `$k` there the parameter written in or a `$m` of the page's, one
+    for one."""
+    parts = re.split(r"(\$\d+)", unwrapped(c))
     at, theirs, ours = 0, {}, {}
     for p in parts:
         if not p.startswith("$"):
@@ -2135,6 +2155,14 @@ def _written_selftest():
 def selftest():
     """The comparison and the comment cutter held to what they are for."""
     _written_selftest()
+    def raw(sql, text):
+        return {"steps": [{"op": "where", "args": ["a", 1]}, {"op": "where", "args": [{"$raw": [sql, 2]}]}],
+                "text": text, "params": [1, 2]}
+    assert made(raw("n + ? > b", "get d where a = $1 and (n + $2 > b)"), "get d where a = 1 and n + $5 > b"), \
+        "a raw's parentheses are the builder's"
+    either = raw("n = ? or b", "get d where a = $1 and (n = $2 or b)")
+    assert made(either, "get d where a = 1 and (n = 2 or b)") and not made(either, "get d where a = 1 and n = 2 or b"), \
+        "round an `or` they are the statement's"
     assert tokens('f("pub lished")', ".go") != tokens('f("published")', ".go"), "a string's space"
     assert tokens("f( a ,\n  b, )", ".dart") == tokens("f(a, b)", ".dart"), "a formatter's comma and spaces"
     assert tokens("// the site's\nx('a b')", ".kt") != tokens("// the site's\nx('ab')", ".kt"), "a comment's quote"

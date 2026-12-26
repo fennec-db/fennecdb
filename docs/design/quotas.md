@@ -81,7 +81,12 @@ statement's time (the engine stops no scan) and rows per collection. The
 router enforces nothing -- it parses no query, and a tenant lives on one
 node -- but keeps each tenant's quota in its directory's `quotas` and
 sends it to the tenant's node, standby and replica, to a move's target
-before the flip, and to a promoted copy again. The tests hold eight
+before the flip, and to a promoted copy again. A `PUT` replaces the set
+whole, `{}` leaving every kind the node's, and one with no body, read as `{}`
+until 1.0, is refused (400, `Set::parse`): `curl -d "$QUOTA"` with the
+variable unset lifted a tenant's limits and said 200. The file beside the
+tenant's is read as it was, an empty one as nothing set, so that no tenant
+that opened stays shut. The tests hold eight
 writers to a file's quota and eight to a rows quota exactly, and a tenant
 at its streams or requests quota beside another answered, by what each is
 answered. A lone put held to bytes and rows took 593 ns against 566 in

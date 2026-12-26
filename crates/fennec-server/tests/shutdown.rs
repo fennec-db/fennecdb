@@ -7,7 +7,7 @@
 
 use crate::support::{documents, json_string, start, tmp, SIGKILL};
 #[cfg(unix)]
-use crate::support::{try_listen, without_tokens};
+use crate::support::{try_listen, without_tokens, Server};
 use std::time::{Duration, Instant};
 
 /// `--sync off`: nothing reaches the disk except on shutdown. So every row
@@ -57,33 +57,90 @@ fn a_server_in_memory_says_its_writes_go_with_it() {
     assert!(log.contains(&first), "{log}");
 }
 
-/// A last sync that fails says the writes are not on disk: `writes were
-/// pushed to disk` stood under its error. The server is given a file it may
-/// grow by a few KiB, a write past them failing as a full disk's does, and
-/// one write that waits in its buffer for the stop.
+/// A server whose files may each grow by a few KiB, a write past them
+/// failing as a full disk's does.
 #[cfg(unix)]
-#[test]
-fn a_failed_last_sync_is_not_said_to_have_pushed_the_writes() {
-    let path = tmp("shutdown", "full.fennec");
+fn start_limited(args: &[&str]) -> Server {
     let mut sh = std::process::Command::new("sh");
     // Blocks of 512 bytes or 1 KiB, by the shell; the signal a write past
     // the limit raises is ignored, which leaves the error.
     let limited = "trap '' XFSZ; ulimit -f 16; exec \"$0\" \"$@\"";
-    let args = ["--http", "127.0.0.1:0", "--sync", "off", "--file"];
     sh.args(["-c", limited, env!("CARGO_BIN_EXE_fennec-server")])
-        .args(args)
-        .arg(&path);
-    let server = try_listen(without_tokens(&mut sh)).unwrap();
+        .args(["--http", "127.0.0.1:0"])
+        .args(args);
+    try_listen(without_tokens(&mut sh)).unwrap()
+}
+
+/// A last sync that fails says the writes are not on disk, and ends the
+/// server with a failure's code: `writes were pushed to disk` stood under
+/// its error, and a supervisor read a clean stop. One write waits in its
+/// buffer for the stop.
+#[cfg(unix)]
+#[test]
+fn a_failed_last_sync_is_not_said_to_have_pushed_the_writes() {
+    let path = tmp("shutdown", "full.fennec");
+    let server = start_limited(&["--sync", "off", "--file", path.to_str().unwrap()]);
     let mut c = server.http();
     c.run("create collection t (body text)");
     c.run(&format!("put t {{body: \"{}\"}}", "x".repeat(40 << 10)));
-    let (_, log) = server.terminate();
+    let (code, log) = server.terminate();
+    assert_eq!(code, 1, "{log}");
     assert!(log.contains("sync error: "), "{log}");
     assert!(
         log.contains("shutting down: the last writes are not on disk"),
         "{log}"
     );
     assert!(!log.contains("pushed to disk"), "{log}");
+}
+
+/// So does one an earlier sync failed, nothing waiting in its buffer: the
+/// write it could not make was refused, and none was made after it.
+#[cfg(unix)]
+#[test]
+fn a_stop_after_a_storage_error_is_no_clean_one() {
+    let path = tmp("shutdown", "failed.fennec");
+    let server = start_limited(&["--sync", "always", "--file", path.to_str().unwrap()]);
+    let mut c = server.http();
+    c.run("create collection t (body text)");
+    let (status, why) = c
+        .query(&format!("put t {{body: \"{}\"}}", "x".repeat(40 << 10)))
+        .unwrap_err();
+    assert_eq!(status, 500, "{why}");
+    let (code, log) = server.terminate();
+    assert_eq!(code, 1, "{log}");
+    let said = "shutting down: the last writes are not on disk";
+    assert!(log.contains(said), "{log}");
+}
+
+/// A node says how many of its tenants' last syncs failed, and exits as a
+/// file's server does: `2 open tenant(s) synced` stood under the one's
+/// error, with 0.
+#[cfg(unix)]
+#[test]
+fn a_node_whose_tenant_s_last_sync_fails_exits_with_a_failure() {
+    let dir = tmp("shutdown", "full-tenants");
+    let dir = dir.to_str().unwrap();
+    let args = ["--sync", "off", "--admin-token", "adm", "--dir", dir];
+    let server = start_limited(&args);
+    let mut admin = server.http().with_token("adm");
+    let mut c = server.http();
+    for (t, bytes) in [("full", 40 << 10), ("fits", 10)] {
+        let target = format!("/_admin/tenants/{t}");
+        assert_eq!(admin.ask("PUT", &target, "").status, 201);
+        let body = "x".repeat(bytes);
+        for q in [
+            "create collection t (body text)",
+            &format!("put t {{body: \"{body}\"}}"),
+        ] {
+            c.query_at(&format!("/t/{t}"), q).unwrap();
+        }
+    }
+    let (code, log) = server.terminate();
+    assert_eq!(code, 1, "{log}");
+    assert!(log.contains("sync error (full): "), "{log}");
+    let said = "shutting down: the last writes of 1 of 2 open tenant(s) are not on disk";
+    assert!(log.contains(said), "{log}");
+    assert!(!log.contains("sync error (fits)"), "{log}");
 }
 
 /// `--sync <ms>`: the syncer pushes what was written to disk within its

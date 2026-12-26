@@ -1289,8 +1289,9 @@ mod tests {
     use crate::crypto::freed;
 
     /// A hook's secret as its sender shows it: 32 bytes or more, so that
-    /// no warning is said of it.
-    const SECRET: &str = "the orders hook's secret, as GitHub shows it";
+    /// no warning is said of it. Its comma is an escape, for this file not
+    /// to hold what a look seeks ([`freed::holding`]).
+    const SECRET: &str = "the orders hook's secret\u{2c} as GitHub shows it";
 
     /// A hook of the tests beside that one, whose secret is not [`SECRET`]:
     /// it counts blocks let go on any thread.

@@ -196,6 +196,52 @@ test('what fennecdb cannot hold is refused as it is declared', () => {
   refused(() => rename('t', 'a', 'b c'), /not a FennecQL name/);
 });
 
+// Passed over, each was a check its caller believed was made: an enum, an
+// index on both columns, a uniqueness, the children a relation shows.
+test('an option a column, an index or a relation does not take is refused', { skip }, async () => {
+  const refused = (fn, message) => assert.throws(fn, (e) => e instanceof FennecError && (assert.equal(e.message, message), true));
+  const none = (kind) => `${kind}() takes no options: FennecQL has no enum, no length and no mode`;
+  refused(() => text({ enum: ['a', 'b'] }), none('text'));
+  refused(() => text({ length: 5 }), none('text'));
+  refused(() => timestamp({ mode: 'date', withTimezone: true }), none('timestamp'));
+  refused(() => integer({ mode: 'boolean' }), none('int'));
+  refused(() => integer(5), none('int'));
+  const metric = ": its index names the metric, t.col.op('vector_l2_ops')";
+  refused(() => vector({ dimensions: 3, metric: 'l2' }), `vector takes \`dimensions\` alone, not \`metric\`${metric}`);
+  refused(() => halfvec({ dimension: 3 }), 'halfvec takes `dimensions` alone, not `dimension` -- did you mean `dimensions`?');
+  refused(() => sparsevec(3), 'sparsevec takes its options as an object, { dimensions }, not a number');
+  const cols = () => ({ org: text(undefined), slug: text({}), at: timestamp(), email: text() });
+  const once = 'an index names its columns once: one .on(a, b), or one .using(method, a, b)';
+  refused(() => fennecTable('docs', cols(), (t) => [uniqueIndex('i').on(t.org).on(t.slug)]), once);
+  refused(() => fennecTable('docs', cols(), (t) => [index('i').on(t.org).using('hash', t.slug)]), once);
+  refused(() => fennecTable('docs', cols(), (t) => [index('i').using('btree', t.org).on(t.slug)]), once);
+  const list = "users: the third argument returns its indexes, (t) => [uniqueIndex('users_email').on(t.email)]";
+  for (const extra of [(t) => void uniqueIndex('i').on(t.email), () => null, (t) => ({ i: index('i').on(t.at) }), (t) => index('i').on(t.at), [], {}]) {
+    refused(() => fennecTable('users', cols(), extra), list);
+  }
+  // None, an empty list, and the one index over both.
+  for (const extra of [undefined, null, () => []]) assert.equal(fennecTable('users', cols(), extra).$indexes.length, 0);
+  const users = fennecTable('users', cols(), (t) => [uniqueIndex('i').on(t.org, t.slug), uniqueIndex('e').on(t.email)]);
+  const db = await Fennec.open(wasm, { schema: { users } });
+  try {
+    db.run('insert users {org: "a", slug: "b", email: "x"}');
+    assert.throws(() => db.run('insert users {org: "a", slug: "b"}'), /duplicate/);
+    assert.throws(() => db.run('insert users {email: "x"}'), /duplicate/);
+  } finally {
+    db.close();
+  }
+  const products = fennecTable('products', { title: text() });
+  const reviews = fennecTable('reviews', { product: integer(), ok: boolean() }, (t) => [index('p').using('hash', t.product)]);
+  const relate = (more) => defineRelations({ products, reviews }, (r) => ({
+    products: { reviews: r.many.reviews({ from: r.products.id, to: r.reviews.product, ...more }) },
+  }));
+  const takes = 'a relation takes `from` and `to`, not';
+  refused(() => relate({ where: { ok: true } }), `${takes} \`where\`: a where and a limit are the lookup's`);
+  refused(() => relate({ limit: 5 }), `${takes} \`limit\`: a where and a limit are the lookup's`);
+  refused(() => relate({ form: 1 }), `${takes} \`form\``);
+  assert.deepEqual(relate({ where: undefined }).products.reviews, { collection: 'reviews', on: 'product' });
+});
+
 test('a relation is a lookup, its key and kind its own', () => {
   const products = fennecTable('products', { name: text(), sku: text().unique() });
   const reviews = fennecTable('reviews', { productId: integer(), sku: text(), stars: integer() }, (t) => [

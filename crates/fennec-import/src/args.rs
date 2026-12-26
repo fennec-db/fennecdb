@@ -5,7 +5,7 @@
 //! drifted before (`--index`'s).
 
 use crate::{IdSource, Options};
-use fennec_core::query::{Expr, Statement};
+use fennec_core::query::{Expr, Select, Statement};
 use fennec_core::schema::{Composite, IndexKind};
 use fennec_core::value::DataType;
 
@@ -18,6 +18,21 @@ pub const OPTIONS: [&str; 6] = [
     "--where", "--vector", "--index", "--cast", "--id", "--batch",
 ];
 
+/// `text`, words of this crate's that name flags as `fennec import` has
+/// them, with the names `fennec-server` has for them: `--follow-cast` for
+/// `--cast`. A server's mirror refused in the other's was told to change a
+/// flag it does not have.
+pub fn follow_flags(text: &str) -> String {
+    let mut said = text.to_string();
+    for flag in OPTIONS
+        .iter()
+        .chain(&["--table", "--slot", "--publication"])
+    {
+        said = said.replace(flag, &format!("--follow-{}", &flag["--".len()..]));
+    }
+    said
+}
+
 /// Applies `flag`, one of [`OPTIONS`], with its `value`: `None` for a flag
 /// that is not one of them.
 pub fn option(opts: &mut Options, flag: &str, value: &str) -> Option<Result<(), String>> {
@@ -26,6 +41,10 @@ pub fn option(opts: &mut Options, flag: &str, value: &str) -> Option<Result<(), 
         return None;
     }
     let done = match flag {
+        // The last of two was taken, and rows the first left out came in.
+        "--where" if opts.filter.is_some() => {
+            Err("--where a second time: join the conditions with `and`".into())
+        }
         "--where" => parse_where(value).map(|e| opts.filter = Some(e)),
         "--vector" => parse_vector(value).map(|v| opts.vectors.push(v)),
         // `owner,created desc@sorted`: an index over several fields.
@@ -72,24 +91,26 @@ pub fn parse_vector(s: &str) -> std::result::Result<(String, usize), String> {
 /// Turns the `--where` contents into a FennecQL expression.
 ///
 /// There is no separate expression parser; the expression is wrapped in a
-/// `get` body and handed to the real parser. The wrapper's other clauses
-/// have to stay empty, otherwise extra clauses could be smuggled in via `--where`.
+/// `get` body and handed to the real parser. What it read past the
+/// condition is refused, whatever clause of a `get` it is, one the language
+/// gains among them: clauses named one by one to refuse left `match`,
+/// `lookup`, `require` and `facet` passed over, and the rows they would have
+/// left out came in.
 pub fn parse_where(s: &str) -> std::result::Result<Expr, String> {
     let stmt = fennec_ql::parse_one(&format!("get t where {s}"))
         .map_err(|e| format!("--where could not be parsed: {e}"))?;
-    let Statement::Select(sel) = stmt else {
+    let Statement::Select(mut sel) = stmt else {
         return Err("--where must be an expression".into());
     };
-    if sel.project.is_some()
-        || sel.near.is_some()
-        || !sel.order.is_empty()
-        || sel.limit.is_some()
-        || !sel.offset.is_zero()
-        || sel.count
-    {
+    let filter = sel.filter.take();
+    let bare = Select {
+        collection: "t".into(),
+        ..Select::default()
+    };
+    if sel != bare {
         return Err("--where only takes a condition expression".into());
     }
-    sel.filter.ok_or_else(|| "--where is empty".to_string())
+    filter.ok_or_else(|| "--where is empty".to_string())
 }
 
 /// `field=type`
@@ -221,6 +242,39 @@ mod tests {
         assert!(parse_where("tenant = 1 where score > 1").is_err());
         assert!(parse_where("").is_err());
         assert!(parse_where("this is not an expression )(").is_err());
+        for clause in [
+            "match title \"rust\"",
+            "lookup orders on doc",
+            "require 1",
+            "facet owner",
+            "offset 2",
+            "count",
+        ] {
+            assert_eq!(
+                parse_where(&format!("score > 1 {clause}")).unwrap_err(),
+                "--where only takes a condition expression",
+                "{clause}"
+            );
+        }
+    }
+
+    /// `--where` is given once: of two the last alone was taken, and rows
+    /// the first left out were written.
+    #[test]
+    fn a_second_where_is_refused() {
+        let mut o = Options::new("");
+        assert_eq!(option(&mut o, "--where", "score > 1"), Some(Ok(())));
+        let first = o.filter.clone();
+        assert_eq!(
+            option(&mut o, "--where", "owner = 'ann'"),
+            Some(Err(
+                "--where a second time: join the conditions with `and`".into()
+            ))
+        );
+        assert_eq!(o.filter, first);
+        let mut o = Options::new("");
+        let both = "score > 1 and owner = 'ann'";
+        assert_eq!(option(&mut o, "--where", both), Some(Ok(())));
     }
 
     #[test]

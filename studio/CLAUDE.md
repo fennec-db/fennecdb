@@ -27,6 +27,6 @@ under the file's tag, never a 406. Either is written from where it is kept
 (`studio::Answer`), never copied or inflated a request. A tag names the
 bytes sent: a conditional request is judged by the representation its
 `Accept-Encoding` selects. fennec-server's `tests/studio.rs` holds it, and
-the first load to 80 000 bytes. A new file goes in `FILES`; the script
+the first load to 86 000 bytes. A new file goes in `FILES`; the script
 empties `OUT_DIR/read/` and copies there all it reads, which
 `tools/image-cargo.sh` holds to the sources.

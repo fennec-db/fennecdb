@@ -371,10 +371,16 @@ fn shutdown(db: &Arc<RwLock<Database>>, checkpoint: bool) -> ! {
         f(began);
     }
     let mut g = write_lock(db);
-    let said = if !g.is_dirty() {
+    // A storage error met before the stop is met again by this sync, which
+    // tries nothing: writes the syncer flushed and could not fsync wait for
+    // none, and were said to be no pending ones.
+    let said = if !g.is_dirty() && g.failure().is_none() {
         "no pending writes"
     } else if let Err(e) = g.sync() {
         fennec_http::log!("sync error: {e}");
+        // A failure's code, which a supervisor reads: exited 0, the stop was
+        // a clean one over writes no disk holds.
+        exit_with(Code::Failed);
         "the last writes are not on disk"
     } else if g.image_side().is_none() {
         // No file of its own: nothing was pushed anywhere.

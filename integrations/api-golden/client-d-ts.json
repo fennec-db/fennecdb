@@ -48,6 +48,7 @@
   "SchemaOutcome": "type",
   "SchemaRefusal": "type",
   "SchemaText": "type",
+  "SendOptions": "type",
   "ShapeChange": "type",
   "ShapeEvent": "type",
   "ShapeFilter": "type",

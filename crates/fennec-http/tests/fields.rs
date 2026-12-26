@@ -361,6 +361,268 @@ fn what_ranks_groups_or_counts_by_a_hidden_field_is_refused() {
     n.refused(&c, "get orders where courier = $1 order dropoff", "\"c2\"");
 }
 
+/// A `where` holding a rule's filter as the policy writes it reaches that
+/// rule's rows, an order in it by a value held to the value's kind as the
+/// rule's is: the rows a field the rule shows is ordered, counted or keyed
+/// by, at every level and in a write. A value of another kind, a bool below
+/// every number, is no row of the rule's, and is left out rather than told
+/// by where it goes.
+#[test]
+fn a_where_holding_a_rule_s_order_reads_that_rule_s_rows() {
+    let n = start_with(
+        "jobs read(id, level, open)\n\
+         jobs read(id, level, open, door) where level <= 5\n\
+         jobs update(note) where level <= 5\n\
+         logs read(id, level)\n\
+         logs read(id, level, door) where level <= $jwt.top\n\
+         bans read(id, level)\n\
+         bans read(id, level, door) where not (level > 5)\n",
+        &[
+            "create collection jobs (level json, open bool, door text, note text)",
+            "create collection logs (level int, door text)",
+            "create collection bans (level int, door text)",
+            r#"put jobs [{level: 1, open: true, door: "d3"}, {level: 5, open: true, door: "d1"},
+                         {level: 9, open: true, door: "d0"}, {level: true, open: true, door: "d2"}]"#,
+            r#"put logs [{level: 1, door: "b"}, {level: 5, door: "a"}, {level: 9, door: "c"}]"#,
+            r#"put bans [{level: 1, door: "b"}, {level: 5, door: "a"}, {level: 9, door: "c"}]"#,
+        ],
+        false,
+    );
+    let t = n.token(r#"{"sub":"u","top":5}"#);
+    let read = |sql: &str, params: &str| ids(&n.rows(&t, sql, params));
+    // As the server's token has them: `true` ranks below every number.
+    assert_eq!(read("get jobs where level <= 5 order id", ""), [1, 2, 4]);
+    // Ordered by the door, the rows whose door the token sees.
+    assert_eq!(read("get jobs where level <= 5 order door", ""), [2, 1]);
+    assert_eq!(
+        read("get jobs where level <= $1 and open order door", "5"),
+        [2, 1]
+    );
+    assert_eq!(read("get logs where level <= 5 order door", ""), [2, 1]);
+    assert_eq!(
+        read("get bans where not (level > 5) order door", ""),
+        [2, 1]
+    );
+    // And counted, and keyed by, a `lookup`'s level as the first.
+    let rows = n.rows(
+        &t,
+        "get jobs select max(door) as m, count() as k where level <= 5",
+        "",
+    );
+    assert_eq!(get(&rows[0], "m"), &Value::Text("d3".into()));
+    assert_eq!(get(&rows[0], "k"), &Value::Int(2));
+    let rows = n.rows(
+        &t,
+        "get logs where level <= 5 order door lookup jobs on id = id where level <= 5 order door",
+        "",
+    );
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let (status, body) = n.query(&t, "set jobs {note: door} where level <= 5", "");
+    assert_eq!((status, body.as_str()), (200, r#"{"affected":2}"#));
+    // One that is not the rule's is refused as before.
+    for sql in [
+        "get jobs where level <= 6 order door",
+        "get jobs where level < 5 order door",
+        "get jobs where open order door",
+        "get logs where level <= 4 order door",
+        "get jobs order door",
+    ] {
+        n.refused(&t, sql, "");
+    }
+}
+
+/// A `where` holding a rule's filter reaches that rule's rows alone,
+/// whatever is asked of them. A term of it over a field the row does not
+/// show is held out, and under a `not` was then true of the very rows the
+/// rule keeps out: beside `read(name, level)` and a rule of two terms, one
+/// a `not in`, the `max(amount)` of a `where` saying the rule was the
+/// board's, and a `set` copied the board's name into a note the token
+/// reads. So was it where a rule filters by a field another grants, with no
+/// order in it.
+#[test]
+fn a_where_holding_a_rule_s_filter_reaches_no_row_the_rule_keeps_out() {
+    let n = start_with(
+        "pay read(name, level, note)\n\
+         pay read where level <= 5 and dept not in (\"board\", \"legal\")\n\
+         pay update(note) where level <= 9\n\
+         due read(name, level)\n\
+         due read where level <= $jwt.top and not hidden and paid is not null\n\
+         tab read(name)\n\
+         tab read(amount) where dept not in (\"board\", \"legal\")\n\
+         tab read(dept) where owner = $jwt.sub\n\
+         team read\n",
+        &[
+            "create collection pay (name text, level int, dept text @hash, amount int, note text)",
+            "create collection due (name text, level json, hidden bool, paid bool, amount int)",
+            "create collection tab (name text, dept text, amount int, owner text)",
+            "create collection team (title text, dept text @hash)",
+            r#"put pay [{name: "ada", level: 5, dept: "sales", amount: 100},
+                        {name: "bob", level: 5, dept: "sales", amount: 200},
+                        {name: "cyd", level: 5, dept: "board", amount: 999000}]"#,
+            r#"put due [{name: "ada", level: 5, hidden: false, paid: true, amount: 100},
+                        {name: "bob", level: 5, hidden: false, paid: true, amount: 200},
+                        {name: "cyd", level: 5, hidden: true, paid: true, amount: 999000},
+                        {name: "dee", level: 5, hidden: false, amount: 999001},
+                        {name: "eve", level: true, hidden: false, paid: true, amount: 999002}]"#,
+            r#"put tab [{name: "ada", dept: "sales", amount: 100},
+                        {name: "bob", dept: "sales", amount: 200},
+                        {name: "cyd", dept: "board", amount: 999000}]"#,
+            r#"put team [{title: "the board", dept: "board"}, {title: "sales", dept: "sales"}]"#,
+        ],
+        false,
+    );
+    let t = n.token(r#"{"sub":"u","top":5}"#);
+    let said = |sql: &str| {
+        let (status, body) = n.query(&t, sql, "");
+        assert_eq!(status, 200, "{sql}: {body}");
+        body
+    };
+    let pay = r#"level <= 5 and dept not in ("board", "legal")"#;
+    let due = "level <= 5 and not hidden and paid is not null";
+    let tab = r#"dept not in ("board", "legal")"#;
+    for (of, held) in [("pay", pay), ("due", due), ("tab", tab)] {
+        for (sql, is) in [
+            (
+                format!("get {of} select max(amount) as m, count() as n where {held}"),
+                r#"[{"m":200,"n":2}]"#,
+            ),
+            (
+                format!("get {of} select amount, count() as n where {held} group amount order amount"),
+                r#"[{"amount":100,"n":1},{"amount":200,"n":1}]"#,
+            ),
+            (
+                format!("get {of} where {held} order amount desc limit 1 select name"),
+                r#"[{"name":"bob"}]"#,
+            ),
+            (
+                format!("get {of} select name, amount * 2 as twice where {held} order name"),
+                r#"[{"name":"ada","twice":200},{"name":"bob","twice":400}]"#,
+            ),
+            (
+                format!("get team where title in (get {of} select name where {held} order amount desc limit 1) count"),
+                r#"[{"count":0}]"#,
+            ),
+        ] {
+            assert_eq!(said(&sql), is, "{sql}");
+        }
+        // Asked first of the rows the rule admits: over the others a term
+        // that fails told what they hold.
+        for hidden in [999000, 999001, 999002] {
+            let sql = format!("get {of} where 1 / (amount - {hidden}) < 1 and {held} count");
+            assert_eq!(said(&sql), r#"[{"count":2}]"#, "{sql}");
+        }
+    }
+    let facets = said(&format!(
+        r#"get pay where {pay} and name != "x" limit 0 facet amount, name disjunctive"#
+    ));
+    assert!(
+        !facets.contains("999000") && !facets.contains("cyd"),
+        "{facets}"
+    );
+    let folded = said(&format!(
+        "get team select title order title lookup pay on dept = dept where {pay} select max(amount) as m"
+    ));
+    assert!(
+        !folded.contains("999000") && folded.contains("200"),
+        "{folded}"
+    );
+    let copied = said(&format!(
+        "set pay {{note: dept}} where {pay} returning name, note"
+    ));
+    assert_eq!(
+        copied,
+        r#"[{"name":"ada","note":"sales"},{"name":"bob","note":"sales"}]"#
+    );
+}
+
+/// A row another rule shows a field of stays among those a `where` holding
+/// one rule's filter reaches, whether the one admits it or not: left out by
+/// what that rule reads of it, the answer told `dept` of a row that shows
+/// none.
+#[test]
+fn a_row_another_rule_shows_tells_nothing_of_the_one_the_where_holds() {
+    let said = |dept: &str| {
+        let n = start_with(
+            "tab read(name)\n\
+             tab read(amount) where dept not in (\"board\")\n\
+             tab read(amount) where boss = $jwt.sub\n\
+             tab read(dept) where owner = $jwt.sub\n",
+            &[
+                "create collection tab (name text, dept text, amount int, boss text, owner text)",
+                &format!(
+                    r#"put tab [{{name: "ada", dept: "sales", amount: 100, boss: "x"}},
+                                {{name: "bob", dept: "{dept}", amount: 200, boss: "u"}},
+                                {{name: "cyd", dept: "board", amount: 300, boss: "x"}}]"#
+                ),
+            ],
+            false,
+        );
+        let t = n.token(r#"{"sub":"u"}"#);
+        let sql =
+            r#"get tab where dept not in ("board") order amount desc select name, amount, dept"#;
+        n.query(&t, sql, "")
+    };
+    let is = r#"[{"name":"bob","amount":200,"dept":null},{"name":"ada","amount":100,"dept":null}]"#;
+    assert_eq!(said("board"), (200, is.to_string()));
+    assert_eq!(said("sales"), (200, is.to_string()));
+}
+
+/// A `match` over a field some row does not show is scored over the rows
+/// its `where` finds: over the collection, a score fell as others wrote the
+/// word into notes this token is shown the title of alone.
+#[test]
+fn a_match_over_a_field_some_rows_withhold_is_scored_over_those_that_show_it() {
+    let scored = |others: usize| {
+        let mut rows = vec![r#"{title: "a", owner: "u", body: "the bell"}"#.to_string()];
+        rows.push(r#"{title: "b", owner: "u", body: "a door and a gate"}"#.into());
+        rows.extend((0..others).map(|i| format!(r#"{{title: "{i}", owner: "x", body: "bell"}}"#)));
+        let n = start_with(
+            "notes read(title)\nnotes read where owner = $jwt.sub\n",
+            &[
+                "create collection notes (title text, owner text @hash, body text @text)",
+                &format!("put notes [{}]", rows.join(", ")),
+            ],
+            false,
+        );
+        let t = n.token(r#"{"sub":"u"}"#);
+        let sql = r#"get notes match body "bell" where owner = $1 select title"#;
+        n.query(&t, sql, r#""u""#)
+    };
+    let alone = scored(0);
+    assert_eq!(alone.0, 200, "{}", alone.1);
+    assert!(alone.1.contains(r#""_score":"#), "{}", alone.1);
+    assert_eq!(alone, scored(200));
+}
+
+/// A disjunctive facet counts over its own filter's rows, the `where`'s
+/// conditions on its field left out: a field a rule shows by that very
+/// condition was counted on every row, `dept` of each colleague's.
+#[test]
+fn a_disjunctive_facet_counts_the_rows_that_show_it() {
+    let n = start_with(
+        "staff read(id, name, floor)\n\
+         staff read(id, name, floor, dept) where dept = $jwt.dept\n",
+        &[
+            "create collection staff (name text, floor int, dept text @hash)",
+            r#"put staff [{name: "a", floor: 1, dept: "law"}, {name: "b", floor: 1, dept: "ops"},
+                          {name: "c", floor: 2, dept: "pay"}]"#,
+        ],
+        false,
+    );
+    let t = n.token(r#"{"sub":"u","dept":"ops"}"#);
+    for sql in [
+        r#"get staff where dept = "ops" facet dept disjunctive"#,
+        r#"get staff where dept = "ops" and floor = 1 facet dept disjunctive"#,
+    ] {
+        let why = n.refused(&t, sql, "");
+        assert!(!why.contains("law") && !why.contains("pay"), "{why}");
+        assert!(why.contains("leave `disjunctive` out"), "{why}");
+    }
+    let (status, body) = n.query(&t, r#"get staff where dept = "ops" facet dept"#, "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("ops") && !body.contains("law"), "{body}");
+}
+
 /// A field no read rule grants is not there for the token: `select *`
 /// leaves it out, `\d`, `/collections` and `/_schema` do not list it, and
 /// naming it is refused as naming a field the collection lacks is.
@@ -1042,8 +1304,9 @@ fn a_row_entering_and_leaving_reach_is_told_through_a_select() {
     );
 }
 
-/// A rule's field list parses as `update`'s, and `read` beside it shows
-/// every field.
+/// A rule's field list parses as `update`'s, and `read` beside it is
+/// refused, the list a line's own or let go of; on a line of its own it
+/// shows every field.
 #[test]
 fn a_field_list_is_read_as_updates_is() {
     for bad in [
@@ -1053,11 +1316,13 @@ fn a_field_list_is_read_as_updates_is() {
         "orders read(1a)",
         "orders read(a.b)",
         "orders read(a) where new.x = 1",
+        "orders read(pickup),read where courier = $jwt.sub",
     ] {
         assert!(Access::new(SECRET, bad).is_err(), "{bad}");
     }
     let n = start_with(
-        "orders read(pickup),read where courier = $jwt.sub\n",
+        "orders read(pickup) where courier = $jwt.sub\n\
+         orders read where courier = $jwt.sub\n",
         SETUP,
         false,
     );

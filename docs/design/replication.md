@@ -1568,9 +1568,10 @@ own error, damage refused naming the record):
   record after it, sealed a frame at a time where it is sealed
   (`seal::Sealing`: a frame held until the next byte or the end says
   whether it is the last, the frames `seal::seal_whole`'s), into an archive's
-  directory as an archiver's image (`Archive::add_image_with`). Its sums
-  are checked now; read whole, a backup of a damaged image was written as
-  it came.
+  directory as an archiver's image (`Archive::add_image_with`), once its
+  history leads there from the archive's end (`Archive::leads`,
+  [below](#a-nodes-archive)). Its sums are checked now; read whole, a
+  backup of a damaged image was written as it came.
 - **An archiver's image**, a hello's (`Archive::hello_with`) and each of a
   node's tenants' (`node_archive`, which passes over what an image refused
   part way left unread before the next message, as it passes over a
@@ -2204,6 +2205,17 @@ in the perf gate's release-profile program, where `writes_in` is inlined
 into `Feed::push`; the macOS arm64 release `fennec-server` calls it out
 of line (`bl ...writes_in`) at `main` already, as #858's review read it,
 so the look is made on the gate's target.
+
+*A moment past a gap.* An archive whose archiver stopped, given a backup
+since, holds changes in no segment, and the backup's image after them. A
+restore to a moment takes the last write archived by then, and the image
+instead where one taken by then is past that write and no segment holds a
+change between the two (`Archive::walk`): the writes before the gap are the
+older database. Answered by the write alone, `fennec restore --to` now went
+back to where the archiver stopped, saying so only by its change number
+(`a_moment_past_a_gap_is_answered_by_the_image_that_ends_it`). An image of a
+change some segment holds decides nothing: it is timed by the machine that
+took it, where the write has the primary's time.
 
 *An archive's times run in order.* With a copy's writes carrying its
 primary's times, an archive that follows a copy through its promotion is
@@ -3363,8 +3375,25 @@ archive's end on a history that does not lead from it
 of the name) would have landed among changes of the same numbers --
 `File::create` of a segment of the same name wrote one over -- so the single
 archiver refuses it and the node's moves the line aside to
-`<tenant>.<history>` and begins a new one. `restore --tenants` to a time
-takes, of a tenant's lines, the one that began last by then
+`<tenant>.<history>` and begins a new one. Past the archive's end no write
+lands among those it holds, and up to 1.0.0-rc.1 any image was taken there as
+the archive going on: an archiver given another database's primary, further
+on than the archive's end, ended the archive on that database's image, so
+that a restore to the end gave the one and to a moment before it the other,
+and the archive's own primary was refused from then on. `Took::judge` now
+tells a database there by the first id of its lineage, which every fork
+keeps (`History::forked`): one that begins elsewhere is `Diverged`, and a
+fork of the archive's own goes on from its image -- a replica promoted short
+of the archive's last writes, refused as long as it is at or before the
+archive's end. A history of no lineage names no database and is taken; where
+the archive's own names none, an archive of backups alone, the image it ends
+on is asked for its (`Archive::ends_on_image`). A directory's archive, a line
+in a bucket and a node's root in either judge by the one function
+(`a_hello_is_judged_against_a_place`,
+`an_archiver_of_another_database_is_refused_wherever_it_stands`,
+`a_line_is_refused_another_databases_primary_wherever_it_stands`).
+`restore --tenants` to a time takes, of a tenant's lines, the one that began
+last by then
 (`node_archive::lines`; `Archive::began`, its oldest image's time, which a
 `prune` letting that image go writes into `began` first -- written with the
 first image it was an fsync more a tenant of the stream's first pass; sealed,
@@ -3372,7 +3401,15 @@ each image's head says it and `began` is held to that, and `presence` is
 sealed, [below](#sealed-archives)), and
 refuses a moment `--keep` let go of (`Restoring::LetGo`, exit 1) rather than
 pass the tenant over as never archived; `verify` and `prune` run on every
-line, and `Archive::verify` names a gap an image alone ends. One tenant's
+line, and `Archive::verify` names a gap an image alone ends. Each reads the
+root by `node_archive::root_lines`, which refuses a directory holding
+neither a line nor `archiving.node` (exit 1, as a bucket's prefix with no
+root is): an empty one -- a disk not mounted -- was read as a root of no
+tenants, and its nightly `verify --tenants` passed for good. A restore that
+restored no tenant and passed over one archived only from after its moment
+exits 1 too, as one database's restore to such a moment does; a node whose
+tenants had all left by then held none, which is what its restore gives back,
+and that is 0 (`every_tenant_restores_to_a_moment`). One tenant's
 archive that does not read is left for an operator and the rest go on, and
 so is a tenant whose stream sends a record that fails its checksum or carries
 none after ones that do (`Archive::take`, refused as damage): passed over,
@@ -3421,6 +3458,44 @@ into the connection loop, four turns a side read 21.5-22.0 against
 15.7-21.5: main ran in a 15-16 us mode three times in twelve, this build
 never). Nothing below `fennec-http` changed.
 
+*A backup into an archive is held to where the archive ends.* `fennec backup
+<primary> <archive-dir>` added its image unasked up to v0.2.0. Another
+database's, behind the archive's end or past it, was then the image the next
+restore gave; one of the same database, restored to an earlier moment and
+written since, had the writes the archive held after it laid over it by a
+restore to the end, a database that never was; `verify` found nothing wrong
+in either. `Archive::leads` asks before a byte of the image is read what a
+line in a bucket asks (`bucket_line::follow::backup_image`): whether the
+primary's history holds the one the archive is on at the lower of their two
+changes (`History::continues`). So a nightly backup goes on through every
+fork an unclean stop makes, and through the promotion of a replica that held
+all the archive does; one promoted short of that is refused, its writes past
+the fork being other ones. A change the archive holds already is taken again,
+and an archive holding no image takes any. The archive's history is its
+`history`'s and, where its last image is past every segment, that image's
+own too: a backup writes no `history`, so one an archiver left is behind the
+backups added since, and an archive of backups alone has none. It is read
+off the image's first bytes (`engine::image_front`: the counter's
+head and the history's record, which every image begins with; of a sealed
+one the first frame, `seal::open_front`), where the image opened whole for
+it was the database in memory, `ends_on_image` below among its readers.
+Nothing is cut or removed by the asking, an archiver perhaps writing beside
+it (`a_backup_into_an_archive_goes_on_from_its_end`). The refusal says to
+make the directory (`mkdir`), since a backup to a name with nothing at it is
+a file.
+
+*One database's archive and a node's root are directories apart*, as a
+bucket keeps them by its line's kind. An archiver or a backup of one database
+into a root -- told by its `archiving.node` or its `archiving.lock` -- is
+refused before it asks for anything (`Archive::no_root`): the backup went
+into the root itself, where no `--tenants` command read it, while `verify
+--tenants` went on saying the root whole. A root is begun in no directory
+holding an archive's own files (`node_archive::no_databases`), asked before
+the root's lock file is made there, which would have marked that archive a
+root; one that holds its node's name or a line already is gone on with,
+whatever lies beside them
+(`a_directory_is_one_databases_archive_or_a_nodes_root`).
+
 An archive's names are made durable before what stands on them, not each
 as it is made (`Archive::sync_dir`, through fennec-core's `fs::sync_dir`):
 until its directory is synced a crash can lose a file made or renamed in,
@@ -3443,7 +3518,7 @@ alone, that history had the primary send a fork's writes on after the old
 lineage's. A first image is not, since an fsync more a tenant made a node's
 first pass 44% longer (`keep_began`): a hello's image whose history a crash
 lost is read for it where the history file would refuse the primary
-(`ends_on_image_of`; `an_image_whose_history_a_crash_lost_goes_on` leaves
+(`ends_on_image`; `an_image_whose_history_a_crash_lost_goes_on` leaves
 that state by hand and was refused as another database without it), and a
 history without its first image asks for one again. That image is held to
 its change first, as `verify` holds every image
@@ -3863,7 +3938,8 @@ crossing the next start was put by a holder passed over, its segments
 serving -- chained from the image's change, a rollup where one covers the
 change wanted, the segments listed only after the last rollup of the chain
 (`read::select`); a change missing with writes kept after it is a gap,
-refused by the change. A size a listing says is held before a byte is
+refused by the change, but where an image ends it (below). A size a listing
+says is held before a byte is
 read: a rollup to one PUT's writes and its seal's overhead (the writer
 rolls no write past it up), `began` to a time's 32 digits, any segment to
 a write of 4 GiB (`read::sized`). Each object is fetched, 32 at a time,
@@ -3898,6 +3974,31 @@ key or an object hands the reader is checked
 (`#![deny(clippy::arithmetic_side_effects)]` on `names`, `records` and
 `read`): a rollup a hostile bucket named as ending at the counter's end
 walked the chain forever, before the chain ended there.
+
+*A gap an image ends.* An archiver away for longer than its primary keeps
+writes is sent an image as it comes back and goes on after it, the changes
+between its last segment and that image in no object. Nothing in the line says
+where that segment ended: a key names a segment's first change alone, and the
+reader holds each to the change before the next one. So the line verified no
+more, and restored to no moment before the gap either, from the archiver's
+return on -- said as damage of the segment -- while a restore to the end,
+which begins at the image, went on as before. Where an image stands at the
+change before the next segment, `select` now marks the segment `short`
+(`Pick::short`) and `read::checked` takes an end at or before that change. A
+restore to a moment, whose writes are fetched to the line's end and cut at
+it, passes over the gap as a directory's does; one to a change in it is
+refused by the first change missing, read off the short segment itself
+(`read::ends_at`) before a restore begins its file.
+`fetch` answers the gaps it met (`Fetched::gaps`), and a verify fetches the
+image each ends at (`read::fetch_whole`), for the directory's own `verify` to
+name it. A gap no image ends is refused as it was
+(`a_gap_an_image_ends_is_named_and_restored_around`, fennec-cli's
+`a_line_whose_archiver_was_away_verifies_and_restores_before_the_gap`).
+`read::line_end` takes that image too where it is past the newest segment's
+end: a holder killed once it had put one for a gap, the segments before it
+not rolled up yet, had the next begin behind it. And a segment that begins inside the pick before it
+is picked no more: the newest, whose end nothing says, was fetched beside a
+rollup of it alone, two objects of one name in the directory.
 
 *The writer.* `writer::LineWriter::begin` puts `.start` and the
 generation's first history, and aborts the uploads in parts an earlier
@@ -4072,9 +4173,17 @@ leases, and it never asks a holder to hand over -- two archivers under
 forth. Holding generation `g` from the line's end `E`, it puts `.start` at
 `E` on the line's history (the newest history of a generation before `g`)
 and asks the primary for its writes from `E`, an image where the line
-holds none; an image of a history that does not lead from `E` is refused,
-and the generation ended at once (`.end`), so the next start takes the
-line without waiting out a lease. What comes is put as a segment every
+holds none; an image of a history that does not lead from `E`, or of
+another database wherever it stands (`Took::judge`), is refused, and the
+generation ended at once (`.end`), so the next start takes the
+line without waiting out a lease. A key the line does not open with is
+refused before anything is claimed (`fence::opens`, by the newest
+`.start`): the claim comes before the line's end is read, so an archiver
+given another key claimed a generation, failed at that read again and again,
+and held the one with the right key off as a standby for as long as it ran
+(`another_key_claims_nothing_of_a_line`); a store that fails, or lists out of
+order, is left to the fence, which asks again and says why it waits. What
+comes is put as a segment every
 second, never before the lease is seen held (`leased`, waiting at most
 1.1 leases for a late renewal); a segment that failed is put again first
 and the writes waiting cut to those after it (`trim`). Asked to hand over,
@@ -4100,12 +4209,11 @@ object into a directory of its own beside the file, never into memory, and
 copies a plain one into place from there; a sealed one has its key and its
 role held by its first frame (`seal::vouched_in`) and is then opened whole
 in memory, as a sealed file is. `fennec verify s3://…` fetches what a restore from
-the oldest image to the end reads, and the newest image beside it; `fennec
-prune s3://…` holds no lease. fennec-cli's `tests/bucket.rs` holds them
+the oldest image to the end reads, the newest image, and those its gaps end
+at; `fennec prune s3://…` holds no lease. fennec-cli's `tests/bucket.rs` holds them
 against the stand-in S3 server, `an_archiver_says_why_it_waits` a line R2
 lists out of byte order said at once by the archiver's wait; a backup's
 claim that waits out 1.1 leases on a failing store says the store's last
-error, not another writer's claim.
 error, not another writer's claim.
 
 ### A node's tenants in a bucket
@@ -4286,10 +4394,10 @@ recovery point.
 
 *The node it follows.* Each claim's host label is the archiver's host, `+`
 and the node's host and port (`host_with_node`, no field more). A standby
-started with another node's address would follow that one: a tenant of the
-other node's name diverges into a new line where its copy is behind the
-line's end, and where it is ahead `Took::judge` takes its image as the line
-going on, one line holding two databases. So a holder whose predecessor
+started with another node's address would follow that one: each tenant of a
+name both nodes hold begins a line of its own, the one before it ended there
+(`Took::judge`), and the root's others are noted gone, one root holding two
+nodes' tenants. So a holder whose predecessor
 followed another node refuses (`NodeMoved`, naming both addresses) before
 it puts anything: no `.start` of the root, no key in a line, its generation
 ended so a right holder takes the root at once. The predecessor is the
@@ -4509,7 +4617,17 @@ nothing at once, while a commit to where nothing but those were written
 since the consumer's place writes nothing (`unmoved`, the change ring's
 `changed_collections_since`): a sink that committed every answer
 committed its own commit's empty answer, 30 000 fsynced writes in a few
-idle minutes. A feed kept for it alone has no token (`Replication`'s
+idle minutes. What a page or a consumer is asked with is read or refused
+(400, `cdc::unread`, `since_in`; [http.md](http.md#what-a-route-takes)): a
+page's query string is `since`, `consumer`, `limit` and `wait`, each once,
+and a consumer's body `since` alone. With `since` misspelt a page began at
+the last write on disk and its reader took every write before it as read,
+and `{"sinse": 0}` made a consumer there, past every write it was made for;
+`collection=orders` was passed over, each line naming its own. `since`
+beside `consumer` is a page read from elsewhere once, the consumer left
+where it stands. A consumer is no row, so an `If-Match` on one is refused
+rather than passed over ([http.md](http.md#row-tags)). A feed kept for it
+alone has no token (`Replication`'s
 token is an `Option`: an empty one matched an empty `Bearer`). Keeping it
 cost nothing measurable, 16 400 single puts a second over HTTP either way,
 and 9 000 rows of 128 dimensions read back at 283 000 a second.
@@ -4901,7 +5019,25 @@ which no reader holds a file to until a frame opened
 (`a_bit_changed_is_refused_unless_a_length_then_runs_past_the_end` walks
 every bit of a file; the archive's own test changed its segment's middle
 byte, wherever the run's flushes had put it, and failed the run that put a
-length there). A file of the other kind than the archive is refused. About
+length there). A file of the other kind than the archive is refused, and
+whatever is about to write one -- an archiver, a backup into the directory --
+is refused first, held to the kind the archive is by the head of its
+`history` or, where it has none, of its newest image (`Archive::history`,
+`Archive::alike`). An archive of backups alone has no `history`: an archiver
+given no key wrote the rows in the clear beside sealed ones, and a backup,
+which looked at nothing, put a plain image into a sealed archive or the
+reverse, after which no restore read either
+(`an_archive_is_written_sealed_or_plain_as_it_is`). A node's root is held to
+its key as a whole before the node is dialled (`node_archive::held_to_key`):
+given none, one sealed line refuses it; given one, a line that opens is
+enough, a root being sealed whole or not at all, and one that does not open
+beside it is its tenant's alone, left as it is. Gone on with, a sealed root
+whose archiver lost its key left every tenant it knew as it was and wrote
+each new one in the clear, one given another key sealed the new ones apart
+from the rest, and no one key verified the root after
+(`a_root_is_held_to_its_key_before_anything_is_written`). The refusals name
+the flags of both, `--key-file` and a server's `--archive-key-file`
+(`archive::KEY_FLAGS`). About
 400 MB/s either way on one core. The live file stays plain -- mapped and
 read in place -- for the disk to encrypt. A checksum a record was measured
 and not taken: hardware CRC32C was 45 ns of an 840 ns put at 530 bytes, 357
@@ -5046,7 +5182,8 @@ numbers them from the segment's name -- so whoever could write the bucket:
 
 Every reader holds each file it opens -- `verify`, a restore to the end, a
 change or a moment, `restore --tenants`, `consolidate`'s assembly, the
-archiver going on (`position`, `ends_on_image_of`) and `unseal` -- and a
+archiver going on (`position`, `ends_on_image`), a backup into it
+(`leads`) and `unseal` -- and a
 directory's files to one another: its sealed files' heads, read without
 opening them, must name one archive and one tenant -- the line's, under
 `--tenants` -- and their images one start, else nothing of it is read; a
@@ -5354,9 +5491,24 @@ every write is a put or a delete by id, so a broken stream or a killed
 follower resumes from the slot and replays what it had applied without
 changing it. The slot is made before the copy is read, so the stream starts
 with changes the copy may already hold; the same idempotence converges them.
+What the file alone refuses -- a collection that follows another slot, or
+one no follower copied -- is refused before the slot is made
+(`follow::fits`), and an error no later start gets past names the slot it
+leaves, which keeps the server's WAL, and how to drop it
+(`follow::holding`): a server its supervisor starts again and again was told
+of it once, by the start that made it.
 A `_follow` collection in the file records whether a collection's copy
 finished: a copy cut short is made again rather than streamed on top of,
-which would lose the rows it never reached. An update arrives without its
+which would lose the rows it never reached. The copy lands its rows as an insert,
+as an import without `--follow` does (`load::flush`): an id met twice stops
+it, naming the id, the rows of its batch and what to do (`load::repeated`).
+Put as they came, a later row was written over the earlier while the count
+said that every row had come -- a table keyed by `(tenant, id)` kept one
+row of each id two tenants shared -- and so was a row that had taken the
+next free id for a NULL one. A row that comes on the stream under an id
+another row holds is written over it still, a put being what makes a replay
+harmless: the key has to be one row's alone, as import.html says. An update
+arrives without its
 TOASTed columns -- a `vector(768)` is 3 KB, past the threshold -- so the
 follower takes them from its pending writes or the collection; flushing
 before each such read cost the batching, 5 900 rows/s against 17 100. The
@@ -5373,7 +5525,17 @@ same follower on a thread of the server's, over the database it serves, so
 the mirror is served over HTTP and subscriptions with no second process
 over the file -- two corrupt it (`fennec-server/src/mirror.rs`). The
 importer's options come as `--follow-index` and the rest
-(`fennec_import::args`, which `fennec import` reads its own with too). The
+(`fennec_import::args`, which `fennec import` reads its own with too), and
+one that would be passed over is refused there for both: a second
+`--where`, and whatever the parser read past its condition, the parsed `get`
+held to one that holds a filter alone (`args::parse_where`), so that a clause
+the language gains is refused as `match` and `lookup` now are; and, as the
+plan is made, a `--cast` or a `--vector` that names no column, gives one a
+second type or names the ids' own (`map::typed_once`). What the importer
+refuses names `fennec import`'s flags; the server's lines say its own
+(`args::follow_flags`: `--follow-cast` for `--cast`), and no refusal of a
+follower's advises `--id none`, which it does not take (`Options::follows`).
+The
 collection takes no write but the follower thread's (a write hook, 403):
 the next change from PostgreSQL would write over one, or a copy made again
 forget it. The follower stops at the server's shutdown flag, and the

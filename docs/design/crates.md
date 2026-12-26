@@ -2134,7 +2134,9 @@ ran on over the columns after it; the body opens at the first parenthesis
 outside a quote (`create_body`), not one in a quoted table name. A VIRTUAL
 generated column is in no record -- SQLite computes it as the row is read
 (`sqlite3TableColumnToStorage`) -- so it is left out of the rows and named
-in the import's summary (`Source::left_out`), and a STORED one is in the
+in the import's summary (`Source::left_out`) and in the refusal of a flag
+that names it (`map::plan_of`), which said the source had no such column; and
+a STORED one is in the
 record where it is declared and imported as a plain field, its expression
 not; the importer computes no expression. A column named `""` was dropped;
 it keeps its place as `column<N>`, N its place from 1, SQLite's own name for

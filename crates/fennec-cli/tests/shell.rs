@@ -57,7 +57,7 @@ fn c(file: &Path, cmd: &str) -> Output {
 }
 
 /// `input` piped into the shell over `file`.
-fn piped(file: &Path, input: &str) -> Output {
+fn piped(file: &Path, input: impl AsRef<[u8]>) -> Output {
     use std::io::Write;
     let mut child = Command::new(BIN)
         .arg(file)
@@ -70,7 +70,7 @@ fn piped(file: &Path, input: &str) -> Output {
         .stdin
         .take()
         .unwrap()
-        .write_all(input.as_bytes())
+        .write_all(input.as_ref())
         .unwrap();
     child.wait_with_output().unwrap()
 }
@@ -557,6 +557,74 @@ fn a_script_piped_writes_what_minus_c_writes() {
             "case {case}, piped:\n{piped_text}\n-c:\n{whole_text}"
         );
     }
+}
+
+/// A script runs to its end past what of it fails -- a statement refused or
+/// failing, a word that begins none, a `.` command not known, given no path
+/// or whose work fails -- and exits 1 for it, wherever in it that was: 0
+/// told cron that a seed whose `put` was refused had seeded. One that failed
+/// nowhere exits 0. Typed, a session exits 0 whatever was refused, as the
+/// tests of `pty::Shell` end theirs.
+#[test]
+fn a_script_that_failed_anywhere_exits_1_at_its_end() {
+    let d = Dir::new("failed");
+    let put = "put notes {body: \"z\", topic: 9}";
+    for (fails, says) in [
+        ("put nosuch {a: 1}", "error: not found"),
+        ("put nosuch {a: 1};", "error: not found"),
+        ("get notes require 9", "error: unmet"),
+        ("get notes whre id = 1", "error: "),
+        (".nosuch", "unknown command `.nosuch`"),
+        (".save", "usage: .save <path>"),
+        (".save no/such/dir/x.fennec", "could not write it"),
+    ] {
+        for script in [
+            format!("{fails}\n{put}\n"),
+            format!("{put}\n{fails}\n"),
+            format!("{put}\n{fails}\n.quit\ndel notes\n"),
+        ] {
+            let f = d.notes();
+            let out = piped(&f, &script);
+            let err = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{script}{err}");
+            assert!(err.contains(says), "{script}{err}");
+            assert_eq!(count(&f, "where topic = 9"), 1, "{script}{err}");
+            std::fs::remove_file(&f).unwrap();
+        }
+    }
+    // Words that begin no statement hold back the one before them, which
+    // they may go on with.
+    let f = d.notes();
+    let out = piped(&f, format!("{put}\nnonsense, this\n{put}\n"));
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("not run either, since `nonsense,`"), "{err}");
+    assert_eq!(count(&f, "where topic = 9"), 1, "{err}");
+    for script in ["", ".tables\n", ".quit\n", &format!("{put}\nget notes\n")] {
+        let out = piped(&f, script);
+        assert_eq!(out.status.code(), Some(0), "{script}{}", text(&out.stderr));
+    }
+}
+
+/// A script that stops being text -- a byte that is no UTF-8 -- says so,
+/// exits 1 and runs none of the statement that waits, which the line may
+/// have gone on with: taken for the script's end, the `where` under `del
+/// notes` left out, every row was deleted.
+#[test]
+fn a_script_that_does_not_read_runs_nothing_that_waits() {
+    let d = Dir::new("unread");
+    let f = d.notes();
+    let out = piped(
+        &f,
+        b"put notes {topic: 9}\ndel notes\n  where body = \"\xff\"\nput notes {topic: 8}\n",
+    );
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("error: the script could not be read") && err.contains("not run: del notes"),
+        "{err}"
+    );
+    assert_eq!((count(&f, ""), count(&f, "where topic = 9")), (6, 1));
 }
 
 /// `-c` reads its text whole, as `POST /query` does -- a statement over

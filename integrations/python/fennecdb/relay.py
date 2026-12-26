@@ -22,7 +22,34 @@ import time
 import urllib.error
 import urllib.request
 
-from . import Client, FennecError
+from . import Client, FennecError, _address
+
+
+def _url(text: str) -> str:
+    """An address, held to being one before anything is read: `--to "$HOOK"`
+    with HOOK unset was a traceback once there was a batch to send, and a
+    `file:` was opened, its batches taken for sent."""
+    try:
+        _address(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+    return text
+
+
+def _name(text: str) -> str:
+    if not text:
+        raise argparse.ArgumentTypeError("a consumer has a name, not an empty one")
+    return text
+
+
+class _Once(argparse.Action):
+    """A flag that holds one thing, refused a second time: of two `--to` the
+    first was sent nothing."""
+
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"{option_string} a second time: a relay is one consumer's, and hands its writes to one place")
+        setattr(namespace, self.dest, value)
 
 
 def deliver(to: str | None, writes: list, timeout: float) -> None:
@@ -38,10 +65,16 @@ def deliver(to: str | None, writes: list, timeout: float) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="python -m fennecdb.relay", description=__doc__.split("\n\n")[0])
-    p.add_argument("url", help="the server's HTTP endpoint")
-    p.add_argument("--consumer", required=True, help="the name the server keeps the cursor under")
-    p.add_argument("--to", help="a webhook to POST each batch to; standard output without")
+    # A flag is written whole: cut short, `--con` read as `--consumer`, and
+    # would mean another thing once a flag that begins like it came.
+    p = argparse.ArgumentParser(
+        prog="python -m fennecdb.relay", description=__doc__.split("\n\n")[0], allow_abbrev=False
+    )
+    p.add_argument("url", type=_url, help="the server's HTTP endpoint")
+    p.add_argument(
+        "--consumer", required=True, type=_name, action=_Once, help="the name the server keeps the cursor under"
+    )
+    p.add_argument("--to", type=_url, action=_Once, help="a webhook to POST each batch to; standard output without")
     p.add_argument("--token", default=os.environ.get("FENNEC_TOKEN"), help="the data token (or FENNEC_TOKEN)")
     p.add_argument("--limit", type=int, default=1000, help="writes a batch holds at most")
     p.add_argument("--once", action="store_true", help="relay what there is, then stop")

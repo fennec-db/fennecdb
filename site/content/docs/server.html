@@ -116,7 +116,8 @@ own flags, put after a kit's, stand. Some add one more instead --
 <code>--follow-cast</code> -- and these hold one thing and are refused a second
 time, saying why: <code>--policy</code>, <code>--hooks</code>,
 <code>--jwt-keys</code> and <code>--tls-ca</code>, whose one file holds every
-rule, hook, key or CA, <code>--archive-to</code>, <code>--audit</code>,
+rule, hook, key or CA, <code>--archive-to</code>,
+<code>--restore-from</code>, <code>--audit</code>,
 <code>--http-cors</code> and <code>--studio-connect</code>. A flag standing
 where another's value was left out -- <code>--http-token $TOKEN
 --http-read-only</code> with <code>TOKEN</code> unset -- is refused too, never
@@ -125,14 +126,14 @@ address (<code>"$DATA"</code> with <code>DATA</code> unset). A line is refused
 before the server makes a file for it: the database, its lock or the
 <code>--audit</code> log.</p>
 
-<p>Its exit code says how it ended:</p>
+<p id="exit-codes">Its exit code says how it ended:</p>
 
 <div class="tbl">
 <table>
 <thead><tr><th>Code</th><th>When</th></tr></thead>
 <tbody>
 <tr><td><code>0</code></td><td>It stopped as asked: a signal, or the end of stdin under <code>--exit-on-stdin-close</code>, after the final sync. A signal that comes before the server has opened its file ends it by the system's default action instead, with no code of its own. <code>--ping</code>: a server answers. <code>--version</code> and <code>--help</code>: printed.</td></tr>
-<tr><td><code>1</code></td><td>A server over a file or in memory could not start: its file could not be opened (another process holds it, or it cannot be read), <code>--follow</code>'s guard could not be put on it, a replica's file was started without <code>--replica-of</code> or <code>--promote</code>, its history could not be settled (a promotion's fork, or its sync, failed), or its HTTP port could not be had. Or <code>--follow</code>'s mirror stopped, before the server served or after, or once serving its listener failed, or its scheduler stopped (a failure outside any scheduled run, a file's or a node's) — after the final sync and with no checkpoint. <code>--ping</code>: none answers.</td></tr>
+<tr><td><code>1</code></td><td>A server over a file or in memory could not start: its file could not be opened (another process holds it, or it cannot be read), <code>--follow</code>'s guard could not be put on it, a replica's file was started without <code>--replica-of</code> or <code>--promote</code>, its history could not be settled (a promotion's fork, or its sync, failed), or its HTTP port could not be had. Or <code>--follow</code>'s mirror stopped, before the server served or after, or once serving its listener failed, or its scheduler stopped (a failure outside any scheduled run, a file's or a node's) — after the final sync and with no checkpoint. Or the final sync itself failed, a file's or one tenant's of a node, or a storage error had stopped the writes before it: the log's last line says the last writes are not on disk, or of how many tenants. <code>--ping</code>: none answers.</td></tr>
 <tr><td><code>2</code></td><td>A flag or its value was refused, before anything was opened: an open address with no token among them, <code>--tls-cert</code> without <code>--tls-key</code> or the reverse, a certificate or key that cannot be read or parsed, a key that is not the certificate's. Also a server started as root that could not become its <code>--user</code> (a container without the <code>SETUID</code> and <code>SETGID</code> capabilities), a node's directory that could not be used, a node's HTTP port or <code>--metrics</code>' that could not be had, and a thread the start could not make (after the final sync, with no checkpoint).</td></tr>
 </tbody>
 </table>
@@ -761,7 +762,9 @@ it from the bucket. A missing file with <code>--archive-to</code> alone and a
 line holding writes is refused too, naming <code>--restore-from</code>.
 <code>--restore-from</code> without <code>--archive-to</code>, or naming
 another line, restores a snapshot of the line where the file is missing and
-claims nothing: a staging copy, whose history forks.</p>
+claims nothing: a staging copy, whose history forks. Where that line is not
+there, or holds no image yet, the start fails (1) rather than serve an empty
+database: only the line both flags name is begun where there is none.</p>
 
 <p><b>The lease and the lag bound.</b> Writes close at the earlier of the
 lease's end and the lag bound: 30 s after the oldest write the server
@@ -1391,7 +1394,7 @@ must not change under you.</p>
 <p>The <code>Dockerfile</code> is two-stage: a static musl build copied into
 <code>scratch</code>. TLS's crates and roots are compiled in, and the binary runs its own
 health check (<code>--ping</code>), so the runtime image holds nothing but the
-binary — no shell, no package manager, no libc. The image is <b>9.50 MB</b> on
+binary — no shell, no package manager, no libc. The image is <b>9.65 MB</b> on
 amd64, that binary's bytes as CI measures them on every change, and smaller on
 arm64 — since no target is written in, both come out of the same file.
 <code>make docker</code> builds it, and

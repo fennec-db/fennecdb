@@ -522,11 +522,12 @@ fn a_second_shell_is_refused_until_the_first_has_quit() {
 
     // `.save` over the file the session has open is refused too: written
     // in place, it cut short the file the session maps. Piped, both run at
-    // the end of the input, the `.save` behind the statement.
+    // the end of the input, the `.save` behind the statement, and the
+    // refusal is the script's exit.
     writeln!(stdin, "create collection notes (body text)\n.save {p}").unwrap();
     drop(stdin);
     let out = first.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     let why = text(&out.stderr);
     assert!(
         why.contains(&format!("{p} is open in this process")),
@@ -1295,12 +1296,18 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
     let again = fennec(&["restore", &archive, &out]);
     let said = text(&again.stderr);
     assert_eq!(again.status.code(), Some(0), "{said}");
-    assert!(
-        said.contains(&format!(
+    // One line says it: said by the shell and by the archive both, the
+    // archive's was in the words of a file a process left as it ended.
+    let of_it: Vec<&str> = (said.lines())
+        .filter(|l| l.contains(".restoring"))
+        .collect();
+    assert_eq!(
+        of_it,
+        [format!(
             "{}: a restore's file, cut before it was done ({} bytes): written anew",
             side("restoring"),
             cut.len()
-        )),
+        )],
         "{said}"
     );
     assert!(!Path::new(&side("restoring")).exists());

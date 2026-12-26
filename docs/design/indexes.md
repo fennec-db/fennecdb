@@ -515,12 +515,21 @@ ARGS=ranges`). Its unit test holds each verdict to `compare` over values of
 every kind, and `tests/sorted.rs` has filters of another kind's literals. The
 edge such a rule writes below a text claim that reads as a time is `x >= ""
 or x >= "0000-01-01"` (a time and an int order alike against every value
-but that text, so no edge ANDed in takes every text and every time), which
-`answer_filter` folds to the side the field's declared type reads
-(`fold_kinds`, natively, asked only where `kind_splits` finds one): the
-second for a `timestamp` field, the first for any other -- the same rows,
-the `or`'s every row, and a comparison the range says as a key, where the
-`or` left a count over the range to test every row of it. Ties come
+but that text, so no edge ANDed in takes every text and every time), which is
+read as the side the field's declared type does: the second for a `timestamp`
+field, the first for any other -- the same rows, the `or`'s every row, and a
+comparison the range says as a key, where the `or` left a count over the range
+to test every row of it. Every edge is read so wherever a filter is bound or
+planned (`engine::edges`, natively): beside an order the one each value of the
+type passes is gone, a `null` passing neither, and of an `or` the side none
+does, so that where no range takes the order no row is asked its edge either.
+By reference: folded in a copy of the statement (`fold_kinds`), the time's
+`or` cost the copy and its drop, 10 800 instructions of a row read by id.
+`an_edge_read_by_its_field_s_type_finds_the_rows_it_is_true_of`
+(`tests/edges.rs`) holds the filter as read to the filter written out, every
+kind's edges beside every operator, in an `and`, an `or` and under a `not`,
+over a field of each type and a json path, whose edges are asked of each
+value. Ties come
 out in ascending id both ways, since that is the order the scan leaves them in
 -- a descending walk reverses each run of equal keys. A walk tests the rest of
 the filter row by row and gives up past an eighth of the collection, so a filter

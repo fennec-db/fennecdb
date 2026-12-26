@@ -129,11 +129,12 @@ let bindingStatements = [
         #expect(throws: FennecError.builder("invalid statement name: \"1\"")) { try Call.call("1", "x", claims: "y") }
         #expect(throws: FennecError.builder(arguments)) { try Call.call("a", "x", claims: "y") }
         // `inc` and `expr` read the row a write changes: a call has none.
-        let computed = "this object cannot be used as a fennecdb value (argument)"
-        #expect(throws: FennecError.builder(computed)) { try Call.call("a", ["n": .inc(1)] as Value) }
-        #expect(throws: FennecError.builder(computed)) { try Call.call("a", ["m": ["n": .expr("now()")]] as Value) }
-        #expect(throws: FennecError.builder("this object cannot be used as a fennecdb value (claim)")) {
-            try Call.call("a", claims: ["n": .inc(1)] as Value)
+        for (v, what) in noValues {
+            let words = FennecError.builder("this object cannot be used as a fennecdb value (\(what))")
+            for bad in [v, ["n": v], ["m": ["n": [v]]]] {
+                #expect(throws: words) { try Call.call("a", bad) }
+                #expect(throws: words) { try Call.call("a", claims: bad) }
+            }
         }
     }
 

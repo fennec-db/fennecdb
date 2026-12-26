@@ -7,7 +7,7 @@ npm, and the `fennec-web` bundle of each release.
 | --- | --- |
 | `fennec.js` | the client: the module's glue, persistence and the sync layer, a dependency-free ES module that imports and re-exports the two below |
 | `builder.js`, `http.js` | the query builder and the HTTP client |
-| `client.js` | the two of them, and nothing that could pull in the engine, sync or storage: `@fennecdb/web/client`, 12 KB brotli in an app's bundle |
+| `client.js` | the two of them, and nothing that could pull in the engine, sync or storage: `@fennecdb/web/client`, 14 KB brotli in an app's bundle |
 | `fennec.d.ts`, `client.d.ts` | their types |
 | `schema.js`, `schema.d.ts` | a schema declared in code, Drizzle's way: `@fennecdb/web/schema` |
 | `fennec.wasm` | the engine with every index and the schema check: 304 KB brotli |
@@ -89,7 +89,7 @@ const db = await Fennec.open(await file('fennec.wasm'), {
 synced replica, loads `fennec.wasm`, with every feature and the schema
 check. A page that needs fewer can build its own module with them alone --
 `make wasm FEATURES="text sorted"`, `FEATURES=none SCHEMA=0` for none (203.1 KB
-brotli against 303.9), and `SCHEMA=0` alone leaves the schema check out (9.7 KB
+brotli against 304.1), and `SCHEMA=0` alone leaves the schema check out (9.7 KB
 brotli) -- and the file is the same either way: a store one build wrote
 opens in the other. Without the graph a `near` measures every vector, as
 `exact` does; without the text index a `match` throws a `FennecError`

@@ -227,30 +227,39 @@ fn catch_up(
 
 /// A reader's restore of `url`'s line into `file`, which is missing: no
 /// claim, a snapshot of the line as it stands, its history forked
-/// (`--restore-from` alone, or naming another line than `--archive-to`).
+/// (`--restore-from` alone, or naming another line than `--archive-to`). No
+/// line there, or one that holds no image, is refused: nothing begins that
+/// line here, as `--archive-to` begins its own, and started empty over an
+/// address mistyped, the server took writes for a database it had not.
 fn restore_as_reader(b: &BucketTo, url: &str, file: &Path) -> Result<(), Refused> {
+    let refused = |e: &dyn std::fmt::Display| {
+        Refused(format!("could not restore from {url}: {e}"), Code::Failed)
+    };
     let objects = Arc::new(bucket(url, b.endpoint.as_deref(), None)?);
     let Some(line) = Line::open(objects, b.key.clone()).map_err(failed)? else {
-        fennec_http::log!("{url}: no line there yet; {} starts empty", file.display());
-        return Ok(());
+        return Err(refused(&"no line there (no fennec-line)"));
     };
     let began = Instant::now();
     let scratch = scratch_of(file);
     let restored = restore_begun(&line, file, &scratch).and_then(|r| match r {
-        Some((_, r)) => r.finish().map(|r| Some(r.seq)),
-        None => Ok(None),
+        Some((_, r)) => r.finish().map(|r| r.seq),
+        None => Err(io::Error::other("the line holds no image to start from")),
     });
     let _ = std::fs::remove_dir_all(&scratch);
-    match restored
-        .map_err(|e| Refused(format!("could not restore from {url}: {e}"), Code::Failed))?
-    {
-        Some(seq) => say_restored(url, file, seq, began.elapsed()),
-        None => fennec_http::log!(
-            "{url}: the line holds no image yet; {} starts empty",
-            file.display()
-        ),
-    }
+    say_restored(
+        url,
+        file,
+        restored.map_err(|e| refused(&e))?,
+        began.elapsed(),
+    );
     Ok(())
+}
+
+/// Whether `a` and `b` name one line: a `/` at the end of either names no
+/// other (`fennec_bucket::Address::parse`).
+fn one_line(a: &str, b: &str) -> bool {
+    use fennec_bucket::Address;
+    a == b || Address::parse(a).is_ok_and(|a| Address::parse(b).is_ok_and(|b| a == b))
 }
 
 /// The restore's own time, `took`: a wait for the holder between its
@@ -312,10 +321,11 @@ fn failing(fence: &Fence) -> String {
 /// without `--archive-to s3://`.
 pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refused> {
     let missing = !file.exists();
-    if let Some(from) = &b.from {
-        if missing && b.to.as_deref() != Some(from.as_str()) {
-            restore_as_reader(b, from, file)?;
-        }
+    // The line this server is to hold, which it begins where none is there:
+    // the one to begin a new service with, both flags naming it.
+    let own = matches!((&b.from, &b.to), (Some(from), Some(to)) if one_line(from, to));
+    if let Some(from) = b.from.as_ref().filter(|_| missing && !own) {
+        restore_as_reader(b, from, file)?;
     }
     // A reader's restore of another line made a file that is there.
     let missing = !file.exists();
@@ -349,7 +359,7 @@ pub fn start(b: &BucketTo, file: &Path, t: Timings) -> Result<Option<Held>, Refu
     // The line restored as it stands, before any want: a live holder goes
     // on taking writes through it, and only what it puts since is applied
     // once it handed over.
-    let restore_here = missing && b.from.as_deref() == Some(url.as_str());
+    let restore_here = missing && own;
     let began = Instant::now();
     let scratch = scratch_of(file);
     let restoring = match restore_here {

@@ -269,6 +269,37 @@ fn a_key_is_replayed_only_to_a_caller_of_the_same_authority() {
     }
 }
 
+/// Two keys are refused, as two `Authorization` fields are: the first was
+/// kept and the second dropped, so a write whose proxy added a key of its
+/// own, sent again under the client's alone, was made twice.
+#[test]
+fn two_keys_are_refused_and_nothing_is_written() {
+    let n = start(Duration::from_secs(3600));
+    let put = "{\"query\":\"put logs {t: \\\"once\\\"}\"}";
+    for (keys, target, body) in [
+        ("a\r\nIdempotency-Key: b", "/query", put),
+        ("a\r\nidempotency-key: a", "/query", put),
+        ("a\r\nIdempotency-Key: b", "/batch", put),
+        ("a\r\nIdempotency-Key: b", "/logs", "{\"t\": \"rest\"}"),
+    ] {
+        let a = n.call(ROOT, Some(keys), "POST", target, body);
+        assert_eq!(
+            (a.status, a.body.as_str()),
+            (400, "{\"error\":\"two Idempotency-Key fields\"}"),
+            "{target} {body}"
+        );
+    }
+    assert_eq!(n.count("logs"), "[{\"count\":0}]");
+    // A read keeps no key, whatever keys it is sent.
+    let read = "{\"query\":\"get logs\"}";
+    let two = Some("a\r\nIdempotency-Key: b");
+    assert_eq!(n.call(ROOT, two, "POST", "/query", read).body, "[]");
+    for _ in 0..2 {
+        assert_eq!(n.call(ROOT, Some("b"), "POST", "/query", put).status, 200);
+    }
+    assert_eq!(n.count("logs"), "[{\"count\":1}]");
+}
+
 /// A key was kept as its owner, `U+001F` and the key, so a key holding that
 /// character, beside a subject holding it, named another subject's: `sub`
 /// "a\u{1f}b" with key "c" was `sub` "a" with key "b\u{1f}c", which was

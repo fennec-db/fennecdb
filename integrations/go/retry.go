@@ -103,7 +103,7 @@ func walk(err error, f func(error) bool) bool {
 // a refusal naming no wait; past the tries or the waits, the last answer
 // or error is the caller's.
 func (c *Client) ask(ctx context.Context, k call) (answer, error) {
-	twice := c.built || c.key != "" || (c.read && c.near) || k.method == http.MethodGet
+	twice := c.built || c.keyed || (c.read && c.near) || k.method == http.MethodGet
 	sends := 0
 	var waited time.Duration
 	for n := 0; ; n++ {

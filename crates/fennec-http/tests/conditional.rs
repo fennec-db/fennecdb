@@ -376,6 +376,51 @@ fn a_precondition_off_a_rows_path_is_refused() {
     assert_eq!(n.get(1).1, tag);
 }
 
+/// An `If-None-Match` that is no list names nothing, which let its write
+/// through: `"*"`, the create that never writes over as a client quoting
+/// every tag spells it, wrote over the row, and a tag sent without its
+/// quotes deleted the row it named. A write refuses one (400), and a read,
+/// which it cannot harm, answers the row as it did.
+#[test]
+fn an_if_none_match_that_is_no_list_is_refused_on_a_write() {
+    let n = start();
+    let (row, tag) = n.get(1);
+    let bare = tag.trim_matches('"');
+    let joined = format!("*, {tag}");
+    for value in [
+        "\"*\"", "W/\"*\"", "true", "null", "", "%2A", "\"open", bare, &joined,
+    ] {
+        for (method, body) in [
+            ("PUT", r#"{"n": 9}"#),
+            ("PATCH", r#"{"n": 9}"#),
+            ("DELETE", ""),
+        ] {
+            let a = n.root(method, "/notes/1", &[("If-None-Match", value)], body);
+            assert_eq!(
+                (a.status, a.body.as_str()),
+                (
+                    400,
+                    r#"{"error":"If-None-Match is `*` alone, or tags in double quotes"}"#
+                ),
+                "{method} {value}: {a:?}"
+            );
+        }
+        // Beside a line that reads, too: each is the list's.
+        let lines = [("If-None-Match", "\"x\""), ("If-None-Match", value)];
+        let a = n.root("PUT", "/notes/60", &lines, r#"{"n": 9}"#);
+        assert_eq!(a.status, 400, "{lines:?}: {a:?}");
+        let read = n.root("GET", "/notes/1", &[("If-None-Match", value)], "");
+        assert_eq!((read.status, &read.body), (200, &row), "{value}");
+    }
+    assert_eq!(n.get(1), (row, tag.clone()));
+    assert_eq!(n.root("GET", "/notes/60", &[], "").status, 404);
+    // `If-Match` names nothing safely: 412, as before.
+    let a = n.root("PATCH", "/notes/1", &[("If-Match", bare)], r#"{"n": 9}"#);
+    assert_eq!(a.status, 412, "{a:?}");
+    let weak = [("If-None-Match", "\"x\", W/\"y\"")];
+    assert_eq!(n.root("PUT", "/notes/1", &weak, r#"{"n": 9}"#).status, 200);
+}
+
 /// A read rule withholding `secret` and `n` shows the reader the row
 /// without them, and the tag is of what it is shown: a write to those
 /// alone moves the server's tag and leaves the reader's as it was -- no bit
