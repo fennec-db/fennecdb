@@ -758,25 +758,29 @@ fn touched_by(undo: &str) -> Vec<(String, HashSet<DocId>)> {
 
 /// The steps of `undo` whose documents the server passed over, of a landed
 /// write's inserts `if absent`: each names its line ([`Sync::if_absent`]),
-/// and `body`, the write's answer, counts what each line wrote. No other
-/// write's answer is read.
+/// and `body`, the write's answer, counts what each line wrote. Every one
+/// where it does not say, the stream bringing what was written: past 64 KB a
+/// server keeps a note in its first answer's place
+/// (`{"idempotent":"the first answer was N bytes, more than is kept"}`), and
+/// read as every line written, a row it had passed over stood here for good.
+/// No other write's answer is read.
 fn passed_over(undo: &str, body: &str) -> Vec<Value> {
     if !undo.contains("\"line\":") {
         return Vec::new();
     }
-    let (Ok(Value::List(steps)), Ok(answer)) = (json::parse_json(undo), json::parse_json(body))
-    else {
+    let Ok(Value::List(steps)) = json::parse_json(undo) else {
         return Vec::new();
     };
+    let answer = json::parse_json(body).unwrap_or(Value::Null);
+    let says = |m: &str| shape::member(&answer, m).is_some();
+    let silent = !says("results") && !says("affected");
     let none = |line: usize| {
         let said = match shape::member(&answer, "results") {
             Some(Value::List(each)) => each.get(line),
             _ => Some(&answer),
         };
-        matches!(
-            said.and_then(|r| shape::member(r, "affected")),
-            Some(Value::Int(0))
-        )
+        let wrote = said.and_then(|r| shape::member(r, "affected"));
+        silent || matches!(wrote, Some(Value::Int(0)))
     };
     let over = |s: &Value| shape::member(s, "line").is_some_and(|n| none(int_of(n) as usize));
     steps.into_iter().filter(over).collect()

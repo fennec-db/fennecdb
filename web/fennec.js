@@ -2665,6 +2665,8 @@ const TOKEN_EXPIRED = 'token_expired';
 const UNPUSHED = 'closed before its writes were answered';
 /** An insert `if absent` answered by a leader that does not say what the server wrote (`#passedOver`). */
 const UNSAID = 'the server answered, and the tab that leads, of an earlier version, did not say whether it wrote: load that tab again';
+/** One the server answered with a note in its first answer's place, which it keeps to 64 KB. */
+const UNKEPT = 'the server kept no answer that says what the write made: the rows it holds come with the stream';
 
 /**
  * What an answer says beyond its words -- the tenant's quota and its wait,
@@ -4101,7 +4103,7 @@ export class FennecSync {
     // not hold the row.
     for (const s of this.#shapes.values()) this.#dropPassed(s.collection, s.cursor);
     this.#settled(op, { t: 'ans', key: op.key, status: 200, seq, body });
-    if (wrote === null) op.done?.reject(new FennecError(UNSAID));
+    if (wrote === null) op.done?.reject(new FennecError(body === undefined ? UNSAID : UNKEPT));
     else op.done?.resolve(wrote);
   }
 
@@ -4110,16 +4112,16 @@ export class FennecSync {
    * count its answer gives each one's line: the row made here for it is
    * taken back as a refused write's is, but where the server sent that id
    * since. Answers how many the server wrote, null where the answer does
-   * not say -- one relayed by a leader of 1.0.0-rc.1, which relays no body:
-   * every row made here is taken back then, the stream bringing those the
-   * server holds, and the write rejects, never answering that a lock
-   * another holds is taken.
+   * not say -- one relayed by a leader of 1.0.0-rc.1, which relays no body,
+   * or a note in the place of one too long to keep (`UNKEPT`): every row made
+   * here is taken back then, the stream bringing those the server holds, and
+   * the write rejects, never answering that a lock another holds is taken.
    */
   #passedOver(op, body) {
     let results = null;
     try {
       const b = JSON.parse(body);
-      results = b.results ?? [b];
+      results = b.results ?? (b.affected === undefined ? null : [b]);
     } catch {
       /* it does not say */
     }

@@ -474,21 +474,23 @@ stream's backoff, the status saying which name the server did not list
 (`Sync::refresh`, `#refresh`): a stand-in server whose rows held a member its
 listing did not was asked 207 times in 1.8 s, and nothing said so.
 
-An insert `if absent` goes a line a document (`Sync::if_absent`). A
-document whose id, or the shape's key, a row of the replica holds is passed
-over there at once, and the count the write answers says so: it was the
-documents given, so a lock held was told taken. The server passes over more
--- a row outside the shapes, or made since, holds an id or a `@unique` value
-the replica knows nothing of -- and its answer counts each line. The row
-made here for one it did not write is taken back as a refused write's is,
-but where the server sent that id since (`passed_over`, the undo's step
-naming its line): no change ever names a row that was never the server's,
-so one under an id of its own stayed on the device for good. A `require`
-beside several documents is all of them or 0, and refused otherwise: a line
-can be asked for its own count alone. A write of no documents, a list an app
-handed over empty, answers 0 and sends nothing, as the page's does: written
-out, `insert tasks []` or an empty `/batch`, the server refused it (400), and
-the app was told of a write it lost.
+An insert `if absent` goes a line a document (`Sync::if_absent`). A document
+whose id, or the shape's key, a row of the replica holds is passed over there
+at once, and the count the write answers says so: it was the documents given,
+so a lock held was told taken. The server passes over more -- a row outside
+the shapes, or made since, holds an id or a `@unique` value the replica knows
+nothing of -- and its answer counts each line. The row made here for one it
+did not write is taken back as a refused write's is, but where the server sent
+that id since (`passed_over`, the undo's step naming its line): no change ever
+names a row that was never the server's, so one under an id of its own stayed
+on the device for good. An answer that says nothing of its lines, the note a
+server keeps in place of one past 64 KB, takes back every row made here, the
+stream bringing those the server wrote. A `require` beside several documents
+is all of them or 0, and refused otherwise: a line can be asked for its own
+count alone. A write of no documents, a list an app handed over empty, answers
+0 and sends nothing, as the page's does: written out, `insert tasks []` or an
+empty `/batch`, the server refused it (400), and the app was told of a write
+it lost.
 
 A refusal
 puts back what the replica held before the write, but never over what the

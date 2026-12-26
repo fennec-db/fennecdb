@@ -456,6 +456,26 @@
       ]
     },
     {
+      "name": "an insert if absent answered by a note that its first answer was not kept says nothing of what was written: its rows are taken back, the stream bringing the server's",
+      "covers": "http.html#idempotency, sync.html#if-absent: past 64 KB of answer the server keeps a note in its place, and a write whose answer was lost is answered with it; read as every line written, a row the server passed over stood on the device until the next whole seed",
+      "differs": "the page's insert is a promise that waits for the server's answer, and rejects where it does not say what was written; a native write answered as it was applied, so its rows alone say so",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"insert": "tasks", "docs": [
+          {"priority": 7, "status": "open", "title": "held"}, {"priority": 8, "status": "open", "title": "free"}], "if_absent": true}, "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496}, {"id": 4503599627370497}]},
+          "requests": [{"path": "/batch", "key": "<i1>", "body": [{"params": [7, "open", "held", "<k1>"]}, {"params": [8, "open", "free", "<k2>"]}]}]}},
+        {"do": "answer", "status": 0, "expect": {"pending": 1, "requests": [], "waits": [[250, 325]]}},
+        {"do": "fire", "expect": {"pending": 1, "requests": [{"path": "/batch", "key": "<i1>", "lines": 2}]}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"idempotent": "the first answer was 70000 bytes, more than is kept"}, "expect": {
+          "pending": 0, "refused": [], "status_error": null, "rows": {"tasks": [{"id": 1}, {"id": 2}]}}, "expect_js": {
+          "error": "the server kept no answer that says what the write made"}},
+        {"do": "change", "seq": 5, "puts": [{"id": 4, "key": "<k2>", "priority": 8, "status": "open", "title": "free"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4, "title": "free"}]}}}
+      ]
+    },
+    {
       "name": "an insert that refuses a held id gets a key and a temporary id, as an insert does",
       "covers": "fennecql-writing.html#insert-and-put: a document naming no id makes a new row on the server, matched by its key",
       "steps": [
