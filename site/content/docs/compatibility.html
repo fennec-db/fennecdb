@@ -336,7 +336,10 @@ as a break:</p>
     <code>400</code> now, nothing done, naming what the route takes
     (<a href="sharding-reference.html#whole">Sharding reference</a>): a
     node's <code>promote?lineage=</code> and <code>reclaim?dry_run=1</code>
-    among them, whose query strings no change reads. So is a body or a
+    among them, whose query strings no change reads, and a
+    <code>dry_run</code> in the body of a node's <code>promote</code>,
+    <code>follow</code>, <code>freeze</code> or <code>reclaim</code>, which
+    pass over any other member they do not know. So is a body or a
     query string on a replica's <code>/_replication/promote</code>.</li>
   <li><b>A stop whose last writes are not on disk exits 1.</b>
     <code>fennec-server</code> exited 0 where its final sync failed, a file's
