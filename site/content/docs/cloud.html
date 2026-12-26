@@ -439,7 +439,7 @@ command is written out in a one-line <code>Dockerfile</code>:</p>
 CMD ["--http", "[::]:8080", "--file", "/data/data.fennec", "--sync", "250", "--max-memory", "340"]</pre>
 
 <pre data-lang="toml" data-label="fly.toml">app = "my-fennec"
-primary_region = "ams"
+primary_region = "fra"
 
 # The default is 5 s; 300 s is the most it takes.
 kill_timeout = 60
@@ -473,7 +473,7 @@ kill_timeout = 60
   cpus = 1</pre>
 
 <pre data-lang="bash">fly apps create my-fennec
-fly volumes create fennec_data --region ams --size 10
+fly volumes create fennec_data --region fra --size 10
 TOKEN=$(openssl rand -hex 32)     # keep it: Fly never shows a secret again
 fly secrets set FENNEC_HTTP_TOKEN="$TOKEN"
 fly deploy --ha=false
