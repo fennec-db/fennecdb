@@ -160,12 +160,15 @@ as a break:</p>
     <code>2026-01-01</code>, was 2024, and a time with an offset of
     <code>+99:00</code> or a year of two digits was some other time, in a
     request and an import too. A letter after a <code>\</code> lost it,
-    <code>'C:\Users'</code>; <code>\u00e9</code>, <code>\b</code> and
-    <code>\f</code> are JSON's now
+    <code>'C:\Users'</code>, and so did a pattern's <code>%</code>:
+    <code>like '50\%'</code> took <code>500 euros</code>.
+    <code>\u00e9</code>, <code>\b</code> and <code>\f</code> are JSON's now
     (<a href="fennecql.html#escapes">Statements</a>). <code>1M</code> was a
     minute in <code>@ttl</code>, <code>bucket</code> and <code>every</code>.
-    A text or a parameter as a key of <code>order</code> or
-    <code>group</code> ordered nothing, and a <code>limit</code> beside
+    A text, a parameter, a number with no <code>by</code> or an expression
+    naming no field as a key of <code>order</code> or <code>group</code>
+    ordered nothing, <code>del jobs order 1 desc limit 1</code> taking the
+    row of the lowest <code>id</code>, and a <code>limit</code> beside
     SQL's <code>select count(*) from t</code>, or in the query string
     <code>?select=count(*)&amp;limit=1</code>, counted that many rows. A
     parameter's default of another type, a json field's <code>j.*</code>, in
@@ -247,7 +250,10 @@ as a break:</p>
     $1</code> with a form's <code>"5"</code> deleted them all; wrote the
     first of two documents handed to <code>insert docs $1</code>; and called
     a <code>@unique</code> asked for over a <code>@hash</code> indexed
-    already. Now the field is a 404 before a row is read, a
+    already. Now the field is a 404 before a row is read, a value the row's
+    field cannot hold and a function there is none of are refused over no
+    rows and at an upsert's first document as they were at its first
+    conflict, a
     <a href="fennecql-schema.html#kinds">field ordered beside a value of
     another kind</a> 400 on every route, in a shape and in
     <code>fennec import --where</code>, a parameter
@@ -255,11 +261,19 @@ as a break:</p>
     names and is not given, 400 at <code>/query</code>, in <code>run</code>
     and in MCP's <code>search</code> — a batch's statements still share a
     list — and <a href="fennecql-indexes.html#two-indexes"><code>if not
-    exists</code></a> 409 where a <code>@unique</code> or a <code>@ttl</code>
-    asked for is not what stands. A named statement defined before opens as
+    exists</code></a> 409 where a <code>@unique</code>, a <code>@ttl</code>, an
+    <code>@hnsw</code>'s metric or an <code>@text</code>'s words asked for are
+    not what stands. A named statement defined before opens as
     it was, and is refused so when it is called, run by the clock or by a
     hook; one bound to writes runs as it did, and the server names it on
-    stderr as it opens the file. The native library reads its
+    stderr as it opens the file. So is a migration of a <a
+    href="javascript.html#schema">schema declared in code</a> where it is
+    still to run: a database that ran it opens as it did, and one made new
+    from the schema records it without running it, but one last opened before
+    it was written is refused, <code>migration 3: …</code>, and its text
+    cannot be mended, the databases that ran it holding it to what it was.
+    Take such a database past it with the release you wrote it on, then open
+    it with 1.0, trying both on a copy first. The native library reads its
     parameters, an open's flags and a sync's configuration whole or refuses
     them, and makes no file named <code>:memory:</code>
     (<a href="mobile.html#abi">The C ABI</a>).</li>

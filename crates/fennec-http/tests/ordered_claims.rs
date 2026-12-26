@@ -762,8 +762,10 @@ fn a_deny_list_over_an_ordered_rule_holds_out_what_main_did() {
 
 /// A value the rule writes is held as a claim of its kind is: quoted, `level
 /// <= '3'` was below every int's rank and read every row, and a year alone,
-/// which reads as no time, was past every time. To read, to delete and to
-/// insert, over a declared field, a path and a call.
+/// which reads as no time, was past every time. To read, to delete, to
+/// update and to insert, over a declared field, a path and a call. What a
+/// statement is refused for in its own words, a rule's stop neither the
+/// server's start nor what the token asks beside them.
 #[test]
 fn a_rule_ordering_by_a_value_of_another_kind_gives_no_row() {
     let rows = "[{level: 1, at: \"2020-05-01\", tier: \"a\", meta: {level: 1}}, \
@@ -788,8 +790,8 @@ fn a_rule_ordering_by_a_value_of_another_kind_gives_no_row() {
     ];
     let (mut policy, mut setup) = (String::new(), Vec::new());
     for (c, rule, ..) in rules {
-        policy.push_str(&format!("{c} read,insert,delete where {rule}\n"));
-        let fields = "level int @sorted, at timestamp, tier text, meta json";
+        policy.push_str(&format!("{c} read,insert,update,delete where {rule}\n"));
+        let fields = "level int @sorted, at timestamp, tier text, meta json, note text";
         setup.push(format!("create collection {c} ({fields})"));
         setup.push(format!("put {c} {rows}"));
     }
@@ -799,6 +801,14 @@ fn a_rule_ordering_by_a_value_of_another_kind_gives_no_row() {
     for (c, rule, given, lets_in) in rules {
         let count = n.query(&t, &format!("get {c} count")).1;
         assert_eq!(count, format!(r#"[{{"count":{given}}}]"#), "{rule}");
+        let set = n.query(&t, &format!("set {c} {{note: 'x'}} where id > 0"));
+        assert_eq!(set, (200, format!(r#"{{"affected":{given}}}"#)), "{rule}");
+        let (status, body) = n.query(&t, &format!("get {c} where level <= '3'"));
+        assert_eq!(status, 400, "{rule}: {body}");
+        assert!(
+            body.contains("`level` is int, and '3' is text"),
+            "{rule}: {body}"
+        );
         let (status, body) = n.query(&t, &format!("del {c} where id > 0"));
         let gone = format!(r#"{{"affected":{given}}}"#);
         assert_eq!((status, body), (200, gone), "{rule}");
