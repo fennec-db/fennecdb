@@ -4104,7 +4104,14 @@ impl Store {
         fresh.cleared.clone_from(&self.dropped);
         let reclaims = self.reclaims();
         let mut out = Vec::new();
+        #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
         fresh.reserve(self.index.len());
+        // Up to the last id: with room for as many as there are, a table some of
+        // whose first rows were deleted outgrew it.
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        if self.ids_near() {
+            fresh.reserve(self.next_id as usize);
+        }
         let mut copied = 0u64;
         for (id, loc) in self.index.walk(0) {
             ask(copied)?;
@@ -4161,10 +4168,78 @@ impl Store {
             head.push(OP_PUT);
             put_uvarint(&mut head, id);
             put_uvarint(&mut head, payload.len() as u64);
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            if let Some(kept) = self.frame_kept(loc, &head) {
+                out.write_kept(kept)?;
+                continue;
+            }
             out.write(&head)?;
             out.write(payload)?;
         }
         Ok(())
+    }
+
+    /// The frame of the record at `loc` where it lies, `head` before its
+    /// payload as [`Self::write_live`] would write it, for a Durable Object's
+    /// image to hold rather than copy ([`Self::write_image`]): the live
+    /// records copied beside the store were the largest part of an image, and
+    /// what it had no room for near the memory's end. None for one too short
+    /// to be worth its place in the image's list.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    fn frame_kept(&self, loc: Loc, head: &[u8]) -> Option<crate::engine::Kept> {
+        if loc.len < 128 {
+            return None;
+        }
+        let (whole, off) = match loc.seg & MAPPED != 0 {
+            true => {
+                let at = ((loc.seg & !MAPPED) as u64) << 32 | loc.off as u64;
+                (&self.base.as_ref()?.0, at as usize)
+            }
+            false => (&self.segments.get(loc.seg as usize)?.data, loc.off as usize),
+        };
+        let at = off.checked_sub(head.len())?;
+        (whole.get(at..off)? == head).then(|| crate::engine::Kept {
+            whole: whole.clone(),
+            at,
+            len: head.len().saturating_add(loc.len as usize),
+        })
+    }
+
+    /// Whether a compact's copy lays the ids out in an array, the first within the
+    /// gap it begins over and the rest near one another.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    fn ids_near(&self) -> bool {
+        let first = self.index.walk(0).next().map_or(0, |(id, _)| id);
+        first <= MAX_DENSE_GAP && self.next_id <= 4 * self.index.len() as u64
+    }
+
+    /// The bytes a compact's copy lays the ids out in: 12 an id of the array's, or
+    /// a map's as it doubles, 25 a slot beside half of them. In the map a table
+    /// of 300 000 whose first quarter was deleted took 9.8 MB for the 2.7 of its
+    /// ids, asked of nothing, and its compact stopped the module.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn ids_room(&self) -> usize {
+        match self.ids_near() {
+            true => self.next_id as usize * 12,
+            false => (self.index.len() * 8 / 7).next_power_of_two() * 38,
+        }
+    }
+
+    /// Whether a compact in a Durable Object's module has anything to win of
+    /// the store: dead records, or values of a dropped field. The rest is
+    /// copied for nothing, with no room for it near the memory's end.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn worth_compacting(&self) -> bool {
+        self.dead_bytes > 0 || self.reclaims()
+    }
+
+    /// The bytes the store's own segments hold of the memory, and the bytes of
+    /// the image a load kept where it reads records from one, which every store
+    /// it made shares (`Database::frames_held`).
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn frames_held(&self) -> (usize, usize) {
+        let own = self.segments.iter().map(|s| s.data.capacity()).sum();
+        (own, self.base.as_ref().map_or(0, |(b, _)| b.capacity()))
     }
 
     /// [`Self::write_live`]'s bytes into a compact's file: where `out` asks

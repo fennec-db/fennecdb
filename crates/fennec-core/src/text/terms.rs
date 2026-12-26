@@ -398,9 +398,11 @@ impl<'a> Key<'a> {
     }
 }
 
-/// Room in `v` for `more` elements more, doubled here where it is full, or
+/// Room in `v` for `more` elements more, grown here where it is full, or
 /// `false`, the module short (`engine/room.rs`), where a Durable Object's
-/// memory has none. A few words more doubled the table whole, 2.4 MB to 4.7,
+/// memory has none. By a quarter, not doubled: of the 47 MB the index of
+/// 27 000 rows of 60 words came to, a third was room no document had taken.
+/// A few words more doubled the table whole, 2.4 MB to 4.7,
 /// or the lists of the words every row holds, all at one row, past the
 /// reserve: at 262 000 rows of three words, 6.4 MB stored, each insert into
 /// the collection stopped the module, and after each opening again the next
@@ -408,14 +410,14 @@ impl<'a> Key<'a> {
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 #[inline(always)]
 fn room<T>(v: &mut Vec<T>, more: usize) -> bool {
-    v.capacity() - v.len() >= more || doubled(v, more)
+    v.capacity() - v.len() >= more || grown(v, more)
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 #[cold]
 #[inline(never)]
-fn doubled<T>(v: &mut Vec<T>, more: usize) -> bool {
-    let held = v.try_reserve(more).is_ok();
+fn grown<T>(v: &mut Vec<T>, more: usize) -> bool {
+    let held = v.try_reserve_exact(more.max(v.len() / 4)).is_ok();
     if !held {
         crate::engine::set_short(true);
     }
@@ -427,7 +429,7 @@ fn doubled<T>(v: &mut Vec<T>, more: usize) -> bool {
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 fn holds<T>(n: usize) -> bool {
     let mut v: Vec<T> = Vec::new();
-    let held = doubled(&mut v, n);
+    let held = grown(&mut v, n);
     std::hint::black_box(&v);
     held
 }
@@ -436,12 +438,16 @@ fn holds<T>(n: usize) -> bool {
 /// memory has no room for.
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 impl Shard {
-    /// Room for a word of `n` bytes more, not in the table yet.
+    /// Room for a word of `n` bytes more, not in the table yet; none once the
+    /// module is short: an array grown from the reserve left nothing for the
+    /// lists of the row's next words, two dozen bytes each, and the first search
+    /// of a table filled until it was refused stopped the module there, at every
+    /// opening again.
     #[inline(always)]
     fn takes(&mut self, n: usize) -> bool {
         let more = (self.slots.len() * 2).max(GROUP);
-        let held = (fits(self.len() + 1, self.slots.len())
-            || holds::<u64>(more) && holds::<u8>(more))
+        let held = !crate::engine::short()
+            && (fits(self.len() + 1, self.slots.len()) || holds::<u8>(more * 9))
             && room(&mut self.bytes, n + 5)
             && (!self.free.is_empty() || room(&mut self.ones, 1));
         self.missed |= !held;
@@ -452,15 +458,19 @@ impl Shard {
     #[inline(always)]
     fn takes_doc(&mut self, s: usize) -> bool {
         let p = place_of(self.slots[s]);
-        let held = match p.list {
-            true => {
-                let l = &mut self.lists[p.i];
-                room(&mut l.docs, 1) && room(&mut l.tfs, 1)
-            }
-            false => {
-                (!self.spare.is_empty() || room(&mut self.lists, 1)) && room(&mut self.free, 1)
-            }
-        };
+        let held = !crate::engine::short()
+            && match p.list {
+                true => {
+                    let l = &mut self.lists[p.i];
+                    let was = l.bytes();
+                    let held = room(&mut l.docs, 1) && room(&mut l.tfs, 1);
+                    self.heap = self.heap + l.bytes() - was;
+                    held
+                }
+                false => {
+                    (!self.spare.is_empty() || room(&mut self.lists, 1)) && room(&mut self.free, 1)
+                }
+            };
         self.missed |= !held;
         held
     }

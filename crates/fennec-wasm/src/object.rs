@@ -64,17 +64,45 @@ impl Held {
 }
 
 /// What the memory keeps free of what is held as a block that adds lands, and 16
-/// bytes a row of the collection holding the most ([`opens_again`]).
+/// bytes a row of the collection holding the most ([`opens_again`]): the 4 MiB
+/// held aside, the module's own 2, and what a load leaves in pieces, which came
+/// to 7.6 MB at most over what it held at its height.
 const TO_OPEN: usize = 8 << 20;
 
-/// Whether what is stored would open again in as much memory. A load holds it
-/// whole as it makes the rest, doubles its lists with all of it there, where
-/// the writes doubled them with half, and lays the ids out again beside the
-/// ids, in the pieces their doubling left: filled to the memory's end by writes
-/// each answered 200, a database of 2 097 000 small rows did not open in the 64
-/// MiB it was written in, nor one of 1 899 000 with 8 bytes a row kept.
-fn opens_again(db: &Database) -> bool {
-    RESERVE.spares(TO_OPEN.saturating_add(db.most_documents().saturating_mul(16)))
+/// What of the memory is never a statement's: the reserve, and the module's own.
+#[cfg(target_arch = "wasm32")]
+const ASIDE: usize = 6 << 20;
+
+/// Whether what is stored, and `adds` bytes with it, would open again in as
+/// much memory.
+///
+/// A load holds what is stored whole and makes the rest beside it, which is no
+/// more than the module holds beside its own records: it makes no index but the
+/// graphs, of the vectors a document holds last alone. So it takes what is held
+/// now with the bytes stored in the place of the records held
+/// (`Database::stored_and_held`), and never less than what is held: a compact
+/// still has to be made of it. Counted as what is held alone, 3 000 rows of 768
+/// dimensions written over 10 750 times, 42 MB stored, opened no more.
+///
+/// Beside that a load doubles its lists with all of it there, where the writes
+/// doubled them with half, and lays the ids out again beside the ids, in the
+/// pieces their doubling left: filled to the memory's end by writes each answered
+/// 200, a database of 2 097 000 small rows did not open in the 64 MiB it was
+/// written in, nor one of 1 899 000 with 8 bytes a row kept.
+fn opens_again(db: &Database, adds: u64) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    let more = {
+        let (stored, held) = db.stored_and_held(adds);
+        stored.saturating_sub(held)
+    };
+    // Natively the tests' alone, whose memory has no bound.
+    #[cfg(not(target_arch = "wasm32"))]
+    let more = {
+        let _ = adds;
+        0
+    };
+    let rows = db.most_documents().saturating_mul(16);
+    RESERVE.spares(TO_OPEN.saturating_add(rows).saturating_add(more))
 }
 
 /// The bytes kept keys take (`_idempotency`).
@@ -110,6 +138,11 @@ fn live_limit(most: u64, db: &Database) -> Limit {
         };
         let live = rows(db) + now;
         if landing.grows && most > 0 && live > most && live > last.load(Relaxed) {
+    // The bytes the rows came to where their words were last found to have no
+    // room, and what the module held then: not built again, for a second and more,
+    // at each write after it, while the rows are no fewer and the memory no freer.
+    #[cfg(target_arch = "wasm32")]
+    let unread = (AtomicU64::new(u64::MAX), AtomicU64::new(0));
             // A quota's refusal names its kind before its words, which a
             // server answers apart (`fennec_http::quota::split`).
             return Err(format!(
@@ -117,7 +150,24 @@ fn live_limit(most: u64, db: &Database) -> Limit {
                  delete rows, or raise the limit"
             ));
         }
-        if landing.grows && !opens_again(db) {
+        #[cfg(target_arch = "wasm32")]
+        if landing.grows {
+            let used = RESERVE.used.load(Relaxed) as u64;
+            let still = live >= unread.0.load(Relaxed)
+                && used.saturating_add(1 << 20) > unread.1.load(Relaxed);
+            if still || !db.readable(TO_OPEN - ASIDE) {
+                if !still {
+                    unread.0.store(live, Relaxed);
+                    unread.1.store(used, Relaxed);
+                }
+                return Err(
+                    "the module's memory has no room for the words the text would be \
+                     searched by: delete rows, or raise the memory"
+                        .into(),
+                );
+            }
+        }
+        if landing.grows && !opens_again(db, landing.adds) {
             return Err(no_room_to_open());
         }
         declared.store(now, Relaxed);
@@ -181,6 +231,11 @@ pub(crate) fn opened(db: &mut Database) -> Held {
 
 /// The bytes in front of an answer's body: its length after the first four,
 /// then its status (`u16`), what [`WROTE`], [`REPLAYED`] and [`SEQ`] say (a
+    #[cfg(target_arch = "wasm32")]
+    engine::set_asks(
+        |n| RESERVE.spares(n.saturating_add(ASIDE)),
+        || RESERVE.take(core::arch::wasm32::memory_size(0)),
+    );
 /// byte, and one of 0), and the change it was answered at (`f64`).
 const HEAD: usize = 16;
 
@@ -1243,7 +1298,7 @@ impl Key {
                  has no room for this one: send the write without a key, or raise the limit"
             )));
         }
-        match opens_again(db) {
+        match opens_again(db, body.len() as u64) {
             true => Ok(()),
             false => Err(engine::refused()),
         }
