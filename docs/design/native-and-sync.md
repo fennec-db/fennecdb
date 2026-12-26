@@ -673,6 +673,15 @@ server lists it, and that a release of the app with a later client reads it
 own release or an earlier one lists nothing it does not read, and its
 collection is made of the one text it always was, asked once.
 
+It is 6 752 bytes of the native library for armv7 Android, 12 304 for x86_64
+macOS and 16 for aarch64 macOS (3 514 848 -> 3 514 864), whose 16 KiB pages
+had room for its 9.5 KB of code; and 0.8 KB brotli of a page's bundle that
+syncs (33 153 -> 34 011 bytes, minified by esbuild). No event but a schema's
+pays: a change of one row was 80 649 instructions of the library's before and
+80 613 after, a write and its answer 562 758 and 563 249, a seed of 10 000
+rows 215.8 and 215.4 million, and in node 20 000 changes 6.46 and 6.45
+billion.
+
 Rejected: that collection alone refused -- it is the app's main one, dead
 from the server's next `create index` on; an unknown field left out -- its
 rows name it, and the schema is asked for again at every seed; a text in
