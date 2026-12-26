@@ -2043,9 +2043,9 @@ commit, a sync or a read. A test sends 90 requests to it and to a real
 the tag, of which an object gives none. By seed (`SEEDS=`, `SEED=`), clients
 unchanged write through `front` while all of that happens at once, and at the
 end each write answered as made is there once, each refused as not made is not,
-and each unknown one is there once or not at all: 3 000 seeds were 112 796,
-697 and 8 883 writes over 6 627 resets and 35 933 openings. The module stops before
-or after any export it is asked by, 5 029 times there, refuses an image and
+and each unknown one is there once or not at all: 3 000 seeds were 112 955,
+698 and 8 861 writes over 6 581 resets and 35 745 openings. The module stops before
+or after any export it is asked by, 5 037 times there, refuses an image and
 takes copies in: stopped at a request alone, as it was at first, the seeds passed with
 a write past its commit answered 503, and with a copy so answered. Seed 5120 made
 one twice, by the simulation's own doing: it rang the alarm set for the day a
