@@ -462,14 +462,32 @@ pub(super) fn counts(
         && last.try_reserve(1).is_ok()
 }
 
-/// Room in a read's `rows`, or in the ids it found, for one more, doubled here
-/// where they are full, and for what it holds. 65 798 orders read for their shop's items doubled past
-/// the reserve, given up a few texts before, under 48 MiB and less.
+/// Room in a read's `rows`, in the ids it found or in a list of its body's
+/// (`json.rs`) for one more, doubled here where they are full, and for what it
+/// holds. 65 798 orders read for their shop's items doubled past the reserve,
+/// given up a few texts before, under 48 MiB and less.
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 #[inline(always)]
-pub(super) fn one_more<T>(rows: &mut Vec<T>) -> Result<()> {
+pub(crate) fn one_more<T>(rows: &mut Vec<T>) -> Result<()> {
+    more(rows, 1)
+}
+
+/// The same for `n` laid down at once, a key's ids after another's.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn more<T>(rows: &mut Vec<T>, n: usize) -> Result<()> {
     holds_more()?;
-    rows.try_reserve(1).map_err(|_| no_room_to_read())
+    rows.try_reserve(n).map_err(|_| no_room_to_read())
+}
+
+/// A key's ids in a list of their own, `Bucket::to_vec`, or the read's refusal.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(super) fn ids_of(bucket: &Bucket) -> Result<Vec<DocId>> {
+    let mut ids = held(bucket.len())?;
+    for run in bucket.runs() {
+        ids.extend_from_slice(run);
+    }
+    Ok(ids)
 }
 
 /// Every id of a collection, which a read with no filter reads: listed at
@@ -527,7 +545,7 @@ fn fits(n: usize) -> bool {
 /// Whether the memory has a list of `n` elements in one piece: made, looked at,
 /// or the compiler makes none, and let go of.
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
-fn in_one<T>(n: usize) -> bool {
+pub(super) fn in_one<T>(n: usize) -> bool {
     let mut v: Vec<T> = Vec::new();
     let held = v.try_reserve_exact(n).is_ok();
     std::hint::black_box(&v);

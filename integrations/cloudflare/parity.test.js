@@ -1250,6 +1250,41 @@ test('rows whose keys were written to fall together cost what any others do', { 
   assert.equal(new Set(drawn.calls.map((c) => c.result.join())).size, 4);
 });
 
+// 24 bytes a value, twelve times a body of `1,1,1`: a list of them doubled past
+// what a full module had, and a key's ids laid down for an `in`, and stopped it,
+// as an argument's copies did once the list was read.
+test('a full module refuses a body its memory has no room for the values of', { skip }, async () => {
+  const items = ['1', '""', 'true', '[]', '{}', '{"a":1}', '["a"]'];
+  const said = {};
+  for (const memory of [24 << 20, 48 << 20]) for (const long of [20, 1000]) {
+    const db = await Fennec.open(wasm, { memory });
+    db.run('create collection notes (owner text @hash, j json, w text)');
+    db.run('create statement keep($j json) claims (sub text) as insert notes {owner: $jwt.sub, j: $j} returning id');
+    const rows = Array.from({ length: long > 500 ? 100 : 1000 }, (_, i) => ({ owner: `u${i % 2}`, w: 'x'.repeat(long) }));
+    while (db.request('query', line('insert notes $1', rows)).status === 200);
+    const asked = items.flatMap((item) => {
+      const list = Array(Math.floor(985_000 / (item.length + 1))).fill(item).join();
+      return [
+        [`{"query":"call keep $1","params":[{"j":[${list}]}]}`, { claims: { sub: 'u1' } }],
+        [`{"query":"get notes where id = $1","params":[${list}]}`],
+      ];
+    });
+    asked.push([line("get notes where owner in (get notes where owner = 'u1' select owner limit 1000) count")]);
+    for (const [body, caller] of asked) {
+      let status = 507;
+      try {
+        status = db.request('query', body, caller).status;
+      } catch (e) {
+        // One it had no room to take in is refused before the module reads it.
+        assert.match(e.message, /has no room/);
+      }
+      said[status] = (said[status] ?? 0) + 1;
+    }
+    assert.equal(text(db.request('query', line('get notes where id = 1 count')).body), '[{"count":1}]');
+  }
+  assert.deepEqual(Object.keys(said), ['200', '400', '507'], JSON.stringify(said));
+});
+
 // One user's rows are one key's. In one list, each deleted moved all after it:
 // 250 000 took a module 6 s, and 50 ms without the index.
 test('the rows of one key are deleted in the time their number says', { skip }, async () => {

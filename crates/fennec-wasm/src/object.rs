@@ -78,7 +78,6 @@ impl Held {
 const TO_OPEN: usize = 8 << 20;
 
 /// What of the memory is never a statement's: the reserve, and the module's own.
-#[cfg(target_arch = "wasm32")]
 const ASIDE: usize = 6 << 20;
 
 /// Whether what is stored, and `adds` bytes with it, would open again in as
@@ -578,6 +577,22 @@ struct Asked<'a> {
     named: Params,
 }
 
+/// The bytes a copy of `v` takes.
+fn weighs(v: &Value) -> usize {
+    match v {
+        Value::Text(t) => whole(t.len()),
+        Value::Vector(x) => whole(std::mem::size_of_val(x.as_slice())),
+        Value::List(items) => {
+            whole(std::mem::size_of_val(items.as_slice())) + items.iter().map(weighs).sum::<usize>()
+        }
+        Value::Object(members) => {
+            let each = members.iter().map(|(k, v)| whole(k.len()) + weighs(v));
+            whole(std::mem::size_of_val(members.as_slice())) + each.sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
 /// A parse's refusal as a server words it, its kind said twice.
 fn unparsed(e: Error) -> Error {
     Error::Query(e.to_string())
@@ -640,7 +655,35 @@ impl<'a> Asked<'a> {
         let text = std::slice::from_ref(&a.stmt);
         a.named.held(a.params.len(), text)?;
         a.exactly(db)?;
+        a.copies()?;
         Ok(a)
+    }
+
+    /// Whether the memory holds the copies a statement makes of its values,
+    /// refused before it runs where it does not: a call holds three beside
+    /// the body's -- an argument as its kind reads it, bound to its name, and
+    /// as its field keeps it -- each made whole, with nothing asked between.
+    /// The 24 bytes a value takes are twelve times a body of `1,1,1`: under
+    /// 1 MB of it stopped a full module. By what is held, and as three pieces,
+    /// made, looked at, or the compiler makes none, and let go of: a memory at
+    /// its bound may hold them in no piece as long. A body no copy of which can
+    /// pass a quarter of the reserve is not asked.
+    fn copies(&self) -> Result<()> {
+        if self.body.len() < 64 << 10 {
+            return Ok(());
+        }
+        let n: usize = self.params.iter().map(weighs).sum();
+        if n < RESERVE_LEN / 4 {
+            return Ok(());
+        }
+        let mut three: [Vec<u8>; 3] = Default::default();
+        let held = RESERVE.spares(n.saturating_mul(3).saturating_add(ASIDE))
+            && three.iter_mut().all(|c| c.try_reserve_exact(n).is_ok());
+        std::hint::black_box(&three);
+        match held {
+            true => Ok(()),
+            false => Err(no_room()),
+        }
     }
 
     /// The lists of numbers a json field is handed read again as they were
@@ -996,7 +1039,8 @@ fn lines<'a>(db: &Database, body: &'a str) -> std::result::Result<Vec<Box<Asked<
         found.map_err(|e| stopped(&e, 0, at))?;
     }
     for l in &mut out {
-        l.exactly(db).map_err(|e| refusal(&e))?;
+        let r = l.exactly(db).and_then(|_| l.copies());
+        r.map_err(|e| refusal(&e))?;
     }
     for l in &out {
         l.own_refused().map_err(|e| refusal(&e))?;

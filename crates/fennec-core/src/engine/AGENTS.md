@@ -75,9 +75,10 @@ system's memory, never the reserve's, so a text or a seed the memory cannot
 hold is refused before it runs (`roomIn`). In a Durable Object's module, where any caller
 who reads may ask it, what a read makes of its rows is asked too: once the
 reserve was given up it is refused at its next row, group or value
-(`room::holds_more`), and its lists are asked before they are made
-(`room::holding`, `ordering`, `counts`; [what still stops
-it](../../../../docs/design/js-client.md#an-objects-own-module)), and a block
+(`room::holds_more`), its lists and its body's are asked before they are made
+(`room::holding`, `ordering`, `counts`, `one_more`; [what still stops
+it](../../../../docs/design/js-client.md#an-objects-own-module)), and a long
+body's values for the copies a call makes of them (`Asked::copies`), and a block
 that adds is refused where what is held, or what is stored in the place of the
 records held (`stored_and_held`), leaves no room to open the database again in
 that memory (`opens_again`), or its text's words none (`readable`, which builds

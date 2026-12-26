@@ -377,6 +377,17 @@ const RESERVE_LAYOUT: Layout = match Layout::from_size_align(RESERVE_LEN, 16) {
     Err(_) => panic!("the reserve's layout"),
 };
 
+/// What a piece of `n` bytes takes: its length after it, in eights, sixteen at
+/// the least, as dlmalloc keeps one on wasm32.
+#[cfg(feature = "object")]
+#[inline(always)]
+fn whole(n: usize) -> usize {
+    match n {
+        0 => 0,
+        n => (n.wrapping_add(11) & !7).max(16),
+    }
+}
+
 /// The module's allocator: `A`, and a reserve of [`RESERVE_LEN`] bytes it holds
 /// once its memory is [`RESERVE_FROM`], given up for an allocation `A` has
 /// no room for. A `Vec` that cannot grow aborts, which in a module is a
@@ -522,16 +533,11 @@ impl<A: GlobalAlloc> Reserve<A> {
         bound == 0 || self.used.load(Relaxed).saturating_add(n) <= bound.saturating_add(more)
     }
 
-    /// A piece of `size` bytes more held, or given back: its length after it,
-    /// in eights, sixteen at the least, as dlmalloc keeps one on wasm32. Plain
-    /// loads and stores in the module, which has no threads.
+    /// A piece of `size` bytes more held, or given back. Plain loads and stores
+    /// in the module, which has no threads.
     #[cfg(feature = "object")]
     #[inline(always)]
     fn counts(&self, given: usize, taken: usize) {
-        let whole = |n: usize| match n {
-            0 => 0,
-            n => (n.wrapping_add(11) & !7).max(16),
-        };
         let used = self.used.load(Relaxed).wrapping_add(whole(given));
         self.used.store(used.wrapping_sub(whole(taken)), Relaxed);
     }

@@ -1211,6 +1211,8 @@ fn parse_array_at(s: &str, i: &mut usize, depth: usize, exact: bool) -> Result<V
             }
             break;
         }
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        crate::engine::one_more(&mut items)?;
         items.push(match exact {
             true => parse_exact_at(s, i, depth)?,
             false => parse_value_at(s, i, depth)?,
@@ -1830,6 +1832,8 @@ fn parse_members(
         } else {
             parse_value_at(s, i, depth)?
         };
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        crate::engine::one_more(&mut out)?;
         out.push((key, value));
         #[cfg(not(target_arch = "wasm32"))]
         owed(out.len())?;

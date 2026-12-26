@@ -1439,7 +1439,7 @@ taking an instance already made), 372 bytes of 346 768, 89 under brotli. In the
 crates it is `cfg(all(target_arch = "wasm32", feature = "statements"))`,
 which no other build is, and the page's module holds none of it: built from
 one path before and after, the two are one file but for the line numbers of the
-panics below what the shared sources gained, 372 of them in 927 001 bytes: the
+panics below what the shared sources gained, 375 of them in 927 001 bytes: the
 code and every other section are the same to the byte.
 
 *Why the body goes in and the answer comes out.* An object that parsed a
@@ -1679,7 +1679,13 @@ this module a read asks as well (`room::holds_more`): what it examines, then
 each row, group or value it keeps, refused, 507, once the 4 MiB were given up;
 and what it makes at once before it is made -- a collection's ids, the keys of
 an order, the places it sorts, a facet's values, a group's folds, the list an `in` holds
-and the keys it is looked up by (`room::holding`, `ordering`, `counts`, `one_more`, `Folding::fold_all`). One refusal may
+and the keys it is looked up by, a key's ids and the lists of the body itself
+(`room::holding`, `ordering`, `counts`, `ids_of`, `one_more`,
+`Folding::fold_all`). A body of 64 KiB and more whose values weigh a mebibyte is
+asked for three copies of them before it runs (`Asked::copies`): a value takes 24
+bytes, twelve times a body of `1,1,1`, and a call copies an argument whole, for its
+kind, its name and its field. Of 23 bodies of just under 1 MB sent to each of eight
+modules filled to their end, 54 of 184 had stopped one, and none does. One refusal may
 leave the module *short*, no 4 MiB of it in one piece to hold aside again: the
 next read then had nothing to be refused from, and stopped at its first text.
 Short, it is asked for 64 KiB in one piece before each row, a delete too
@@ -1709,7 +1715,7 @@ held to an object's `answer` of 1 MB, `rows` of a million and `data` of 10 MB:
 | a `@hash` or a `@sorted` index made, no 8 MiB left beside it at 32 | 507 | answered | answered |
 | an `@hnsw` made over the vectors, `int8` | answered | answered | answered |
 | an `@hnsw` made over the vectors as they are | 507 | answered | answered |
-| a row, a text or a million numbers of some 9 MB | 507 | stops | 507, answered |
+| a row, a text or a million numbers of some 9 MB | 507 | 507 | 507, answered |
 
 What is refused has written nothing, the next statement is answered, and the
 rows are those stored, hashed; so they are, opened again, after a stop. The
@@ -1731,14 +1737,15 @@ again by the next search (`Collection::texts_whole`).
 
 *What still stops it*, met by filling and asking, left as it is:
 
-- *A body of some 9 MB*, a text, a row or a million numbers, read at 35 MiB of
-  64: past the 1 MB an object reads (`body`), so no caller of one can send it.
+- *A body of 108 000 names no request has*, or *a `prefix` search of 45 000 words*,
+  each near 1 MB, in a module of 24 MiB filled to its last row: the table the names
+  or the words are looked up in is made unasked. At 32 MiB and more neither did.
 
 A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 342 198 bytes, 586 632 as gzip and 486 406 as brotli,
+*What it weighs.* 1 348 147 bytes, 589 387 as gzip and 488 099 as brotli,
 against 927 001, 386 412 and 319 339 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its

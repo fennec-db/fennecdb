@@ -81,13 +81,13 @@ pub use room::set_asks;
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(not(feature = "vector"), allow(unused_imports))]
 pub(crate) use room::short;
-#[cfg(all(target_arch = "wasm32", feature = "statements"))]
-pub(crate) use room::spares;
 pub use room::{asked_back, read_on, refused, set_short};
 #[cfg(not(target_arch = "wasm32"))]
 pub use room::{charge, give_back, Charged, Values, PAST_VALUES};
 #[cfg(target_arch = "wasm32")]
 pub use room::{no_room_for_answer, no_room_to_read};
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(crate) use room::{one_more, spares};
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -14212,7 +14212,10 @@ impl Database {
             let Some(key) = lookup_key(&c.schema, field, val) else {
                 continue;
             };
+            #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
             let bucket = map.get(&key).map_or_else(Vec::new, Bucket::to_vec);
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            let bucket = map.get(&key).map_or(Ok(Vec::new()), room::ids_of)?;
             if candidates
                 .as_ref()
                 .map(|c| bucket.len() < c.len())
@@ -14287,6 +14290,8 @@ impl Database {
                     if !union.is_empty() {
                         ends.push(union.len());
                     }
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    room::more(&mut union, bucket.len())?;
                     union.extend(bucket.iter());
                     #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                     if union.len() > c.store.len() && met.is_none() {
@@ -14312,7 +14317,11 @@ impl Database {
             // 233 and 166.
             if !ends.is_empty() {
                 ends.push(union.len());
-                match ends.len() <= 8 {
+                let few = ends.len() <= 8;
+                // The merge's second list, as long as the first.
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                let few = few && room::in_one::<DocId>(union.len());
+                match few {
                     true => merge_runs(&mut union, &mut ends),
                     false => union.sort_unstable(),
                 }
