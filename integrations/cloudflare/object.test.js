@@ -319,6 +319,12 @@ test('through the Worker, every status, body and header is the one fennec-server
       for (const body of ['', 'nonsense', '{}', '{"format":9,"collections":[]}']) for (const path of ['/_schema/plan', '/_schema/plan?mode=follow', '/_schema/apply']) await ask('POST', path, body);
       await ask('POST', '/_schema/apply', code('text'), { 'if-match': '"1"' });
       await ask('DELETE', '/_schema');
+      // A query string no path reads: a condition its sender believes was read.
+      for (const path of ['/query?dry_run=true', '/batch?require=1']) await ask('POST', path, '{"query":"del notes"}');
+      for (const s of ['?dry_run=1', '?mode=follow']) await ask('POST', `/_schema/apply${s}`, code('text'));
+      for (const s of ['?mod=follow', '?mode=folow', '?mode', '?mode=follow&mode=follow', '?mode=x&mode=follow', '?mode=follow&x=1']) await ask('POST', `/_schema/plan${s}`, code('text'));
+      for (const s of ['?as=sql', '?for=fennecql', '?as=fennecql&as=json']) await ask('GET', `/_schema${s}`);
+      await q('get notes count');
       // Who asks, and from where.
       for (const authorization of [null, '', 'Bearer', 'Bearer nobody', `bearer ${token}`, `Bearer  ${token}`, 'Basic dDp0', token]) await ask('POST', '/query', '{"query":"get notes"}', { authorization });
       await q('get notes count', undefined, { origin: PAGE });
@@ -426,7 +432,7 @@ test('a user of the app calls named statements with the claims the Worker checke
       [{ query: 'call my_notes $1', params: [{ sub: 'bob' }] }, 400],
       [{ query: 'call nothing $1', params: [{}] }, 404],
       ['{"query":"call my_notes $1","query":"get notes","params":[{}]}', 400],
-      ['{"query":"get notes","sql":"call my_notes $1","params":[{}]}', 403],
+      ['{"query":"get notes","sql":"call my_notes $1","params":[{}]}', 400],
       [{ query: '-- call my_notes $1\nget notes' }, 403],
       [{ query: 'del notes' }, 403],
     ]) {

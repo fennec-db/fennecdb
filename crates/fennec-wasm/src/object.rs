@@ -163,7 +163,9 @@ fn live_limit(most: u64, db: &Database) -> Limit {
             let used = RESERVE.used.load(Relaxed) as u64;
             let still = live >= unread.0.load(Relaxed)
                 && used.saturating_add(1 << 20) > unread.1.load(Relaxed);
-            if still || !db.readable(TO_OPEN - ASIDE) {
+            // In a larger memory too, where its own could be searched.
+            let aside = TO_OPEN - ASIDE + RESERVE.beyond.load(Relaxed);
+            if still || !db.readable(aside) {
                 if !still {
                     unread.0.store(live, Relaxed);
                     unread.1.store(used, Relaxed);
@@ -219,11 +221,15 @@ pub extern "C" fn fennec_hold(handle: u32, answer: f64, rows: f64, data: f64) {
     });
 }
 
-/// Says the most bytes the module's memory may grow to, which its host makes
-/// and the module cannot ask ([`opens_again`]).
+/// Says the bytes the database is to open in, and those the module's memory can
+/// truly grow to, which its host makes and the module cannot ask. A write is
+/// held to the first ([`opens_again`]), a read and a compact to the second: a
+/// database that no longer opens in its own memory is compacted in a larger one,
+/// and asked by its own that compact was refused, the database left there.
 #[no_mangle]
-pub extern "C" fn fennec_bound(bytes: f64) {
+pub extern "C" fn fennec_bound(bytes: f64, room: f64) {
     RESERVE.bound.store(bytes as usize, Relaxed);
+    RESERVE.beyond.store((room - bytes) as usize, Relaxed);
 }
 
 /// What a database opened in this module begins with: held to nothing, the
@@ -233,7 +239,7 @@ pub(crate) fn opened(db: &mut Database) -> Held {
     fennec_ql::install();
     #[cfg(target_arch = "wasm32")]
     engine::set_asks(
-        |n| RESERVE.spares(n.saturating_add(ASIDE)),
+        |n| RESERVE.fits(n.saturating_add(ASIDE)),
         || RESERVE.take(core::arch::wasm32::memory_size(0)),
     );
     let held = Held::default();
@@ -571,22 +577,38 @@ fn unparsed(e: Error) -> Error {
 impl<'a> Asked<'a> {
     /// `fennec_http::api::parse_query`, without the server's cache of texts:
     /// `query`, or else `sql`, and `params`, a list whose elements keep their
-    /// types.
+    /// types, and nothing beside them. An option it does not know would be a
+    /// write made without it: `"require": 1` beside a `del` deleted every row.
     fn read(body: &'a str) -> Result<Asked<'a>> {
         let mut members = json::parse_object_listing(body, "params")?;
-        let mut taken = |name: &str| {
-            let v = members.iter_mut().find(|(k, _)| k == name)?;
-            Some(std::mem::replace(&mut v.1, Value::Null))
+        let given = members.iter().position(|(k, _)| k == "params");
+        let params = match given.map(|i| members.remove(i).1) {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Object(none)) if none.is_empty() => Vec::new(),
+            Some(Value::List(items)) => items,
+            Some(_) => return Err(Error::Query("`params` is a list: [2024, \"rust\"]".into())),
         };
-        let text = match taken("query").or_else(|| taken("sql")) {
-            Some(Value::Text(t)) => t,
+        let unread = |(k, _): &&(String, Value)| !matches!(k.as_str(), "query" | "sql");
+        if let Some((name, _)) = members.iter().find(unread) {
+            return Err(Error::Query(format!(
+                "a body holds `query` and `params`, not `{name}`"
+            )));
+        }
+        // Both its names, one of them null or empty, as a client that writes
+        // out both sends it.
+        if members.len() > 1 {
+            members.retain(|(_, v)| {
+                !matches!(v, Value::Null) && !matches!(v, Value::Text(t) if t.is_empty())
+            });
+        }
+        if members.len() > 1 {
+            let why = "a body names its statement once: `query` or `sql`";
+            return Err(Error::Query(why.into()));
+        }
+        let text = match members.pop() {
+            Some((_, Value::Text(t))) => t,
             Some(_) => return Err(Error::Query("`query` must be text".into())),
             None => return Err(Error::Query("`query` is required".into())),
-        };
-        let params = match taken("params") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::List(items)) => items,
-            Some(v) => vec![v],
         };
         let stmt = fennec_ql::parse_one(&text).map_err(unparsed)?;
         // As `fennec_abi::prepare`: refused where reading it gave the
@@ -1592,7 +1614,7 @@ mod tests {
         )
     }
 
-    /// What `web/fennec.js` hands beside a body (`carried`).
+    /// What `integrations/cloudflare/module.js` hands beside a body (`carried`).
     fn beside(key: Option<&str>, claims: &str) -> Vec<u8> {
         let len = key.map_or(u32::MAX, |k| k.len() as u32);
         let mut out = len.to_le_bytes().to_vec();

@@ -30,10 +30,11 @@ export function stopped(db) {
 
 /**
  * The module over a memory made here, which it cannot say itself how far it
- * may grow, as a `Fennec` with the calls below. `memory` is the bytes it is
- * told it has (`fennec_bound`), by which it refuses, in words, what would
- * leave it no room to answer in; `room`, `memory` where not said, those it
- * can truly grow to (`#recovered`, object.js).
+ * may grow, as a `Fennec` with the calls below. `memory` is the bytes the
+ * database is to open in, by which the module refuses, in words, a write that
+ * would leave it no room to; `room`, `memory` where not said, those it can
+ * truly grow to (`#restored`, object.js), by which it refuses a read or a
+ * compact (`fennec_bound`).
  */
 export async function open(wasm, { memory, room = memory, ...opts } = {}) {
   if (!Fennec[LENT]) throw new FennecError('the @fennecdb/web installed is older than this package takes: install the version it was published with');
@@ -48,7 +49,7 @@ export async function open(wasm, { memory, room = memory, ...opts } = {}) {
   }
   // The 32 pages it begins at are the Makefile's `--initial-memory`.
   const instance = await WebAssembly.instantiate(module, { env: { memory: new WebAssembly.Memory({ initial: 32, maximum: Math.floor(room / 65536) }) } });
-  instance.exports.fennec_bound(memory);
+  instance.exports.fennec_bound(memory, room);
   const db = await Fennec.open(instance, opts);
   const plan = db.checkSchema.bind(db);
   return Object.assign(db, {

@@ -226,6 +226,7 @@ export class FennecObject extends DurableObject {
       throw new Refused(refusal(403, "the schema is the database's token's: a user calls named statements, `call <name> $1` at /query"));
     }
     if (path === '/_health') return this.#request(() => answer(200, '{"ok":true}'));
+    asked(path, url.searchParams);
     const body = method === 'POST' ? await this.#body(request) : null;
     if (path.startsWith('/_schema')) return this.#run(path, (db) => schema(db, path, url.searchParams, body));
     const key = headers.get('idempotency-key') ?? undefined;
@@ -519,6 +520,27 @@ function conditions(headers, method, path) {
   return polled;
 }
 
+/** What each path reads of its query string: one name and its one word, or nothing. */
+const ASKED = { '/_schema': ['as', 'fennecql'], '/_schema/plan': ['mode', 'follow'] };
+
+/**
+ * Refuses a query string the path does not read, in the server's words
+ * (fennec-http's `one_word` and `no_parameters`): passed over, a `?dry_run=true`
+ * beside a write was the write made.
+ */
+function asked(path, given) {
+  const refused = (why) => new Refused(refusal(400, why));
+  const [name, word] = ASKED[path] ?? [];
+  let seen = false;
+  for (const [k, v] of given) {
+    if (!name) throw refused(`\`${path}\` takes no query string: what it ${path === '/_schema/apply' ? 'applies' : 'runs'} is its body`);
+    if (k !== name) throw refused(`\`${path}\` takes \`${name}\` alone, not \`${k}\``);
+    if (seen) throw refused(`\`${name}\` is given twice`);
+    seen = true;
+    if (v !== word && given.size === 1) throw refused(`\`${name}\` is \`${word}\`, not \`${v}\``);
+  }
+}
+
 /** The claims of the user the Worker checked, or undefined for the holder of the database's token. */
 function claimsOf(headers) {
   const text = headers.get(CLAIMS);
@@ -539,10 +561,10 @@ function claimsOf(headers) {
  */
 function schema(db, path, query, body) {
   const done = (status, o, more) => ({ status, body: JSON.stringify(o), seq: null, wrote: false, ...more });
-  const mode = path === '/_schema/apply' ? 'apply' : query.getAll('mode').includes('follow') ? 'follow' : 'plan';
+  const mode = path === '/_schema/apply' ? 'apply' : query.has('mode') ? 'follow' : 'plan';
   try {
     if (path === '/_schema') {
-      const text = query.get('as') === 'fennecql';
+      const text = query.has('as');
       const described = db.describe(text ? 'fennecql' : 'json');
       if (text && described.fennecql) described.fennecql = ID_NOTE + described.fennecql;
       return done(200, described);

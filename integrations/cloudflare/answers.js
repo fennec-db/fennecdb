@@ -122,9 +122,10 @@ export const READS = new RegExp(`${BEFORE}(?:get|select|explain|collections|stat
 
 /**
  * The text of each statement a `/query` or `/batch` body holds, or null where
- * one cannot be read: `query`, or else `sql`, as the server takes them. Of a
- * member given twice `JSON.parse` shows the last alone, and the server
- * refuses it, running nothing.
+ * one cannot be read: `query`, or else `sql`, as the server takes them, the
+ * other null or empty. Of a member given twice `JSON.parse` shows the last
+ * alone, and the server refuses it, as it does both names given, running
+ * nothing.
  */
 export function textsOf(path, body) {
   const text = new TextDecoder().decode(body);
@@ -132,7 +133,7 @@ export function textsOf(path, body) {
   try {
     const texts = lines.map((line) => {
       const { query, sql } = JSON.parse(line);
-      return query === undefined ? sql : query;
+      return query || sql;
     });
     return texts.length && texts.every((t) => typeof t === 'string') ? texts : null;
   } catch {

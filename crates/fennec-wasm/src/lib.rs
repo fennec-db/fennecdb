@@ -383,6 +383,10 @@ struct Reserve<A> {
     /// The most the memory may grow to, as `fennec_bound` was told, or 0.
     #[cfg(feature = "object")]
     bound: std::sync::atomic::AtomicUsize,
+    /// How much further it can truly grow: 0, but in the larger memory a
+    /// database that its own no longer opens is compacted in.
+    #[cfg(feature = "object")]
+    beyond: std::sync::atomic::AtomicUsize,
     /// The bytes handed out and not given back, each piece as the module's
     /// allocator rounds it ([`Reserve::counts`]).
     #[cfg(feature = "object")]
@@ -401,6 +405,8 @@ impl<A: GlobalAlloc> Reserve<A> {
             given: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "object")]
             bound: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "object")]
+            beyond: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(feature = "object")]
             used: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -479,16 +485,27 @@ impl<A: GlobalAlloc> Reserve<A> {
         }
     }
 
-    /// Whether what is held takes no more than `n` bytes less than the memory
-    /// may grow to, `true` where no host said how far. What is held, not what
-    /// the memory grew to, or a piece of it free: a statement that wrote 20 000
-    /// rows again left a memory of 64 MiB at its bound with 25 held and no 8
-    /// in one piece, and asked so, no small write landed until the database was
+    /// Whether what is held takes no more than `n` bytes less than the database
+    /// is to open in, `true` where no host said how much that is. What is held,
+    /// not what the memory grew to, or a piece of it free: a statement that wrote
+    /// 20 000 rows again left a memory of 64 MiB at its bound with 25 held and no
+    /// 8 in one piece, and asked so, no small write landed until the database was
     /// opened again.
     #[cfg(feature = "object")]
     pub(crate) fn spares(&self, n: usize) -> bool {
+        self.within(n, 0)
+    }
+
+    /// The same of the memory as far as it can truly grow.
+    #[cfg(all(feature = "object", target_arch = "wasm32"))]
+    pub(crate) fn fits(&self, n: usize) -> bool {
+        self.within(n, self.beyond.load(Relaxed))
+    }
+
+    #[cfg(feature = "object")]
+    fn within(&self, n: usize, more: usize) -> bool {
         let bound = self.bound.load(Relaxed);
-        bound == 0 || self.used.load(Relaxed).saturating_add(n) <= bound
+        bound == 0 || self.used.load(Relaxed).saturating_add(n) <= bound.saturating_add(more)
     }
 
     /// A piece of `size` bytes more held, or given back: its length after it,
