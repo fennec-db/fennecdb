@@ -89,8 +89,10 @@ let emptied;
 /** The ints past 2^53 a database's module read (`Fennec`'s static block). */
 let met;
 /**
- * A block of a database's statements begun (0), landed (1) or put back (2)
- * (`Fennec`'s static block): what lands a sync's seed in parts as one.
+ * A block of a database's statements begun (0), landed (1) or put back (2),
+ * or a batch's that opens none, read (3) and then run (4), ended by 2
+ * (`Fennec`'s static block, `fennec_block`): `batch`'s, and what lands a
+ * sync's seed in parts as one.
  */
 let block;
 /** Whether a database's module stopped (`Fennec`'s static block). */
@@ -309,6 +311,7 @@ export class Fennec {
     block = (f, op) => {
       const out = JSON.parse(f.#readString(f.#wasm.fennec_block(f.#handle, op)));
       if (out.kind === 'error') throw new FennecError(out.message);
+      return out;
     };
   }
 
@@ -643,7 +646,8 @@ export class Fennec {
    * `FennecHttp.batch` in the page: the same items and answers, one block,
    * each statement with its own parameters. A refusal names its statement
    * (`at`) and how many stayed applied (`completed`): none, but for a
-   * batch holding a `compact`, whose statements run on their own.
+   * batch holding a `compact`, whose statements run on their own -- each
+   * read, and its parameters counted, before the first.
    */
   async batch(items, opts) {
     here(opts, 'batch');
@@ -661,26 +665,30 @@ export class Fennec {
 
   /** The statements in this task -- nothing comes between them -- in a block (`fennec_block`) unless `whole` is false. */
   #batch(list, whole) {
-    const block = (op) => {
-      const out = JSON.parse(this.#readString(this.#wasm.fennec_block(this.#handle, op)));
-      if (out.kind === 'error') throw new FennecError(out.message);
-    };
-    if (whole) block(0);
-    const results = [];
-    try {
+    const each = (made, took) =>
       list.forEach(([sql, params], i) => {
-        let r;
         try {
-          r = this.#run(sql, params, null, true);
+          took(this.#run(sql, params, null, true));
         } catch (e) {
-          throw Object.assign(e, { at: i, completed: whole ? 0 : i });
+          throw Object.assign(e, { at: i, completed: made ? i : 0 });
         }
-        const { kind, rows, facets, count, collections, message } = r;
+      });
+    const results = [];
+    const { asks } = block(this, whole ? 0 : 3);
+    try {
+      if (!whole) {
+        // What one lands stays where a later one is refused, so all are read
+        // first, as a server reads a `/batch`; a module from before this
+        // runs each it is handed.
+        if (asks) each(false, () => {});
+        block(this, 4);
+      }
+      each(!whole, ({ kind, rows, facets, count, collections, message }) => {
         results.push(rows ? (facets ? { rows, facets } : { rows }) : kind === 'affected' ? { affected: count } : collections ? { collections } : { message });
       });
-      if (whole) block(1);
+      block(this, whole ? 1 : 2);
     } catch (e) {
-      if (whole) block(2);
+      block(this, 2);
       throw e;
     } finally {
       if (this.#lives?.size) this.#touch();

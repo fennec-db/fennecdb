@@ -16,13 +16,13 @@ pub mod lexer;
 pub mod parser;
 pub mod sqltypes;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use parser::{named, parse_one_listing, parse_one_naming, read_listed, Listing};
 pub use parser::{
     no_column, parse, parse_exact, parse_facet_list, parse_for, parse_group_list, parse_naming,
     parse_one, parse_one_for, parse_select_list, reading, spans, Body, Reading, Refusal, Rest,
     SelectList, MAX_EXPR_DEPTH,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use parser::{parse_one_listing, read_listed, Listing};
 
 /// The grammar's epoch (`fennec_core::named::GRAMMAR_EPOCH`, beside the
 /// encoder of the tree whose digest a stored statement is held to): raised
@@ -772,8 +772,8 @@ mod tests {
         let n = |q: &str| {
             let (stmts, named) = parse_naming(q).unwrap();
             let walked = stmts.iter().map(Statement::max_param).max();
-            assert_eq!(walked, Some(named), "{q}");
-            named
+            assert_eq!(walked, Some(named.highest as usize), "{q}");
+            named.highest
         };
         assert_eq!(n("get t select a"), 0);
         assert_eq!(n("get t where y >= $1"), 1);
@@ -806,6 +806,34 @@ mod tests {
         assert_eq!(n("put t $1 if absent; set t {a: $3}; get t limit $2"), 3);
         // A text in quotes is one, and a comment none.
         assert_eq!(n("get t where a = '$1' -- as $2"), 0);
+    }
+
+    /// A text's places are counted one by one from `$1` on: counted by the
+    /// highest alone, one it leaves out was hidden by the next.
+    #[test]
+    fn a_place_a_text_leaves_out_is_counted() {
+        for (q, run, highest) in [
+            ("get t", 0, 0),
+            ("get t where a = $1 and b = $1", 1, 1),
+            ("del t where s != '$1' and a > $2", 0, 2),
+            (r#"get t where s = "a\"$7" or a = $1 -- $2"#, 1, 1),
+            ("insert t {a: $1, b: $3}", 1, 3),
+            // In any order, and one named twice.
+            ("get t where a = $3 and b = $1 and c = $2", 3, 3),
+            ("get t where a = $4 and b = $2 and c = $2 and d = $1", 2, 4),
+            ("get t where a = $5 and b = $4 and c = $2 and d = $1", 2, 5),
+            // Between them, a text's statements name its list.
+            (
+                "set t {a: $1} where b = $3; set t {a: $1} where b = $2",
+                3,
+                3,
+            ),
+            // One no list holds asks no room of its own.
+            ("get t where a = $1 and b = $4294967297", 1, u32::MAX),
+        ] {
+            let named = parse_naming(q).unwrap().1;
+            assert_eq!((named.run, named.highest), (run, highest), "{q}");
+        }
     }
 
     /// `limit`, `offset` and a facet's `top` take a parameter wherever they

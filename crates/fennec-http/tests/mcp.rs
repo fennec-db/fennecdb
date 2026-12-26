@@ -954,7 +954,23 @@ fn what_a_tool_refuses_comes_back_for_the_model_to_correct() {
     refused(
         "search",
         r#"{"collection":"docs","text":"fox","filter":"year = $2","params":[1]}"#,
-        "names $2",
+        "the filter names $2, and `params` holds 1 value",
+    );
+    // Its values are counted as a query's are.
+    refused(
+        "search",
+        r#"{"collection":"docs","text":"fox","filter":"title != '$1'","params":["a"]}"#,
+        "`params` holds 1 value, and the filter does not name $1: in quotes, `'$1'` is a text",
+    );
+    refused(
+        "search",
+        r#"{"collection":"docs","text":"fox","filter":"title != '$1' and year > $2","params":["a",0]}"#,
+        "`params` holds 2 values, and the filter does not name $1",
+    );
+    refused(
+        "search",
+        r#"{"collection":"docs","text":"fox","params":["a"]}"#,
+        "`params` holds 1 value, and there is no filter to name $1",
     );
     refused("query", r#"{"query":"del docs"}"#, "query runs reads");
     refused("query", r#"{"query":"get docs where"}"#, "");
@@ -962,7 +978,7 @@ fn what_a_tool_refuses_comes_back_for_the_model_to_correct() {
     refused(
         "query",
         r#"{"query":"get docs where title = '$1'","params":["fox"]}"#,
-        "1 parameter was given and the text names none",
+        "1 parameter was given and the text does not name `$1`",
     );
     // A field ordered beside a value of another kind holds for every row or
     // for none, which a model reads as an answer.

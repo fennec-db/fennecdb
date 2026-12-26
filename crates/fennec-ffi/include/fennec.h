@@ -78,8 +78,8 @@ int32_t fennec_close(uint64_t handle, char **out, size_t *out_len);
 
 /*
  * Runs FennecQL. params: a JSON array for $1, $2 ... (length 0 for none),
- * no longer than the highest the text names: a list of documents for one
- * $1 is one parameter, [[..]]. Anything but an array is refused.
+ * a value for each the text names and none besides: a list of documents for
+ * one $1 is one parameter, [[..]]. Anything but an array is refused.
  * vectors: the parameters that are vectors, as f32s -- for each, its place
  * and its length as little-endian uint32s, then its values -- where the
  * JSON holds null; NULL for none. A place with its top bit set

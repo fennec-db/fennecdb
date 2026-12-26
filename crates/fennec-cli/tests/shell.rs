@@ -234,6 +234,32 @@ fn a_binding_over_lines_reads_as_one_statement() {
     assert_eq!(count(&f, ""), 6);
 }
 
+/// The shell hands no parameters over: a `$1` it is typed is refused, where
+/// over no rows it was an answer. A definition's are its calls'.
+#[test]
+fn a_parameter_the_shell_has_none_for_is_refused() {
+    let d = Dir::new("unbound");
+    let f = d.notes();
+    for sql in [
+        "get notes where topic = 99 and posted = $1",
+        "del notes where topic = 99 and posted = $1",
+        "del notes; get notes where topic = 99 and posted = $1",
+    ] {
+        let out = c(&f, sql);
+        assert!(!out.status.success(), "{sql}");
+        let err = text(&out.stderr);
+        assert!(err.contains("parameter $1 is not bound"), "{sql}: {err}");
+    }
+    let out = c(
+        &f,
+        "create statement by_topic($topic int) as get notes where topic = $topic count; \
+         call by_topic {topic: 4}",
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains('3'), "{}", text(&out.stdout));
+    assert_eq!(count(&f, ""), 5);
+}
+
 /// A statement run by the clock, written over lines -- its schedule, its
 /// unit on a line of its own, its zone and its body each going on with the
 /// next line -- reads whole, and is refused once, in the engine's words:

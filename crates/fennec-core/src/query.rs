@@ -4833,49 +4833,88 @@ impl Expr {
     }
 }
 
-/// A text's list of parameters, `given` of them, held to the highest `$n`
-/// it names: a longer one is refused, where `insert docs $1` handed `[a, b]`
-/// wrote `a` and said nothing of `b`, and `del docs where s != '$1'`, whose
-/// `$1` is a text, took every row. Asked once of a whole text, by each way
-/// in that is handed one with a list of its own -- `/query`, a page's and an
-/// app's run -- and never of one of its statements, which name each a part
-/// of it, nor of a batch's, whose statements may share a list. `named` is
-/// `Statement::max_param`'s, or the text's tokens'
-/// (`fennec_ql::parse_naming`), and `text` its statements, for the refusal's
-/// words.
-#[inline]
-pub fn none_spare(named: usize, given: usize, text: &[Statement]) -> Result<()> {
-    match given > named {
-        true => Err(spare(named, given, text)),
-        false => Ok(()),
-    }
+/// The places of a list a text names, worked out once a parse
+/// (`fennec_ql::parse_naming`): what the list handed over with it is held to
+/// before any of it runs, a compare for a statement kept. Two counts in a
+/// `u32` each, a place past one, which no list holds, its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Params {
+    /// How many it names from `$1` on, none left out.
+    pub run: u32,
+    /// The highest it names: past `run` where it leaves one before it out.
+    pub highest: u32,
 }
 
-#[cold]
-#[inline(never)]
-fn spare(named: usize, given: usize, text: &[Statement]) -> Error {
-    let given = match given {
-        1 => "1 parameter was".to_string(),
-        n => format!("{n} parameters were"),
-    };
-    // Said to a text that takes documents alone: a `get` writes none.
-    let docs = |s: &Statement| {
-        matches!(
-            s,
-            Statement::Put {
-                docs_param: Some(_),
-                ..
-            }
-        )
-    };
-    let hint = match text.iter().any(docs) {
-        true => ": a list of documents is one parameter, `[docs]`",
-        false => "",
-    };
-    Error::Query(match named {
-        0 => format!("{given} given and the text names none: in quotes, `'$1'` is a text"),
-        n => format!("{given} given and the text names {n}{hint}"),
-    })
+impl Params {
+    /// A list of the text's own, `given` values, held to one for each place
+    /// it names and none besides. `insert docs $1` handed `[a, b]` wrote `a`
+    /// and said nothing of `b`; `del docs where s != '$1'`, whose `$1` is a
+    /// text, took every row, and counted by the highest `$n` alone the `$2` of
+    /// `s != '$1' and a > $2` hid it; and one too few was an error at the
+    /// first row that asked for it, and an answer over none. Asked of a whole
+    /// text, by each way in that is handed one with a list of its own --
+    /// `/query`, a page's and an app's run -- and never of one of its
+    /// statements, which name each a part of it. `text` is them, for the
+    /// refusal's words.
+    #[inline]
+    pub fn held(self, given: usize, text: &[Statement]) -> Result<()> {
+        match given == self.run as usize && self.run == self.highest {
+            true => Ok(()),
+            false => Err(self.miscounted(given, text)),
+        }
+    }
+
+    /// A list the statements of a batch may share, `given` values, held to
+    /// what one of them names: the rest is another's to name.
+    #[inline]
+    pub fn found(self, given: usize) -> Result<()> {
+        match self.highest as usize <= given {
+            true => Ok(()),
+            false => Err(self.missing(given)),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn miscounted(self, given: usize, text: &[Statement]) -> Error {
+        let run = self.run as usize;
+        if given <= run {
+            return self.missing(given);
+        }
+        // One value past the text's documents: a `get` writes none.
+        let docs = |s: &Statement| {
+            matches!(
+                s,
+                Statement::Put {
+                    docs_param: Some(i),
+                    ..
+                } if *i < run
+            )
+        };
+        let spare = run.saturating_add(1);
+        let hint = match text.iter().any(docs) {
+            true => "a list of documents is one parameter, `[docs]`".to_string(),
+            false => format!("in quotes, `'${spare}'` is a text"),
+        };
+        let given = match given {
+            1 => "1 parameter was".to_string(),
+            n => format!("{n} parameters were"),
+        };
+        Error::Query(format!(
+            "{given} given and the text does not name `${spare}`: {hint}"
+        ))
+    }
+
+    /// The first value missing of `given`, or past a place left out the
+    /// highest named.
+    #[cold]
+    #[inline(never)]
+    fn missing(self, given: usize) -> Error {
+        unbound(match given < self.run as usize {
+            true => given,
+            false => (self.highest as usize).saturating_sub(1),
+        })
+    }
 }
 
 /// The documents parameter `i` holds for `put <collection> $i`: an object,

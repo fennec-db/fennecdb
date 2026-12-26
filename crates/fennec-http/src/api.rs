@@ -32,7 +32,7 @@
 use crate::http::{Method, Request, Response};
 use fennec_core::json;
 use fennec_core::prelude::*;
-use fennec_core::query::{none_spare, too_deep, AndChain, Pick, MAX_EXPR_DEPTH};
+use fennec_core::query::{too_deep, AndChain, Params, Pick, MAX_EXPR_DEPTH};
 use std::sync::Arc;
 
 /// Query keys that are read as clauses rather than as filters. A field with
@@ -911,10 +911,16 @@ fn filter_with(
 
 /// `where=` is a free FennecQL expression, so that conditions which do not fit
 /// the query-string pattern (function calls, `or` groups) can be expressed
-/// too: a condition alone ([`lone_condition`]).
+/// too: a condition alone ([`lone_condition`]). A request hands no list over
+/// with it, so a `$1` it names is refused here, over no rows too.
 fn parse_expr(schema: &Schema, raw: &str) -> Result<Expr> {
     match lone_condition(schema, raw) {
-        Ok(Some(e)) => Ok(e),
+        Ok(Some(e)) => {
+            if raw.contains('$') {
+                fennec_ql::named(raw)?.held(0, &[])?;
+            }
+            Ok(e)
+        }
         Ok(None) => Err(Error::Query(
             "`where` takes only a condition, no clauses".into(),
         )),
@@ -1843,27 +1849,32 @@ struct Seen {
     /// The text read as written, where its shard kept it ([`Cached::exact`]).
     exact: Option<Arc<Statement>>,
     listing: Option<fennec_ql::Listing>,
-    /// What its shard kept of what it says ([`Said`]).
-    said: Option<Said>,
+    said: Said,
 }
 
-/// What a text says that its request is held to before it runs, worked out
-/// once where the text is kept: walked again each time, it was 2% of a `set`
-/// by id. A word, each of a `/batch`'s lines holding one.
-#[derive(Clone, Copy)]
+/// What a text says that its request is held to before it runs, worked out as
+/// the text is parsed, and once where it is kept: walked again each time, it
+/// was 2% of a `set` by id. Each of a `/batch`'s lines holds one.
+#[derive(Clone, Copy, Default)]
 struct Said {
-    /// The highest `$n` it names (`none_spare`), or `u32::MAX`, a list no
-    /// request holds.
-    named: u32,
-    /// Whether it may compare by order ([`orders`]).
+    /// The places it names of the list it is sent with.
+    named: Params,
+    /// Whether it may compare by order ([`orders`]): one too long to keep is
+    /// asked its kinds.
     orders: bool,
 }
 
 impl Query {
-    /// Whether its text may compare by order, and so is asked its kinds: one
-    /// too long to keep is.
+    /// Whether its text may compare by order, and so is asked its kinds.
     pub fn orders(&self) -> bool {
-        self.seen.said.is_none_or(|s| s.orders)
+        self.seen.said.orders
+    }
+
+    /// A `/batch`'s line's list held to the places its text names: every one
+    /// is there, and what it does not name may be another line's, which share
+    /// a list by our own recipe.
+    pub fn found(&self) -> Result<()> {
+        self.seen.said.named.found(self.params.len())
     }
 }
 
@@ -1963,6 +1974,10 @@ pub fn parse_query(body: &str) -> Result<Query> {
             crate::timing::parsed();
             fennec_ql::parse_one_listing(&sql)
                 .map(|(stmt, listing)| {
+                    seen.said = Said {
+                        named: listing.named,
+                        orders: true,
+                    };
                     seen.listing = Some(listing);
                     Arc::new(stmt)
                 })
@@ -1984,7 +1999,7 @@ pub fn parse_query(body: &str) -> Result<Query> {
                     Ok(stmt)
                 }
                 _ => parsed_by(&sql, hash).map(|(stmt, said)| {
-                    seen.said = Some(said);
+                    seen.said = said;
                     stmt
                 }),
             }
@@ -2079,7 +2094,7 @@ impl Found {
                 stmt: None,
                 exact: None,
                 hint: Some(hint),
-                said: None,
+                said: Said::default(),
             }),
             false => cached(text, hash),
         };
@@ -2096,7 +2111,7 @@ struct Hit {
     stmt: Option<Arc<Statement>>,
     exact: Option<Arc<Statement>>,
     hint: Option<Arc<[usize]>>,
-    said: Option<Said>,
+    said: Said,
 }
 
 /// A text sent alone with its list ([`alone`]).
@@ -2108,16 +2123,12 @@ pub struct Alone {
 }
 
 /// A `POST /query` body, or the one MCP's tools make of theirs, read as a
-/// json field needs it ([`exactly`]) and refused a parameter its text does
-/// not name (`none_spare`): a `/batch`'s lines may share a list, and are
-/// read without.
+/// json field needs it ([`exactly`]), its list the text's own, a value for
+/// each place it names and none besides (`Params::held`).
 pub fn alone(db: &std::sync::RwLock<Database>, body: &str) -> Result<Alone> {
     let q = parse_query(body)?;
-    if !q.params.is_empty() {
-        let named = (q.seen.said).map_or_else(|| q.stmt.max_param(), |s| s.named as usize);
-        none_spare(named, q.params.len(), std::slice::from_ref(&*q.stmt))?;
-    }
-    let orders = q.orders();
+    let Said { named, orders } = q.seen.said;
+    named.held(q.params.len(), std::slice::from_ref(&*q.stmt))?;
     let (stmt, params) = exactly(db, body, q)?;
     Ok(Alone {
         stmt,
@@ -2507,7 +2518,7 @@ fn cached(text: &str, hash: u64) -> Option<Hit> {
             stmt: Some(Arc::clone(&c.stmt)),
             exact: c.exact.clone(),
             hint: c.hint.clone(),
-            said: Some(c.said),
+            said: c.said,
         })
 }
 
@@ -2597,9 +2608,11 @@ fn parse_text(text: &str) -> Result<Arc<Statement>> {
 /// [`parsed`], `text` -- of a kept length -- found in no shard: parsed, and
 /// kept.
 fn parsed_by(text: &str, hash: u64) -> Result<(Arc<Statement>, Said)> {
-    let stmt = parse_text(text)?;
+    crate::timing::parsed();
+    let (stmt, named) = fennec_ql::parse_one_naming(text).map_err(unparsed)?;
+    let stmt = Arc::new(stmt);
     let said = Said {
-        named: u32::try_from(stmt.max_param()).unwrap_or(u32::MAX),
+        named,
         orders: orders(text),
     };
     let mut shard = PARSED[shard_of(hash)]

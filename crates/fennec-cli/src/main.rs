@@ -1098,8 +1098,15 @@ fn human(n: usize) -> String {
 }
 
 fn run(db: &mut Database, src: &str) -> bool {
-    // A list of numbers for a json field read as written.
-    let stmts = match fennec_ql::parse_for(db, src) {
+    // A list of numbers for a json field read as written. The shell hands no
+    // parameters over: a `$1` was an answer where no row was asked it.
+    let read = fennec_ql::parse_for(db, src).and_then(|stmts| {
+        if src.contains('$') {
+            fennec_ql::parse_naming(src)?.1.held(0, &stmts)?;
+        }
+        Ok(stmts)
+    });
+    let stmts = match read {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: {e}");

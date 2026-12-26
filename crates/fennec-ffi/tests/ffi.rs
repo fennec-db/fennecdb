@@ -244,30 +244,55 @@ fn a_field_beside_another_kind_and_a_parameter_unnamed_are_refused() {
         let at = at.map(|i| format!(r#""at":{i}"#));
         assert!(at.is_none_or(|at| said.contains(&at)), "{sql}: {said}");
     }
-    // Nor a list longer than the text names, in a read and in a write; the
-    // whole text's, its statements each naming a part.
+    // Nor a list that is not the text's own, place for place, in a read and
+    // in a write; the whole text's, its statements each naming a part. One
+    // the next hides was passed over, one too few an answer over no rows, and
+    // what runs beside the database was asked nothing.
     for (sql, params, why) in [
         (
             "put t $1",
             r#"[{"a":8},{"a":9}]"#,
-            "2 parameters were given and the text names 1: a list of documents is one \
-             parameter, `[docs]`",
+            "2 parameters were given and the text does not name `$2`: a list of documents \
+             is one parameter, `[docs]`",
         ),
         (
             "get t where a = 1 count",
             "[1]",
-            "1 parameter was given and the text names none",
+            "1 parameter was given and the text does not name `$1`: in quotes, `'$1'` is a text",
+        ),
+        (
+            "del t where '$1' != 'x' and a > $2",
+            r#"["y", 0]"#,
+            "2 parameters were given and the text does not name `$1`: in quotes",
         ),
         (
             "set t {a: $1} where a = $1; set t {a: $2} where a = $2",
             "[1, 2, 3]",
-            "3 parameters were given and the text names 2",
+            "3 parameters were given and the text does not name `$3`",
+        ),
+        (
+            "get t where a = 99 and a < $1",
+            "",
+            "parameter $1 is not bound",
+        ),
+        (
+            "set t {a: $1}; del t where a = 99 and a < $2",
+            "[1]",
+            "parameter $2 is not bound",
+        ),
+        ("compact", "[1]", "the text does not name `$1`"),
+        ("compact t", "[1]", "the text does not name `$1`"),
+        (
+            "create index on t (a) @sorted",
+            "[1]",
+            "the text does not name `$1`",
         ),
     ] {
         let (code, said) = query_with(h, sql, params, &[]);
         assert_eq!(code, FENNEC_QUERY, "{sql}: {said}");
         assert!(said.contains(why), "{sql}: {said}");
     }
+    query(h, "create index on t (a) @sorted", "");
     query(
         h,
         "set t {a: $1} where a = $1; set t {a: $2} where a = $2",

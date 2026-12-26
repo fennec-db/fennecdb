@@ -1039,31 +1039,48 @@ cost.
 
 ## Parameters counted
 
-**A list longer than its text names is refused** (`query::none_spare`):
-more parameters than the text's highest `$n`, as PostgreSQL, SQLite's
-drivers and the builders' own `raw()` refuse a count that does not match.
-Too few were refused already (`parameter $2 is not bound`). `db.run('insert
-docs $1', docs)`, the list one `[..]` short, wrote the first document and
-answered 1, and nothing showed it while the list held one; `del docs where a
-!= '$1'`, its `$1` a text in quotes, deleted every row.
+**A text's list holds a value for each place the text names, and none
+besides** (`query::Params`), as PostgreSQL, SQLite's drivers and the
+builders' own `raw()` hold it. `db.run('insert docs $1', docs)`, the list one
+`[..]` short, wrote the first document and answered 1, and nothing showed it
+while the list held one; `del docs where a != '$1'`, its `$1` a text in
+quotes, deleted every row. Each place is asked, not the highest alone: the
+`$2` of `a != '$1' and b > $2` hid the `$1` that is a text, and the same rows
+went, where PostgreSQL says it could not tell the type of `$1`. One missing
+was refused at the first row that asked for it and answered over none
+(`del docs where a = 9 and b = $2`, no row's `a` 9): a refusal that hung on
+the rows, and the same compare asks it before one is read.
 
-The count is the whole text's, asked once where a text is handed a list of
-its own: `/query`'s body and what MCP's `query` and `write` make of theirs
-(`api::alone`), a page's and an app's `run` (`fennec_abi::run_text`,
-`checked`). Never a statement at a time in the engine: a text of several
-names a part of the list in each, and a call's body, a block's statement and
-a token's rewritten `put $1` are handed another's. Nor a batch, over HTTP or
-in a page, whose lines share one list by our own recipe
-([Transfers](../../site/content/docs/fennecql-writing.html)) -- the page's
-runs each statement through the same call, so it is told by the block it
-opened (`Database::in_block`), and a page's batch holding a `compact`,
-which runs its statements each on its own, is counted a statement at a time.
-A native replica's text of two writes goes as two `/batch` lines, each with
-the whole list, and stands. The highest is the text's tokens'
-(`fennec_ql::parse_naming`), 0.3 KB of the browser module where a walk of the
-statement is 2.6. A server walks the statement (`Statement::max_param`) once,
-as it parses a text it keeps, and keeps the answer beside it (`Said`); one
-too long to keep is walked at each request that brings parameters.
+The count is the whole text's, asked before any of it runs, where a text is
+handed a list of its own: `/query`'s body and what MCP's `query` and `write`
+make of theirs (`api::alone`), a page's and an app's `run` as its text is
+read (`fennec_abi::prepare`) -- before the native library runs a lone
+`compact` or `create index` beside the database, which was asked nothing --
+and MCP's `search` of its filter. A query string's `where` and the shell have
+no list, and refuse a `$1` (`fennec_ql::named`). Never a statement at a time
+in the engine: a text of several names a part of the list in each, and a
+call's body, a block's statement and a token's rewritten `put $1` are handed
+another's.
+
+Nor a batch, over HTTP or in a page, whose lines share one list by our own
+recipe ([Transfers](../../site/content/docs/fennecql-writing.html)): a line
+is asked that the places it names are there (`Params::found`), every line
+before the first runs, since what a batch holding a `compact` landed stays.
+What it leaves out is another's to name, or nobody's, which is not asked. Who
+runs the batch says it is one, a page to its module by `fennec_block`
+(`Lines`), never the open block, which a batch holding a `compact` has none
+of: its lines were counted as texts of their own, and a list they shared was
+refused at the first that left a value out, those before it landed. A native
+replica's text of two writes goes as a `/batch`, each line with the whole
+list, though one line is left of it (`insert tasks $1 if absent; set ...`,
+its `$1` an empty list): sent to `/query`, the list held what the line did
+not name.
+
+The places are the text's tokens' (`fennec_ql::parse_naming`), 0.3 KB of the
+browser module where a walk of the statement is 2.6: how many from `$1` on,
+none left out, and the highest. A server works them out as it parses a text
+and keeps them beside one it keeps (`Said`), so a request pays two compares.
+A definition's are its calls', and none of the text's.
 
 ## alter collection
 

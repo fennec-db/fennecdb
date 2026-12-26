@@ -196,7 +196,8 @@ answer says so.</p>
 <p>Each line brings its own <code>params</code>, and <code>$1</code> is its
 line's. A line may bring more than its text names, so every line of a
 transfer can carry the one list they all draw on (<a
-href="/docs/fennecql-writing#transfers">Transfers</a>).</p>
+href="/docs/fennecql-writing#transfers">Transfers</a>). One that brings
+fewer stops the batch before its first line runs.</p>
 
 <p>A statement that matches no row is no error, and the batch goes on. To
 make a count a condition, end the write with <code>require N</code>: unless

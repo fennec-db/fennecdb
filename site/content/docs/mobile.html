@@ -1008,8 +1008,9 @@ JSON as their <code>f32</code>s, each its place and length first; a place
 with its top bit set (<code>FENNEC_VECTOR_EXACT</code>) says each
 <code>f32</code> is the number the caller had, and a list of numbers takes
 it as it came. An error holding <code>"exact":[places]</code> asks for
-those parameters again inside the JSON. The JSON is an array, no longer
-than the text names. <code>fennec_open</code> refuses a bit it does not know
+those parameters again inside the JSON. The JSON is an array, a value for
+each <code>$n</code> the text names and none besides.
+<code>fennec_open</code> refuses a bit it does not know
 and a file named <code>:memory:</code>, <code>FENNEC_MISUSE</code>: a
 database in memory is <code>fennec_open_memory</code>'s.</p>
 

@@ -76,7 +76,12 @@ list's first item.
 
 **[`limit`, `offset` and `top` take a parameter, read where the plan reads
 them](../../docs/design/fennecql.md#count-parameters)** (`Count::at`); a value is
-refused as its literal is (`Select::check_counts`). What a statement makes
+refused as its literal is (`Select::check_counts`). [A text's
+list](../../docs/design/fennecql.md#parameters-counted) holds a value for each
+place the text names and none besides, asked before any of it runs by each way
+in handed one, a new one too (`query::Params::held`); a batch's lines may share
+a list, and are asked `Params::found`, all of them before the first runs, by
+who runs the batch, never by an open block. What a statement makes
 for one row -- a `+`'s text, a marked text, a `set`'s copies of the row's
 own values -- [is at most 16 MiB](../../docs/design/crates.md#limits)
 (`query::MAX_MADE`), a tag 1 024 bytes, and over all its rows 256 MiB past

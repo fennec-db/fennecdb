@@ -1109,7 +1109,7 @@ owes its line.
 
 A text with no `<`, no `>` and no `between` compares nothing by order, and
 over HTTP is asked nothing (`api::orders`): its parsed statement's shard
-keeps that beside it, with the highest `$n` it names (`Said`). The fuzz
+keeps that beside it, with the places it names (`Said`). The fuzz
 target `fennecql` holds it, a tree that compares by order (`compares_kinds`)
 coming of a text that says so.
 

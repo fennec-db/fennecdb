@@ -854,7 +854,8 @@ fn fennecql(data: &[u8]) {
     // The tokens' count of the parameters is the trees'.
     if let Ok((read, named)) = fennec_ql::parse_naming(&text) {
         let walked = read.iter().map(Statement::max_param).max();
-        assert!(walked.unwrap_or(0) <= named);
+        assert!(walked.unwrap_or(0) <= named.highest as usize);
+        assert!(named.run <= named.highest);
     }
     // A query string's lists, each read from its first token as no
     // statement is: a `>` there was read at the place before 0

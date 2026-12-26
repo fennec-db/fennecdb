@@ -842,6 +842,30 @@ fn a_batch_with_a_schema_change_lands_none_of_it() {
     assert!(out.contains("\"completed\":2"), "{out}");
     let (_, rows) = call(h.port, "GET", "/tasks?key=eq.k", None, &[]);
     assert!(rows.contains("kept"), "{rows}");
+
+    // Every line's parameters are counted before the first runs, whose write
+    // stayed under a line refused for the one it lacked; its lines may share
+    // a list, as any batch's.
+    let lacking = concat!(
+        r#"{"query":"put tasks {key: $1}","params":["l"]}"#,
+        "\n",
+        r#"{"query":"compact"}"#,
+        "\n",
+        r#"{"query":"set tasks {title: $2} where key = $1","params":["nobody"]}"#,
+    );
+    let (st, out) = post(h.port, "/batch", lacking);
+    assert_eq!(st, 400, "{out}");
+    assert!(out.contains("parameter $2 is not bound"), "{out}");
+    assert!(out.contains("\"completed\":0,\"at\":2"), "{out}");
+    let (_, rows) = call(h.port, "GET", "/tasks?key=eq.l", None, &[]);
+    assert_eq!(rows.trim(), "[]");
+    let shared = lacking
+        .replace(r#"["l"]"#, r#"["l", "t"]"#)
+        .replace("nobody\"", "l\", \"t\"");
+    let (st, out) = post(h.port, "/batch", &shared);
+    assert_eq!(st, 200, "{out}");
+    let (_, rows) = call(h.port, "GET", "/tasks?key=eq.l&select=title", None, &[]);
+    assert_eq!(rows.trim(), r#"[{"title":"t"}]"#);
 }
 
 #[test]

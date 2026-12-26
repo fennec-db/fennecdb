@@ -3366,10 +3366,12 @@ fn a_field_goes_before_the_paths_into_it() {
     }
 }
 
-/// More parameters than a text names are refused at `/query` with nothing
+/// A parameter the text does not name is refused at `/query` with nothing
 /// written: `put articles $1` handed two documents wrote the first and
 /// answered 200, and `'$1'` in quotes is a text, which every row differs
-/// from. A `/batch`'s lines may share one list, each naming its part of it.
+/// from, whether or not a `$2` follows. One missing is refused too, where it
+/// was an answer over no rows. A `/batch`'s lines may share one list, each
+/// naming its part of it.
 #[test]
 fn a_parameter_no_text_names_is_refused_but_in_a_batch() {
     let h = start(Config::default());
@@ -3379,19 +3381,39 @@ fn a_parameter_no_text_names_is_refused_but_in_a_batch() {
         (
             "put articles $1",
             r#"[{"title":"a"},{"title":"b"},{"title":"c"}]"#,
-            "3 parameters were given and the text names 1: a list of documents is one parameter, \
-             `[docs]`",
+            "3 parameters were given and the text does not name `$2`: a list of documents is \
+             one parameter, `[docs]`",
         ),
         (
             "del articles where title != '$1'",
             r#"["a"]"#,
-            "1 parameter was given and the text names none: in quotes, `'$1'` is a text",
+            "1 parameter was given and the text does not name `$1`: in quotes, `'$1'` is a text",
         ),
         (
-            "get articles where year > $2 limit 1",
+            "del articles where title != '$1' and year > $2",
+            r#"["a", 0]"#,
+            "2 parameters were given and the text does not name `$1`: in quotes, `'$1'` is a text",
+        ),
+        (
+            "insert articles {title: $1, year: $3}",
+            r#"["a", 1, 2]"#,
+            "3 parameters were given and the text does not name `$2`",
+        ),
+        (
+            "get articles where year > $1 and year > $2 limit 1",
             "[1, 2, 3, 4]",
             // And no more: a `get` takes no documents to be told of.
-            "4 parameters were given and the text names 2\"}",
+            "4 parameters were given and the text does not name `$3`: in quotes",
+        ),
+        (
+            "del articles where title = 'nobody' and year > $1",
+            "[]",
+            "parameter $1 is not bound",
+        ),
+        (
+            "del articles where title = $1 and year > $2",
+            r#"["nobody"]"#,
+            "parameter $2 is not bound",
         ),
     ] {
         // Counted as its text is read, then as its kept statement is.
@@ -3402,9 +3424,9 @@ fn a_parameter_no_text_names_is_refused_but_in_a_batch() {
         }
     }
     assert_eq!(post(r#"{"query":"get articles order id"}"#).body, before);
-    // As many as the highest named, whichever it names; and none.
+    // One for each place, in whatever order it names them; and none.
     for body in [
-        r#"{"query":"get articles where year > $2 limit 1","params":["", 0]}"#,
+        r#"{"query":"get articles where year > $2 and title != $1 limit 1","params":["", 0]}"#,
         r#"{"query":"get articles limit 1","params":[]}"#,
         r#"{"query":"put articles $1","params":[[{"title":"a"},{"title":"b"}]]}"#,
     ] {
@@ -3422,6 +3444,35 @@ fn a_parameter_no_text_names_is_refused_but_in_a_batch() {
         )),
     );
     assert_eq!(r.status, 200, "{}", r.body);
+    // A query string has no list, and a `$1` it writes names nothing.
+    for (method, path, body) in [
+        (
+            "GET",
+            "/articles?where=title%20=%20'nobody'%20and%20year%20=%20$1",
+            None,
+        ),
+        (
+            "DELETE",
+            "/articles?where=title%20=%20'nobody'%20and%20year%20=%20$1",
+            None,
+        ),
+        (
+            "PATCH",
+            "/articles?where=title%20=%20'nobody'%20and%20year%20=%20$1",
+            Some(r#"{"year":1}"#),
+        ),
+    ] {
+        let r = call(h.port, method, path, body);
+        assert_eq!(r.status, 400, "{method}: {}", r.body);
+        assert!(
+            r.body.contains("parameter $1 is not bound"),
+            "{method}: {}",
+            r.body
+        );
+    }
+    let r = get(h.port, "/articles?where=title%20!=%20'$1'%20limit%20");
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert_eq!(get(h.port, "/articles?where=title%20!=%20'$1'").status, 200);
 }
 
 /// `limit $n`, `offset $n` and `top $n` over `/query` and a `/batch` line

@@ -23,15 +23,11 @@ use fennec_core::collate;
 use fennec_core::engine::Places;
 use fennec_core::json;
 use fennec_core::prelude::*;
-use fennec_core::query::none_spare;
 
 /// A text and its parameters, read and not yet run.
 pub struct Prepared {
     pub stmts: Vec<Statement>,
     pub params: Vec<Value>,
-    /// The highest `$n` the text names, which its parameters are held to
-    /// ([`none_spare`]).
-    pub named: usize,
 }
 
 /// Why a statement was not answered.
@@ -75,21 +71,32 @@ impl From<Error> for Refused {
 }
 
 /// Reads the text and its parameters, with no database at hand: a caller
-/// behind a lock does it before taking one.
+/// behind a lock does it before taking one. The list is the text's own, and
+/// holds a value for each place it names and none besides (`Params::held`),
+/// asked here, before any way a text goes on from: a lone `compact`, which
+/// the native library runs beside the database, was handed any.
 #[inline(always)]
 pub fn prepare(sql: &str, params_src: &str, vectors: &[u8]) -> Result<Prepared> {
+    prepare_of(sql, params_src, vectors, false)
+}
+
+/// [`prepare`], `shared` where the text is a batch's statement: its list may
+/// be the batch's, and hold what the others name. Said by who runs the batch,
+/// never read off an open block: one holding a `compact` opens none.
+#[inline(always)]
+pub fn prepare_of(sql: &str, params_src: &str, vectors: &[u8], shared: bool) -> Result<Prepared> {
     let params = json::parse_params(params_src).and_then(|p| with_vectors(p, vectors))?;
     let (stmts, named) = fennec_ql::parse_naming(sql)?;
+    match shared {
+        true => named.found(params.len())?,
+        false => named.held(params.len(), &stmts)?,
+    }
     // In the browser module, refused where the reading gave the reserve up
     // after the readers' last look: the call asks it back before it runs
     // the statement, which would then read on with no reserve.
     #[cfg(target_arch = "wasm32")]
     fennec_core::engine::read_on()?;
-    Ok(Prepared {
-        stmts,
-        params,
-        named,
-    })
+    Ok(Prepared { stmts, params })
 }
 
 /// The top bit of a vector's place ([`with_vectors`]): its sender marks so a
@@ -345,11 +352,6 @@ fn run_text(
     p: &Prepared,
     mut run: impl FnMut(&mut Database, &Statement, &[Value], usize) -> Result<Response>,
 ) -> std::result::Result<Response, Refused> {
-    // Inside a block the text is one of a page's batch, whose statements may
-    // share a list (`Fennec.batch`).
-    if !db.in_block() {
-        none_spare(p.named, p.params.len(), &p.stmts)?;
-    }
     let block = p.stmts.len() > 1 && p.stmts.iter().all(|s| s.fits_block());
     if block {
         db.begin()?;
@@ -408,13 +410,11 @@ pub fn reads(db: &Database, p: &Prepared) -> bool {
     p.stmts.iter().all(|s| db.reads(s))
 }
 
-/// What [`execute`] holds a text to before it runs any of it, for a caller
-/// running it otherwise -- [`query`], a pin, a sync's write -- whose
-/// statements change no schema, so that all are asked first: no parameter
-/// the text does not name (`none_spare`), and each field it compares by
-/// order beside its own kind (`Database::kinds_held`).
+/// What [`execute`] holds each statement to as it comes to it, for a caller
+/// running them otherwise -- [`query`], a pin, a sync's write -- whose
+/// statements change no schema, so that all are asked first: each field
+/// compared by order beside its own kind (`Database::kinds_held`).
 pub fn checked(db: &Database, p: &Prepared) -> std::result::Result<(), Refused> {
-    none_spare(p.named, p.params.len(), &p.stmts)?;
     for (at, s) in p.stmts.iter().enumerate() {
         if let Err(e) = db.kinds_held(s, &p.params) {
             let at = (p.stmts.len() > 1).then_some(at);

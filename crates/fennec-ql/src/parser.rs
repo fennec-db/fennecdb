@@ -473,6 +473,8 @@ pub struct Listing {
     /// in order are the lexer's, and each put in its place as written is
     /// what [`parse_exact`] makes of the text, nothing else differing.
     whole: bool,
+    /// The places the text names ([`parse_naming`]).
+    pub named: Params,
 }
 
 /// What a parse notes beside its tree ([`Listing`]): nothing in the
@@ -607,17 +609,89 @@ pub fn parse(src: &str) -> Result<Vec<Statement>> {
     statements(src, tokenize(src)?, false, Noting::off()).map(|(s, _)| s)
 }
 
-/// [`parse`], and the highest `$n` the text names, which a list handed over
-/// with it is held to (`query::none_spare`): off its tokens, a word each,
-/// where the walk of its trees (`Statement::max_param`) was 2.6 KB of the
-/// browser module.
-pub fn parse_naming(src: &str) -> Result<(Vec<Statement>, usize)> {
+/// [`parse`], and the places the text names of a list handed over with it,
+/// which the list is held to ([`Params::held`]). A definition's are its calls',
+/// numbered in its own body, and none of them the text's.
+pub fn parse_naming(src: &str) -> Result<(Vec<Statement>, Params)> {
     let toks = tokenize(src)?;
-    let named = toks.iter().fold(0, |n: usize, t| match t.tok {
-        Tok::Param(i) => n.max(i.saturating_add(1)),
-        _ => n,
-    });
-    statements(src, toks, false, Noting::off()).map(|(s, _)| (s, named))
+    #[cfg_attr(not(feature = "statements"), allow(unused_mut))]
+    let mut named = named_in(&toks);
+    let (stmts, _) = statements(src, toks, false, Noting::off())?;
+    #[cfg(feature = "statements")]
+    if named.highest > 0 && (stmts.iter()).any(|s| matches!(s, Statement::CreateStatement(_))) {
+        named = named_beside(src, &stmts)?;
+    }
+    Ok((stmts, named))
+}
+
+/// [`parse_one`], and the places it names as [`parse_naming`] counts them:
+/// what a server keeps of a text.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn parse_one_naming(src: &str) -> Result<(Statement, Params)> {
+    let (stmts, named) = parse_naming(src)?;
+    Ok((one(stmts)?, named))
+}
+
+/// The places a condition alone names, as [`parse_naming`] counts a text's:
+/// what is read of a request's `where`, and of an agent's filter.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn named(src: &str) -> Result<Params> {
+    Ok(named_in(&tokenize(src)?))
+}
+
+/// The places `toks` name: off the tokens, a word each, where a walk of the
+/// trees (`Statement::max_param`) was 2.6 KB of the browser module.
+fn named_in(toks: &[Token]) -> Params {
+    let places = || {
+        toks.iter().filter_map(|t| match t.tok {
+            Tok::Param(i) => Some(i),
+            _ => None,
+        })
+    };
+    let (mut run, mut highest, mut past) = (0usize, 0usize, 0usize);
+    for i in places() {
+        highest = highest.max(i.saturating_add(1));
+        // Counts of the text's tokens, which a `usize` holds.
+        #[allow(clippy::arithmetic_side_effects)]
+        if i > run {
+            past += 1;
+        } else if i == run {
+            run += 1;
+        }
+    }
+    // Named in turn, as in most texts, that is all. Else every place past
+    // them was counted, so the first left out is among as many: `$4294967295`
+    // asks for no more room than the text has tokens.
+    if highest > run {
+        let mut seen = vec![false; past];
+        for i in places() {
+            let at = i.checked_sub(run).and_then(|at| seen.get_mut(at));
+            if let Some(at) = at {
+                *at = true;
+            }
+        }
+        run = run.saturating_add(seen.iter().take_while(|s| **s).count());
+    }
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    Params {
+        run: count(run),
+        highest: count(highest),
+    }
+}
+
+/// [`parse_naming`]'s places of a text holding a definition: its other
+/// statements', each off its own tokens.
+#[cfg(feature = "statements")]
+#[cold]
+#[inline(never)]
+fn named_beside(src: &str, stmts: &[Statement]) -> Result<Params> {
+    let mut toks = Vec::new();
+    for ((from, to), s) in spans(src)?.into_iter().zip(stmts) {
+        if !matches!(s, Statement::CreateStatement(_)) {
+            toks.extend(tokenize(src.get(from..to).unwrap_or_default())?);
+        }
+    }
+    Ok(named_in(&toks))
 }
 
 /// [`parse_one`], and the lists of numbers its `put`'s documents give a
@@ -625,15 +699,22 @@ pub fn parse_naming(src: &str) -> Result<(Vec<Statement>, usize)> {
 /// reads a text too long to keep with (`api::parse_query`). A `put` or an
 /// `insert` is read as [`parse_one`] reads it, the lexer keeping each
 /// list's numbers as written as it reads them ([`crate::lexer::Kept`]); any
-/// other statement is [`parse_one`]'s, with no lists.
+/// other statement is [`parse_one`]'s, with no lists. Either's names the
+/// places it names too ([`Listing::named`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse_one_listing(src: &str) -> Result<(Statement, Listing)> {
     let head = src.trim_start().as_bytes();
     let word = |w: &[u8]| head.len() > w.len() && head[..w.len()].eq_ignore_ascii_case(w);
     if !(word(b"put") || word(b"insert")) {
-        return Ok((parse_one(src)?, Listing::default()));
+        let (stmt, named) = parse_one_naming(src)?;
+        let listing = Listing {
+            named,
+            ..Listing::default()
+        };
+        return Ok((stmt, listing));
     }
     let (toks, kept) = crate::lexer::tokenize_kept(src)?;
+    let named = named_in(&toks);
     let noting = Noting {
         on: true,
         ..Noting::off()
@@ -642,6 +723,7 @@ pub fn parse_one_listing(src: &str) -> Result<(Statement, Listing)> {
     let listing = Listing {
         whole: noting.unnoted == 0,
         kept,
+        named,
     };
     Ok((one(stmts)?, listing))
 }

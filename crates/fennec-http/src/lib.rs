@@ -5473,14 +5473,22 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
         Ok(b) => b,
         Err(_) => return Response::error(400, "the body is not UTF-8"),
     };
-    let mut sent = SentLines::Unasked;
-    let stmts = match api::parse_batch(body).and_then(|s| {
-        let kept = |q: &api::Query| q.orders().then(|| Arc::clone(&q.stmt));
-        sent = as_sent(who, s.iter().any(api::Query::orders), || {
-            s.iter().map(kept).collect()
-        });
-        api::exactly_batch(db, body, s)
-    }) {
+    let lines = match api::parse_batch(body) {
+        Ok(lines) => lines,
+        Err(e) => return error_response(&e),
+    };
+    // Every line's parameters before the first runs, whose writes a batch
+    // holding a `compact` leaves where a later line is refused.
+    for (at, line) in lines.iter().enumerate() {
+        if let Err(e) = line.found() {
+            return batch_stop(api::stop_of(&e), 0, at);
+        }
+    }
+    let kept = |q: &api::Query| q.orders().then(|| Arc::clone(&q.stmt));
+    let sent: SentLines = as_sent(who, lines.iter().any(api::Query::orders), || {
+        lines.iter().map(kept).collect()
+    });
+    let stmts = match api::exactly_batch(db, body, lines) {
         Ok(v) => v,
         Err(e) => return error_response(&e),
     };
