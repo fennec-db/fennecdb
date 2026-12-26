@@ -657,9 +657,9 @@ test('a module that stops as an image is made keeps nothing of the write that as
 
 test('a poll may begin with a comment', { skip }, async () => {
   await over(Tenant, async ({ begun, query }) => {
-    await begun(NOTES, 'create statement all() as get notes');
+    await begun(NOTES, 'create statement every() as get notes');
     const polled = (text, params) => query(text, params, { 'if-none-match': '"0"' });
-    for (const text of ['-- the rows\nget notes count', '# the rows\n  get notes count', '-- its name\ncall all']) assert.equal((await polled(text)).status, 200, text);
+    for (const text of ['-- the rows\nget notes count', '# the rows\n  get notes count', '-- its name\ncall every']) assert.equal((await polled(text)).status, 200, text);
     for (const text of ['-- get notes\nput notes {n: 1}', '-- all\ncreate collection t (n int)']) assert.equal((await polled(text)).status, 400, text);
     assert.equal((await query('get notes count')).text, '[{"count":0}]');
   });
@@ -1094,6 +1094,7 @@ async function run(seed, counts) {
   const app = front({ object: 'TENANT', token: () => token, claims: (t) => (t.startsWith('user-') ? { sub: t.slice(5) } : null) });
   const client = (t = token) => new FennecHttp('https://db.example/t/acme', { token: t, fetch: (url, init) => app.fetch(new Request(url, init), { TENANT }) });
   const at = opened.length;
+  trap.called.clear();
   try {
     clock.install();
     Math.random = d.next;
@@ -1161,13 +1162,13 @@ async function run(seed, counts) {
 
     // The schema first, tried until it is there: it may be made and unheard of.
     const home = client();
+    const copy = d.chance(0.3) ? await copied('create collection of_the_copy (n int)') : null;
     const setUp = async () => {
-      if (d.chance(0.3)) {
-        const bucket = await copied('create collection of_the_copy (n int)');
+      if (copy) {
         for (let n = 0, there = false; !there; n++) {
           assert.ok(n < 50);
           // Told unknown, it may be there: into a database none is taken.
-          there = await actor.call((o) => o.take(bucket)).catch((e) => /is taken into an empty object/.test(e.message));
+          there = await actor.call((o) => o.take(copy)).catch((e) => /is taken into an empty object/.test(e.message));
         }
         counts.taken++;
       }
@@ -1181,7 +1182,9 @@ async function run(seed, counts) {
         });
       }
     };
-    await drive(track(setUp()));
+    const ready = track(setUp());
+    await drive(ready);
+    await ready;
 
     /** What each write was told: `made`, `not`, or `maybe`. */
     const writes = [];
@@ -1333,7 +1336,7 @@ async function run(seed, counts) {
 
 test('by seed: no write is made twice, lost or made unsaid, whatever fails beside it', { skip, timeout: 3_600_000 }, async () => {
   const from = Number(process.env.SEED ?? 1);
-  const seeds = Number(process.env.SEEDS ?? 60);
+  const seeds = Number(process.env.SEEDS ?? 150);
   const counts = { made: 0, not: 0, maybe: 0, reads: 0, resets: 0, alarms: 0, again: 0, opened: 0, stops: 0, refused: 0, taken: 0, heavy: 0 };
   for (let seed = from; seed < from + seeds; seed++) await run(seed, counts);
   if (process.env.SEEDS) console.log(JSON.stringify({ seeds, ...counts }));
