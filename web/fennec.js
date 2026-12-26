@@ -4102,10 +4102,22 @@ export class FennecSync {
    * `cursor`: the server's copy is here by now, or the shape does not hold it.
    */
   #dropPassed(collection, cursor) {
-    const gone = this.#temps.filter((t) => t.collection === collection && t.op === 0 && t.until <= cursor);
+    this.#dropTemps(collection, this.#temps.filter((t) => t.collection === collection && t.op === 0 && t.until <= cursor));
+  }
+
+  /**
+   * The temporary rows `gone` of `c` for good. No change ever names such an
+   * id, so what a write not answered yet would put back of them is marked
+   * here, as `#heard` marks what the server sends: an update of a row just
+   * inserted, refused once the server's copy stood in its place, left the row
+   * twice. Marked before they go: a page that ends between the two (`openFile`)
+   * finds them, and drops them again.
+   */
+  #dropTemps(c, gone) {
     if (!gone.length) return;
     const ids = gone.map((t) => t.temp);
-    this.#deleteLocal(collection, ids);
+    this.#heard(c, ids);
+    this.#deleteLocal(c, ids);
     this.#deleteLocal('_sync_temps', ids);
     this.#temps = this.#temps.filter((t) => !gone.includes(t));
   }
@@ -4387,11 +4399,7 @@ export class FennecSync {
       const t = this.#temps.find((x) => x.collection === c && x.key === keyText(k));
       if (t && t.temp !== r.id) drop.push(t);
     }
-    if (!drop.length) return;
-    const ids = drop.map((t) => t.temp);
-    this.#deleteLocal(c, ids);
-    this.#deleteLocal('_sync_temps', ids);
-    this.#temps = this.#temps.filter((t) => !drop.includes(t));
+    this.#dropTemps(c, drop);
   }
 
   /**

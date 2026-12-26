@@ -508,7 +508,13 @@ no longer refused it. A write's ids
 are read from its undo the first time rows come while it waits and kept
 beside it (`Op::touched`), so a change reaching none of them rewrites
 nothing; one that does rewrites that write's `_sync_queue` row in the
-change's own block, so a restart refuses with the same undo. Two waiting
+change's own block, so a restart refuses with the same undo. An id no change
+names is a temporary one: its row goes as the server's copy comes, found by its
+key, or as the stream passes an insert the shape does not hold, and what a
+waiting write would put back of it is marked then (`drop_temps`,
+`#dropTemps`). A title set at once after its row was made, refused once the
+server's copy stood in the row's place, wrote the temporary row back beside it,
+in the file with it, until the next whole seed. Two waiting
 writes over one row: the second read it as the first left it, which the
 server never held, so the first's refusal gives the next write over each
 of its rows a step of its own, run last, putting the row back as it is

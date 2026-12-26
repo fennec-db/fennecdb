@@ -2043,9 +2043,6 @@ impl Sync {
                     self.exec(db, DEL_TEMP, &[Value::Int(id as i64)])?;
                 }
             }
-            if !over.is_empty() {
-                rebased = self.rebase(db, &json::to_string(&Value::List(over)))?;
-            }
             self.exec(db, DEL_OP, &[Value::Int(n)])?;
             for i in 0..self.temps.len() {
                 if self.temps[i].op == n {
@@ -2071,6 +2068,10 @@ impl Sync {
                 .collect::<Vec<_>>()
             {
                 db.unbound(|db| self.drop_passed(db, &c.0, c.1))?;
+            }
+            // Over the undos as the rows dropped left them: each keeps both.
+            if !over.is_empty() {
+                rebased = self.rebase(db, &json::to_string(&Value::List(over)))?;
             }
             db.commit()
         })();
@@ -2353,12 +2354,22 @@ impl Sync {
             .filter(|t| t.collection == collection && t.op == 0 && t.until <= cursor)
             .map(|t| t.temp)
             .collect();
+        self.drop_temps(db, collection, &gone)
+    }
+
+    /// The temporary rows `gone` of `c` for good. No change ever names such
+    /// an id, so what a write not answered yet would put back of them is
+    /// marked here, as [`Sync::heard`] marks what the server sends: an update
+    /// of a row just inserted, refused once the server's copy stood in its
+    /// place, left the row twice, in the file with it.
+    fn drop_temps(&mut self, db: &mut Database, c: &str, gone: &[i64]) -> Result<()> {
         if gone.is_empty() {
             return Ok(());
         }
         let ids: Vec<DocId> = gone.iter().map(|&t| t as DocId).collect();
-        db.execute_with(&del_ids(collection, &ids), &[])?;
-        for t in &gone {
+        self.heard(db, c, Sent::Ids(&ids))?;
+        db.execute_with(&del_ids(c, &ids), &[])?;
+        for t in gone {
             self.exec(db, DEL_TEMP, &[Value::Int(*t)])?;
         }
         self.temps.retain(|t| !gone.contains(&t.temp));
@@ -3025,8 +3036,8 @@ impl Sync {
         let Some(key) = self.shapes[i].spec.key.clone() else {
             return Ok(());
         };
-        let c = &self.shapes[i].spec.collection;
-        if !self.temps.iter().any(|t| &t.collection == c) {
+        let c = self.shapes[i].spec.collection.clone();
+        if !self.temps.iter().any(|t| t.collection == c) {
             return Ok(());
         }
         let mut drop = Vec::new();
@@ -3039,22 +3050,13 @@ impl Sync {
                 continue;
             };
             let id = d.iter().find(|(f, _)| f == "id").map(|(_, v)| int_of(v));
-            if let Some(t) = self.temps.iter().find(|t| &t.collection == c && t.key == k) {
+            if let Some(t) = (self.temps.iter()).find(|t| t.collection == c && t.key == k) {
                 if Some(t.temp) != id {
                     drop.push(t.temp);
                 }
             }
         }
-        if drop.is_empty() {
-            return Ok(());
-        }
-        let ids: Vec<DocId> = drop.iter().map(|&t| t as DocId).collect();
-        db.execute_with(&del_ids(c, &ids), &[])?;
-        for t in &drop {
-            self.exec(db, DEL_TEMP, &[Value::Int(*t)])?;
-        }
-        self.temps.retain(|t| !drop.contains(&t.temp));
-        Ok(())
+        self.drop_temps(db, &c, &drop)
     }
 
     // ------------------------------------------------------------- writes

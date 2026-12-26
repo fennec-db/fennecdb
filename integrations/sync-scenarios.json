@@ -429,6 +429,33 @@
       ]
     },
     {
+      "name": "the rows an insert if absent made are put back by no write refused after it, the one the server passed over and the one it took",
+      "covers": "sync.html#if-absent, sync.html#refusals-retries-and-offline: an update of both, waiting as the answer comes with the stream past it already, is marked for the row taken back and for the one the shape does not hold, in the replica's memory and in its file",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"insert": "tasks", "docs": [
+          {"priority": 7, "status": "closed", "title": "held"}, {"priority": 8, "status": "closed", "title": "free"}], "if_absent": true}, "expect": {
+          "pending": 1, "requests": [{"path": "/batch", "lines": 2}]}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "edited"}, "where": {"status": "closed"}}, "expect": {
+          "pending": 2, "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "edited"}, {"id": 4503599627370497, "title": "edited"}]}}},
+        {"do": "change", "seq": 6, "puts": [], "dels": []},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"results": [{"affected": 0}, {"affected": 1}]}, "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
+          "pending": 0, "refused": [403], "rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [
+          {"priority": 7, "status": "closed", "title": "held"}, {"priority": 8, "status": "closed", "title": "free"}], "if_absent": true}, "expect": {"pending": 1}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "edited"}, "where": {"status": "closed"}}, "expect": {"pending": 2}},
+        {"do": "change", "seq": 8, "puts": [], "dels": []},
+        {"do": "answer", "status": 200, "seq": 7, "body": {"results": [{"affected": 0}, {"affected": 1}]}, "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
+        {"do": "restart", "expect": {"pending": 1, "requests": [{"method": "POST", "path": "/query"}]}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
+          "pending": 0, "refused": [403], "rows": {"tasks": [{"id": 1}, {"id": 2}]}}}
+      ]
+    },
+    {
       "name": "an insert that refuses a held id gets a key and a temporary id, as an insert does",
       "covers": "fennecql-writing.html#insert-and-put: a document naming no id makes a new row on the server, matched by its key",
       "steps": [
@@ -585,6 +612,34 @@
       ]
     },
     {
+      "name": "the row an insert made, gone as the server's copy of it came, is put back by no write refused after it",
+      "covers": "sync.html#refusals-retries-and-offline, mobile.html#sync: an update of a row just inserted read it under its temporary id; refused once the server's copy stands in its place, it left the row twice for good, in the replica's file with it, since no change ever names a temporary id",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"priority": 7, "status": "open", "title": "new"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query", "body": [{"params": [7, "open", "new", "<k1>"]}]}]}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "edited"}, "where": {"title": "new"}}, "expect": {
+          "pending": 2, "requests": [], "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "edited"}]}}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query"}]}},
+        {"do": "change", "seq": 4, "puts": [{"id": 3, "key": "<k1>", "priority": 7, "status": "open", "title": "new"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3, "title": "new"}]}}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
+          "pending": 0, "refused": [403], "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3, "title": "new"}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"priority": 8, "status": "open", "title": "next"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query", "body": [{"params": [8, "open", "next", "<k2>"]}]}]}},
+        {"do": "write", "write": {"delete": "tasks", "where": {"title": "next"}}, "expect": {
+          "pending": 2, "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3}]}}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"affected": 1}, "expect": {"pending": 1}},
+        {"do": "change", "seq": 5, "puts": [{"id": 4, "key": "<k2>", "priority": 8, "status": "open", "title": "next"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4, "title": "next"}]}}},
+        {"do": "restart", "expect": {"pending": 1, "requests": [{"method": "POST", "path": "/query"}], "streams": []}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
+          "pending": 0, "refused": [403], "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4, "title": "next"}]}}}
+      ]
+    },
+    {
       "name": "an update shows at once, is sent, and its echo changes nothing",
       "covers": "sync.html#optimistic: update and delete work by the filter, needing no key",
       "steps": [
@@ -676,6 +731,31 @@
         {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "closed", "title": "elsewhere"}]}},
         {"do": "change", "seq": 4, "puts": [], "dels": [3], "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496}]}}},
         {"do": "answer", "status": 200, "seq": 4, "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}]}, "pending": 0}}
+      ]
+    },
+    {
+      "name": "the row an insert made that the shape does not hold, gone as its stream passed the write, is put back by no write refused after it",
+      "covers": "sync.html#shapes, sync.html#refusals-retries-and-offline: a row outside the shape leaves the replica with the change past its answer, or with an answer the stream is past already, and an update of it refused later wrote it back for good",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"priority": 7, "status": "closed", "title": "new"}]}, "expect": {"pending": 1}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "edited"}, "where": {"title": "new"}}, "expect": {
+          "pending": 2, "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "edited"}]}}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "edited"}]}}},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
+          "pending": 0, "refused": [403], "rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"priority": 8, "status": "closed", "title": "next"}]}, "expect": {"pending": 1}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "edited"}, "where": {"title": "next"}}, "expect": {"pending": 2}},
+        {"do": "change", "seq": 6, "puts": [], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370497, "title": "edited"}]}}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"affected": 1}, "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
+        {"do": "restart", "expect": {"pending": 1, "requests": [{"method": "POST", "path": "/query"}]}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
+          "pending": 0, "refused": [403], "rows": {"tasks": [{"id": 1}, {"id": 2}]}}}
       ]
     },
     {
