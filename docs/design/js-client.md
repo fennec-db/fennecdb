@@ -204,7 +204,8 @@ write hands both on beside its `signal` (`heldOf`), where the types gave it
 a key no request carried. That type came of two interfaces named
 `WriteOptions`, which TypeScript makes one: `run` and `batch` took a
 builder's `{ require: 1 }` beside a text and passed it over, the write made
-whatever it reached. How a statement is sent is `SendOptions` now, and
+whatever it reached. How a statement is sent is `SendOptions` now, to which
+`run`'s and `batch`'s `RunOptions` add `read` and `after`, and
 `WriteOptions` the builder's own. A key is a text that is not empty or a
 number, `0` among them; `undefined` and `null` are no key; and an empty one,
 the `false` of `ready && key`, a NaN and an object are refused rather than
