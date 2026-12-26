@@ -801,6 +801,29 @@ test('an answer is its rows, whatever a later server says beside them', async ()
   assert.equal((await client.connect('http://db.test', { fetch: count.fetch }).run('put t {n: 1}')).count, 3);
 });
 
+// An apply over rows the code's schema cannot hold answers 409 in a
+// statement's words, which `connect` read as a plan: a TypeError. A plan
+// that says them too, as every other refusal does, is the plan still.
+test("an apply's 409 is the plan where it names a difference, and a refusal as any other's where it names none", async () => {
+  const schema = 'create collection users (email text @unique)';
+  const error = '`users.email` cannot be unique: documents 1 and 2 both hold "a@b.c"';
+  const refusals = [{ kind: 'type_changed', collection: 'users', field: 'email', message: 'text there, int here', fix: 'a migration' }];
+  const plan = { applied: false, ran: false, migrations: [], statements: [], refusals };
+  const asked = (body, opts) => client.connect('http://db.test', { fetch: planned(answer(409, body)).fetch, ...opts });
+  const apply = (body) => asked(body).checkSchema({ format: 1, fennecql: schema, migrations: [] }, 'apply');
+  for (const body of [{ error }, { error, refusals: [] }]) {
+    for (const said of [asked(body, { schema, migrate: true }), apply(body)]) {
+      const e = await said.then(() => null, (e) => e);
+      assert.ok(e instanceof client.FennecError, String(e));
+      assert.deepEqual([e.status, e.message, e.refusals], [409, error, undefined]);
+    }
+  }
+  for (const body of [plan, { ...plan, error, code: 'schema_refused' }]) {
+    await assert.rejects(asked(body, { schema, migrate: true }), (e) => (assert.deepEqual(e.refusals, refusals), /nothing was applied/.test(e.message)));
+    assert.deepEqual(await apply(body), body);
+  }
+});
+
 test('a write is sent again after a dropped connection only under a key; a read where the builder made it or it went near', async () => {
   const bare = planned('reset', answer(200, { affected: 1 }));
   const err = await client.connect('http://db.test', { fetch: bare.fetch }).run('put notes {n: 1}').catch((e) => e);

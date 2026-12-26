@@ -1086,6 +1086,13 @@ func TestASchemaIsComparedAndAppliedOnlyWhenAsked(t *testing.T) {
 	if plan := must(db.Schema(ctx, v3, moved, true)).of(t); plan.Applied || len(plan.Migrations) != 0 {
 		t.Fatalf("again answered %+v", plan)
 	}
+	// Rows the code's schema cannot hold: the server's words, no plan's.
+	must(db.Exec(ctx, "put "+name+" [{name: 'a'}, {name: 'a'}]")).of(t)
+	v4 := strings.Replace(v3, "name text required", "name text required @unique", 1)
+	_, err = db.Schema(ctx, v4, moved, true)
+	if e := statusOf(t, err); e.Status != 409 || !strings.Contains(e.Message, "cannot be unique") {
+		t.Fatalf("two rows of one value answered %v", err)
+	}
 }
 
 func TestARawAnswerKeepsItsColumnsOrderAndItsTag(t *testing.T) {

@@ -7,6 +7,7 @@ package fennecdb_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -90,6 +91,30 @@ func TestAnObjectHoldingNoListOfRowsIsTheOneRowItWas(t *testing.T) {
 		}
 		if r := must(db.Call(ctx, "stamp", nil)).of(t); !reflect.DeepEqual(r, want.result) {
 			t.Errorf("Call of %s: %+v", body, r)
+		}
+	}
+}
+
+// An apply over rows the code's schema cannot hold answers 409 in a
+// statement's words, which read as a plan was a *json.SyntaxError; a plan
+// that says them too, as every other refusal does, is the plan still.
+func TestARefusedApplyIsThePlanWhereItNamesADifference(t *testing.T) {
+	ctx := context.Background()
+	const users = "create collection users (email text @unique)"
+	const said = "`users.email` cannot be unique"
+	for _, body := range []string{`{"error":"` + said + `"}`, `{"error":"` + said + `","refusals":[]}`} {
+		_, err := later(t, 409, body).Schema(ctx, users, nil, true)
+		if e := statusOf(t, err); e.Status != 409 || e.Message != said {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	const plan = `"applied":false,"ran":false,"migrations":[],"statements":[],"refusals":[{"kind":"type_changed",` +
+		`"collection":"users","field":"email","message":"text there","fix":"a migration"}]`
+	for _, body := range []string{`{` + plan + `}`, `{"error":"` + said + `","code":"schema_refused",` + plan + `}`} {
+		_, err := later(t, 409, body).Schema(ctx, users, nil, true)
+		var refused *fennecdb.SchemaError
+		if !errors.As(err, &refused) || len(refused.Refusals) != 1 || refused.Refusals[0].Kind != "type_changed" {
+			t.Errorf("%s: %v", body, err)
 		}
 	}
 }

@@ -58,4 +58,35 @@ public sealed class LaterServerTests
         foreach (var r in new[] { await db.CallAsync("stamp"), await db.ExecAsync("put t {n: 1}") })
             Assert.Equal((affected, true), (r.Affected, r.Rows is null));
     }
+
+    const string Unmade = "`users.email` cannot be unique";
+    const string Plan = "\"applied\":false,\"ran\":false,\"migrations\":[],\"statements\":[],\"refusals\":[{\"kind\":\"type_changed\","
+        + "\"collection\":\"users\",\"field\":\"email\",\"message\":\"text there\",\"fix\":\"a migration\"}]";
+
+    static async Task<FennecException> Applied(string body)
+    {
+        using var db = Db(body, 409);
+        return await Assert.ThrowsAnyAsync<FennecException>(
+            () => db.SchemaAsync("create collection users (email text @unique)", migrate: true));
+    }
+
+    // An apply over rows the code's schema cannot hold answers 409 in a statement's words; a plan that says them too,
+    // as every other refusal does, lost its refusals to them.
+    [Theory]
+    [InlineData("{\"error\":\"" + Unmade + "\"}")]
+    [InlineData("{\"error\":\"" + Unmade + "\",\"refusals\":[]}")]
+    public async Task ARefusedApplyNamingNoDifferenceIsARefusalAsAnyOther(string body)
+    {
+        var e = await Applied(body);
+        Assert.Equal((typeof(FennecException), 409, Unmade), (e.GetType(), e.Status, e.Message));
+    }
+
+    [Theory]
+    [InlineData("{" + Plan + "}")]
+    [InlineData("{\"error\":\"" + Unmade + "\",\"code\":\"schema_refused\"," + Plan + "}")]
+    public async Task ARefusedApplyNamingItsDifferencesIsThePlanWhateverStandsBeside(string body)
+    {
+        var e = Assert.IsType<FennecSchemaException>(await Applied(body));
+        Assert.Equal("type_changed", Assert.Single(e.Refusals).Kind);
+    }
 }

@@ -709,7 +709,9 @@ class Client:
         compared, and nothing applied, unless `migrate` -- with the server's
         token -- runs the migrations it has not recorded, in order, and adds
         what only adds, all one block. Raises `SchemaError` naming every
-        difference that would lose data or could mean two things."""
+        difference that would lose data or could mean two things; an apply
+        the rows refuse -- two holding a value declared `@unique` -- is a
+        `FennecError`, as a statement's is."""
         body = {"format": 1, "fennecql": fennecql, "migrations": list(migrations or [])}
         path = "/_schema/apply" if _flag(migrate, "migrate") else "/_schema/plan?mode=follow"
         out = self._post(path, json.dumps(body).encode(), "application/json", accept=409)
@@ -847,9 +849,9 @@ class Client:
             if seq is not None and not near:
                 self._shared.answered(int(seq), got.get("Fennec-History"))
             self._shared.replayed = got.get("Idempotent-Replayed") == "true"
-        # An answer that is no error: a schema's refusals (409).
-        if status == accept:
-            return json.loads(raw)
+        # An answer that is no error: a schema's plan, refused (409).
+        if status == accept and (plan := _refused_plan(raw)):
+            return plan
         return _answer(status, raw)
 
     def _send(
@@ -1078,6 +1080,18 @@ def _faceted(answer: Any) -> Any:
     if isinstance(answer, dict) and isinstance(answer.get("rows"), list):
         return _rows(answer)
     return answer
+
+
+def _refused_plan(raw: bytes) -> dict | None:
+    """The plan a 409 of `/_schema/apply` holds, naming each difference
+    (`refusals`), whatever stands beside them; None for a refusal as any
+    other's, naming none: two rows holding a value the code declares
+    `@unique`."""
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) and body.get("refusals") else None
 
 
 def _closed(conn: http.client.HTTPConnection) -> bool:

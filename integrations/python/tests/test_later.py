@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from fennecdb import AsyncClient, Client, FacetCount, Rows
+from fennecdb import AsyncClient, Client, FacetCount, FennecError, Rows, SchemaError
 from test_retry import Server
 
 ROWS = [{"n": 1}, {"n": 2}]
@@ -65,3 +65,31 @@ def test_an_object_holding_no_list_of_rows_is_left_as_it_came(body):
         db.close()
     finally:
         server.close()
+
+
+UNMADE = '`users.email` cannot be unique: documents 1 and 2 both hold "a@b.c"'
+REFUSALS = [{"kind": "type_changed", "collection": "users", "field": "email", "message": "text there", "fix": "a migration"}]
+PLAN = {"applied": False, "ran": False, "migrations": [], "statements": [], "refusals": REFUSALS}
+
+
+def _applied(body):
+    server = Server((409, body, {}))
+    try:
+        with pytest.raises(FennecError) as e:
+            Client(server.url).schema("create collection users (email text @unique)", migrate=True)
+        return e.value
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("body", [{"error": UNMADE}, {"error": UNMADE, "refusals": []}])
+def test_a_refused_apply_naming_no_difference_is_a_refusal_as_any_other(body):
+    """Read as a plan it was a `KeyError`."""
+    e = _applied(body)
+    assert (type(e), e.status, str(e)) == (FennecError, 409, UNMADE)
+
+
+@pytest.mark.parametrize("beside", [{}, {"error": UNMADE, "code": "schema_refused"}])
+def test_a_refused_apply_naming_its_differences_is_the_plan_whatever_stands_beside(beside):
+    e = _applied({**PLAN, **beside})
+    assert isinstance(e, SchemaError) and e.refusals == REFUSALS

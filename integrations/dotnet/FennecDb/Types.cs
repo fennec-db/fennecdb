@@ -297,7 +297,18 @@ public class FennecException : Exception
         _ => $"http_{status}",
     };
 
+    /// <summary>The body it was read from, which holds a refused schema's plan
+    /// (<see cref="FennecClient.SchemaAsync"/>).</summary>
+    internal string Body { get; private set; } = "";
+
     internal static FennecException From(int status, string body)
+    {
+        var e = Read(status, body);
+        e.Body = body;
+        return e;
+    }
+
+    static FennecException Read(int status, string body)
     {
         try
         {

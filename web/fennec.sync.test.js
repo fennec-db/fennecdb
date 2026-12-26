@@ -3757,6 +3757,13 @@ test('connect compares, and migrates only when asked', opts, async () => {
     assert.deepEqual(await s.run('get _migrations select n, text'), [{ n: 1, text: 'alter collection tasks rename field title to name' }]);
     await connect(s.url, { schema: { tasks: renamed }, migrations, migrate: true });
     assert.equal((await s.run('get _migrations count'))[0].count, 1);
+    // Rows the code's schema cannot hold: the server's words, no plan's.
+    await s.run('create collection users (email text)');
+    await s.run('put users [{email: "a@b.c"}, {email: "a@b.c"}]');
+    await assert.rejects(connect(s.url, { schema: { tasks: renamed, users: fennecTable('users', { email: text().unique() }) }, migrations, migrate: true }), {
+      status: 409,
+      message: /^`users.email` cannot be unique: /,
+    });
   } finally {
     s.close();
   }

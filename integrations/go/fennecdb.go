@@ -700,8 +700,9 @@ type head struct {
 }
 
 // do sends a request -- again where ask's rule lets it -- and reads its
-// answer whole: the body of a 2xx, an *Error otherwise. extra lengthens
-// the head's timeout by a wait the server holds the answer for.
+// answer whole: the body of a 2xx, an *Error otherwise, the body it was
+// read from beside it. extra lengthens the head's timeout by a wait the
+// server holds the answer for.
 func (c *Client) do(ctx context.Context, method, path, ctype string, body []byte, extra time.Duration) ([]byte, head, error) {
 	a, err := c.ask(ctx, call{method: method, url: c.base + path, ctype: ctype, body: body, extra: extra})
 	if err != nil {
@@ -721,7 +722,7 @@ func (c *Client) do(ctx context.Context, method, path, ctype string, body []byte
 		return home.do(ctx, method, path, ctype, body, extra)
 	}
 	if res.StatusCode >= 300 {
-		return nil, head{}, errorOf(res.StatusCode, raw)
+		return raw, head{}, errorOf(res.StatusCode, raw)
 	}
 	var h head
 	h.etag = res.Header.Get("ETag")
