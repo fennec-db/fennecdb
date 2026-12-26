@@ -2458,6 +2458,39 @@
       ]
     },
     {
+      "name": "rows that name what the server's listing does not wait the backoff from the second time, the status saying why, and hold up no other shape",
+      "covers": "sync.html#backoff: a name the replica has not got is a schema read too soon the first time, asked for again at once; again before any seed landed it is not, and asked at the network's speed was 207 asks in 1.8 s; with a token wanted nothing is asked nor waits, the token asking again",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": []},
+        {"do": "seed", "seq": 3, "rows": [{"_at": 7, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"}], "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [], "status_error": null}},
+        {"do": "seed", "seq": 3, "rows": [{"_at": 7, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"}], "expect": {
+          "requests": [], "streams": [], "waits": [[250, 325]], "ready": false,
+          "status_error": "`tasks` is asked for again after a wait: its rows name `_at`, which the server did not list"}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {"requests": [{"method": "POST"}]}},
+        {"do": "answer", "status": 200, "seq": 4, "expect": {"pending": 0, "requests": []}},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [[20000, 20000]]}},
+        {"do": "seed", "seq": 3, "rows": [{"_at": 7, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"}], "expect": {
+          "requests": [], "streams": [], "waits": [[500, 650]]}},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [[20000, 20000]]}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "red fox"}]}, "expect": {"requests": [{"method": "POST", "auth": "Bearer t0"}]}},
+        {"do": "answer", "status": 401, "body": {"error": "unauthorized"}, "expect": {"token_asked": true, "requests": []}},
+        {"do": "seed", "seq": 3, "rows": [{"_at": 7, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"}], "expect": {
+          "requests": [], "streams": [], "waits": []}},
+        {"do": "token", "token": "t1", "expect": {
+          "requests": [{"path": "/collections", "auth": "Bearer t1"}, {"method": "POST", "auth": "Bearer t1"}],
+          "streams": [{"path": "/tasks/changes", "auth": "Bearer t1"}]}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {"pending": 0, "requests": []}},
+        {"do": "seed", "seq": 4, "rows": [{"id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"}], "expect": {
+          "requests": [], "streams": [], "waits": [], "rows": {"tasks": [{"id": 1, "title": "one"}]}, "ready": true}}
+      ]
+    },
+    {
       "name": "a collection that cannot be made of the server's listing stops its own shape and no other, its rows kept",
       "covers": "compatibility.html, a replica of one release syncs with a server of another: one the server lists no more, or as no schema -- a field twice -- is asked for again after the backoff, the replica and its store holding it as it was, the other shapes' streams and every write going on, and one of them made in the same answer",
       "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],

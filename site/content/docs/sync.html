@@ -766,7 +766,9 @@ rather than cleared first, a row that stayed keeps its vector's node.</p>
 (<code>"schema": true</code>), or rows come with a field the replica has not
 got: the replica asks <code>GET /collections</code> again, makes the
 collection again as the server now declares it, its rows kept in the fields
-left as they were, and is sent the whole shape. A schema declared in code is
+left as they were, and is sent the whole shape. Where the rows that come then
+name a field the server did not list either, it asks again with backoff,
+<code>onError</code> told which. A schema declared in code is
 checked against the server's again, and a difference goes to
 <code>onError</code>.</p>
 

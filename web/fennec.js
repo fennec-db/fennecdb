@@ -3470,12 +3470,12 @@ export class FennecSync {
   /**
    * Asks for whatever is due: the schemas, the queue's next write, the
    * streams. A collection to be made holds the rest back while it is asked
-   * for, never while the schemas wait to be asked for again: one that
+   * for, never while its shape or the schemas wait to ask again: one that
    * cannot be made stopped every other shape and every write with its own.
    */
   #kick() {
     if (this.#closed || this.#offline) return;
-    if (!this.#schemaWaiting && [...this.#shapes.values()].some((s) => !s.made || s.rebuild)) {
+    if (!this.#schemaWaiting && [...this.#shapes.values()].some((s) => !s.made || (s.rebuild && !s.waiting))) {
       this.#schemas().catch((e) => this.#told(e));
       return;
     }
@@ -3828,21 +3828,43 @@ export class FennecSync {
 
   /**
    * The server's schema is not the replica's: a change said so, or rows came
-   * with a field the replica has not got. The stream ends, the collection is
-   * made again from `GET /collections`, and the shape is sent whole -- a
-   * rename or a drop is not told apart from the rows.
+   * with a field the replica has not got, `name`. The stream ends, the
+   * collection is made again from `GET /collections`, and the shape is sent
+   * whole -- a rename or a drop is not told apart from the rows.
+   *
+   * At once the first time: the schema was read before the server's changed.
+   * Again before a seed of the shape landed, rows and listing disagree
+   * whatever is asked -- 207 times in 1.8 s -- and it waits the stream's
+   * backoff, `onError` told why (the core's `Sync::refresh`).
    */
-  #refresh(s) {
+  #refresh(s, name) {
     this.#cancel(s);
     s.rebuild = true;
+    if (s.fresh) {
+      const why = name != null ? `its rows name \`${name}\`, which the server did not list` : 'its schema changed again before its rows came';
+      const e = new FennecError(`\`${s.collection}\` is asked for again after a wait: ${why}`);
+      this.#setFault(e.message, 0, true);
+      this.#told(e);
+      // Waiting for a token, nothing is sent: the token asks again.
+      if (!this.#paused) this.#retry(s, 0);
+    }
     s.fresh = true;
     this.#kick();
   }
 
-  /** Whether every field `rows` name is one the replica's collection has. */
-  #fits(s, rows) {
-    for (const r of rows) for (const k in r) if (k !== 'id' && !s.fields.has(k)) return false;
-    return true;
+  /** Opens `s`'s stream again after the backoff, or the server's `retryMs`. */
+  #retry(s, retryMs) {
+    s.waiting = true;
+    this.#wait(s, s.attempt++, retryMs, () => {
+      s.waiting = false;
+      this.#kick();
+    });
+  }
+
+  /** The first name in `rows` that no field of the replica's collection has, null where it has them all. */
+  #unlisted(s, rows) {
+    for (const r of rows) for (const k in r) if (k !== 'id' && !s.fields.has(k)) return k;
+    return null;
   }
 
   /** Sends the queue's next write: one at a time and in order, so the server ends holding the last. */
@@ -4085,11 +4107,11 @@ export class FennecSync {
         this.#temps = temps;
         for (const [op, undo, touched] of undos) Object.assign(op, { undo, touched });
       };
-      let landed;
+      let unlisted;
       if (whole) block(this.#local, 0);
       try {
-        landed = this.#landParts(s, seq, texts, last, whole);
-        if (whole) block(this.#local, landed ? 1 : 2);
+        unlisted = this.#landParts(s, seq, texts, last, whole);
+        if (whole) block(this.#local, unlisted === null ? 1 : 2);
       } catch (e) {
         if (whole) {
           block(this.#local, 2);
@@ -4102,9 +4124,9 @@ export class FennecSync {
         if (!e.collation || !(await this.#local.collation(...e.collation))) throw e;
         continue;
       }
-      if (!landed) {
+      if (unlisted !== null) {
         back();
-        return this.#refresh(s);
+        return this.#refresh(s, unlisted);
       }
       break;
     }
@@ -4121,8 +4143,8 @@ export class FennecSync {
    * as it came (`seedHead`) -- and its rows written in chunks (`PUT_ROWS`).
    * Every part is the rows of one statement of the server's, its columns
    * the same, so the first holding rows is the one that may name a field the
-   * replica has not got: false then, nothing
-   * written. A replica in a file (`openFile`) holds each statement as it
+   * replica has not got: its name is answered then, nothing written, and
+   * null once landed. A replica in a file (`openFile`) holds each statement as it
    * lands, so there the shape's row says a landing is under way (`LANDING`)
    * from the first write to the last, which writes its cursor: a page that
    * ended between them finds it as it opens again and empties the shape
@@ -4143,8 +4165,9 @@ export class FennecSync {
       for (const [i, text] of texts.entries()) {
         const rows = (i < texts.length - 1 ? JSON.parse(text) : last).rows ?? [];
         if (rows.length === 0) continue;
-        if (!this.#fits(s, rows)) {
-          if (!begun) return false;
+        const unlisted = this.#unlisted(s, rows);
+        if (unlisted !== null) {
+          if (!begun) return unlisted;
           throw new FennecError(`a part of the seed of \`${c}\` names a field the parts before it did not`);
         }
         if (!begun && mark) this.#local.run(PUT_SHAPE, [s.row, c, s.fingerprint, LANDING, false]);
@@ -4163,7 +4186,7 @@ export class FennecSync {
       if (this.#queue.length) this.#heard(c, null, keep);
       this.#local.run(PUT_SHAPE, [s.row, c, s.fingerprint, seq, true]);
       this.#local.run(PUT_HISTORY, [s.row, c, seedHistory(last) ?? '']);
-      return true;
+      return null;
     } catch (e) {
       if (begun && !inBlock) this.#emptyShape(s);
       throw e;
@@ -4197,7 +4220,8 @@ export class FennecSync {
   /** A change: the rows that changed as they are now, and the ids that left the shape. */
   async #applyChange(s, msg) {
     const puts = msg.puts ?? [];
-    if (msg.schema || !this.#fits(s, puts)) return this.#refresh(s);
+    const unlisted = this.#unlisted(s, puts);
+    if (msg.schema || unlisted !== null) return this.#refresh(s, unlisted);
     this.#reconcile(s, puts);
     this.#deleteLocal(s.collection, msg.dels ?? []);
     await this.#putRows(s, puts);
@@ -4876,13 +4900,8 @@ export class FennecSync {
     // module's memory, refused however long it waited, opens again at
     // `setOnline(true)`.
     if (!this.#paused) {
-      s.waiting = true;
-      if (!roomless) {
-        this.#wait(s, s.attempt++, refusal.retryMs, () => {
-          s.waiting = false;
-          this.#kick();
-        });
-      }
+      if (roomless) s.waiting = true;
+      else this.#retry(s, refusal.retryMs);
     }
     // Told once cancelled and its retry asked for: a throwing `onError`
     // left the shape's stream set, never opened again.

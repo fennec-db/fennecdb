@@ -460,7 +460,12 @@ the collection made again takes: a field of another type now, and a row with
 no value for one now `required`, come with the seed. Put back as they were
 the core's were refused, the block with them, and tried again at every
 backoff, so a `required` field renamed on the server stopped every shape and
-every write of a native replica for good.
+every write of a native replica for good. The schema is asked for at once,
+since the rows are of a change it was read before; again before a seed of the
+shape landed, rows and listing disagree whatever is asked, and it waits the
+stream's backoff, the status saying which name the server did not list
+(`Sync::refresh`, `#refresh`): a stand-in server whose rows held a member its
+listing did not was asked 207 times in 1.8 s, and nothing said so.
 
 An insert `if absent` goes a line a document (`Sync::if_absent`). A
 document whose id, or the shape's key, a row of the replica holds is passed
@@ -863,7 +868,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 153 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 154 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the

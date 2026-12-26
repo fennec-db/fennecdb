@@ -807,14 +807,20 @@ fn int_of(v: &Value) -> i64 {
     }
 }
 
-/// Whether every field `docs` name is one of the collection's.
-fn fits(db: &Database, collection: &str, docs: &[Vec<(String, Value)>]) -> bool {
-    let Ok(c) = db.collection(collection) else {
-        return false;
-    };
+/// The first name in `docs` that no field of the collection has, `None`
+/// where it has them all: rows of another schema than the replica's
+/// ([`Sync::refresh`]).
+fn unlisted<'a>(
+    db: &Database,
+    collection: &str,
+    docs: &'a [Vec<(String, Value)>],
+) -> Option<&'a str> {
+    let fields = db.collection(collection).map(|c| &c.schema.fields);
+    let held = |k: &str| fields.as_ref().is_ok_and(|f| f.iter().any(|f| f.name == k));
     docs.iter()
         .flatten()
-        .all(|(k, _)| k == "id" || c.schema.fields.iter().any(|f| &f.name == k))
+        .map(|(k, _)| k.as_str())
+        .find(|k| *k != "id" && !held(k))
 }
 
 /// The collection made again by `create`, the server's schema, its rows
@@ -1550,14 +1556,15 @@ impl Sync {
 
     /// Asks for whatever is due: the schemas, the queue's next write, the
     /// streams. A collection to be made holds the rest back while it is asked
-    /// for, never while the schemas wait to be asked for again: one the
-    /// server lists no more stopped every other shape's stream and every write
-    /// with its own.
+    /// for, never while its shape or the schemas wait to ask again: one the
+    /// server lists no more, or whose rows its listing does not cover, stopped
+    /// every other shape's stream and every write with its own.
     fn kick(&mut self, db: &Database) {
         if self.stopped || self.offline {
             return;
         }
-        let due = |s: &Shape| s.rebuild || db.collection(&s.spec.collection).is_err();
+        let due =
+            |s: &Shape| (s.rebuild && !s.waiting) || db.collection(&s.spec.collection).is_err();
         if !self.schema_waiting && self.shapes.iter().any(due) {
             if self.schema_req.is_none() && !self.paused {
                 let carried = self.carried();
@@ -2630,7 +2637,7 @@ impl Sync {
         let names: Vec<&str> = fields.iter().map(|s| s.as_str()).collect();
         let parts = self.shapes[i].staged.take().map_or(0, |(_, n)| n);
         db.begin()?;
-        let r = (|| -> Result<bool> {
+        let r = (|| -> Result<Option<String>> {
             let held = match db.execute_with(
                 &Statement::Select(Select {
                     collection: c.clone(),
@@ -2659,8 +2666,8 @@ impl Sync {
                     false => last,
                 };
                 let docs = json::parse_documents_json(rows, &names)?;
-                if !fits(db, &c, &docs) {
-                    return Ok(false);
+                if let Some(name) = unlisted(db, &c, &docs) {
+                    return Ok(Some(name.to_string()));
                 }
                 came.extend(docs.iter().filter_map(|d| {
                     d.iter()
@@ -2714,15 +2721,15 @@ impl Sync {
                 Value::Text(s.spec.collection.clone()),
                 Value::Text(s.history.clone().unwrap_or_default()),
             ];
-            self.exec(db, PUT_HISTORY, &p).map(|_| true)
+            self.exec(db, PUT_HISTORY, &p).map(|_| None)
         })();
         match r {
-            Ok(false) => {
+            Ok(Some(name)) => {
                 db.rollback();
                 // The temporary rows as the file holds them again.
                 self.load(db).ok();
                 self.shapes[i].loose |= parts > 0;
-                self.refresh(i);
+                self.refresh(i, Some(&name));
                 Ok(())
             }
             r => {
@@ -2743,8 +2750,9 @@ impl Sync {
         let fields = json_fields(db, &c);
         let names: Vec<&str> = fields.iter().map(|s| s.as_str()).collect();
         let docs = json::parse_documents_json(field(&m, "puts").unwrap_or("[]"), &names)?;
-        if field(&m, "schema") == Some("true") || !fits(db, &c, &docs) {
-            self.refresh(i);
+        let name = unlisted(db, &c, &docs);
+        if field(&m, "schema") == Some("true") || name.is_some() {
+            self.refresh(i, name);
             return Ok(());
         }
         let dels = ids(field(&m, "dels").unwrap_or("[]"))?;
@@ -2792,13 +2800,30 @@ impl Sync {
     }
 
     /// The server's schema is not the replica's: a change said so, or rows
-    /// came with a field the replica has not got. The stream ends, the
-    /// collection is made again from `GET /collections`, and the shape is
+    /// came with a field the replica has not got, `name`. The stream ends,
+    /// the collection is made again from `GET /collections`, and the shape is
     /// sent whole -- a rename or a drop is not told apart from the rows.
-    fn refresh(&mut self, i: usize) {
+    ///
+    /// At once the first time: the schema was read before the server's
+    /// changed. Again before any seed of the shape landed, rows and listing
+    /// disagree whatever is asked: they went round at the network's speed,
+    /// 207 times in 1.8 s, and nothing said so. That waits the stream's
+    /// backoff, the status saying why.
+    fn refresh(&mut self, i: usize, name: Option<&str>) {
         self.drop_stream(i, true);
-        self.shapes[i].rebuild = true;
-        self.shapes[i].fresh = true;
+        let s = &mut self.shapes[i];
+        s.rebuild = true;
+        if !std::mem::replace(&mut s.fresh, true) {
+            return;
+        }
+        let c = &s.spec.collection;
+        let why = match name {
+            Some(n) => format!("its rows name `{n}`, which the server did not list"),
+            None => "its schema changed again before its rows came".into(),
+        };
+        let why = format!("`{c}` is asked for again after a wait: {why}");
+        self.fault(why, 0, true);
+        self.retry_stream(i, 0);
     }
 
     fn save_shape(&self, db: &mut Database, i: usize) -> Result<()> {

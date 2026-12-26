@@ -1132,6 +1132,37 @@ function streamOf(signal, pieces, more, ms) {
   return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
+// Rows of another schema than the replica's have it read the server's again:
+// at once the first time, and from the second on, no seed landed between,
+// after the backoff. At the network's speed, a page a release behind its
+// server asked 207 times in 1.8 s and told no one.
+test("rows naming what the server's listing does not are asked for after a wait, and onError is told why", opts, async () => {
+  const s = await server();
+  const asked = [];
+  const told = [];
+  const db = await open(s.url, {
+    onError: (e) => told.push(e.message),
+    fetch: async (u, init) => {
+      if (String(u).includes('/changes')) return streamOf(init.signal, ['event: seed\ndata: {"seq":1,"rows":[{"id":1,"key":"a","_at":7}]}\n\n']);
+      // The fourth is never answered: what was told until then is told.
+      if (String(u).endsWith('/collections') && asked.push(performance.now()) === 4) return never(init.signal);
+      return fetch(u, init);
+    },
+  });
+  try {
+    await until(() => asked.length === 4, 'asked after its second wait');
+    const waits = asked.slice(1).map((at, i) => at - asked[i]);
+    // A timer fires within a millisecond before its time.
+    assert.ok(waits[1] >= 249 && waits[2] >= 499, `waited ${waits} ms`);
+    const why = '`tasks` is asked for again after a wait: its rows name `_at`, which the server did not list';
+    assert.deepEqual(told, [why, why]);
+    assert.equal(db.status()[0].seeded, false);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
 test("a replica's stream that keeps coming stays open past its bound: its clock starts again at each piece", opts, async () => {
   const s = await server();
   let opens = 0;
