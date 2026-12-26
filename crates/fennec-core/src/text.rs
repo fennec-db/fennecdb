@@ -114,16 +114,6 @@ pub const MAX_EXPANSIONS: usize = 10_000;
 /// of every tenant on the node.
 pub const MAX_LOOSE_CHARS: usize = 255;
 
-/// The distinct words of a query read loosely that each word of it is
-/// looked for among by a walk of them, a few nanoseconds; past them by its
-/// hash ([`TextIndex::loose_read`]) -- but in a page's module, whose queries
-/// are its own user's.
-#[cfg(all(
-    feature = "text",
-    any(not(target_arch = "wasm32"), feature = "statements")
-))]
-const THROUGH: usize = 32;
-
 /// What a word found near a query's word counts for, by its distance: one
 /// it begins (`prefix`), one edit away, two. Of the weight the word's
 /// variants of that distance carry together, as one term (`Reach`).
@@ -730,6 +720,13 @@ impl TextIndex {
         if n == 0 {
             return;
         }
+        // Left out as a word is, where a Durable Object's memory has no room
+        // for the map of ids far apart to double in.
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        if !self.lengths.room_apart(1) {
+            self.postings.miss();
+            return;
+        }
         self.longest = self.longest.max(n);
         if let Some(old) = self.lengths.insert(doc, n) {
             self.total_terms -= old as u64;
@@ -1285,48 +1282,46 @@ impl TextIndex {
         // keeps it too: 50 000 words, which a call's budget lets a caller
         // send, were 2.5 s of it.
         #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
-        let mut at: Map<String, u32> = Map::default();
+        let mut at = crate::maps::Places::default();
+        // There what the words take is asked of the memory as they come, and
+        // a refusal kept past the rest of them.
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        let mut told = Ok(());
         let mut last = 0;
         self.read_words(query, reads, &mut |t, fold| {
             if t.starts_with('^') {
                 return;
             }
-            let through = |words: &[(String, String, u32)]| {
-                words.iter().position(|w| {
-                    #[cfg(test)]
-                    tests::COMPARED.with(|c| c.set(c.get() + 1));
-                    w.1 == t
-                })
-            };
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            if told.is_err() {
+                return;
+            }
             #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
-            let found = through(&words);
+            let found = words.iter().position(|w| w.1 == t);
             #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
-            let found = match words.len() > THROUGH {
-                false => through(&words),
-                true => {
-                    if at.is_empty() {
-                        for (i, w) in words.iter().enumerate() {
-                            at.insert(w.1.clone(), i as u32);
-                        }
-                    }
-                    at.get(t).map(|&i| i as usize)
-                }
-            };
+            let found = at.find(&words, t, |w| &w.1);
             last = match found {
                 Some(i) => {
                     words[i].2 += 1;
                     i
                 }
                 None => {
-                    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
-                    if !at.is_empty() {
-                        at.insert(t.to_string(), words.len() as u32);
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    {
+                        told = crate::engine::one_more(&mut words).and_then(|()| at.room());
+                        if told.is_err() {
+                            return;
+                        }
                     }
                     words.push((fold.to_string(), t.to_string(), 1));
+                    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+                    at.add(&words, |w| &w.1);
                     words.len() - 1
                 }
             };
         });
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        told?;
         for (i, (w, ..)) in words.iter().enumerate() {
             // Past 255 characters a word takes two edits, so `fuzzy` walks
             // it, and `prefix` the last; its bytes are no fewer.
@@ -3037,19 +3032,14 @@ mod tests {
         assert!(hits.is_none() && read == text, "{read}");
     }
 
-    thread_local! {
-        /// The words of queries read loosely that others were looked for
-        /// among one at a time ([`TextIndex::loose_read`]).
-        pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
     /// Reading a query loosely takes its words and no more, however many of
-    /// them are distinct and however often one is repeated: past
-    /// [`THROUGH`] distinct ones a word is found by its hash, never by a
-    /// walk of them -- twenty thousand words, then one letter thirteen
-    /// million times, were 150 s -- and it reads what it read.
+    /// them are distinct and however often one is repeated: past [`FEW`]
+    /// distinct ones a word is found by its hash, never by a walk of them --
+    /// twenty thousand words, then one letter thirteen million times, were
+    /// 150 s -- and it reads what it read.
     #[test]
     fn a_repeated_word_is_looked_for_among_few() {
+        use crate::maps::{COMPARED, FEW};
         let ix = TextIndex::new(spec());
         let (prefix, plain) = (true, Loose::default());
         for (distinct, repeats) in [
@@ -3069,11 +3059,11 @@ mod tests {
                 let read = ix.loose_read(&q, loose, None).unwrap();
                 let (tokens, compared) = (distinct + 2 * repeats + 1, COMPARED.get());
                 assert!(
-                    compared <= tokens * THROUGH,
+                    compared <= tokens * FEW,
                     "{distinct}, {repeats}: {compared}"
                 );
                 // Past them no word is looked for so again.
-                assert!(distinct <= THROUGH || compared <= THROUGH * THROUGH);
+                assert!(distinct <= FEW || compared <= FEW * FEW);
                 // Each word once, in the order met, with how often it is held.
                 assert_eq!((read.words.len(), read.last), (distinct + 1, distinct));
                 for (i, (fold, word, count)) in read.words.iter().enumerate() {

@@ -1215,6 +1215,67 @@ test('a body of many names or words is read in the time its length says', { skip
   }
 });
 
+// A statement's own names too, its text any caller's and read before it is
+// judged. Each looked for among those before it, 130 992 fields of a document
+// held a module 41 s, a list of 95 259 names 91, and a call of 130 982 arguments
+// 61, a server too; and past 16 fields a path of 50 000 keys 5. Of two alike the
+// one refused is the one a server names, wherever they stand.
+test('a text of many names is read in the time its length says', { skip }, async () => {
+  const p = await pair();
+  const forms = [
+    (names) => `insert t {${names.map((n) => `${n}: 1`)}}`,
+    (names) => `set t {${names.map((n) => `${n}: 1`)}} where id = 1`,
+    (names) => `update t set ${names.map((n) => `${n} = 1`)} where id = 1`,
+    (names) => `insert into t (${names}) values (${names.map(() => 1)})`,
+    (names) => `insert into t (a) values (1) on conflict (id) do update set ${names.map((n) => `${n} = 1`)}`,
+    (names) => `get t select ${names.map((n) => `a as ${n}`)}`,
+    (names) => `get t select ${names.map((n) => `highlight(${n})`)} match s "x"`,
+    (names) => `get t select ${names}, count(*) group ${names}`,
+    (names) => `call many {${names.map((n) => `${n}: 1`)}}`,
+    (names) => `CALL many(${names.map((n) => `${n} => 1`)})`,
+  ];
+  const named = (n) => Array.from({ length: n }, (_, i) => `f${i.toString(36)}`);
+  const schema = ['create collection t (a int, s text @text)', 'create statement many($a int) public as get t select id where a = $a'];
+  const timed = await Fennec.open(wasm, { memory: 128 << 20 });
+  for (const s of schema) timed.run(s);
+  // A caller's, which no statement written out runs for: the reading alone.
+  const took = (query) => Math.min(...Array.from({ length: 2 }, () => {
+    const from = performance.now();
+    assert.equal(timed.request('query', line(query), { claims: { sub: 'ann' } }).status, 403);
+    return performance.now() - from;
+  }));
+  const names = named(60_000);
+  const long = 10 * took(`insert t {j: [${names.map(() => 1)}]}`) + 2_000;
+  const within = (query) => {
+    const ms = took(query);
+    assert.ok(ms < long, `${query.slice(0, 40)}..: ${Math.round(ms)} ms, where ten times a list's and two seconds are ${Math.round(long)}`);
+  };
+  try {
+    for (const s of schema) await p.q(s);
+    for (const of of forms) {
+      // Each name once, then two alike: among those looked through, past them.
+      for (const twice of [[], [[3, 9]], [[3, 60]], [[70, 71]], [[20, 90], [5, 80]]]) {
+        const few = named(100);
+        for (const [n, m] of twice) few[m] = few[n];
+        const a = await p.q(of(few));
+        if (twice.length) assert.ok(a.status === 400 && a.text.includes(few[twice.at(-1)[1]]), a.text);
+      }
+      within(of(names));
+    }
+    // A path is asked once more for each field it leads into, the first 64: no
+    // field has a longer one.
+    const deep = (n) => forms[0]([...named(20), Array(n).fill('a').join('.')]);
+    for (const n of [64, 65, 1000]) assert.equal((await p.q(deep(n))).status, 404);
+    within(deep(50_000));
+    // Past them too, a name given again is refused, and one that begins it.
+    for (const over of ['a.a', Array(64).fill('a').join('.')]) {
+      assert.equal((await p.q(forms[0]([...named(20), Array(70).fill('a').join('.'), over]))).status, 400);
+    }
+  } finally {
+    p.stop();
+  }
+});
+
 // A user who may write rows writes their keys. Under a hash everybody knows
 // (`Fx`, maps.rs) these are one, and each is told from every other in turn:
 // 50 000 took the first read after an opening 14 s, where others take 24 ms.
@@ -1250,7 +1311,7 @@ test('rows whose keys were written to fall together cost what any others do', { 
   assert.equal(new Set(drawn.calls.map((c) => c.result.join())).size, 4);
 });
 
-// 24 bytes a value, twelve times a body of `1,1,1`: a list of them doubled past
+// 16 bytes a value, eight times a body of `1,1,1`: a list of them doubled past
 // what a full module had, and a key's ids laid down for an `in`, and stopped it,
 // as an argument's copies did once the list was read.
 test('a full module refuses a body its memory has no room for the values of', { skip }, async () => {
@@ -1283,6 +1344,122 @@ test('a full module refuses a body its memory has no room for the values of', { 
     assert.equal(text(db.request('query', line('get notes where id = 1 count')).body), '[{"count":1}]');
   }
   assert.deepEqual(Object.keys(said), ['200', '400', '507'], JSON.stringify(said));
+});
+
+/** A module filled a thousand rows at a time, then fewer, until it takes not one more; `rows` it holds. */
+async function full(memory, doc, ...schema) {
+  const db = await Fennec.open(wasm, { memory });
+  db.hold({ data: 40_000_000, rows: 1_000_000, answer: 1_000_000 });
+  for (const s of schema) db.run(s);
+  let rows = 0;
+  for (const step of [1000, 100, 1]) {
+    for (;; rows += step) {
+      const a = db.request('query', line('insert t $1', JSON.stringify([Array.from({ length: step }, (_, i) => doc(rows + i))])));
+      if (a.status === 200) continue;
+      assert.equal(a.status, 507, text(a.body));
+      break;
+    }
+  }
+  return { db, rows };
+}
+
+const WORDED = 'create collection t (n int @sorted, k text @hash, j json, w text @text)';
+const worded = (i) => ({ n: i, k: `k${i}`, w: `f${(i % 5000).toString(36)} common` });
+
+// What the parser finds no room for is the memory's refusal, not the text's: a
+// 400 of a statement that was read nowhere wrong.
+test('a text the memory has no room to read is a 507', { skip }, async () => {
+  const { db, rows } = await full(24 << 20, worded, WORDED);
+  const names = Array.from({ length: 130_000 }, (_, i) => `f${i.toString(36)}: 1`);
+  const a = db.request('query', line(`insert t {${names}}`));
+  assert.equal(a.status, 507, text(a.body));
+  assert.match(text(a.body), /the module's memory, \d+ MiB, has no room/);
+  assert.equal(text(db.request('query', line('get t count')).body), `[{"count":${rows}}]`);
+});
+
+// The table such a search's words are looked up in held a copy of each and
+// doubled unasked: 60 000 of any caller's stopped a full module, where one that
+// keeps them in a list refused them. Asked for now, and a small write goes on.
+test('a full module answers a search of many words, or refuses it', { skip }, async () => {
+  const { db, rows } = await full(32 << 20, worded, WORDED,
+    'create statement loose($q text) claims (sub text) as get t select id match w $q fuzzy limit 5',
+    'create statement begun($q text) claims (sub text) as get t select id match w $q prefix limit 5');
+  for (const name of ['loose', 'begun']) {
+    for (const n of [20_000, 45_000, 60_000, 70_000]) {
+      const q = Array.from({ length: n }, (_, i) => `f${i.toString(36)}`).join(' ');
+      const a = db.request('query', line(`call ${name} $1`, JSON.stringify([{ q }])), { claims: { sub: 'ann' } });
+      // Past the rows a call may examine, or past the memory.
+      assert.ok(a.status === 400 || a.status === 507, `${name}, ${n}: ${text(a.body).slice(0, 200)}`);
+      assert.equal(text(db.request('query', line('get t count')).body), `[{"count":${rows}}]`);
+    }
+  }
+});
+
+// The 4 MiB a module holds aside were cut out of a longer piece, being aligned
+// past what its allocator is, and once let go never fitted again where they had
+// lain between two others: one long list of a caller's, refused, had each small
+// write after it refused too, until 30 000 rows more were deleted.
+test('a body refused leaves the small writes after it their room', { skip }, async () => {
+  const { db, rows } = await full(32 << 20, worded, WORDED, 'create statement keep($j json) claims (sub text) as insert t {k: $jwt.sub, j: $j} returning id');
+  const small = () => db.request('query', line('insert t {n: 1, k: "a", w: "b"}'));
+  assert.equal(db.request('query', line(`del t where id <= ${Math.floor(rows / 10)}`)).status, 200);
+  assert.equal(small().status, 200);
+  for (const long of [200_000, 300_000, 985_000]) {
+    const a = db.request('query', `{"query":"call keep $1","params":[{"j":[${Array(long / 2).fill('1').join()}]}]}`, { claims: { sub: 'ann' } });
+    assert.equal(a.status, 507, text(a.body));
+    const after = small();
+    assert.equal(after.status, 200, `after a list of ${long} bytes: ${text(after.body)}`);
+  }
+});
+
+// What a statement copies of its values is asked for before it runs, and no
+// more: asked for three copies of a list it looks up where it is, a delete by
+// 70 000 keys was refused in a full module, whose way back it is.
+test('a full module deletes by a list of keys', { skip }, async () => {
+  const { db, rows } = await full(32 << 20, (i) => ({ k: `key-${i}`, w: 'y'.repeat(1000) }), 'create collection t (k text @hash, w text)');
+  const keys = JSON.stringify([Array.from({ length: 70_000 }, (_, i) => `key-${i}`)]);
+  const ask = (query) => {
+    const a = db.request('query', line(query, keys));
+    return [a.status, text(a.body)];
+  };
+  assert.deepEqual(ask('get t where k in $1 count'), [200, `[{"count":${rows}}]`]);
+  assert.deepEqual(ask('del t where k in $1'), [200, `{"affected":${rows}}`]);
+});
+
+// And no less: a value a statement writes is copied each time it names it, and
+// once more as its field's kind reads it, an argument of a call three times. In a
+// memory that holds some of the copies and not all, each is answered or refused:
+// asked for one, a list of 985 KB written stopped modules of 42 to 49 MiB, and
+// asked for three whatever the statement, one written three times those of 57 up.
+test('a list of a megabyte is written, compared or refused, whatever the memory has left', { skip }, async () => {
+  const made = await Fennec.open(wasm, { memory: 128 << 20 });
+  made.run('create collection t (a int, n int @sorted, k text @hash, j json, w text)');
+  made.run('create statement keep($j json) claims (sub text) as insert t {k: $jwt.sub, j: $j}');
+  for (let i = 0; i < 60_000; i += 1000) made.run('insert t $1', [Array.from({ length: 1000 }, (_, k) => ({ n: i + k, k: `k${i + k}`, w: 'x'.repeat(60) }))]);
+  const image = made.snapshot();
+  const list = `[${Array(492_500).fill(1)}]`;
+  const met = {};
+  for (const memory of [28, 34, 38, 42, 45, 48, 52, 57, 60, 64]) for (const query of [
+    'insert t {j: $1}',
+    'insert t [{j: $1}, {j: $1}, {j: $1}]',
+    'put t {id: 5, j: $1} returning id',
+    'insert t {id: 5, j: $1} if absent else set {j: $1}',
+    'set t {j: $1} where id = 5',
+    'del t where j = $1',
+    'get t where j = $1 count',
+    'call keep $1',
+  ]) {
+    const db = await Fennec.open(wasm, { memory: memory << 20 });
+    db.load(image);
+    // Its index of keys built, as by any request before.
+    db.request('query', line('get t where k = "k5" limit 1'));
+    const call = query.startsWith('call');
+    let a;
+    assert.doesNotThrow(() => (a = db.request('query', `{"query":"${query}","params":[${call ? `{"j":${list}}` : list}]}`, call ? { claims: { sub: 'k7' } } : {})), `${query}, ${memory} MiB`);
+    assert.ok(a.status === 200 || a.status === 507, `${query}, ${memory} MiB: ${text(a.body).slice(0, 200)}`);
+    met[a.status] = (met[a.status] ?? 0) + 1;
+  }
+  assert.ok(met[200] > 20 && met[507] > 20, JSON.stringify(met));
 });
 
 // One user's rows are one key's. In one list, each deleted moved all after it:
@@ -1684,6 +1861,94 @@ test('a database filled until it is refused opens again in as much memory', { sk
       assert.ok(a.status === 200 || a.status === 507, `${name}, ${query}: ${text(a.body).slice(0, 200)}`);
     }
   }
+});
+
+/** The `i`th of ids far apart, as a random number's or a clock's are. */
+const apart = (i) => Number((BigInt(i + 1) * 6364136223846793005n) % (1n << 53n));
+
+/** Rows of ids far apart, by the memory each of these fills. */
+const FAR = [
+  [24, 'n int', (i) => ({ n: i % 7 })],
+  [28, 'n int', (i) => ({ n: i % 7 })],
+  [32, 'k text @hash, n int', (i) => ({ k: i % 3 ? 'a' : 'b', n: i })],
+  [32, 'w text @text, n int', (i) => ({ w: `w${i % 5000}`, n: i })],
+  [24, 'e vector<2> @hnsw(cosine, m=2, ef_construction=4), n int', (i) => ({ e: [i % 97 + 1, i % 89], n: i })],
+];
+const some = (from, n, row = apart) => JSON.stringify([Array.from({ length: n }, (_, i) => row(from + i))]);
+
+// They are kept in a map. Doubled unasked, it stopped a module of 24 MiB at
+// 229 000 rows, where as many whose ids are handed out are refused; and doubled
+// for the asking, it was more than an opening had room to double beside all that
+// is stored: 263 000 rows, each answered, did not open again in the 28 MiB they
+// were written in. What only takes away goes on, and what is put back is whole.
+test('rows whose ids lie far apart end in a refusal, and open again', { skip }, async () => {
+  for (const [memory, schema, doc] of FAR) {
+    const what = `${schema}, ${memory} MiB`;
+    const { db, rows } = await full(memory << 20, (i) => ({ id: apart(i), ...doc(i) }), `create collection t (${schema})`);
+    assert.ok(rows > 50_000, `${what}: ${rows} rows`);
+    const again = await Fennec.open(wasm, { memory: memory << 20 });
+    assert.doesNotThrow(() => again.load(db.snapshot()), what);
+    for (const [name, one] of [['filled', db], ['opened again', again]]) {
+      const ask = (query, params) => {
+        let a;
+        assert.doesNotThrow(() => (a = one.request('query', line(query, params))), `${what}, ${name}: ${query}`);
+        return [a.status, text(a.body)];
+      };
+      const count = (n) => assert.deepEqual(ask('get t count'), [200, `[{"count":${n}}]`], `${what}, ${name}`);
+      const goes = (query, params) => {
+        const [status, said] = ask(query, params);
+        assert.ok(status === 200 || status === 507, `${what}, ${name}: ${query}: ${said.slice(0, 200)}`);
+      };
+      count(rows);
+      goes(`set t {n: 5} where id = ${apart(5)}`);
+      goes('set t {n: 6} where id in $1', some(0, 3000));
+      // But a graph's nodes put back (js-client.md, *What still stops it*).
+      if (!schema.includes('hnsw')) assert.equal(ask('del t where id in $1 require 1', some(0, 3000))[0], 412);
+      count(rows);
+      assert.equal(ask('del t where id in $1', some(0, 3000))[0], 200);
+      count(rows - 3000);
+      goes('insert t $1', some(9_000_000, 100, (i) => ({ id: apart(i), ...doc(i) })));
+    }
+  }
+});
+
+// The map keeps its size when a row leaves it, so counted by its size alone, a
+// delete made no room for a write in a memory these had filled.
+test('rows whose ids lie far apart make room for others as they are deleted', { skip }, async () => {
+  for (const [memory, schema, doc] of FAR.filter(([, schema]) => !schema.includes('@text'))) {
+    const row = (i) => ({ id: apart(i), ...doc(i) });
+    const { db, rows } = await full(memory << 20, row, `create collection t (${schema})`);
+    const said = `${schema}, ${memory} MiB, ${rows} rows`;
+    const status = (query, params) => db.request('query', line(query, params)).status;
+    assert.equal(status('del t where id in $1', some(0, 10_000)), 200, said);
+    assert.equal(status('insert t $1', some(9_000_000, 100, row)), 200, said);
+  }
+});
+
+// An index of words keeps its texts' lengths by id, in a map of its own, which a
+// field set on rows already there doubles alone: 8.9 MB in one piece at 229 376,
+// asked for as the words are. And the rows are read after it: their ids are put
+// in order for that, in a list as long as the read's own where there is room for
+// two, and in pieces where there is not.
+test('a text set on rows whose ids lie far apart is refused, and they are read', { skip }, async () => {
+  const db = await Fennec.open(wasm, { memory: 56 << 20 });
+  const ask = (query, params) => db.request('query', line(query, params));
+  ask('create collection t (k text, w text @text)');
+  // The index made first, and kept through the writes.
+  ask("get t match w 'w1' limit 1");
+  let rows = 0;
+  let last;
+  while ((last = ask('insert t $1', some(rows, 1000, (i) => ({ id: apart(i), k: `w${i % 5000}` })))).status === 200) rows += 1000;
+  assert.equal(last.status, 507, text(last.body));
+  let set = 0;
+  while (set < rows) {
+    assert.doesNotThrow(() => (last = ask('set t {w: k} where id in $1', some(set, 5000))), `after ${set} of ${rows}`);
+    if (last.status !== 200) break;
+    set += 5000;
+  }
+  assert.equal(last.status, 507, `${set} of ${rows}: ${text(last.body)}`);
+  assert.doesNotThrow(() => (last = ask('get t count')), `${set} of ${rows} set`);
+  assert.equal(text(last.body), `[{"count":${rows}}]`);
 });
 
 /** Numbers that look drawn, the same at each run. */

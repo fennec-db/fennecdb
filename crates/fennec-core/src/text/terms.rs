@@ -977,10 +977,17 @@ impl Terms {
         }
     }
 
-    /// Whether a word was left out or in since this was asked last.
+    /// Whether a word was left out or in since this was asked last, or a
+    /// document's length was ([`Self::miss`]).
     #[cfg(all(target_arch = "wasm32", feature = "statements"))]
     pub fn missed(&mut self) -> bool {
         std::mem::take(&mut self.one.missed)
+    }
+
+    /// Says a document's length was left out, as a word of it is.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn miss(&mut self) {
+        self.one.missed = true;
     }
 
     /// How many words it holds.

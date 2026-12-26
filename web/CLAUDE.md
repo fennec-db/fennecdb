@@ -31,9 +31,10 @@ the byte as it was, and is called from `integrations/cloudflare/module.js`,
 never from `web/fennec.js`, whose one opening for it is
 `Symbol.for('fennecdb.module')`. What the engine keeps natively alone for the
 page's size is asked of it too: a path that decides an answer, and whatever a
-caller's rows or body can be written to make slow, are built there
-(`any(not(target_arch = "wasm32"), feature = "statements")`), its maps hashing by
-a number its host draws (`maps::keyed`).
+caller's rows, body or text -- read before it is judged -- can be written to make
+slow, are built there (`any(not(target_arch = "wasm32"), feature = "statements")`),
+what it keeps by a caller's keys, words and names hashing by a number its host
+draws (`maps::keyed`).
 
 **[A Durable Object keeps a database as a file
 would.](../docs/design/js-client.md#durable-objects)** `persist` writes an

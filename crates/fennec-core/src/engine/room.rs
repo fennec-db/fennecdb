@@ -829,6 +829,19 @@ fn dimensions(c: &mut Collection, docs: &[Document]) -> Result<()> {
     Ok(())
 }
 
+/// Room for `docs`' ids where the id index keeps them in a map, far apart as a
+/// writer may give them. A text index asks its lengths' as its words go in
+/// (`TextIndex::insert`), and a graph's nodes' map has what an opening makes
+/// again kept free beside it (`Database::lists_again`).
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(never)]
+fn ids_hold(c: &mut Collection, docs: &[Document]) -> Result<()> {
+    match c.store.room_for(docs.iter().map(|d| d.id)) {
+        true => Ok(()),
+        false => Err(refused()),
+    }
+}
+
 /// [`batch_holds`] for a `put` of one document, asked as it is written, of
 /// the collection the write looks up: in line, a look at each table's
 /// length, and a call only where one is full or a graph may take a node.
@@ -840,7 +853,10 @@ pub(super) fn doc_holds(c: &mut Collection, doc: &Document) -> Result<()> {
             .is_some_and(|ix| ix.map.len() == ix.map.capacity())
     });
     #[cfg(feature = "statements")]
-    dimensions(c, std::slice::from_ref(doc))?;
+    {
+        dimensions(c, std::slice::from_ref(doc))?;
+        ids_hold(c, std::slice::from_ref(doc))?;
+    }
     match full || c.vectors.iter().next().is_some() {
         true => batch_holds(c, std::slice::from_ref(doc)),
         false => Ok(()),
@@ -863,7 +879,10 @@ pub(super) fn doc_holds(c: &mut Collection, doc: &Document) -> Result<()> {
 pub(super) fn batch_holds(c: &mut Collection, docs: &[Document]) -> Result<()> {
     graphs_hold(c, docs, None)?;
     #[cfg(feature = "statements")]
-    dimensions(c, docs)?;
+    {
+        dimensions(c, docs)?;
+        ids_hold(c, docs)?;
+    }
     let n = docs.len();
     for (_, ix) in c.hashes.iter_mut() {
         let Some(ix) = ix.get_mut() else { continue };

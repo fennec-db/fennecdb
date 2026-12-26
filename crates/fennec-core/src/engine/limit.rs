@@ -96,13 +96,6 @@ impl Database {
             .sum()
     }
 
-    /// The documents of the collection holding the most, the server's own among
-    /// them: what a load's largest list is for.
-    pub fn most_documents(&self) -> usize {
-        let held = self.collections.values().map(|c| c.store.len());
-        held.max().unwrap_or(0)
-    }
-
     /// What the schemas and the named statements take of the memory, near
     /// enough to hold a database to: a collection 1 KiB and a field 128 bytes
     /// beside its name, a statement 1 KiB and its text five times, itself and
@@ -134,6 +127,25 @@ impl Database {
         }
         let stored = self.stored().saturating_add(adds) as usize;
         (stored, held.0.saturating_add(held.1))
+    }
+
+    /// The bytes a load lists the rows' ids in beside what is held of the lists,
+    /// the server's own collections' among them: 16 a row of the longest array,
+    /// doubled with everything stored there and laid out again beside itself;
+    /// and of ids far apart, kept in maps, the rows' and each graph's nodes',
+    /// near every map's own size again (`store::map_again`). Counted as an
+    /// array's, 837 634 such rows filled 64 MiB, each write answered 200, and
+    /// their map stopped the module that opened them, at every opening again.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn lists_again(&self) -> usize {
+        let (mut rows, mut maps) = (0, 0usize);
+        for c in self.collections.values() {
+            let (held, apart) = c.store.listed();
+            rows = held.max(rows);
+            let nodes = c.vectors.values().map(VectorIndex::apart);
+            maps = nodes.fold(maps.saturating_add(apart), usize::saturating_add);
+        }
+        maps.saturating_add(rows.saturating_mul(16))
     }
 
     /// The bytes the database's records came to since it was opened or an image

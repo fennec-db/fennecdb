@@ -371,11 +371,17 @@ const RESERVE_LEN: usize = 4 << 20;
 /// ([`Reserve::reach`]).
 const RESERVE_FROM: usize = 16 << 20;
 
-/// [`RESERVE_LEN`]'s layout.
-const RESERVE_LAYOUT: Layout = match Layout::from_size_align(RESERVE_LEN, 16) {
-    Ok(l) => l,
-    Err(_) => panic!("the reserve's layout"),
-};
+/// [`RESERVE_LEN`]'s layout. A Durable Object's is aligned as every piece of
+/// the module's allocator is, so that the place it gave up holds it again:
+/// aligned to 16 it was cut out of a longer piece, and with a neighbour on
+/// each side never fitted where it had lain. A module filled until it refused,
+/// 30 000 rows deleted, then refused every small write from one list of 300 KB
+/// on, that list refused, until 30 000 rows more were.
+const RESERVE_LAYOUT: Layout =
+    match Layout::from_size_align(RESERVE_LEN, if cfg!(feature = "object") { 8 } else { 16 }) {
+        Ok(l) => l,
+        Err(_) => panic!("the reserve's layout"),
+    };
 
 /// What a piece of `n` bytes takes: its length after it, in eights, sixteen at
 /// the least, as dlmalloc keeps one on wasm32.

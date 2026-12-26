@@ -71,10 +71,10 @@ impl Held {
     }
 }
 
-/// What the memory keeps free of what is held as a block that adds lands, and 16
-/// bytes a row of the collection holding the most ([`opens_again`]): the 4 MiB
-/// held aside, the module's own 2, and what a load leaves in pieces, which came
-/// to 7.6 MB at most over what it held at its height.
+/// What the memory keeps free of what is held as a block that adds lands, and
+/// what a load lists the ids in again ([`opens_again`]): the 4 MiB held aside,
+/// the module's own 2, and what a load leaves in pieces, which came to 7.6 MB at
+/// most over what it held at its height.
 const TO_OPEN: usize = 8 << 20;
 
 /// What of the memory is never a statement's: the reserve, and the module's own.
@@ -93,23 +93,23 @@ const ASIDE: usize = 6 << 20;
 ///
 /// Beside that a load doubles its lists with all of it there, where the writes
 /// doubled them with half, and lays the ids out again beside the ids, in the
-/// pieces their doubling left: filled to the memory's end by writes each answered
-/// 200, a database of 2 097 000 small rows did not open in the 64 MiB it was
-/// written in, nor one of 1 899 000 with 8 bytes a row kept.
+/// pieces their doubling left (`Database::lists_again`): filled to the memory's
+/// end by writes each answered 200, a database of 2 097 000 small rows did not
+/// open in the 64 MiB it was written in, nor one of 1 899 000 with 8 bytes a row
+/// kept.
 fn opens_again(db: &Database, adds: u64) -> bool {
     #[cfg(target_arch = "wasm32")]
     let more = {
         let (stored, held) = db.stored_and_held(adds);
-        stored.saturating_sub(held)
+        db.lists_again().saturating_add(stored.saturating_sub(held))
     };
     // Natively the tests' alone, whose memory has no bound.
     #[cfg(not(target_arch = "wasm32"))]
     let more = {
-        let _ = adds;
+        let _ = (db, adds);
         0
     };
-    let rows = db.most_documents().saturating_mul(16);
-    RESERVE.spares(TO_OPEN.saturating_add(rows).saturating_add(more))
+    RESERVE.spares(TO_OPEN.saturating_add(more))
 }
 
 /// The bytes kept keys take (`_idempotency`).
@@ -593,9 +593,14 @@ fn weighs(v: &Value) -> usize {
     }
 }
 
-/// A parse's refusal as a server words it, its kind said twice.
+/// A parse's refusal as a server words it, its kind said twice. The memory's
+/// own, which no server's parse makes, is told as one: a 507, not a 400 of the
+/// text's.
 fn unparsed(e: Error) -> Error {
-    Error::Query(e.to_string())
+    match e {
+        Error::Quota(_) => e,
+        e => Error::Query(e.to_string()),
+    }
 }
 
 impl<'a> Asked<'a> {
@@ -660,26 +665,38 @@ impl<'a> Asked<'a> {
     }
 
     /// Whether the memory holds the copies a statement makes of its values,
-    /// refused before it runs where it does not: a call holds three beside
-    /// the body's -- an argument as its kind reads it, bound to its name, and
-    /// as its field keeps it -- each made whole, with nothing asked between.
-    /// The 24 bytes a value takes are twelve times a body of `1,1,1`: under
-    /// 1 MB of it stopped a full module. By what is held, and as three pieces,
-    /// made, looked at, or the compiler makes none, and let go of: a memory at
-    /// its bound may hold them in no piece as long. A body no copy of which can
-    /// pass a quarter of the reserve is not asked.
+    /// refused before it runs where it does not. A call holds three beside the
+    /// body's -- an argument as its kind reads it, bound to its name, and as its
+    /// field keeps it -- and another statement as many as it says
+    /// (`engine::copies`): each made whole, with nothing asked between. The 16
+    /// bytes a value takes are eight times a body of `1,1,1`: under 1 MB of it
+    /// stopped a full module. By what is held, and as pieces, made, looked at,
+    /// or the compiler makes none, and let go of: a memory at its bound may hold
+    /// them in no piece as long. Copies the reserve holds are not asked for.
     fn copies(&self) -> Result<()> {
         if self.body.len() < 64 << 10 {
             return Ok(());
         }
-        let n: usize = self.params.iter().map(weighs).sum();
-        if n < RESERVE_LEN / 4 {
+        let of = match &self.stmt {
+            Statement::Call(_) => vec![3; self.params.len()],
+            stmt => engine::copies(stmt, self.params.len()),
+        };
+        // The most any is copied, and what a copy of each that is takes.
+        let times = of.iter().copied().max().unwrap_or(0);
+        let some = of.iter().zip(&self.params).filter(|(n, _)| **n > 0);
+        let n: usize = some.map(|(_, v)| weighs(v)).sum();
+        let all = n.saturating_mul(times);
+        if all < RESERVE_LEN / 4 * 3 {
             return Ok(());
         }
-        let mut three: [Vec<u8>; 3] = Default::default();
-        let held = RESERVE.spares(n.saturating_mul(3).saturating_add(ASIDE))
-            && three.iter_mut().all(|c| c.try_reserve_exact(n).is_ok());
-        std::hint::black_box(&three);
+        let piece = |_| {
+            let mut c: Vec<u8> = Vec::new();
+            c.try_reserve_exact(n).is_ok().then_some(c)
+        };
+        let held = RESERVE.spares(all.saturating_add(ASIDE)) && {
+            let pieces: Option<Vec<_>> = (0..times).map(piece).collect();
+            std::hint::black_box(&pieces).is_some()
+        };
         match held {
             true => Ok(()),
             false => Err(no_room()),

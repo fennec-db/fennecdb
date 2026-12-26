@@ -1455,7 +1455,7 @@ order is asked of (`Database::kinds_held`), each called where a server calls it;
 buffers under a server's locks, with its headers, spans and counts, on paths
 held to instructions an op. So `object.rs` writes the envelope again, and
 `parity.test.js` sends one list of requests to a real `fennec-server` and to
-the module and compares every status and every byte: 1 117 requests by hand, and
+the module and compares every status and every byte: 1 174 requests by hand, and
 statements written by a seed (`SEED`, `ROUNDS`; 24 seeds of 600 before it was
 committed). An answer, a refusal or a limit either side gains is a case there.
 
@@ -1503,19 +1503,46 @@ other: 1.7 s for the last thousand written, and 14 s for the first read after
 every opening, whoever asked it, where as many others take 24 ms; four times the
 rows would take sixteen times as long, past what an object may run. So the host
 hands sixteen random bytes over before anything is opened (`fennec_bound`), and
-each index, group, `lookup` and list of words hashes by std's SipHash begun with
+what is kept by a caller's keys, words and names -- a `@hash` or `@unique` index, a
+group, a `lookup`, a list of words or of names -- hashes by std's SipHash begun with
 them, as a server's do by keys of their own: 19 ms. It is 1 240 bytes; a row by its
 key takes 5.2 us where it took 5.0, one written 10.8 where 10.5, 1 000 groups of
-20 000 rows 9% more, and the index of as many keys is built in 5.8 ms, not 5.4.
+20 000 rows 9% more, and the index of as many keys is built in 5.8 ms, not 5.4. Two
+maps are std's own, whose number wasm32 draws from two addresses and not at random:
+an `@inverted` field's dimensions (`SparseIndex`), and the rows a `fuse` gathers.
 
-*A body is read in the time its length says.* An object reads up to 1 MB of any
-verified caller's before it asks anything of it, and answers nobody else
-meanwhile. What a page's module does name by name, its user's being a handful, is
-done here as natively: an argument's members are sorted (`Value::object`), and the
-names of a body (`query::Met`) and the words of a search read by `prefix` or
-`fuzzy` (`TextIndex::loose_read`) looked up. 82 500 members in the other order,
-900 KB, took 2.2 s, as many names no request has 4.9 s, and 50 000 words, which a
-call's budget lets through, 2.5 s; 9, 12 and 31 ms now, for 7 046 bytes.
+*A body is read in the time its length says*, but for five lists below. An object
+reads up to 1 MB of any verified caller's, its statement's text too, before it asks
+anything of it, and answers nobody else meanwhile. What a page's module does name by
+name, its user's being a handful, is done here as natively. An argument's members are
+sorted (`Value::object`). Looked up are the names of a body (`query::Met`), of a
+document's fields and an `insert`'s columns (`fields_once`), of a list's columns, its
+marks and its group's keys (`query::Named`, `Keys`), a call's arguments and the words
+of a search read by `prefix` or `fuzzy` (`maps::Places`, which keeps no copy of
+them). Each of these took its length squared:
+
+| A text of a megabyte, or near it | compared | looked up |
+|---|---|---|
+| 82 500 members of an argument, in the other order | 2.2 s | 9 ms |
+| as many names in a body that no request has | 4.9 s | 12 ms |
+| 50 000 words of a `prefix` search, which a call's budget lets through | 2.5 s | 31 ms |
+| `insert t {f0: 1, ..}`, 130 982 fields | 41 s | 68 ms |
+| `get t select a as f0, ..`, 95 259 columns | 91 s | 128 ms |
+| `call s {f0: 1, ..}`, 130 982 arguments, on a server as well | 61 s | 111 ms |
+
+The last three were read so before a caller's 403, and an event has 30 s of CPU. All
+of it is some 15 KB of the module. The tables of the fields, of a call's arguments
+and of the words are asked of the memory as they grow, and what they find no room for
+is a 507: made unasked, a search of 70 000 words stopped a module of any size filled
+to its last row.
+
+Five lists are still compared each with every other, here and on a server:
+`select t.f0, .. from t join u on ..` 18 s at 56 000 names, 400 KB;
+`select distinct f0, .. from t order by f0, ..` 8.2 at 40 000;
+`select distinct a + 1 as f0, ..` 8.0 at 80 000, a megabyte;
+`get t select a + 1 as f0, .. group f0, ..` 4.0 at 58 000; and
+`select a + 1 as f0, .. order by 1, 2, ..` 3.3 at 45 000. So is a list of many
+columns as it runs, which takes its owner's statement: 30 000 of them, 2.8 s.
 
 *A key's rows are in runs here too* (`Bucket`,
 [indexes.md](indexes.md#hash-buckets)), since a user's rows share a key: in one
@@ -1586,13 +1613,19 @@ and stops where one allocation asks for more than that at once. It takes them
 as its memory passes 16 MiB, in the middle of a call too (`Reserve::reach`),
 where the page's module takes them as a call begins: taken so here, a database of
 5.5 MB opened under 16, and its first heavy read grew from there to the end of 64
-in one call and stopped it, at every opening again.
+in one call and stopped it, at every opening again. They are aligned to 8, as every
+piece the module's allocator hands out is, and so go back where they lay
+(`RESERVE_LAYOUT`). Aligned to 16, as the page's are, they were cut out of a longer
+piece, and given up fitted there no more once each side had a neighbour: a module
+filled until it refused, 30 000 rows deleted, took one list of 300 KB, refused, and
+then refused every write of a row until 30 000 more were deleted.
 `memory` is 24 MiB at the least: filled until it was refused and then asked what
 an application asks, 42 ways, under 20 MiB it stopped 24 times, one filling it.
 
 *What is stored opens again in the memory it was written in.* A block that adds
-is refused 8 MiB short of the end, and 16 bytes a row of the largest collection
-(`opens_again`), from what is held or from what an opening would hold, whichever
+is refused 8 MiB short of the end, and short of what an opening lists the ids in
+again (`opens_again`, `Database::lists_again`), 16 bytes a row of the largest
+collection, from what is held or from what an opening would hold, whichever
 is more: a load holds what is stored whole as it makes the rest, doubles
 its lists beside all of it, where the writes doubled them beside half, and lays
 the ids out again beside the ids. Filled to the end by writes each answered 200, a
@@ -1619,6 +1652,26 @@ five indexes and kilobyte rows, that sum was from 3 MB under it to 7 over, and t
 least memory that opened them 7 to 7.6 MB past the height, inside the 8 MiB. It
 holds because an opening makes nothing beside itself: a graph's vectors are read a
 row at a time (`room::links`), where a list of them all was 9.2 MB of 61.
+
+*Ids far apart*, a clock's or a random number's, given by whoever writes the rows,
+lie in a map and not in the array: 25 bytes a place, and it doubles in one piece.
+Doubled unasked it stopped a module of 24 MiB at 229 000 rows of an integer and one
+of 64 at 458 000, at the same `insert` after each opening, where as many whose ids
+are handed out are refused. Asked for alone, 64 MiB took 837 634 rows, each answered
+200, and their map stopped the module that opened them: the smaller ones it had
+doubled through lay in pieces behind it, its own size again. So the map is asked for
+before the first row of a statement is written (`Store::room_for`), with what an
+opening takes to double it so (`apart_holds`), and as a block lands its size is
+counted again, a graph's nodes' map's with it (`lists_again`), less 16 bytes for each
+place no row is in: by its size alone, which a `del` leaves as it was, 60 000 of
+225 500 rows deleted made room for no write. 24 and 32 MiB take 225 847 such rows of
+an integer now, 48 and 64 take 451 694, a 507 past them, and each opens again; by
+script eight schemas of them did at 24, 32, 48 and 64 MiB, and so did as many beside
+rows of five other kinds. An index of words keeps its texts' lengths by
+id in another, which an opening does not make, asked for as the words are
+(`TextIndex::insert`). And a read that walks such ids puts them in order first, in
+pieces where the memory has no list of them all beside its own
+(`IdIndex::in_pieces`): full, `get t count` stopped a module of 451 000 rows.
 
 *And there is a way back.* A database refused is given room by a `del` and a
 `compact`, so a compact is made in the room there is (`room::room_in_place`): the
@@ -1681,18 +1734,28 @@ and what it makes at once before it is made -- a collection's ids, the keys of
 an order, the places it sorts, a facet's values, a group's folds, the list an `in` holds
 and the keys it is looked up by, a key's ids and the lists of the body itself
 (`room::holding`, `ordering`, `counts`, `ids_of`, `one_more`,
-`Folding::fold_all`). A body of 64 KiB and more whose values weigh a mebibyte is
-asked for three copies of them before it runs (`Asked::copies`): a value takes 24
-bytes, twelve times a body of `1,1,1`, and a call copies an argument whole, for its
-kind, its name and its field. Of 23 bodies of just under 1 MB sent to each of eight
-modules filled to their end, 54 of 184 had stopped one, and none does; the asking
-is 1 to 3% of a long write, and of `in $1` over 90 000 ids 0.7 ms of 8.4. One refusal may
-leave the module *short*, no 4 MiB of it in one piece to hold aside again: the
-next read then had nothing to be refused from, and stopped at its first text.
-Short, it is asked for 64 KiB in one piece before each row, a delete too
-(`takes_away`). `parity.test.js` fills modules of 24 MiB until they refuse and
-asks eleven statements of each in turn, none of which may stop it; without these
-asks they did.
+`Folding::fold_all`). One refusal may leave the module *short*, no 4 MiB of it in
+one piece to hold aside again: the next read then had nothing to be refused from,
+and stopped at its first text. Short, it is asked for 64 KiB in one piece before
+each row, a delete too (`takes_away`). `parity.test.js` fills modules of 24 MiB
+until they refuse and asks eleven statements of each in turn, none of which may
+stop it; without these asks they did.
+
+*A long body's values are asked for as often as its statement copies them*, before
+it runs (`Asked::copies`), where those copies come to more than the 3 MiB the
+reserve holds: a value takes 16 bytes, eight times a body of `1,1,1`, and each copy
+is made whole with nothing asked between. A call holds three, an argument as its
+kind reads it, bound to its name, and as its field keeps it. Another statement says
+how many it holds (`engine::copies`): one for each time it names the value, one more
+as a field's kind reads it, a third in a `set` for the record beside the row's own,
+and none of the list of an `in`, which is looked up where it lies. Unasked, one
+`call` of 985 KB stopped a module filled to anything from 55 to 97 %; asked for
+three whatever the statement was, a `del` by 70 000 keys was refused in a full one,
+whose way back it is. Now 32 and 64 MiB filled to their last row run it. By script
+twelve statements each carried a list of 985 KB, of `1`, of `1.5`, of `""` and of ints
+of 18 digits, over 60 000 rows in every memory a quarter of a MiB apart from 24 to
+64: each was answered or refused, but for one below. The asking is 1 to 3 % of a long
+write and nothing of an `in`.
 
 Each statement alone, over a database of 10 MB opened again from the same
 storage and asked three small reads first -- 65 798 orders under five indexes,
@@ -1736,11 +1799,31 @@ of room refuses its write, whose document leaves the index whole; where putting 
 row back, or taking one away, finds no room, the index is let go of and built
 again by the next search (`Collection::texts_whole`).
 
-*What still stops it*, met by filling and asking, left as it is:
+*What still stops it*, met by filling and asking, left as it is. Each took a body
+near 1 MB or a memory filled to its last row, most both, and none of them loses
+what was answered:
 
-- *A body of 108 000 names no request has*, or *a `prefix` search of 45 000 words*,
-  each near 1 MB, in a module of 24 MiB filled to its last row: the table the names
-  or the words are looked up in is made unasked. At 32 MiB and more neither did.
+- *A text whose lists are written out in it.* The parser doubles a list as it reads
+  it, asked of nothing: `insert t {j: [1, 1, ..]}`, `get t where k in ('a', ..)`,
+  `select f, ..`, `order f, ..`, `facet f, ..` and `get t; get t; ..` of 985 KB, a
+  caller's before its 403 too, in modules of 48 and 64 MiB part full, and lists of
+  names in most memories from 31 to 51 over 30 000 rows. As a parameter a list is
+  asked for.
+- *A plain `match` of very many words*, whose cursors are: 985 KB of them in a full
+  module of any size, and 60 000, a caller's `call` too, at 24 MiB. A `prefix` or a
+  `fuzzy` one is refused.
+- *A record near 2 MB*, made three times on its way into the log: a list of 985 KB of
+  `1.5` in an `insert .. if absent else set` or a call's `set`, at 37.5 to 39.5 MiB
+  over 60 000 rows. And such a list read back by `returning`, or written by the first
+  statement after an opening, before the index of its `where` was built.
+- *Many rows put back at once* where a table or a graph is full to its last place: a
+  `del .. require n` whose count was not met, over a graph's rows, or 229 376 of a
+  `@unique` field in 64 MiB. A `del` that holds is not put back.
+- *A `compact` of rows whose ids lie far apart*, some of them deleted: 392 000 left of
+  451 694 stopped 60 MiB and 64. Its copy's map doubles between the records copied,
+  and found no piece as long.
+- *With no limit on `rows` and `data`*, a text of 985 KB set into every row, at 24 and
+  32 MiB, and `k in ('a', ..)` over a million rows at 64.
 
 A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened

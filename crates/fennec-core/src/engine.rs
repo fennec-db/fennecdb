@@ -30,6 +30,8 @@ mod aggregate;
 pub(crate) mod bucket;
 mod weigh;
 pub use bucket::Bucket;
+#[cfg(feature = "statements")]
+pub use weigh::copies;
 #[cfg(not(target_arch = "wasm32"))]
 mod digest;
 #[cfg(not(target_arch = "wasm32"))]

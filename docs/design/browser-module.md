@@ -317,7 +317,9 @@ it has to hold to the rest of one document's write, the putting back and
 the answer. Each call into a database takes the reserve back first
 (`table()`), from the memory the refused block gave back; while it cannot,
 every block that adds is refused. Only 4 MiB free in one piece takes it
-back, and what a refused block gave back may not be in one piece: under a
+back (a Durable Object's module lays them where [they lay
+before](js-client.md#an-objects-own-module)), and what a refused block gave
+back may not be in one piece: under a
 memory capped at 64 MiB and filled 500 rows at a time, the first refusal
 left the module short for good, deletes or not, before this change and
 after -- a page past its memory may have to open its database again to

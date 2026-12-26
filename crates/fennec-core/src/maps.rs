@@ -19,7 +19,7 @@
 use crate::value::DocId;
 use std::borrow::Borrow;
 use std::collections::HashMap;
-#[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 use std::hash::BuildHasher;
 use std::hash::{Hash, Hasher};
 
@@ -613,6 +613,88 @@ impl Hasher for Fx {
 /// that lie outside their arrays (`store.rs`).
 pub type ById<V> = HashMap<DocId, V, IdKeys>;
 
+/// The names of a list each of the next is looked for among by a walk of
+/// them, a few nanoseconds; past them by its hash ([`Places`]).
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+pub const FEW: usize = 32;
+
+/// Where each name of a list that gains them one at a time stands in it: the
+/// words of a search read by `prefix` or `fuzzy`, a call's arguments. Looked
+/// through while they are [`FEW`], and past them looked up by their hashes,
+/// the names staying the list's alone: a map of them held each a second time,
+/// an allocation a word. Two of one hash -- which no caller can write, the
+/// hash being begun with a number none knows ([`Keys`]) -- are told apart by
+/// the list.
+///
+/// Not in a page's module, whose names are its own user's.
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+#[derive(Default)]
+pub struct Places {
+    many: Option<(Keys, ById<u32>)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The names of lists that others were compared with one at a time
+    /// ([`Places::find`]).
+    pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+impl Places {
+    /// Where `name` stands in `list`, each of whose names, `of` its item,
+    /// was told as it came ([`Self::add`]).
+    #[inline]
+    pub fn find<T>(&self, list: &[T], name: &str, of: impl Fn(&T) -> &str) -> Option<usize> {
+        let through = || {
+            list.iter().position(|t| {
+                #[cfg(test)]
+                COMPARED.with(|c| c.set(c.get() + 1));
+                of(t) == name
+            })
+        };
+        let Some((keys, at)) = &self.many else {
+            return through();
+        };
+        let i = *at.get(&keys.hash_one(name))? as usize;
+        match list.get(i).is_some_and(|t| of(t) == name) {
+            true => Some(i),
+            // Another of its hash, come after it.
+            false => through(),
+        }
+    }
+
+    /// `list` gained its last name, which [`Self::find`] found nowhere in it.
+    #[inline]
+    pub fn add<T>(&mut self, list: &[T], of: impl Fn(&T) -> &str) {
+        if list.len() <= FEW {
+            return;
+        }
+        let (keys, at) = self.many.get_or_insert_with(Default::default);
+        let from = match at.is_empty() {
+            true => 0,
+            false => list.len() - 1,
+        };
+        for (i, t) in list.iter().enumerate().skip(from) {
+            at.insert(keys.hash_one(of(t)), i as u32);
+        }
+    }
+
+    /// Room for one name more, asked before the list gains it: refused where a
+    /// Durable Object's memory has none for the table to double in
+    /// (`engine/room.rs`). Doubled unasked, a caller's search of 70 000 words
+    /// stopped a full module.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    #[inline]
+    pub fn room(&mut self) -> crate::error::Result<()> {
+        if let Some((_, at)) = &mut self.many {
+            at.try_reserve(1)
+                .map_err(|_| crate::engine::no_room_to_read())?;
+        }
+        Ok(())
+    }
+}
+
 /// What builds a [`ById`]'s hashers. An id is one word, which two
 /// multiplies spread over every bit: SipHash took 10 of the 17 ns a row's
 /// location took among 60 000, and a `match` looks an id up a posting. An id is
@@ -744,6 +826,29 @@ mod tests {
         keyed::draw([1, 2, 3, 5]);
         let another = all(&keyed::Keys::default(), written);
         assert!(one.iter().zip(&another).all(|(a, b)| a != b));
+    }
+
+    /// A name is found where its list holds it, looked through or looked up,
+    /// and one no list holds is not: one whose hash another's place is kept
+    /// under too, which no writer can bring about, but a test's table can.
+    #[test]
+    fn a_name_is_found_where_its_list_holds_it() {
+        let (mut list, mut at) = (Vec::<String>::new(), Places::default());
+        for i in 0..3 * FEW {
+            let name = format!("n{i}");
+            assert_eq!(at.find(&list, &name, |n| n), None, "{name}");
+            list.push(name);
+            at.add(&list, |n| n);
+            for (k, name) in list.iter().enumerate() {
+                assert_eq!(at.find(&list, name, |n| n), Some(k), "{name} of {i}");
+            }
+        }
+        let (keys, table) = at.many.as_mut().expect("past those looked through");
+        for name in ["n0", "none"] {
+            table.insert(keys.hash_one(name), 5);
+        }
+        assert_eq!(at.find(&list, "n0", |n| n), Some(0));
+        assert_eq!(at.find(&list, "none", |n| n), None);
     }
 
     /// Ids as writers give them -- one after another, a stride apart, a

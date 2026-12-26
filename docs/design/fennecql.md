@@ -122,8 +122,16 @@ given and stays, `{j: {}, j.at: now()}` being the one way a key of a new
 object takes an expression: an object in a text holds constants alone. The
 first 16 are compared one by one, and past those a set is asked for all
 (`fields_once`), as a text of 100 000 fields would compare 5 000 million
-pairs; the browser module compares them however many they are, 10 000 in a
-third of a second, the set being 4.1 KB of it, 1.4 KB by brotli. An object's
+pairs; the page's module compares them however many they are, 10 000 in a
+third of a second, the set being 4.1 KB of it, 1.4 KB by brotli, and a
+[Durable Object's](js-client.md#an-objects-own-module) asks the set, any
+caller's text being read before it is judged. A path is in the set by each
+field it leads into, hashed from its start, the first 64: a path of more keys
+(`MAX_PATH_KEYS`) is refused wherever it is written, and one of 50 000 beside
+twenty fields, 100 KB, took 5 s. A call's arguments, `call f {a: 1}` or
+`CALL f(a => 1)`, are looked for among those before them, past 32 by their
+hashes (`maps::Places`): compared each with every other, 130 982 of them, a
+megabyte, took a server 61 s before the call was judged. An object's
 members are left to `Value::object`, which refused a key
 given twice from the start: a `.` in a member's name is no path. Its two
 other writers are an insert's columns, `insert into t (a, a)`, and SQL's

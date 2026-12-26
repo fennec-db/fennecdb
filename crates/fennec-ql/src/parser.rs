@@ -69,11 +69,15 @@ use crate::lexer::{tokenize_vectors as tokenize, Tok, Token};
 use fennec_core::collate::Collation;
 use fennec_core::engine::Database;
 use fennec_core::error::{Error, Result};
+#[cfg(feature = "statements")]
+use fennec_core::maps::Places;
 use fennec_core::query::*;
 use fennec_core::schema::{
     Composite, Field, IndexKind, Metric, Quant, Schema, TextIndexSpec, VectorIndexSpec, MAX_DIM,
     MAX_M,
 };
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+use fennec_core::value::MAX_PATH_KEYS;
 use fennec_core::value::{DataType, Value, VecPrec};
 
 /// The deepest an expression tree is, held where every tree is made: here
@@ -104,10 +108,12 @@ const NO_RULE: &str = "a field holds its type, `not null` (`required`) and `uniq
 
 /// How many fields of a document are held to be written once as each is
 /// read, one by one ([`Parser::field_once`]): past them a set is asked for
-/// all ([`Parser::fields_once`]). The browser module reads every one so: the
+/// all ([`Parser::fields_once`]). The page's module reads every one so: the
 /// set was 4.1 KB of it, 1.4 KB by brotli, and a text of 10 000 fields takes
-/// it a third of a second without.
-const FIELDS_SCANNED: usize = if cfg!(target_arch = "wasm32") {
+/// it a third of a second without. A Durable Object's asks the set: any
+/// caller's text is read before it is judged, and one of 130 992 fields, a
+/// megabyte, held it 41 s.
+const FIELDS_SCANNED: usize = if cfg!(all(target_arch = "wasm32", not(feature = "statements"))) {
     usize::MAX
 } else {
     16
@@ -1554,6 +1560,20 @@ fn scheduled_row(name: &str) -> String {
         "`{name}`: a scheduled statement runs on no write, so no row is new or old -- it reads \
          the data, `now()` and `slot()`"
     )
+}
+
+/// The names [`Parser::fields_once`] met, hashed as an index's keys are: by a
+/// number drawn at random, a Durable Object's module's by its host, whose
+/// callers write them.
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+type Met<'a> = std::collections::HashSet<&'a str, fennec_core::maps::Keys>;
+
+/// Room for `n` names more in `met`, or the statement refused before it runs
+/// where a Durable Object's memory has none.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+fn takes(met: &mut Met, n: usize) -> Result<()> {
+    met.try_reserve(n)
+        .map_err(|_| fennec_core::engine::refused())
 }
 
 /// Why a call's argument is no value, if it is not: it reads no row, so it
@@ -3628,7 +3648,7 @@ impl Parser {
                     let at = named + 1 + 2 * n;
                     self.field_once(doc.get(..n).unwrap_or_default(), column, at)?;
                 }
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 self.fields_once(&doc)?;
             }
             docs.push(doc);
@@ -3701,7 +3721,7 @@ impl Parser {
             self.expect(Tok::Eq)?;
             pairs.push((key, self.expr()?));
             if !matches!(self.peek(), Tok::Comma) {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 self.fields_once(&pairs)?;
                 return Ok(pairs);
             }
@@ -3837,7 +3857,7 @@ impl Parser {
         }
         self.expect(Tok::RBrace)?;
         if written {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             self.fields_once(&pairs)?;
         }
         Ok(pairs)
@@ -3883,17 +3903,30 @@ impl Parser {
     /// each name met and the fields each path leads into. Compared each with
     /// every other, a text of a million fields held its thread for hours.
     /// Refused where the document ends, naming the field.
-    #[cfg(not(target_arch = "wasm32"))]
+    ///
+    /// Of a path the first [`MAX_PATH_KEYS`] fields it leads into: one of
+    /// more keys is refused wherever it is written (`Schema::path_of`),
+    /// whatever comes after it. Each is hashed from the path's start, and all
+    /// of one path of 50 000 keys, 100 KB, were 5 s of a module.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     fn fields_once(&mut self, pairs: &[(String, Expr)]) -> Result<()> {
         if pairs.len() <= FIELDS_SCANNED {
             return Ok(());
         }
-        let mut met = std::collections::HashSet::with_capacity(pairs.len());
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut met = Met::with_capacity_and_hasher(pairs.len(), Default::default());
+        #[cfg(target_arch = "wasm32")]
+        let mut met = Met::default();
+        #[cfg(target_arch = "wasm32")]
+        takes(&mut met, pairs.len())?;
         for (n, (key, _)) in pairs.iter().enumerate() {
             if !met.insert(key.as_str()) {
                 self.field_lost(pairs.get(..n).unwrap_or_default(), key, self.i)?;
             }
-            for (dot, _) in key.bytes().enumerate().filter(|(_, b)| *b == b'.') {
+            let dots = key.bytes().enumerate().filter(|(_, b)| *b == b'.');
+            for (dot, _) in dots.take(MAX_PATH_KEYS) {
+                #[cfg(target_arch = "wasm32")]
+                takes(&mut met, 1)?;
                 met.extend(key.get(..dot));
             }
         }
@@ -6673,14 +6706,21 @@ impl Parser {
     fn call_document(&mut self) -> Result<Vec<(String, Expr)>> {
         let at = self.i;
         let pairs = self.object()?;
+        // Those before each looked up once they are many, as a document's are
+        // ([`Self::fields_once`]): 130 982 names, a megabyte that any caller
+        // sends, were each compared with every other for a minute.
+        let mut met = Places::default();
         for (k, (name, e)) in pairs.iter().enumerate() {
             let why = if name.contains('.') {
                 format!("`{name}`: an argument is named by its parameter, and no path")
-            } else if pairs[..k].iter().any(|(n, _)| n == name) {
+            } else if met.find(&pairs[..k], name, |(n, _)| n).is_some() {
                 format!("`{name}` is given twice")
             } else if let Some(why) = not_a_value(e) {
                 why
             } else {
+                #[cfg(target_arch = "wasm32")]
+                met.room()?;
+                met.add(&pairs[..=k], |(n, _)| n);
                 continue;
             };
             self.i = at;
@@ -6697,6 +6737,7 @@ impl Parser {
         use fennec_core::named::Args;
         self.expect(Tok::LParen)?;
         let (mut placed, mut named) = (Vec::new(), Vec::<(String, Expr)>::new());
+        let mut met = Places::default();
         while !matches!(self.peek(), Tok::RParen) {
             let at = self.i;
             // A place among the tokens, one and two on.
@@ -6722,11 +6763,16 @@ impl Parser {
                 return self.err(why);
             }
             match key {
-                Some(k) if named.iter().any(|(n, _)| *n == k) => {
+                Some(k) if met.find(&named, &k, |(n, _)| n).is_some() => {
                     self.i = at;
                     return self.err(format!("`{k}` is given twice"));
                 }
-                Some(k) => named.push((k, e)),
+                Some(k) => {
+                    #[cfg(target_arch = "wasm32")]
+                    met.room()?;
+                    named.push((k, e));
+                    met.add(&named, |(n, _)| n);
+                }
                 None if !named.is_empty() => {
                     self.i = at;
                     return self.err(

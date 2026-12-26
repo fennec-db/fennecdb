@@ -4568,6 +4568,13 @@ impl VectorIndex {
         node
     }
 
+    /// What a load takes to make the map again that its nodes of ids far apart
+    /// are kept in (`Database::lists_again`).
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn apart(&self) -> usize {
+        self.by_doc.apart()
+    }
+
     /// Room for `n` nodes more in every array [`Self::alloc_links`] grows,
     /// each grown for them where it is short: `false` where the memory has
     /// no room to double one, the write refused rather than the module
