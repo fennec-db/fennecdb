@@ -2091,6 +2091,51 @@ and within two standard errors a page of 20 rows asked with five clauses
 and the refusals' text, for refusals the API could not add once it is
 frozen.
 
+## A refusal's words
+
+**A body's `error` is the engine's message, its kind left to the status, but
+a name that is not there, or is there already, is told after its kind**
+(`api::words`). A 404 said ``collection `note` `` and a 409 ``collection
+`notes` ``: the status told the two apart, and whoever prints an error's
+words alone could not. Every SDK's error prints those, and an agent is
+handed a tool's text; someone writing a program against a running server,
+with nothing but its pages and its clients, lost time to it. The two kinds
+whose message is a bare name, `NotFound` and `Exists`, go out as a batch and
+the shell have always said them, ``not found: collection `note` `` and
+``already exists: collection `notes` ``, at every way in: `/query`,
+`/_call`, the REST routes, a stream's head, `/_schema/apply`, a path no
+route takes, MCP's tools and what a router says of an engine's error. The
+other kinds' messages are sentences and stay as they were: `type error: `
+before one says nothing its status does not. The words of a refusal may
+change in any 1.x, as the reference says; a program reads the status, or an
+SDK's code.
+
+*A sentence takes no kind before it* (`is_sentence`). Three refusals of
+these two kinds are sentences, of which the kind says what is not so: a
+statement that is broken and a write that would wake one (409, "already
+exists: statement `pay` is broken"), and a write a statement bound to it
+refused, as a scoped token is told it (404 or 409, by what the binding met).
+They go out as they are. A batch and the shell, which say every error's
+kind, say it before these too.
+
+*Who reads the words.* Two readers of ours tell an answer by them. A global
+router told a tenant its region holds already by `already exists` anywhere
+in a 409 (`region::EXISTS`), which an engine's refusal may begin with now,
+so it reads the tenant's name before them
+([regions.md](regions.md#region-directories)). And a replica knows 0.2.0 by
+its 404 for `/_replication/digest`, whose words stay as that release writes
+them (`compare::OLDER`). The database in a page answers the studio in a
+server's words (`studio/engine.js`), and the studio, which began every 409
+with "A value is taken", leaves it to the words to say what is there.
+
+*What it costs.* Nothing where nothing is refused: an answer that is one
+formats a kind and its message, a few dozen bytes, once.
+
+Held by fennec-http's `tests/words.rs`, each way in beside the batch's words
+and the sentences beside them, fennec-shard's
+`a_tenant_is_its_regions_by_its_own_name`, and the studio's
+`transport.test.mjs`, which holds the page's answers to a server's.
+
 ## JSON from stored rows
 
 **A plain `get` is written as JSON from the stored documents**

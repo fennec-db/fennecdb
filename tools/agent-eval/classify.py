@@ -215,7 +215,7 @@ def blame(statement, status, body):
         return "no answer from the server"
     found = matches(statement)
     names = {f[0] for f in found}
-    detail = re.sub(r"^query error: (position \d+: )?", "", error)
+    detail = re.sub(r"^(query error|not found): (position \d+: )?", "", error)
     detail = re.sub(r"^query error: ", "", detail)
     pick = None
     quoted = re.search(r'expected a name, found "([^"]*)"', detail)

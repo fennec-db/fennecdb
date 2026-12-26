@@ -1289,9 +1289,9 @@ the tests to walk and the docs to name; no check reads it. So:
   so no rule grants anything there and a token's scope never names one: it
   is a collection the token is granted nothing on, which does not exist
   for it -- 404 with the text a collection no database holds is answered
-  with, `collection \`_idempotency\``, on `/query`, `/batch`, REST, a
-  subscription, a `lookup` level, a join's table, an inner `get` and MCP's
-  tools, and left out of `collections`, `GET /`, `/collections`, `/_schema`
+  with, `not found: collection \`_idempotency\``, on `/query`, `/batch`,
+  REST, a subscription, a `lookup` level, a join's table, an inner `get` and
+  MCP's tools, and left out of `collections`, `GET /`, `/collections`, `/_schema`
   (and `?as=fennecql`), a follow plan, which finds it missing, and MCP's
   `schema`.
 - *A REST request's refusal* is its collections' (`path_refusal`, in

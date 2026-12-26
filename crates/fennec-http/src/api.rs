@@ -225,7 +225,7 @@ fn put_row(name: &str, id: i64, mut doc: Vec<(String, Expr)>, req: &Request) -> 
 }
 
 /// [`route`]'s refusal of a path no route takes.
-fn unrouted(req: &Request) -> Error {
+pub(crate) fn unrouted(req: &Request) -> Error {
     Error::NotFound(format!("path `{}`", req.path))
 }
 
@@ -1767,7 +1767,7 @@ pub struct Subscription {
 pub fn subscription(db: &Database, req: &Request) -> Result<Subscription> {
     let seg = req.segments();
     let [name, "changes"] = seg.as_slice() else {
-        return Err(Error::NotFound(format!("path `{}`", req.path)));
+        return Err(unrouted(req));
     };
     let schema = &db.collection(name)?.schema;
 
@@ -3189,6 +3189,40 @@ pub fn status_of(e: &Error) -> u16 {
         // once rows are deleted, not by sending it again.
         Error::Quota(_) => 507,
     }
+}
+
+/// An error's words, as a route's body, an MCP tool's text and the router
+/// say them: its message, its kind left to the status. But a `NotFound` and
+/// an `Exists` go out after their kind, as a batch and the shell say every
+/// error: their message is a bare name, and ``collection `note` `` alone said
+/// both that it is not there and that it is there already to whoever prints
+/// an error's words, as every SDK's error does. One that is a sentence stays
+/// as it is ([`is_sentence`]). docs/design/http.md#a-refusals-words
+pub fn words(e: &Error) -> std::borrow::Cow<'_, str> {
+    match e {
+        Error::NotFound(m) | Error::Exists(m) if !is_sentence(m) => e.to_string().into(),
+        Error::NotFound(m)
+        | Error::Exists(m)
+        | Error::Duplicate(m)
+        | Error::Type(m)
+        | Error::Query(m)
+        | Error::Corrupt(m)
+        | Error::Io(m)
+        | Error::Plugin(m)
+        | Error::ReadOnly(m)
+        | Error::Denied(m)
+        | Error::Unmet(m)
+        | Error::Quota(m) => m.as_str().into(),
+    }
+}
+
+/// Whether the message of a `NotFound` or an `Exists` is a sentence, of
+/// which its kind would say what is not so ("already exists: statement `pay`
+/// is broken"): of a statement that is broken, of a write that would wake
+/// one, and of a write that a statement bound to it refused, as a scoped
+/// token is told it.
+fn is_sentence(m: &str) -> bool {
+    m.contains(" is broken: ") || m == crate::access::BOUND_REFUSED
 }
 
 #[cfg(test)]

@@ -2604,7 +2604,7 @@ fn promoting(repl: &Replication, req: &Request) -> Response {
 }
 
 fn unknown(req: &Request) -> Response {
-    Response::error(404, &format!("path `{}`", req.path))
+    crate::error_response(&crate::api::unrouted(req))
 }
 
 impl Replication {

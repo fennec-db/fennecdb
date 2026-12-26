@@ -106,14 +106,14 @@ pub const FOLLOWS_HEADER: &str = "Fennec-Follows";
 /// sent nothing (`Router::answer_out`).
 pub const UNSENT_HEADER: &str = "Fennec-Unsent";
 
-/// What a region's router says of a tenant its directory places, in the 409
-/// it answers a create with, and what the global router reads there
-/// ([`Router::create_homed`]): the tenant is that region's, its name kept.
-/// The two are of two releases while one is upgraded, so 1.x keeps these
-/// words: said in others, a tenant whose create was made and whose answer
-/// was lost had its name given back, and lived on in its region where no
-/// router but its own reached it. What a later release would add is a mark
-/// beside them.
+/// What a region's router says of a tenant its directory places, after the
+/// tenant's name, in the 409 it answers a create with, and what the global
+/// router reads there ([`its_own`]): the tenant is that region's, its name
+/// kept. The two are of two releases while one is upgraded, so 1.x keeps
+/// these words: said in others, a tenant whose create was made and whose
+/// answer was lost had its name given back, and lived on in its region where
+/// no router but its own reached it. What a later release would add is a
+/// mark beside them.
 pub(crate) const EXISTS: &str = "already exists";
 
 /// The router's own answer to a request it never got whole to where it
@@ -1020,9 +1020,7 @@ impl Router {
             .map(<[String]>::to_vec)
             .unwrap_or_default();
         let resp = self.relay_admin(region, &routers, req, true);
-        let kept =
-            resp.status == 201 || (resp.status == 409 && contains(&resp.body, EXISTS.as_bytes()));
-        if !kept {
+        if !its_own(tenant, &resp) {
             if let Err(e) = self.write_dir().remove_tenant(tenant) {
                 fennec_http::log!(
                     "tenant `{tenant}`'s name stayed taken in the global directory: {e}"
@@ -2580,6 +2578,18 @@ fn response_of(status: u16, headers: &[(String, String)], body: Vec<u8>) -> Resp
     resp
 }
 
+/// Whether `resp`, a region's router's answer to `tenant`'s create, says
+/// that the tenant is that region's: made now, or there already, by a
+/// create whose answer was lost. Told by the tenant's name and [`EXISTS`]
+/// after it, as every release's router says it, never by those two words
+/// alone: an engine's refusal begins with them too, ``already exists: an
+/// index on `notes` (a, b)`` (`fennec_http::api::words`), and a node's 409
+/// to the create's schema is relayed as it is, the tenant taken back.
+fn its_own(tenant: &str, resp: &Response) -> bool {
+    let exists = format!("tenant `{tenant}` {EXISTS}");
+    resp.status == 201 || (resp.status == 409 && contains(&resp.body, exists.as_bytes()))
+}
+
 pub(crate) fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -2595,6 +2605,31 @@ mod tests {
         assert_eq!(host("h:1"), "h:1");
         assert_eq!(host("https://h:1/"), "https://h:1");
         assert_eq!(label("us"), "@us");
+    }
+
+    /// A create's 409 keeps the tenant's name where the region's router says
+    /// that the tenant exists, or passes on a node that does, and gives it
+    /// back where the two words are another refusal's: read alone, they
+    /// would keep the name of a tenant its region took back, whose create,
+    /// mended and sent again, would be told that it exists.
+    #[test]
+    fn a_tenant_is_its_regions_by_its_own_name() {
+        let said = |status, why: &str| Response::error(status, why);
+        assert!(its_own("a1", &Response::json(201, "{}")));
+        for why in [
+            "tenant `a1` already exists",
+            "node `us1`: {\"error\":\"tenant `a1` already exists\"}",
+        ] {
+            assert!(its_own("a1", &said(409, why)), "{why}");
+        }
+        for why in [
+            "already exists: an index on `notes` (a, b)",
+            "already exists: duplicate field `title`",
+            "another operation on `a1` is in progress",
+        ] {
+            assert!(!its_own("a1", &said(409, why)), "{why}");
+        }
+        assert!(!its_own("a1", &said(400, "tenant `a1` already exists")));
     }
 
     /// The names a region's `GET /_shard/tenants?region=<r>` lists, as its

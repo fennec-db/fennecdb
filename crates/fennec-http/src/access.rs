@@ -5038,6 +5038,10 @@ pub fn within<T>(who: &Who, f: impl FnOnce() -> Result<T>) -> Result<T> {
     })
 }
 
+/// What a scoped token is told of a write that a statement bound to it
+/// refused ([`told_bound`]).
+pub(crate) const BOUND_REFUSED: &str = "a write bound to this one refused it: nothing was written";
+
 /// A refusal a statement bound to a scoped token's write ended the write
 /// with, as the token is told it (`docs/design/named-statements.md`, *When
 /// a binding refuses*): its status, and the `reason` its guard's `else`
@@ -5053,21 +5057,20 @@ pub fn within<T>(who: &Who, f: impl FnOnce() -> Result<T>) -> Result<T> {
 /// quota's naming its bound alone. Matched whole: a kind added is told one
 /// way or the other on purpose.
 fn told_bound(e: Error) -> Error {
-    const TOLD: &str = "a write bound to this one refused it: nothing was written";
     match e {
         Error::Unmet(_) => Error::Unmet(match e.reason() {
             Some(r) => format!("{r} (`this write` was put back: a write bound to it refused it)"),
-            None => TOLD.into(),
+            None => BOUND_REFUSED.into(),
         }),
-        Error::Duplicate(_) => Error::Duplicate(TOLD.into()),
-        Error::Query(_) => Error::Query(TOLD.into()),
-        Error::Type(_) => Error::Type(TOLD.into()),
-        Error::NotFound(_) => Error::NotFound(TOLD.into()),
-        Error::Exists(_) => Error::Exists(TOLD.into()),
-        Error::Denied(_) => Error::Denied(TOLD.into()),
-        Error::Plugin(_) => Error::Plugin(TOLD.into()),
-        Error::ReadOnly(_) => Error::ReadOnly(TOLD.into()),
-        Error::Corrupt(_) => Error::Corrupt(TOLD.into()),
+        Error::Duplicate(_) => Error::Duplicate(BOUND_REFUSED.into()),
+        Error::Query(_) => Error::Query(BOUND_REFUSED.into()),
+        Error::Type(_) => Error::Type(BOUND_REFUSED.into()),
+        Error::NotFound(_) => Error::NotFound(BOUND_REFUSED.into()),
+        Error::Exists(_) => Error::Exists(BOUND_REFUSED.into()),
+        Error::Denied(_) => Error::Denied(BOUND_REFUSED.into()),
+        Error::Plugin(_) => Error::Plugin(BOUND_REFUSED.into()),
+        Error::ReadOnly(_) => Error::ReadOnly(BOUND_REFUSED.into()),
+        Error::Corrupt(_) => Error::Corrupt(BOUND_REFUSED.into()),
         e @ (Error::Quota(_) | Error::Io(_)) => e,
     }
 }

@@ -7,7 +7,7 @@ signups [{"email":"ada@example.test"}]  jobs [{"kind":"welcome","owner":null,"at
 with the Worker's token, read signups    403
 with the Worker's token, delete jobs     {"affected":0}
 with the Worker's token, insert a signup {"affected":1}
-with a provider's token, sub signup-function: insert a signup 404 {"error":"collection `signups`"}
+with a provider's token, sub signup-function: insert a signup 404 {"error":"not found: collection `signups`"}
 
 == 2. a worker of the jobs the signups leave
 a worker took [{"id":1,"payload.email":"ada@example.test"}] and died

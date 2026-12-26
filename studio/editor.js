@@ -447,9 +447,10 @@ export function mount(host, ctx) {
     );
   }
 
+  /** What a status means, before the server's words: a 404's and a 409's say it themselves. */
   function refusalWord(status) {
     return (
-      { 400: 'The statement does not read', 401: 'The token was refused', 403: 'Your token may not', 404: 'Not found', 409: 'A value is taken', 412: 'A require was not met', 413: 'Too large', 503: 'The server is busy' }[status] ??
+      { 400: 'The statement does not read', 401: 'The token was refused', 403: 'Your token may not', 412: 'A require was not met', 413: 'Too large', 503: 'The server is busy' }[status] ??
       'Refused'
     );
   }

@@ -51,7 +51,7 @@ curl -s http://127.0.0.1:8080/query \
 
 curl -s -w ' %{http_code}\n' http://127.0.0.1:8080/query \
   -d '{"query": "get nowhere"}'
-# {"error":"collection `nowhere`"} 404</pre>
+# {"error":"not found: collection `nowhere`"} 404</pre>
 </div>
 
 {{language_tabs}}
@@ -190,7 +190,7 @@ and events</a>.</p>
 all-or-nothing write. If one fails, the ones before it are undone and the
 answer says so.</p>
 
-<pre data-lang="json">{"error":"collection `tasks` has no field `nofield`","completed":0,"at":1}
+<pre data-lang="json">{"error":"not found: field `nofield` in collection `tasks`","completed":0,"at":1}
 </pre>
 
 <p>Each line brings its own <code>params</code>, and <code>$1</code> is its

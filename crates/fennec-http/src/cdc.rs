@@ -111,7 +111,7 @@ pub fn route(db: &Arc<RwLock<Database>>, feed: &Feed, cfg: &Config, req: &Reques
         (Method::Post, ["_changes", "consumers", name]) => make(db, feed, cfg, name, req),
         (Method::Patch, ["_changes", "consumers", name]) => commit(db, cfg, name, req),
         (Method::Delete, ["_changes", "consumers", name]) => forget(db, cfg, name),
-        _ => Response::error(404, &format!("path `{}`", req.path)),
+        _ => crate::error_response(&api::unrouted(req)),
     }
 }
 

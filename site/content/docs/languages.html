@@ -66,7 +66,7 @@ hits = db.query("get docs select title match title $1 fuzzy", ["oasys"])
 try:
     db.query("get nowhere")
 except FennecError as e:
-    print(e.status, e)   # 404 collection `nowhere`</pre>
+    print(e.status, e)   # 404 not found: collection `nowhere`</pre>
 <p>Or let the <a href="#builder">query builder</a> write the statement,
 every value a parameter, every name checked: the read's text to the byte,
 and the search as <code>match title $1 fuzzy 2</code>, two edits at most,
@@ -158,7 +158,7 @@ hits, err := db.Query(ctx, "get docs select title match title $1 fuzzy", "oasys"
 
 var e *fennecdb.Error
 if _, err := db.Query(ctx, "get nowhere"); errors.As(err, &amp;e) {
-	fmt.Println(e.Status, e.Code, e.Message) // 404 not_found collection `nowhere`
+	fmt.Println(e.Status, e.Code, e.Message) // 404 not_found not found: collection `nowhere`
 }</pre>
 <p>Or let the <a href="#builder">query builder</a> write the statement,
 immutable, each step a copy:</p>
@@ -276,7 +276,7 @@ var rows = await db.QueryAsync&lt;Doc&gt;("get docs select title, year where yea
 var hits = await db.QueryAsync&lt;Hit&gt;("get docs select title match title $1 fuzzy", ["oasys"]);
 
 try { await db.QueryAsync("get nowhere"); }
-catch (FennecException e) { Console.WriteLine($"{e.Status} {e.Code} {e.Message}"); } // 404 not_found collection `nowhere`
+catch (FennecException e) { Console.WriteLine($"{e.Status} {e.Code} {e.Message}"); } // 404 not_found not found: collection `nowhere`
 
 record Doc(string Title, int Year);
 record Hit(string Title, [property: JsonPropertyName("_score")] float Score);</pre>
@@ -438,7 +438,7 @@ let hits = try await db.query("get docs select title match title $1 fuzzy", "oas
 do {
     _ = try await db.query("get nowhere")
 } catch let e as FennecError {
-    print(e.code, e)   // notFound: collection `nowhere` ...
+    print(e.code, e)   // notFound not found: collection `nowhere`
 }</pre>
 <pre data-lang="swift" data-label="builder">let docs = try db.from("docs")
 try await docs.insert(["title": "Night at the oasis", "year": 2024] as Value)
@@ -487,7 +487,7 @@ val hits = db.query("get docs select title match title \$1 fuzzy", "oasys")
 try {
     db.query("get nowhere")
 } catch (e: FennecException) {
-    println("${e.code} ${e.message}")   // NOT_FOUND collection `nowhere` ...
+    println("${e.code} ${e.message}")   // NOT_FOUND not found: collection `nowhere`
 }</pre>
 <pre data-lang="kotlin" data-label="builder">val docs = db.from("docs")
 docs.insert(mapOf("title" to "Night at the oasis", "year" to 2024))
@@ -542,7 +542,7 @@ final hits = await db.query(r'get docs select title match title $1 fuzzy', ['oas
 try {
   await db.query('get nowhere');
 } on FennecException catch (e) {
-  print('${e.code.name} ${e.message}');   // notFound collection `nowhere` ...
+  print('${e.code.name} ${e.message}');   // notFound not found: collection `nowhere`
 }</pre>
 <pre data-lang="dart" data-label="builder">final docs = db.from('docs');
 await docs.insert({'title': 'Night at the oasis', 'year': 2024});

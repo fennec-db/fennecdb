@@ -9025,21 +9025,9 @@ fn quote(s: &str) -> String {
     out
 }
 
+/// An error's words, as a node's answer says them.
 fn message(e: &Error) -> String {
-    match e {
-        Error::NotFound(m)
-        | Error::Exists(m)
-        | Error::Duplicate(m)
-        | Error::Type(m)
-        | Error::Query(m)
-        | Error::Corrupt(m)
-        | Error::Io(m)
-        | Error::Plugin(m)
-        | Error::ReadOnly(m)
-        | Error::Denied(m)
-        | Error::Unmet(m)
-        | Error::Quota(m) => m.clone(),
-    }
+    fennec_http::api::words(e).into_owned()
 }
 
 fn internal(e: Error) -> Fail {
