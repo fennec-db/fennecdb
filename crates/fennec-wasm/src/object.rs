@@ -27,7 +27,7 @@ use std::sync::atomic::AtomicU64;
 // ------------------------------------------------------------ the limits
 
 /// What `fennec_hold` holds a database to, each 0 for nothing.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Held {
     /// The bytes of a read's answer, a server's `--http-max-answer-bytes`.
     answer: usize,
@@ -35,6 +35,8 @@ pub(crate) struct Held {
     rows: usize,
     /// The bytes of the live records, every collection's.
     data: u64,
+    /// Whose the keys kept are.
+    tally: Arc<Mutex<Tally>>,
 }
 
 impl Held {
@@ -54,11 +56,17 @@ impl Held {
     }
 
     /// The most the keys kept may take, beside the bytes the database is held
-    /// to: a quarter of them, some 19 000 keys at 10 MB.
-    fn keys(&self) -> u64 {
-        match self.data {
-            0 => u64::MAX,
-            n => (n / 4).max(64 << 10),
+    /// to: a quarter of them, a half of it the database's own token's and the
+    /// other its callers' with claims, some 16 000 and 9 500 keys at 10 MB. Of
+    /// that a tenth is one caller's at most, and always one answer as long as is
+    /// kept: with one share for all, a few hundred calls of one caller filled it
+    /// with their answers, and for a day no key was taken of another caller's or
+    /// the owner's.
+    fn keys(&self) -> Shares {
+        let half = (self.data / 8).max(32 << 10);
+        Shares {
+            half,
+            one: (half / 10).max(KEPT_BODY as u64 + 1024).min(half),
         }
     }
 }
@@ -130,6 +138,11 @@ fn live_limit(most: u64, db: &Database) -> Limit {
     let rows = |db: &Database| db.live_bytes().saturating_sub(keys_bytes(db));
     let declared = AtomicU64::new(db.declared_bytes());
     let last = AtomicU64::new(rows(db) + declared.load(Relaxed));
+    // The bytes the rows came to where their words were last found to have no
+    // room, and what the module held then: not built again, for a second and more,
+    // at each write after it, while the rows are no fewer and the memory no freer.
+    #[cfg(target_arch = "wasm32")]
+    let unread = (AtomicU64::new(u64::MAX), AtomicU64::new(0));
     Arc::new(move |db: &Database, landing: &Landing| {
         // Counted again only where one changed: a walk of every field.
         let now = match declares(landing) {
@@ -138,11 +151,6 @@ fn live_limit(most: u64, db: &Database) -> Limit {
         };
         let live = rows(db) + now;
         if landing.grows && most > 0 && live > most && live > last.load(Relaxed) {
-    // The bytes the rows came to where their words were last found to have no
-    // room, and what the module held then: not built again, for a second and more,
-    // at each write after it, while the rows are no fewer and the memory no freer.
-    #[cfg(target_arch = "wasm32")]
-    let unread = (AtomicU64::new(u64::MAX), AtomicU64::new(0));
             // A quota's refusal names its kind before its words, which a
             // server answers apart (`fennec_http::quota::split`).
             return Err(format!(
@@ -205,6 +213,7 @@ pub extern "C" fn fennec_hold(handle: u32, answer: f64, rows: f64, data: f64) {
             answer: answer as usize,
             rows: rows as usize,
             data: data as u64,
+            tally: Arc::default(),
         };
         s.held.on(&mut s.db);
     });
@@ -222,6 +231,11 @@ pub extern "C" fn fennec_bound(bytes: f64) {
 /// read them with. `db`'s blocks are asked of the memory from the first.
 pub(crate) fn opened(db: &mut Database) -> Held {
     fennec_ql::install();
+    #[cfg(target_arch = "wasm32")]
+    engine::set_asks(
+        |n| RESERVE.spares(n.saturating_add(ASIDE)),
+        || RESERVE.take(core::arch::wasm32::memory_size(0)),
+    );
     let held = Held::default();
     held.on(db);
     held
@@ -231,11 +245,6 @@ pub(crate) fn opened(db: &mut Database) -> Held {
 
 /// The bytes in front of an answer's body: its length after the first four,
 /// then its status (`u16`), what [`WROTE`], [`REPLAYED`] and [`SEQ`] say (a
-    #[cfg(target_arch = "wasm32")]
-    engine::set_asks(
-        |n| RESERVE.spares(n.saturating_add(ASIDE)),
-        || RESERVE.take(core::arch::wasm32::memory_size(0)),
-    );
 /// byte, and one of 0), and the change it was answered at (`f64`).
 const HEAD: usize = 16;
 
@@ -1274,6 +1283,7 @@ impl Key {
     /// or the memory all it has.
     fn keep(&self, db: &mut Database, held: &Held, a: &Answer) -> Result<()> {
         ensure(db)?;
+        let before = keys_bytes(db);
         let body = a.body.get(HEAD..).unwrap_or_default();
         let row = [
             self.name.clone(),
@@ -1291,17 +1301,125 @@ impl Key {
         // One past its time that a sweep has not reached is written over.
         db.execute_with(stmt(1), &row[..1])?;
         db.execute_with(stmt(2), &row)?;
-        let most = held.keys();
-        if keys_bytes(db) > most {
-            return Err(Error::Quota(format!(
-                "{BYTES}the database keeps {most} bytes of Idempotency-Keys, each for a day, and \
-                 has no room for this one: send the write without a key, or raise the limit"
-            )));
+        if held.data > 0 {
+            let Value::Bytes(name) = &self.name else {
+                return Err(Error::Type("a key's name is bytes".into()));
+            };
+            let mut tally = held.tally.lock().unwrap_or_else(|e| e.into_inner());
+            tally.take(db, name, before, held.keys())?;
         }
         match opens_again(db, body.len() as u64) {
             true => Ok(()),
             false => Err(engine::refused()),
         }
+    }
+}
+
+/// What the kept keys may take: the owner's half, and as much its callers' with
+/// claims; and one caller's part of theirs ([`Held::keys`]).
+struct Shares {
+    half: u64,
+    one: u64,
+}
+
+/// Whose the bytes of the kept keys are: counted by a walk of them at the first
+/// key kept since the database was opened, some 4 ms for 19 000, kept as each is,
+/// and counted again where the keys take other than it left them at -- the ones
+/// past their day swept away, a write put back with its key.
+#[derive(Default)]
+struct Tally {
+    /// What the keys took as it was counted last ([`keys_bytes`]), or none.
+    seen: Option<u64>,
+    owner: u64,
+    callers: u64,
+    /// Each caller's, by a hash of who it is, in its order: a caller's name a
+    /// key long, 19 000 of them were 2 MB beside the keys.
+    each: Vec<(u64, u64)>,
+}
+
+impl Tally {
+    /// Who a key named `name` is of: none for the database's own token.
+    fn whose(name: &[u8]) -> Option<u64> {
+        let who = match name.first() {
+            Some(0xff) => return None,
+            // Up to the byte that ends it ([`Key::of`]).
+            Some(0xfe) => name.split(|b| *b == 0xff).next().unwrap_or(name),
+            // A server's, in a file moved here: sixteen bytes of a digest.
+            _ => name.get(..16).unwrap_or(name),
+        };
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in who {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        Some(h)
+    }
+
+    /// `n` bytes more of `whose` keys, or fewer.
+    fn add(&mut self, whose: Option<u64>, n: i64) {
+        let Some(who) = whose else {
+            self.owner = self.owner.saturating_add_signed(n);
+            return;
+        };
+        self.callers = self.callers.saturating_add_signed(n);
+        match self.each.binary_search_by_key(&who, |e| e.0) {
+            Ok(at) => self.each[at].1 = self.each[at].1.saturating_add_signed(n),
+            Err(at) => self.each.insert(at, (who, n.max(0) as u64)),
+        }
+    }
+
+    /// The keys counted anew, each its whole frame: together what
+    /// [`keys_bytes`] says.
+    fn count(&mut self, db: &Database) -> Result<()> {
+        *self = Tally::default();
+        let c = db.collection(KEYS)?;
+        let Some(pos) = c.schema.field_pos("key") else {
+            return Ok(());
+        };
+        let wide = |n: u64| i64::from((64 - (n | 1).leading_zeros()).div_ceil(7));
+        for id in c.store.ids() {
+            let len = c.store.raw(id)?.map_or(0, <[u8]>::len);
+            if let Some(Value::Bytes(of)) = c.store.read_field(id, pos)? {
+                let frame = 1 + wide(id) + wide(len as u64) + len as i64;
+                self.add(Tally::whose(&of), frame);
+            }
+        }
+        Ok(())
+    }
+
+    /// The key `name` just kept, the keys having taken `before` bytes: its write
+    /// refused with it past its owner's share or its caller's part.
+    fn take(&mut self, db: &Database, name: &[u8], before: u64, most: Shares) -> Result<()> {
+        let (now, whose) = (keys_bytes(db), Tally::whose(name));
+        // Less where it took the place of one past its day.
+        let more = now as i64 - before as i64;
+        match self.seen == Some(before) {
+            true => self.add(whose, more),
+            false => self.count(db)?,
+        }
+        self.seen = Some(now);
+        let (half, one) = match whose {
+            None => (self.owner, 0),
+            Some(who) => {
+                let at = self.each.binary_search_by_key(&who, |e| e.0);
+                (self.callers, at.map_or(0, |at| self.each[at].1))
+            }
+        };
+        let past = if half > most.half {
+            match whose {
+                None => format!("the database's own token keeps {} bytes", most.half),
+                Some(_) => format!("callers with claims keep {} bytes", most.half),
+            }
+        } else if one > most.one {
+            format!("one caller keeps {} bytes", most.one)
+        } else {
+            return Ok(());
+        };
+        self.add(whose, -more);
+        self.seen = Some(before);
+        Err(Error::Quota(format!(
+            "{BYTES}{past} of Idempotency-Keys, each for a day, and there is no room for this one: \
+             send the write without a key, or raise the limit"
+        )))
     }
 }
 
@@ -1387,7 +1505,7 @@ pub unsafe extern "C" fn fennec_request(
         Err(e) => return unasked(e),
     };
     let answered = with_slot(handle, |s| {
-        let (db, held) = (&mut s.db, s.held);
+        let (db, held) = (&mut s.db, s.held.clone());
         db.set_clock(now.is_finite().then_some(now as i64));
         let before = db.change_seq();
         let (a, compacted) = match std::str::from_utf8(body) {
