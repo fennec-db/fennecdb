@@ -43,9 +43,10 @@ give: the same number, but at a release candidate the release before it
 are shown as they are; `{{app_version}}` is the release whose app the
 download page links (`APP_RELEASE`: the same number too, but at a candidate
 until its app is attached a release before it), its card's install lines
-naming that release where it is not Latest (`{{app_pin}}`,
-`{{app_pin_ps}}`); and `{{app_note}}`, `{{install_note}}`, `{{app_sums}}` and
-`{{latest_sums}}` say which command and which file give which;
+naming that release where it is not Latest (`{{app_pin}}`; `{{app_pin_ps}}`,
+which `{{app_unpin_ps}}` takes back at the line's end); and `{{app_note}}`,
+`{{install_note}}`, `{{app_sums}}` and `{{latest_sums}}` say which command
+and which file give which;
 `{{docs_map}}` is every page of `NAV` by group, for the docs index;
 `{{language_tabs}}` is the first example of each HTTP language's tab on
 `languages.html` as the tabs of the HTTP endpoint page, so the two cannot say

@@ -660,11 +660,9 @@ def filled(raw, page=None):
     candidate, (last, app) = is_candidate(v), named_releases()
     # Which release a file or a command is of, and no more: that another has
     # none, or lists none, is false from the moment its app is attached.
-    note = "" if app == last == v else (
-        '<p class="dl-note">' + (f"fennec studio here is release {app}'s; the" if app != v else "fennec studio, the")
-        + " tarballs, the .deb and .rpm packages and the image tag below are "
-        + (f"the {v} candidate's. Homebrew, and an install command that names no version, give release {last}, "
-           f"GitHub's Latest." if candidate else f"release {v}'s.") + "</p>")
+    note = ('<p class="dl-note">' + (f"fennec studio here is release {app}'s; the" if app != v else "fennec studio, the")
+            + f" tarballs, the .deb and .rpm packages and the image tag below are the {v} candidate's. Homebrew, and an "
+              f"install command that names no version, give release {last}, GitHub's Latest.</p>") if candidate else ""
 
     def first_line(release):
         return ("the first line takes "
@@ -1604,11 +1602,12 @@ def workspace_version():
 # GitHub's Latest, which the install scripts and Homebrew give: never a
 # candidate, so at one the release before it.
 LATEST = "0.2.0"
-# The newest release whose files carry fennec studio's app, which the download
-# page links. A candidate's do (1.0.0-rc.1's alone do not), but only once
-# desktop.yml has attached them, after its release is published: at a candidate
-# a pull request of its own moves this then (RELEASING.md, step 5), and until
-# then the page links the app of a release before it.
+# The release whose app the download page links. A candidate's carries one too
+# (1.0.0-rc.1's alone does not), but only once desktop.yml has attached it,
+# after the candidate is published: a pull request of its own moves this then
+# (RELEASING.md, step 5), and until then the page links the app of a release
+# before it and says so. No build can tell that it was forgotten:
+# tools/release-verify.sh says it.
 APP_RELEASE = "0.2.0"
 
 
@@ -1630,6 +1629,10 @@ def named_releases():
     v = workspace_version()
     if not is_candidate(v):
         for name, release in (("LATEST", LATEST), ("APP_RELEASE", APP_RELEASE)):
+            if release_order(release) > release_order(v):
+                # A patch's, from release/X.Y: a page links the workspace's files, so main's version moves with these.
+                raise SystemExit(f"site/build.py: {name} {release} is past the workspace's release {v}, whose files the pages "
+                                 "would go on giving: main takes a patch's version (RELEASING.md, \"A security release\")")
             if release != v:
                 raise SystemExit(f"site/build.py: the workspace is at release {v}: move {name} ({release}) to it")
     elif is_candidate(LATEST) or release_order(LATEST) >= release_order(v):
