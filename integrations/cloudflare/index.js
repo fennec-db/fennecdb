@@ -826,11 +826,11 @@ function arm(storage, at, slack, ringing, now) {
 // ------------------------------------------- a database its memory is short of
 //
 // For object.js alone (`#restored`), and in no .d.ts. A module takes a write
-// only where what it holds leaves room to open it again, but a load may need
-// more than that rule foresees: 3 000 vectors of 768 dimensions, written over
-// 7 100 times in a memory of 64 MiB, were 31.5 MB stored, 9.5 of them alive,
-// and opened in no less than 68. Opened in a larger one and compacted, they
-// open again as they did.
+// only where what is stored would open again in its memory (`opens_again`,
+// crates/fennec-wasm/src/object.rs), but a database may be larger than that: a
+// class's memory lowered, a copy taken in, a shape the count is short of. 3 000
+// vectors of 768 dimensions, 60 MB of them stored and 9.4 alive, open in no 64
+// MiB; opened in a larger one and compacted, they do.
 
 /**
  * What the database just opened holds that is not alive: null for nothing, or

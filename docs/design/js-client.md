@@ -1983,17 +1983,19 @@ no `Fennec-History`, so a poll always runs, and a client has nothing to hand
 back as another's position.
 
 *A memory its database outgrew.* A write is held to what opens again in the
-memory it was written in, which counts what is held; a load holds every version
-stored since the image and links its vectors beside them. 3 000 vectors of 768
-dimensions, written over by fifties for four days with a graph the module had
-no room to build again, were 31.5 MB of rows which 64 MiB refused at every
-opening, 3.9 s of CPU each: every request answered 500 for good, a `del` and a
-`drop` among them. So one refused is opened in 112 MiB (`#restored`, `ROOM`),
-the module told its own bound still, and there compacted, stored and opened
-again. 112 leaves an isolate's 128 MB some 10 for the code, the glue and two
-rows on their way: the database above took 97 MiB to be compacted, 18 000
-vectors of 128 dimensions in 31.7 MB took 111, and 80 stopped the module
-in the compact. It has not been run on Cloudflare, where the memory refused has
+memory it was written in (`opens_again`), the bytes stored among it. While only
+what is held was counted, 3 000 vectors of 768 dimensions, written over by
+fifties for four days, were 31.5 MB of rows which 64 MiB refused at every
+opening: every request answered 500 for good, a `del` and a `drop` among them.
+The rule holds for that one now, which opens in 56 MiB, but it is measured and
+not proven, and a database may come larger than its memory by other ways: a
+class's `memory` lowered, a copy taken in. So one refused is opened in 112 MiB
+(`#restored`, `ROOM`) and there compacted, stored and opened again. The module is
+told both (`fennec_bound`): a write is held to the memory the database is to open
+in, a read and a compact to the one it is in. Told its own alone, the module
+refused the compact it was opened there for. 112 leaves an isolate's 128 MB some
+10 for the code, the glue and two rows on their way: 3 000 vectors of 768
+dimensions in 60 MB of rows took 94 MiB to be compacted, 18 000 of 128 took 107. It has not been run on Cloudflare, where the memory refused has
 to be given back before the larger is filled.
 
 An event has 30 s of CPU, and a compact cut off would be begun again by every
@@ -2006,8 +2008,8 @@ not try the small memory again, and whether a compact of them was begun, so none
 is begun twice; other bytes are tried anew. What is alive may be more than the
 memory holds: the object goes on in the larger one, its writes refused by the
 module's bound and what takes away landing, and opens in its own again once
-enough is gone. On an M1 beside other work the first took 11 to 16 s of CPU, the
-18 000 vectors 18 s for the first answer and 13 in the alarm.
+enough is gone. On an M1 beside other work the first took 11 s of CPU, the 18 000
+vectors 18 s for the first answer.
 
 `maintain` has the same end earlier: an image due that the module has no room for
 (`refused`) is made in the larger memory by the alarm, before an opening fails.

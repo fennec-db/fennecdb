@@ -233,10 +233,10 @@ them six times over.</p>
 share its 128 MB, and past it all of them are reset: <code>memory</code> is
 what keeps one tenant's writes from ending another's requests.</p>
 
-<p>Rows of vectors written over for days can come to more than
-<code>memory</code> opens: every version stored since the last image is loaded,
-and its vectors linked. The object then opens the database in 112 MiB,
-compacts it, stores the image and opens that in its own memory again; past some
+<p>A write is refused before what is stored outgrows <code>memory</code>. A
+database can still come to its object larger: a class whose
+<code>memory</code> was lowered, a copy taken in, a shape the count is short of.
+The object then opens it in 112 MiB, compacts it, stores the image and opens that in its own memory again; past some
 20 s of linking it answers first and leaves the compact to its alarm. Where
 what is alive is more than <code>memory</code> holds, it goes on in the larger
 one: reads, deletes and drops are answered, and a write that adds is a 507
@@ -451,7 +451,7 @@ operations, an image's, an append's and a compact's, and restores the
 last whole database each time; and a write that fails fails every write
 that went out with it.</p>
 
-<p>A database kept by an earlier version on a SQLite-backed object is in
+<p>A database kept by 0.1.10 or earlier on a SQLite-backed object is in
 values, which <code>restore</code> no longer reads there. To move one,
 restore it through the key-value methods alone — an object holding
 <code>get</code>, <code>put</code>, <code>delete</code> and

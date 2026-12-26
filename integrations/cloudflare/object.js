@@ -45,8 +45,8 @@ const LIMITS = {
 /**
  * The memory a database is opened in once its own was refused it (`#restored`):
  * the most that leaves an isolate's 128 MB some 10 for the code, the glue and
- * the rows on their way, 2 MB each. 3 000 vectors of 768 dimensions that
- * opened in no 64 MiB took 97 to be compacted, 18 000 of 128 took 111.
+ * the rows on their way, 2 MB each. Of 60 MB stored, 3 000 vectors of 768
+ * dimensions took 94 to be compacted and 18 000 of 128 took 107.
  */
 const ROOM = 112 << 20;
 
@@ -362,7 +362,7 @@ export class FennecObject extends DurableObject {
    * a larger one (`ROOM`), compacted, stored so and opened again as ever. Where
    * it still does not open it goes on in the larger: what reads, deletes and
    * drops is answered, and what adds is refused, the module having been told
-   * of no more memory than the database is held to.
+   * how much the database is held to beside how much there is (`open`).
    *
    * The event may be ended for its processor time at any step, and the next
    * goes on from there: what was refused is in storage (`shortOf`), and an

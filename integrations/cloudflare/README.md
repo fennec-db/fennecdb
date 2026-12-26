@@ -243,11 +243,11 @@ examined were 0.3 to 0.6 s of CPU on an M1, by the filter.
 
 ### A database its memory no longer opens
 
-An opening links again the vectors written since the last image, and holds
-every version stored: rows of vectors written over for days can come to more
-than `memory`. The object then opens the database in 112 MiB, held to
-`memory` as before, compacts it, stores the image and opens that in its own
-memory again. Past some 20 s of linking, two thirds of what an event may take,
+A write is refused before what is stored outgrows `memory`, so this is for a
+database that came to its object larger: a class whose `memory` was lowered, a
+copy taken in, a shape the count is short of. The object then opens it in 112
+MiB, held to `memory` as before, compacts it, stores the image and opens that in
+its own memory again. Past some 20 s of linking, two thirds of what an event may take,
 it answers from the larger memory and leaves the compact to its alarm. What is
 alive may be more than `memory` holds: the object then goes on in the larger
 one, where reads, deletes and drops are answered and a write that adds is a
@@ -256,9 +256,9 @@ sizes.
 
 The memory is the isolate's, which other objects of the class may share, so a
 line of it in the log says to delete, or to give the class a larger `memory`.
-3 000 rows of 768 dimensions grown to 31.5 MB of storage took 11 to 16 s of CPU
-on an M1 other work was running on, 97 to 112 MiB at the most, and were 9.5 MB
-after.
+3 000 rows of 768 dimensions written over to 60 MB of storage took 11 s of CPU on
+an M1, 94 MiB at the most, and were 9.4 MB after; 18 000 of 128, 18 s to the
+first answer and 107 MiB.
 
 ### An object reset under a request
 
@@ -344,8 +344,8 @@ A key-value backed object (one made with `new_classes` before SQLite)
 has no `sql`, and `persist` keeps the database in values under its 128
 KiB (`PIECE`), with a record written last naming the whole generation.
 
-The SQL layout is new in this version, and a database kept by an earlier
-one on a SQLite-backed object is in values, which `restore` does not look
+The SQL layout came with 0.1.11, and a database kept by an earlier version
+on a SQLite-backed object is in values, which `restore` does not look
 at there. To move one, restore through the key-value methods alone and
 persist through the storage as it is:
 
