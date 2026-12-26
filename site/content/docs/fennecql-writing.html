@@ -95,7 +95,10 @@ insert journal {entry: $1 + ":dr", amount: 0 - $2}           -- two texts joined
     writes <code>null</code>. So is a function there is none of, and a value
     the field cannot hold whatever the row, <code>{n: 'x'}</code> over an
     <code>int</code>: an upsert's before its first document is written, not
-    at its first conflict. A path into a json field that leads nowhere is
+    at its first conflict. A <code>set</code> in the body of a statement <a
+    href="fennecql.html#write-bound-statements">bound to writes</a> is
+    refused so at the first row it would write, since the write that woke it
+    is refused with it. A path into a json field that leads nowhere is
     <code>null</code>, as anywhere.</li>
   <li><b><code>null</code> stays <code>null</code>.</b> <code>n + 1</code>
     over a row with no <code>n</code> is <code>null</code>, as in SQL; write
