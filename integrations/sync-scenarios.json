@@ -2756,6 +2756,56 @@
       ]
     },
     {
+      "name": "rows the replica's own schema refuses have the listing asked for before their stream opens again, and the collection made again only where it says otherwise",
+      "covers": "native-and-sync.md#unsure-of-its-schema: a field's type changed between the listing and the stream had the seed refused at every backoff for good; a row no listing makes room for is asked for with the listing at each, the collection as it was; a listing not answered holds the stream back no longer",
+      "differs": "a seed refused leaves the core's rows as they were, its block put back; the page lands one in no block (js-client.md#seeds-in-parts) and empties the shape until the next",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "due", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}]}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "text", "index": null, "required": false},
+            {"name": "due", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "seed", "seq": 5, "rows": [{"due": 9, "id": 1, "key": "a", "priority": "high", "status": "open", "title": "one"}], "expect": {
+          "requests": [], "streams": [], "waits": [[250, 325]], "status_error": "the subscription to `tasks`"},
+          "expect_native": {"rows": {"tasks": [{"id": 1, "priority": 1, "title": "one"}, {"id": 2, "title": "two"}]}},
+          "expect_js": {"rows": {"tasks": []}}},
+        {"do": "fire", "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [[20000, 20000]]},
+          "expect_native": {"rows": {"tasks": [{"id": 1, "priority": null, "title": "one"}, {"id": 2, "title": "two"}]}}},
+        {"do": "seed", "seq": 5, "rows": [{"due": 9, "id": 1, "key": "a", "priority": "high", "status": "open", "title": "one"}], "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": [], "status_error": null, "ready": true,
+          "rows": {"tasks": [{"id": 1, "due": 9, "priority": "high"}]}}},
+        {"do": "change", "seq": 6, "puts": [{"due": "soon", "id": 2, "key": "b", "priority": "low", "status": "open", "title": "two"}], "dels": [], "expect": {
+          "requests": [], "streams": [], "waits": [[500, 650]], "rows": {"tasks": [{"id": 1}]}}},
+        {"do": "fire", "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes?since=5"}], "waits": [[20000, 20000]]}},
+        {"do": "change", "seq": 6, "puts": [{"due": "soon", "id": 2, "key": "b", "priority": "low", "status": "open", "title": "two"}], "dels": [], "expect": {
+          "requests": [], "streams": [], "waits": [[1000, 1300]]}},
+        {"do": "schema_status", "status": 503, "body": {"error": "moving", "retry_after": 30}},
+        {"do": "fire", "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes?since=5"}], "waits": [[30000, 39000], [20000, 20000]]}},
+        {"do": "change", "seq": 7, "puts": [{"due": 4, "id": 2, "key": "b", "priority": "low", "status": "open", "title": "two"}], "dels": [], "expect": {
+          "requests": [], "streams": [], "waits": [], "rows": {"tasks": [{"id": 1}, {"id": 2, "due": 4}]}}},
+        {"do": "fire", "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": []}},
+        {"do": "change", "seq": 8, "puts": [], "dels": [1], "expect": {"requests": [], "streams": [], "rows": {"tasks": [{"id": 2}]}}}
+      ]
+    },
+    {
       "name": "a collection that cannot be made of the server's listing stops its own shape and no other, its rows kept",
       "covers": "compatibility.html, a replica of one release syncs with a server of another: one the server lists no more, or as no schema -- a field twice -- is asked for again after the backoff, the replica and its store holding it as it was, the other shapes' streams and every write going on, and one of them made in the same answer",
       "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],

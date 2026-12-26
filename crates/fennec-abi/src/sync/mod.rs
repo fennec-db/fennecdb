@@ -238,6 +238,9 @@ struct Shape {
     /// and a seed says nothing of the schema: the listing is asked for once
     /// more and compared ([`Sync::look`]).
     unsure: bool,
+    /// Its stream ended at rows the replica refused: the listing is asked for
+    /// before it opens again.
+    refused: bool,
     /// The shape wanted the listing under way as it was asked for: an answer
     /// asked for before a change said the schema changed is from before it.
     asked: bool,
@@ -1068,6 +1071,7 @@ impl Sync {
                     fresh: false,
                     made: String::new(),
                     unsure: false,
+                    refused: false,
                     asked: false,
                     differed: 0,
                     staged: None,
@@ -1615,12 +1619,16 @@ impl Sync {
     /// several in a row -- of twelve devices beside one, five went without its
     /// index until the next change. Once for all of them, when no seed is on
     /// its way that would leave another unsure, and nothing waits for the
-    /// answer.
+    /// answer but the stream of a shape whose rows the replica refused, which
+    /// asks as its backoff ends: a field's type changed in that window, and
+    /// its seed was refused at every one, for good.
     fn look(&mut self, db: &Database) {
         let coming = |s: &Shape| s.stream.is_some() && (s.fresh || !s.seeded);
+        let refused = |s: &Shape| s.refused && !s.waiting;
+        let of = &self.shapes;
         if !self.schema_waiting
-            && self.shapes.iter().any(|s| s.unsure)
-            && !self.shapes.iter().any(coming)
+            && of.iter().any(|s| s.unsure)
+            && (of.iter().any(refused) || !of.iter().any(coming))
         {
             self.list(db);
         }
@@ -1632,6 +1640,10 @@ impl Sync {
             return;
         }
         if s.rebuild || db.collection(&s.spec.collection).is_err() {
+            return;
+        }
+        // Its rows were refused: the listing asked for first, answered or not.
+        if s.refused && self.schema_req.is_some() {
             return;
         }
         let mut url = format!("{}/", self.url);
@@ -1873,7 +1885,7 @@ impl Sync {
         let held = db.collection(&c).is_ok();
         let s = &mut self.shapes[i];
         if held && text == s.made {
-            (s.rebuild, s.unsure, s.differed) = (false, false, 0);
+            (s.rebuild, s.unsure, s.refused, s.differed) = (false, false, false, 0);
             return Ok(None);
         }
         let compared = held && !s.rebuild;
@@ -1905,7 +1917,7 @@ impl Sync {
             self.drop_stream(i, true);
         }
         let s = &mut self.shapes[i];
-        (s.rebuild, s.unsure) = (false, false);
+        (s.rebuild, s.unsure, s.refused) = (false, false, false);
         s.fresh |= held;
         s.made = text;
         Ok((!unread.is_empty()).then(|| {
@@ -2423,6 +2435,13 @@ impl Sync {
             };
             if let Err(e) = r {
                 let c = self.shapes[i].spec.collection.clone();
+                // The replica's refusal, for anything but its storage: rows of
+                // another schema than the listing's, if a change of it came
+                // between the two.
+                if ev.name != "error" && !matches!(e, Error::Io(_)) {
+                    let s = &mut self.shapes[i];
+                    (s.unsure, s.refused) = (true, true);
+                }
                 self.fault(format!("the subscription to `{c}` stopped: {e}"), 0, true);
                 self.drop_stream(i, true);
                 // The server's word on when to come back, where its error
@@ -2906,7 +2925,7 @@ impl Sync {
         let s = &mut self.shapes[i];
         s.rebuild = true;
         // A listing under way was asked for before this change.
-        (s.asked, s.unsure) = (false, false);
+        (s.asked, s.unsure, s.refused) = (false, false, false);
         if !std::mem::replace(&mut s.fresh, true) {
             return;
         }

@@ -3690,11 +3690,13 @@ export class FennecSync {
    * Whether the listing is asked for once more: a seed landed since a shape's
    * collection was made of one, and says nothing of a change of the schema
    * that came between the two. Once for every such shape, when no seed is on
-   * its way that would leave another unsure (the core's `Sync::look`).
+   * its way that would leave another unsure; and before the stream of a shape
+   * whose rows the replica `refused` opens again (the core's `Sync::look`).
    */
   get #unsure() {
     const shapes = [...this.#shapes.values()];
-    return shapes.some((s) => s.unsure) && !shapes.some((s) => s.stream && (s.fresh || !s.seeded));
+    if (!shapes.some((s) => s.unsure)) return false;
+    return shapes.some((s) => s.refused && !s.waiting) || !shapes.some((s) => s.stream && (s.fresh || !s.seeded));
   }
 
   /**
@@ -3796,7 +3798,7 @@ export class FennecSync {
       if (d) checked(this.#remote, d, 'follow').catch((e) => this.#told(e));
     };
     if (same) {
-      Object.assign(s, { rebuild: false, unsure: false, differed: 0 });
+      Object.assign(s, { rebuild: false, unsure: false, refused: false, differed: 0 });
       if (told) check();
       return false;
     }
@@ -3806,7 +3808,7 @@ export class FennecSync {
       this.#cancel(s);
       s.rebuild = s.fresh = true;
     }
-    s.unsure = false;
+    s.unsure = s.refused = false;
     const has = made();
     const is = types(has);
     s.apart = apartIn(has);
@@ -3899,7 +3901,7 @@ export class FennecSync {
     this.#cancel(s);
     s.rebuild = true;
     // A listing under way was asked for before this change.
-    s.asked = s.unsure = false;
+    s.asked = s.unsure = s.refused = false;
     if (s.fresh) {
       const why = name != null ? `its rows name \`${name}\`, which the server did not list` : 'its schema changed again before its rows came';
       const e = new FennecError(`\`${s.collection}\` is asked for again after a wait: ${why}`);
@@ -4867,6 +4869,8 @@ export class FennecSync {
   /** Opens `s`'s stream, unless one is open or waits to be, or its collection is to be made first. */
   #connect(s) {
     if (s.stream || s.waiting || s.rebuild || !s.made || this.#paused || this.#offline || this.#closed) return;
+    // Its rows were refused: the listing asked for first, answered or not.
+    if (s.refused && this.#schemaBusy) return;
     const ctl = new AbortController();
     s.stream = ctl;
     this.#stream(s, ctl).catch((e) => this.#told(e));
@@ -4887,6 +4891,7 @@ export class FennecSync {
     // `retry_after`, since asked again sooner it is only refused again.
     let refusal = { status: 0, quota: null, retryMs: 0 };
     let roomless = false;
+    let rows = false;
     let failed = null;
     const carried = this.#carried();
     const ms = this.#bounds.stream;
@@ -4944,12 +4949,17 @@ export class FennecSync {
         // The wait an error names -- past a bucket home's lease, as the
         // 503 its open would meet does -- never sooner.
         if (ev.name === 'error') refusal = { ...refusal, retryMs: said(ev.data).retryMs };
+        rows = ev.name !== 'error';
         await this.#onEvent(s, ev);
+        rows = false;
       }
     } catch (e) {
       if (s.stream !== ctl) return;
       reason = String((c.late ?? e)?.message ?? e);
       roomless = pastMemory(e);
+      // Rows of another schema than the listing's, if a change of it came
+      // between the two: they were refused at every backoff, for good.
+      if (rows && !roomless) s.refused = s.unsure = true;
       s.error = e;
       failed = e;
     } finally {
@@ -5321,6 +5331,8 @@ function normalizeShape(spec, url) {
     text: '',
     // A seed landed since the listing its collection was made of was read (`#unsure`).
     unsure: false,
+    // Its stream ended at rows the replica refused, for anything but memory.
+    refused: false,
     // It wanted the listing under way as that was asked for (`#schemas`).
     asked: false,
     // The comparisons in a row that differed (`#remake`).
