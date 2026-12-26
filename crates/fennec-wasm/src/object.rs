@@ -1682,6 +1682,20 @@ mod tests {
         let want =
             r#"{"ok":2,"results":[{"rows":[{"count":1}]},{"rows":[{"a":9007199254740993}]}]}"#;
         assert_eq!((r.0, r.1, r.3.as_str()), (200, SEQ, want));
+        // A list a value short or long of its text's, and an order asked of
+        // another kind, are refused before a row is read.
+        for (kind, query, params, said) in [
+            (0, "del t", "1", "$1"),
+            (0, "del t where a = $1 or a = $2", "1", "$2"),
+            (0, "del t where a > $1", "\"5\"", "is text"),
+            (1, "del t where a > $1", "", "$1"),
+            (1, "del t where a > $1", "\"5\"", "is text"),
+        ] {
+            let body = format!(r#"{{"query":"{query}","params":[{params}]}}"#);
+            let r = ask(h, kind, body.as_bytes(), &[]);
+            assert_eq!((r.0, r.1 & WROTE), (400, 0), "{body}: {}", r.3);
+            assert!(r.3.contains(said), "{body}: {}", r.3);
+        }
         assert_eq!(ask(h, 0, b"\xff", &[]).0, 400);
         let claimed = beside(None, r#"{"sub":"ann"}"#);
         assert_eq!(ask(h, 0, br#"{"query":"get t"}"#, &claimed).0, 403);
