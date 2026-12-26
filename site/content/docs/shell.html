@@ -135,7 +135,9 @@ beside it is a database of its own and stays, said at every open
 (<code>notes.fennec.saving: kept: a lock file beside it, …</code>) until it and
 its lock file are deleted by hand; a <code>.save</code> or a restore into
 <code>notes.fennec</code>, which would take that name, is refused in the same
-words. <code>--read-only</code> removes nothing and
+words. Give no database of yours such a name: the next compact or checkpoint of
+<code>notes.fennec</code> still writes over one at
+<code>notes.fennec.compacting</code>. <code>--read-only</code> removes nothing and
 says nothing (<a href="file-format.html#maintenance-operations">how a compact rewrites the
 file</a>).</p>
 
