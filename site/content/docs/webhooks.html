@@ -408,6 +408,7 @@ the request id beside the event's key.</p>
 <tr><td>no statement takes the hook; a statement of the hook that cannot run; a tenant's hook kept from 0.2.0 with <code>key delivery</code> (<a href="#key-delivery-kept">above</a>)</td><td>409</td></tr>
 <tr><td>no condition takes the event</td><td>200, <code>{"taken":0}</code>, no key kept</td></tr>
 <tr><td>a parameter missing or of another type; <code>check</code> false</td><td>400, naming the parameter and its path</td></tr>
+<tr><td>a value the statement orders beside one of <a href="/docs/fennecql-schema#kinds">another kind</a>, or a text that names no time beside a time, in its body, its <code>check</code> or its hook's condition</td><td>400; the log says which</td></tr>
 <tr><td><code>require</code> unmet</td><td>412, its <code>reason</code></td></tr>
 <tr><td><code>insert</code> over a taken id, a <code>@unique</code> value taken</td><td>409</td></tr>
 <tr><td>past <code>--call-max-rows</code></td><td>400, naming the bound</td></tr>

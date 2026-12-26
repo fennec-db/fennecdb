@@ -1136,27 +1136,36 @@ check is 5.5 KB of code, 1.1 of it since it works out what an expression
 comes to; written with an `==` between two expressions, to tell `-a` from `a
 * b`, it was 4 KB more.
 
-A definition is asked as it is made (`definition_kinds`), of a value of the
-type of each parameter, claim and place of a row it reads (`call.rs`'s
-`sample`): its body, what an `insert` of it writes among it, a binding's
-condition and a `check`. There such a place beside a literal is asked as a
-field is (`Asked::declared`) -- `case when new.a < 'x'` writes one value for
-every row, and `check $n < '100'` lets every call through -- where a
-statement's own two values are one answer whatever row is read, and are asked
-nothing. It is asked again at each call, scheduled run and webhook event with
-the values handed (`body_kinds`): a text argument names a time or none by
-what it holds. So a definition stored before opens as it was, and its call,
-its run or its event is refused in the words its definition now is, nothing
-of it run -- a purge that took every row had better say so than go on. One
-bound to writes, stored before, runs as it did, nothing being asked a row,
-and a `check` passes as it did; defined again, either is refused. So the
-server says each stored statement it would now refuse as it opens the file,
-and a node as it opens the tenant (`Database::misordered`,
-`calls::log_misordered`), by its name and its refusal: a `del kids where n <
-new.w` went on taking every row at each write, and nothing told of it.
-Marking it broken was the other way, and refuses every write that would wake
-it: an upgrade that stops an app's writes over a definition that ran as its
-author last saw it.
+A definition is asked as it is made (`definition_kinds`), by the type of
+each parameter, claim and place of a row it reads (`Declared`): its body,
+what an `insert` of it writes among it, a binding's condition, a hook's and a
+`check`. There such a place beside a literal is asked as a field is
+(`Asked::declared`) -- `case when new.a < 'x'` writes one value for every
+row, and `check $n < '100'` lets every call through -- where a statement's
+own two values are one answer whatever row is read, and are asked nothing. It
+is asked again at each call, scheduled run and webhook event
+(`callee_kinds`), its body with the values handed and its `check` by the
+types it declares and those: a text argument names a time or none by what it
+holds. A hook's condition is asked before it is asked of the event, since one
+that holds for none passes every event over with a 200. So a definition
+stored before opens as it was, and its call, its run or its event is refused
+in the words its definition now is, nothing of it run and no event's key
+kept -- a purge that took every row had better say so than go on. They name
+the statement's literals and fields, so a scoped caller is told that it could
+not run (`told_call`: the `check`'s is asked past `callee`, whose refusals
+are told whole) and an event's sender that the log says why (`hooks::told`).
+Until the candidate's sentences were run one by one an event's body was asked
+nothing -- `{"s":"5"}` to a `del t where n < $s` took every row, where `call`
+refused it -- and a `check` was asked only as it was defined.
+
+One bound to writes, stored before, runs as it did, nothing being asked a
+row; defined again, it is refused. So the server says each stored statement
+it would now refuse as it opens the file, and a node as it opens the tenant
+(`Database::misordered`, `calls::log_misordered`), by its name and its
+refusal: a `del kids where n < new.w` went on taking every row at each
+write, and nothing told of it. Marking it broken was the other way, and
+refuses every write that would wake it: an upgrade that stops an app's writes
+over a definition that ran as its author last saw it.
 
 Rejected: reading a text as the number it writes, as SQL types a literal
 of no type by what it meets -- a value would then be a number under `<` and

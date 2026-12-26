@@ -415,7 +415,10 @@ impl Database {
             else {
                 continue;
             };
-            takers.extend(judge_one(s, def, h, e, &ctx)?);
+            if let Some(c) = judge_one(s, def, h, e, &ctx)? {
+                self.callee_kinds(&c)?;
+                takers.push(c);
+            }
         }
         Ok(takers)
     }
@@ -533,6 +536,7 @@ fn judge_one(
     ctx: &EvalCtx,
 ) -> Result<Option<Callee>> {
     if let Some(c) = &h.condition {
+        super::call::condition_kinds(def, "where", c, &[])?;
         if !truthy(&eval(c, &mut EventRow(e), ctx)?) {
             return Ok(None);
         }
