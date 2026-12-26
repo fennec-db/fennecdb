@@ -152,14 +152,19 @@ was written as — <code>sum(total)</code>, <code>count(distinct user)</code>,
     names them, the null key first, unless <code>order</code> names a column
     of the list — <code>order sum(total) desc</code>, <code>order
     vwap</code> — and <code>limit</code> and <code>offset</code> page them.</li>
-  <li><b>Ungrouped</b>, a list answers one row, which an order or a page
+  <li id="ungrouped"><b>Ungrouped</b>, a list answers one row, which an order or a page
     would have nothing to do with; so there <code>order</code>,
     <code>limit</code> and <code>offset</code> pick the rows it folds, as
     they pick a <code>get</code>'s page — an <code>@sorted</code> field's
     index walked to it — and the one row folds those: <code>select avg(km)
     order at desc limit 50</code> is the mean of the latest 50, what SQL
     writes as a subquery. Its keys are the rows' values; a column of the
-    list among them is refused.</li>
+    list among them is refused. In SQL's order, the list before its
+    <code>from</code>, a <code>limit</code> or an <code>offset</code> with
+    no <code>order</code> beside it is refused: SQL pages the one row, so
+    <code>limit 1</code> after a count, written by habit, would count
+    one. A <a href="http-reference.html#filters">query string</a>'s,
+    <code>?select=count(*)&amp;limit=1</code>, is refused so too.</li>
   <li><b>A <code>lookup</code> after the list</b> hangs off its rows — the
     groups, or the one row — and names a column of the list as the
     parent's key: <code>get orders select courier, count(*) as n group

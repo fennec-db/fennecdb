@@ -403,7 +403,11 @@ static and instance member of one name.</p>
     server's copy takes its place when it arrives. While it waits behind
     other writes, a row it changed that the server sends meanwhile shows the
     server's value until the write reaches the server and the server sends
-    the row back changed.</li>
+    the row back changed. What a write answers is the replica's count, at
+    once: an insert with <code>ifAbsent</code> is 0 where the replica holds
+    the row. Where only the server does it is 1, and the row made here is
+    taken back once the server answers; an app that must be told so takes its
+    lock with an <code>insertNew</code>, which is refused then.</li>
   <li><b>A refused write is put back.</b> When the server refuses it -- a
     <code>409</code> for a unique value held, a <code>403</code> from a
     token's rules, a <code>507</code> from a tenant's quota of bytes or rows
@@ -599,7 +603,7 @@ when the replica opens again, and the next stream seeds from its start.</p>
 <p>The browser's <code>sync</code> (<a href="sync.html">Sync</a>) is
 written apart -- this core in the browser module was 21 KB brotli more --
 and the two are held to one script: <code>integrations/sync-scenarios.json</code>,
-140 scenarios of shapes, writes, answers and server events, each step's
+142 scenarios of shapes, writes, answers and server events, each step's
 replica, queue and requests stated once and run against both. What is left
 between them is the platforms':</p>
 <ul>
@@ -950,9 +954,9 @@ is planned, measured first.</p>
 <table>
 <thead><tr><th>the native library, stripped</th><th class="n">size</th></tr></thead>
 <tbody>
-<tr><td>macOS, Apple silicon</td><td class="n">3.38 MB</td></tr>
-<tr><td>macOS, Intel</td><td class="n">3.69 MB</td></tr>
-<tr><td>Linux x86-64, with the JNI functions</td><td class="n">3.92 MB</td></tr>
+<tr><td>macOS, Apple silicon</td><td class="n">3.48 MB</td></tr>
+<tr><td>macOS, Intel</td><td class="n">3.81 MB</td></tr>
+<tr><td>Linux x86-64, with the JNI functions</td><td class="n">4.05 MB</td></tr>
 </tbody>
 </table>
 </div>
@@ -1004,7 +1008,18 @@ JSON as their <code>f32</code>s, each its place and length first; a place
 with its top bit set (<code>FENNEC_VECTOR_EXACT</code>) says each
 <code>f32</code> is the number the caller had, and a list of numbers takes
 it as it came. An error holding <code>"exact":[places]</code> asks for
-those parameters again inside the JSON.</p>
+those parameters again inside the JSON. The JSON is an array, a value for
+each <code>$n</code> the text names and none besides.
+<code>fennec_open</code> refuses a bit it does not know
+and a file named <code>:memory:</code>, <code>FENNEC_MISUSE</code>: a
+database in memory is <code>fennec_open_memory</code>'s.</p>
+
+<p><code>fennec_sync_start</code>'s configuration holds the members the
+header names and no other, a misspelt <code>where</code> refused rather than
+every row sent. Its <code>seed</code> is 32 hexadecimal digits from the
+platform's secure random source, new at every start: the keys the writes
+are sent under come from it, and a server answers a key it has seen as it
+answered it the first time. Swift, Kotlin and Dart draw it themselves.</p>
 
 <details class="deep"><summary>Handles, panics and JNI</summary>
 <p>A handle is a number, not a pointer: a handle used after its close finds

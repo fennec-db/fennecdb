@@ -376,6 +376,19 @@ impl Expr {
         any
     }
 
+    /// Whether it is one answer over every row: it reads no field of one, and
+    /// calls no function but the engine's that answer by what they are given
+    /// (`answers_alike`).
+    pub fn same_every_row(&self) -> bool {
+        let mut same = match self {
+            Expr::Field(_) => false,
+            Expr::Call(name, _) => crate::engine::answers_alike(name),
+            _ => true,
+        };
+        self.each_child(&mut |c| same = same && c.same_every_row());
+        same
+    }
+
     /// Whether an `in (get ...)` is anywhere in it.
     pub fn has_subquery(&self) -> bool {
         match self {
@@ -4833,6 +4846,90 @@ impl Expr {
     }
 }
 
+/// The places of a list a text names, worked out once a parse
+/// (`fennec_ql::parse_naming`): what the list handed over with it is held to
+/// before any of it runs, a compare for a statement kept. Two counts in a
+/// `u32` each, a place past one, which no list holds, its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Params {
+    /// How many it names from `$1` on, none left out.
+    pub run: u32,
+    /// The highest it names: past `run` where it leaves one before it out.
+    pub highest: u32,
+}
+
+impl Params {
+    /// A list of the text's own, `given` values, held to one for each place
+    /// it names and none besides. `insert docs $1` handed `[a, b]` wrote `a`
+    /// and said nothing of `b`; `del docs where s != '$1'`, whose `$1` is a
+    /// text, took every row, and counted by the highest `$n` alone the `$2` of
+    /// `s != '$1' and a > $2` hid it; and one too few was an error at the
+    /// first row that asked for it, and an answer over none. Asked of a whole
+    /// text, by each way in that is handed one with a list of its own --
+    /// `/query`, a page's and an app's run -- and never of one of its
+    /// statements, which name each a part of it. `text` is them, for the
+    /// refusal's words.
+    #[inline]
+    pub fn held(self, given: usize, text: &[Statement]) -> Result<()> {
+        match given == self.run as usize && self.run == self.highest {
+            true => Ok(()),
+            false => Err(self.miscounted(given, text)),
+        }
+    }
+
+    /// A list the statements of a batch may share, `given` values, held to
+    /// what one of them names: the rest is another's to name.
+    #[inline]
+    pub fn found(self, given: usize) -> Result<()> {
+        match self.highest as usize <= given {
+            true => Ok(()),
+            false => Err(self.missing(given)),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn miscounted(self, given: usize, text: &[Statement]) -> Error {
+        let run = self.run as usize;
+        if given <= run {
+            return self.missing(given);
+        }
+        // One value past the text's documents: a `get` writes none.
+        let docs = |s: &Statement| {
+            matches!(
+                s,
+                Statement::Put {
+                    docs_param: Some(i),
+                    ..
+                } if *i < run
+            )
+        };
+        let spare = run.saturating_add(1);
+        let hint = match text.iter().any(docs) {
+            true => "a list of documents is one parameter, `[docs]`".to_string(),
+            false => format!("in quotes, `'${spare}'` is a text"),
+        };
+        let given = match given {
+            1 => "1 parameter was".to_string(),
+            n => format!("{n} parameters were"),
+        };
+        Error::Query(format!(
+            "{given} given and the text does not name `${spare}`: {hint}"
+        ))
+    }
+
+    /// The first value missing of `given`, or past a place left out the
+    /// highest named.
+    #[cold]
+    #[inline(never)]
+    fn missing(self, given: usize) -> Error {
+        unbound(match given < self.run as usize {
+            true => given,
+            false => (self.highest as usize).saturating_sub(1),
+        })
+    }
+}
+
 /// The documents parameter `i` holds for `put <collection> $i`: an object,
 /// or a list of objects, each a document's members.
 pub fn documents_in<'p>(
@@ -4933,8 +5030,21 @@ impl Statement {
     /// A `put <name> $n` with the parameter's documents written into it,
     /// each value a literal: what a scope's rules -- no `id`, its pinned
     /// fields -- and a sync replica's matching read a document by. Any
-    /// other statement as it is.
+    /// other statement as it is, asked in line: a call for each moved its
+    /// 800 bytes in and out, 1.2% of a scoped token's read of a row.
+    #[inline]
     pub fn with_documents(self, params: &[Value]) -> Result<Statement> {
+        match self {
+            Statement::Put {
+                docs_param: Some(_),
+                ..
+            } => self.documented(params),
+            stmt => Ok(stmt),
+        }
+    }
+
+    #[inline(never)]
+    fn documented(self, params: &[Value]) -> Result<Statement> {
         let Statement::Put {
             collection,
             mut docs,

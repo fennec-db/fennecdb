@@ -81,50 +81,99 @@ pub fn format_pg(ms: i64) -> String {
     }
 }
 
-fn num(s: &str) -> Result<i64> {
-    crate::num::parse_i64(s)
-        .ok_or_else(|| Error::Type(format!("expected a number in the date: `{s}`")))
+/// One part of a time: `least` to `most` digits and nothing beside them, no
+/// sign and no space.
+fn digits(s: &str, least: usize, most: usize) -> Option<i64> {
+    let digits = (least..=most).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    match digits {
+        true => crate::num::parse_i64(s),
+        false => None,
+    }
+}
+
+/// Whether `name`, a word after a time's offset, names its zone: an
+/// abbreviation or a name, `UTC`, `ChST`, `Europe/Istanbul`, or, where the
+/// zone has none, its offset again, `+03` or `+0545`. PHP's `+10 days` there
+/// is a time ten days on, and no name.
+fn names_zone(name: &str) -> bool {
+    let [first, rest @ ..] = name.as_bytes() else {
+        return false;
+    };
+    let again = matches!(first, b'+' | b'-');
+    let of_one = |b: &u8| {
+        b.is_ascii_digit()
+            || !again && (b.is_ascii_alphabetic() || matches!(b, b'/' | b'_' | b'+' | b'-'))
+    };
+    (again || first.is_ascii_uppercase()) && rest.len() > 1 && rest.iter().all(of_one)
 }
 
 /// Epoch ms from text. Accepted forms:
 /// `2026-09-19`, `2026-09-19T12:34:56`, `... 12:34:56.789`, trailing `Z`,
-/// `+03:00`, `+0300` or `+03`. UTC is assumed when no time zone is given.
+/// `+03:00`, `+0300` or `+03`. UTC is assumed when no time zone is given; a
+/// month, a day and a part of the time may be of one digit, a space stand
+/// for the `T`, and digits past the milliseconds are passed over. The zone's
+/// name may follow the offset, which has said the time already: RFC 9557's
+/// `[Europe/Istanbul]`, as Java's `ZonedDateTime` and JavaScript's `Temporal`
+/// write one, or after a space Go's `UTC`, `MSK` and `+03` and Elixir's `+03
+/// Europe/Istanbul`. A name with no offset is a clock this reads no zone's
+/// table for, and none.
+///
+/// Every other text is refused, never read as the nearest of them: a wrong
+/// time is stored and not seen again. `+99:00` was four days off, `+garbage03`
+/// was `+03`, `28-02-26` the year 28 and `10:-5:00` five to ten.
 pub fn parse(text: &str) -> Result<i64> {
-    let t = text.trim();
-    let bad = || Error::Type(format!("invalid timestamp: `{text}`"));
+    read(text.trim()).ok_or_else(|| Error::Type(format!("invalid timestamp: `{text}`")))
+}
 
+fn read(t: &str) -> Option<i64> {
+    // `[Europe/Istanbul][u-ca=gregory]`, to the end and with no space in it.
+    let tagged = t.ends_with(']');
+    let t = match tagged {
+        true => {
+            let (t, tags) = t.split_once('[')?;
+            if tags.len() < 2 || tags.contains(' ') {
+                return None;
+            }
+            t
+        }
+        false => t,
+    };
     // Time zone suffix.
     let (body, offset_min) = if let Some(rest) = t.strip_suffix('Z').or(t.strip_suffix('z')) {
         (rest, 0i64)
     } else {
         // Only characters past the 10th are scanned, so the `-` inside the
         // date part is not mistaken for a sign.
-        let idx = t
+        let sign = t
             .char_indices()
             .skip(10)
-            .find(|(_, c)| *c == '+' || *c == '-')
-            .map(|(i, _)| i);
-        match idx {
-            Some(i) => {
+            .find(|(_, c)| *c == '+' || *c == '-');
+        match sign {
+            Some((i, c)) => {
                 // No slice that can panic: its formatting of a `char` kept
                 // tables in the browser module that nothing else used.
-                let Some((b, off)) = t.split_at_checked(i) else {
-                    return Err(bad());
+                let (b, off) = t.split_at_checked(i)?;
+                let mut off = off.get(1..)?;
+                if let Some((o, name)) = off.split_once(' ') {
+                    if !name.split(' ').all(names_zone) {
+                        return None;
+                    }
+                    off = o;
+                }
+                let (hours, minutes) = match off.len() {
+                    2 => (off, "00"),
+                    4 => off.split_at_checked(2)?,
+                    _ => off.split_once(':')?,
                 };
-                let sign = if off.starts_with('-') { -1 } else { 1 };
-                let digits: String = off
-                    .get(1..)
-                    .unwrap_or("")
-                    .chars()
-                    .filter(|c| c.is_ascii_digit())
-                    .collect();
-                let m = match (digits.len(), digits.get(..2), digits.get(2..)) {
-                    (2, ..) => num(&digits)? * 60,
-                    (4, Some(hours), Some(minutes)) => num(hours)? * 60 + num(minutes)?,
-                    _ => return Err(bad()),
-                };
-                (b, sign * m)
+                let (hours, minutes) = (digits(hours, 2, 2)?, digits(minutes, 2, 2)?);
+                if hours > 23 || minutes > 59 {
+                    return None;
+                }
+                let m = hours * 60 + minutes;
+                (b, if c == '-' { -m } else { m })
             }
+            // A zone's clock, and no offset to read it by.
+            None if tagged => return None,
             None => (t, 0),
         }
     };
@@ -135,44 +184,51 @@ pub fn parse(text: &str) -> Result<i64> {
         None => (body, ""),
     };
 
+    // A year past nine digits is past every `i64` of milliseconds, and a `+`
+    // before one is how JavaScript's `toISOString` writes one past 9999.
     let mut dp = date.split('-');
-    let (y, mo, d) = match (dp.next(), dp.next(), dp.next(), dp.next()) {
-        (Some(y), Some(m), Some(d), None) => (num(y)?, num(m)? as u32, num(d)? as u32),
-        _ => return Err(bad()),
-    };
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
-        return Err(bad());
+    let y = dp.next()?;
+    let y = digits(y.strip_prefix('+').unwrap_or(y), 4, 9)?;
+    let mo = digits(dp.next()?, 1, 2)? as u32;
+    let d = digits(dp.next()?, 1, 2)? as u32;
+    if dp.next().is_some() || !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return None;
     }
 
     let (mut h, mut mi, mut s, mut milli) = (0i64, 0i64, 0i64, 0i64);
     if !time.is_empty() {
         let mut tp = time.split(':');
-        h = num(tp.next().ok_or_else(bad)?)?;
+        h = digits(tp.next()?, 1, 2)?;
         if let Some(v) = tp.next() {
-            mi = num(v)?;
+            mi = digits(v, 1, 2)?;
         }
         if let Some(v) = tp.next() {
-            match v.split_once('.') {
+            let sec = match v.split_once('.') {
                 Some((sec, frac)) => {
-                    s = num(sec)?;
-                    // The fraction is padded/truncated to 3 digits (ms resolution).
-                    let f: String = frac.chars().take(3).collect();
-                    milli = num(&f)? * 10i64.pow(3 - f.len() as u32);
+                    // Digits all, of which three are milliseconds.
+                    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    let f = frac.get(..3).unwrap_or(frac);
+                    milli = digits(f, 1, 3)? * 10i64.pow(3 - f.len() as u32);
+                    sec
                 }
-                None => s = num(v)?,
-            }
+                None => v,
+            };
+            s = digits(sec, 1, 2)?;
         }
         if tp.next().is_some() || h > 23 || mi > 59 || s > 60 {
-            return Err(bad());
+            return None;
         }
     }
 
     let day = days_from_civil(y, mo, d);
     // A day that is not on the calendar (like Feb 31) round-trips differently.
     if civil_from_days(day) != (y, mo, d) {
-        return Err(bad());
+        return None;
     }
-    Ok((day * 86_400_000) + h * 3_600_000 + mi * 60_000 + s * 1000 + milli - offset_min * 60_000)
+    let ms = h * 3_600_000 + mi * 60_000 + s * 1000 + milli - offset_min * 60_000;
+    day.checked_mul(86_400_000)?.checked_add(ms)
 }
 
 /// Current time (epoch ms).
@@ -348,6 +404,131 @@ mod tests {
             "2026-09-19T12:34:56+9",
         ] {
             assert!(parse(s).is_err(), "`{s}` was accepted");
+        }
+    }
+
+    /// A text that is no time as written is none: each of these was read as
+    /// the nearest one it held, and stored. Beside each kind the nearest
+    /// that is a time, which stays one.
+    #[test]
+    fn a_time_is_read_as_written_or_refused() {
+        for s in [
+            // An offset is `Z`, `+hh`, `+hhmm` or `+hh:mm`, of a clock's
+            // hours and minutes.
+            "2026-05-03T10:00:00+99:00",
+            "2026-05-03T10:00:00+24:00",
+            "2026-05-03T10:00:00+03:99",
+            "2026-05-03T10:00:00+0060",
+            "2026-05-03T10:00:00+garbage03",
+            "2026-05-03T10:00:00+03 garbage",
+            "2026-05-03T10:00:00+0300 +3",
+            "2026-05-03T10:00:00+0300 +1 day",
+            "2026-05-03T10:00:00+0300 +10 days",
+            "2026-05-03T10:00:00+0300 CEST next week",
+            "2026-05-03T10:00:00+0300 -garbage",
+            "2026-05-03T10:00:00+0300  UTC",
+            "0044-03-15T10:00:00+0300 BC",
+            "2026-05-03T10:00:00+0300 UTC m=+0.000012",
+            "2026-05-03T10:00:00+0300 Z",
+            // A zone's name with no offset is its clock's time, not UTC's.
+            "2026-05-03T10:00:00 UTC",
+            "2026-05-03T10:00:00[Europe/Istanbul]",
+            "2026-05-03[u-ca=gregory]",
+            // Its brackets hold it.
+            "2026-05-03T10:00:00+03:00[]",
+            "2026-05-03T10:00:00+03:00]",
+            "2026-05-03T10:00:00+03:00[Europe/Istanbul",
+            "2026-05-03T10:00:00+03:00[Europe/Istanbul]junk",
+            "2026-05-03T10:00:00+03:00[Europe [Istanbul]",
+            "2026-05-03T10:00:00+03:00[Europe/Istanbul]Z",
+            "2026-05-03T10:00:00+99:00[Europe/Istanbul]",
+            "2026-05-03T10:00:00-0300junk",
+            "2026-05-03T10:00:00-2026-05",
+            "2026-05-03T10:00:00+0:300",
+            "2026-05-03T10:00:00+3:00",
+            "2026-05-03T10:00:00+",
+            "2026-05-03T10:00:00++03",
+            "2026-05-03T10:00:00+03+03",
+            // No sign, and no space, inside the clock's parts.
+            "2026-05-03T-1:00:00Z",
+            "2026-05-03T10:-5:00Z",
+            "2026-05-03T10:00:-5Z",
+            "2026-05-03T10:00:00.-5Z",
+            "2026-05-03T10:00:00.5-5Z",
+            "2026-05-03T+1:00:00Z",
+            "2026-05-03T10: 5:00Z",
+            "2026-05-03T010:00:00Z",
+            "2026-05-03T10:00:00.Z",
+            "2026-05-03T10:00:00.123abc",
+            "2026-05-03T10:00:00.1234x67Z",
+            // A year of four digits, a month and a day of one or two.
+            "28-02-26",
+            "03-04-26",
+            "226-05-03",
+            "2026-005-03",
+            "2026-02-4294967297",
+            "2026-05-+3",
+            "++012026-05-03",
+            "-000001-05-03",
+            "9999999999-01-01",
+            // Past every `i64` of milliseconds.
+            "300000000-1-1",
+        ] {
+            let e = parse(s).expect_err(s).to_string();
+            assert_eq!(e, format!("type error: invalid timestamp: `{s}`"));
+        }
+        for (s, same) in [
+            ("2026-05-03T10:00:00+23:59", "2026-05-02T10:01:00Z"),
+            ("2026-05-03T10:00:00-0300", "2026-05-03T13:00:00Z"),
+            ("2026-05-03T10:00:00 +03", "2026-05-03T07:00:00Z"),
+            ("2026-05-03+03:00", "2026-05-02T21:00:00Z"),
+            ("2026-05-03Z", "2026-05-03T00:00:00Z"),
+            ("2026-5-3 1:2:3", "2026-05-03T01:02:03Z"),
+            ("2026-05-03T10:00", "2026-05-03T10:00:00Z"),
+            ("2026-05-03T10", "2026-05-03T10:00:00Z"),
+            ("2026-05-03t10:00:00z", "2026-05-03T10:00:00Z"),
+            ("2026-05-03T10:00:00.9999999", "2026-05-03T10:00:00.999Z"),
+            ("2026-05-03T23:59:60Z", "2026-05-04T00:00:00Z"),
+            ("0001-01-01", "0001-01-01T00:00:00Z"),
+            ("12026-05-03", "12026-05-03T00:00:00Z"),
+            ("+275760-09-13T00:00:00.000Z", "275760-09-13T00:00:00Z"),
+        ] {
+            assert_eq!(format_iso(parse(s).expect(s)), same, "{s}");
+        }
+    }
+
+    /// What names the zone after the offset takes nothing from the time, and
+    /// is how these print one unless told otherwise: read right before the
+    /// others were refused, a file of Go's stopped an import at its first row,
+    /// and `at < '2026-05-03 10:00:00 +0000 UTC'` was below every time.
+    #[test]
+    fn a_zones_name_after_its_offset_leaves_the_time_as_it_is() {
+        for s in [
+            // Go's `time.Time.String()`, a zone of no abbreviation its offset
+            // again, and one `time.Parse` made.
+            "2026-05-03 10:00:00 +0000 UTC",
+            "2026-05-03 10:00:00.000456789 +0000 UTC",
+            "2026-05-03 13:00:00 +0300 MSK",
+            "2026-05-03 13:00:00 +0300 +03",
+            "2026-05-03 13:00:00 +0300 +0300",
+            "2026-05-03 07:30:00 -0230 NDT",
+            "2026-05-03 15:45:00 +0545 +0545",
+            "2026-05-03 20:00:00 +1000 ChST",
+            // Java's `ZonedDateTime` and JavaScript's `Temporal`, with a
+            // calendar and marked critical (RFC 9557).
+            "2026-05-03T13:00+03:00[Europe/Istanbul]",
+            "2026-05-03T10:00Z[UTC]",
+            "2026-05-03T13:00:00+03:00[Europe/Istanbul]",
+            "2026-05-03T13:00:00+03:00[!Europe/Istanbul][u-ca=gregory]",
+            "2026-05-03T06:00:00-04:00[America/Port-au-Prince]",
+            "2026-05-03T07:00:00-03:00[Etc/GMT+3]",
+            "2026-05-03T13:00:00+03:00[+03:00]",
+            // Elixir's `DateTime.to_string`.
+            "2026-05-03 06:00:00-04:00 AMT America/Manaus",
+            "2026-05-03 13:00:00+03:00 +03 Europe/Istanbul",
+        ] {
+            let ms = parse(s).expect(s);
+            assert_eq!(format_iso(ms), "2026-05-03T10:00:00Z", "{s}");
         }
     }
 

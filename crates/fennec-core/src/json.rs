@@ -1152,13 +1152,8 @@ pub fn exact_params(src: &str, list: Option<&str>, at: &[usize]) -> Result<Vec<(
         None => 0,
     };
     skip_ws(s, &mut i);
+    // Anything but a list was refused as it was first read ([`params`]).
     if b.get(i) != Some(&b'[') {
-        // A single value is the one parameter.
-        if at.first() == Some(&0) && list.is_none() {
-            #[cfg(not(target_arch = "wasm32"))]
-            crate::engine::charge(1)?;
-            out.push((0, parse_exact_at(s, &mut i, 0)?));
-        }
         return Ok(out);
     }
     // Past the `[` found at `i`.
@@ -1577,6 +1572,25 @@ fn surrogate(rest: &[u8], code: u32) -> (char, usize) {
     }
 }
 
+/// What a `\u` escape says, `rest` the bytes past its `u`: its character
+/// and how many of them it takes, or `None` where four hex digits do not
+/// follow. What FennecQL reads one in a text with (`fennec_ql::lexer`), so
+/// the two languages hold one reading of a pair and of a lone half; the
+/// JSON reader's own arm stays in its loop ([`parse_string`]).
+#[cold]
+#[inline(never)]
+pub fn unicode_escape(rest: &[u8]) -> Option<(char, usize)> {
+    let code = hex4(rest.get(..4)?)?;
+    if let Some(c) = char::from_u32(code) {
+        return Some((c, 4));
+    }
+    let (c, read) = surrogate(rest.get(4..).unwrap_or_default(), code);
+    // The four digits, and none or the six bytes of a low half's escape.
+    #[allow(clippy::arithmetic_side_effects)]
+    let read = 4 + read;
+    Some((c, read))
+}
+
 /// The low surrogate the `\u` escape `rest` starts with says, if it starts
 /// with one: the second half of a pair whose first [`parse_string`] has
 /// read.
@@ -1840,7 +1854,12 @@ fn parse_members(
     Ok(out)
 }
 
-/// Turns a JSON array into a parameter list.
+/// What parameters that are no list are refused with.
+pub const PARAMS_LIST: &str = "`params` is a list: [2024, \"rust\"]";
+
+/// Turns a JSON array into a parameter list, nothing into an empty one:
+/// anything else is refused, where `{"a": 1}` was `$1`'s value, and `del
+/// docs where a != $1` took every row.
 ///
 /// A top-level array is a parameter *list*, not a vector: here `parse`'s
 /// "all numbers means vector" shortcut would lose types (`[1999, 2023]` ->
@@ -1866,11 +1885,7 @@ fn params(src: &str, exact: bool) -> Result<Vec<Value>> {
     let mut i = 0;
     skip_ws(t, &mut i);
     if t.as_bytes().get(i) != Some(&b'[') {
-        // A single value is accepted too.
-        return Ok(vec![match exact {
-            true => parse_json(t)?,
-            false => parse(t)?,
-        }]);
+        return Err(Error::Query(PARAMS_LIST.into()));
     }
     let items = parse_array_at(t, &mut i, 0, exact)?;
     skip_ws(t, &mut i);
@@ -2086,11 +2101,15 @@ mod tests {
                 }
             }
         }
+        // What is no list holds none, and is refused where it is read first.
         let one = r#"{"a": [0.1, 2]}"#;
-        assert_eq!(
-            exact_params(one, None, &[0]).unwrap(),
-            [(0, parse_params_exact(one).unwrap().remove(0))]
-        );
+        assert_eq!(exact_params(one, None, &[0]).unwrap(), []);
+        for read in [parse_params, parse_params_exact] {
+            assert_eq!(
+                read(one).unwrap_err().to_string(),
+                "query error: `params` is a list: [2024, \"rust\"]"
+            );
+        }
         assert_eq!(
             exact_params(r#"{"query": "x"}"#, Some("params"), &[0]).unwrap(),
             []

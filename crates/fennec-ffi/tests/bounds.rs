@@ -398,7 +398,7 @@ fn a_sync_reads_its_config_and_events_to_their_length() {
     assert_eq!(start(NULL_MAX).0, FENNEC_MISUSE);
     assert_ne!(start(NONE).0, FENNEC_OK);
     // The config read to its length, a brace after it in its block.
-    let config = r#"{"url":"https://example.test","token":"tk","seed":"ab","shapes":[{"collection":"tasks","key":"key"}]}"#;
+    let config = r#"{"url":"https://example.test","token":"tk","seed":"0123456789abcdef0123456789abcdef","shapes":[{"collection":"tasks","key":"key"}]}"#;
     let c = before(config, "}");
     let (code, r) = start((c.as_ptr(), config.len()));
     assert_eq!(code, FENNEC_OK, "{r}");

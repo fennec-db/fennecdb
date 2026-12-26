@@ -4,6 +4,7 @@
 //! same decision: what the plan says is what the load writes.
 
 use crate::{Column, IdSource, Options};
+use fennec_core::engine::kinds_held_over;
 use fennec_core::error::{Error, Result};
 use fennec_core::schema::{Field, IndexKind, Schema};
 use fennec_core::value::{DataType, VecPrec};
@@ -134,6 +135,10 @@ fn planned(columns: &[Column], left_out: &[(String, String)], opts: &Options) ->
     let schema = Schema::new(opts.into.clone(), fields)?;
     for c in &opts.composites {
         schema.check_composite(c)?;
+    }
+    // `--where "n < '5'"` over an int column left every row out, or none.
+    if let Some(f) = &opts.filter {
+        kinds_held_over(&schema, f)?;
     }
     Ok(Plan {
         schema,

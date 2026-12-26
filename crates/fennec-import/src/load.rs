@@ -8,6 +8,7 @@
 
 use crate::map::{self, Plan, Target};
 use crate::{Options, Source, Summary, BATCH_BYTES};
+use fennec_core::collate::TextOrder;
 use fennec_core::error::{Error, Result};
 use fennec_core::plugin::Registry;
 use fennec_core::prelude::*;
@@ -161,9 +162,9 @@ fn load(
         }
         seen += 1;
         let mut bytes = fields + read;
-        let doc = built(&plan, &types, values, seen, &mut bytes)?;
+        let mut doc = built(&plan, &types, values, seen, &mut bytes)?;
         if let Some(f) = &opts.filter {
-            if !keep(f, &doc, &ctx, seen)? {
+            if !keep(f, &mut doc, &plan.schema, &ctx, seen)? {
                 skipped += 1;
                 continue;
             }
@@ -323,14 +324,15 @@ fn nested_bytes(v: &Value) -> usize {
     }
 }
 
-/// Applies the filter to one row.
+/// Applies the filter to one row of the plan's `schema`.
 pub(crate) fn keep(
     filter: &Expr,
-    doc: &[(String, Expr)],
+    doc: &mut [(String, Expr)],
+    schema: &Schema,
     ctx: &EvalCtx,
     row_no: u64,
 ) -> Result<bool> {
-    let mut row = ImportedRow { doc };
+    let mut row = ImportedRow { doc, schema };
     let v = eval(filter, &mut row, ctx).map_err(|e| match e {
         Error::NotFound(m) => Error::NotFound(format!(
             "{m} -- `--where` uses the field names of the target schema"
@@ -341,9 +343,16 @@ pub(crate) fn keep(
     Ok(truthy(&v))
 }
 
-/// Field access over a document that has not been written yet.
+/// Field access over a document that has not been written yet, each value read
+/// as its field will hold it, by the `put`'s own reading ([`Value::coerce`]),
+/// and compared as its field compares: a condition keeps the rows a `get`
+/// finds by the same one. Read as the source gave it, a `datetime` was the
+/// text or the number it was, so that `created > 1640995200000` kept every row
+/// of texts and `created > '2022-01-01'` none of numbers; `price / 2` divided
+/// an integer a `float` column held whole; and a `nocase` text kept its case.
 struct ImportedRow<'a> {
-    doc: &'a [(String, Expr)],
+    doc: &'a mut [(String, Expr)],
+    schema: &'a Schema,
 }
 
 impl RowAccess for ImportedRow<'_> {
@@ -360,14 +369,26 @@ impl RowAccess for ImportedRow<'_> {
     }
 
     fn field(&mut self, name: &str) -> Result<Value> {
-        self.doc
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, e)| match e {
-                Expr::Lit(v) => v.clone(),
-                _ => Value::Null,
-            })
-            .ok_or_else(|| Error::NotFound(format!("field `{name}`")))
+        let held = self.doc.iter_mut().find(|(n, _)| n == name);
+        let (Some((_, Expr::Lit(v))), Some(f)) = (held, self.schema.field(name)) else {
+            return Err(Error::NotFound(format!("field `{name}`")));
+        };
+        // What its field cannot hold -- a text naming no time, PostgreSQL's
+        // `infinity` -- is read as it came: the condition may leave its row
+        // out, and where it does not, the `put` refuses it.
+        let Ok(read) = v.clone().coerce(&f.ty) else {
+            return Ok(v.clone());
+        };
+        // A time's text is read once: by the condition's next name for it and
+        // by the `put` it is the time.
+        if let Value::Timestamp(_) = read {
+            *v = read.clone();
+        }
+        Ok(read)
+    }
+
+    fn text_order(&self, name: &str) -> TextOrder {
+        (self.schema.field(name)).map_or(TextOrder::BYTES, |f| f.text_order())
     }
 }
 
@@ -902,6 +923,33 @@ mod tests {
         let e = run(&mut src, &mut db, &o).unwrap_err().to_string();
         assert!(e.contains("no_such"), "{e}");
         assert!(e.contains("field names of the target schema"), "{e}");
+    }
+
+    /// Nor one ordering a column beside a value of another kind, which
+    /// holds for every row or for none: refused with the plan, `--dry-run`'s
+    /// too, before the collection is made.
+    #[test]
+    fn a_filter_ordering_a_column_beside_another_kind_is_an_error() {
+        let mut o = Options::new("m");
+        for (text, why) in [
+            (
+                "title < 5",
+                "`title` is text, and 5 is int: `<` between them holds for every row or for none",
+            ),
+            (
+                "id > '7'",
+                "`id` is int, and '7' is text: `>` between them holds for every row or for none",
+            ),
+        ] {
+            o.filter = Some(where_expr(text));
+            let mut db = Database::new();
+            let e = run(&mut source(rows(3)), &mut db, &o).unwrap_err();
+            assert_eq!(e, Error::Query(why.into()), "{text}");
+            assert!(db.collection("m").is_err(), "{text}: nothing is made");
+        }
+        o.filter = Some(where_expr("id > 1 and title < 'e'"));
+        let mut db = Database::new();
+        assert_eq!(run(&mut source(rows(3)), &mut db, &o).unwrap().rows, 2);
     }
 
     /// Builtin functions must be usable in a filter.

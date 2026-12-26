@@ -52,9 +52,23 @@ struct Slot {
     loaded: usize,
     /// An image `fennec_snapshot_chunks` began, its chunks yet to be taken.
     chunks: Chunks,
+    lines: Lines,
     /// What `fennec_hold` holds the database to.
     #[cfg(feature = "object")]
     held: object::Held,
+}
+
+/// What the next text of `fennec_query` is, as the page last said by
+/// [`fennec_block`]: never read off an open block, which a batch holding a
+/// `compact` has none of.
+#[derive(Clone, Copy, PartialEq)]
+enum Lines {
+    /// A text on its own, and its list with it.
+    Alone,
+    /// A batch's statement, which may be handed the list the batch shares.
+    Shared,
+    /// One to be read, its parameters counted, and not run.
+    Asked,
 }
 
 /// A snapshot's chunk: a mebibyte, written into and never grown.
@@ -760,6 +774,7 @@ pub extern "C" fn fennec_open() -> u32 {
         journal: None,
         loaded: 0,
         chunks: Chunks::default(),
+        lines: Lines::Alone,
         #[cfg(feature = "object")]
         held,
     })));
@@ -836,10 +851,15 @@ pub unsafe extern "C" fn fennec_query(
 /// with as well (`fennec-abi`).
 fn run(handle: u32, sql: &str, params_src: &str, vectors: &[u8]) -> String {
     let wide = json::wide::count();
-    let mut p = match fennec_abi::prepare(sql, params_src, vectors) {
+    let lines = with_slot(handle, |s| s.lines).unwrap_or(Lines::Alone);
+    let shared = lines != Lines::Alone;
+    let mut p = match fennec_abi::prepare_of(sql, params_src, vectors, shared) {
         Ok(p) => p,
         Err(e) => return json::error_to_string(&e),
     };
+    if lines == Lines::Asked {
+        return String::from(OK);
+    }
     // A note left by anything before is not these statements'.
     collate::take_missing();
     let res = with_db(handle, |db| {
@@ -930,24 +950,44 @@ pub unsafe extern "C" fn fennec_schema(
 /// server's `/batch`. Within one text the module opens a block of its own
 /// (`fennec_abi::execute`); this is for statements handed over one by one,
 /// none of which another call comes between. A statement that fails in the
-/// block leaves it to be put back. Returns `{"kind":"ok",..}` or an error.
+/// block leaves it to be put back.
+///
+/// A batch holding a `compact`, whose statements land each on its own, opens
+/// none: under 3 each text of `fennec_query` is read and its parameters
+/// counted, and nothing of it run, so that nothing has landed where one is
+/// refused so; under 4 each is run as a batch's; and 2 ends it. Returns
+/// `{"kind":"ok",..}` -- under 3 with `asks`, which a module from before
+/// does not say, and runs what it is handed -- or an error.
 #[no_mangle]
 pub extern "C" fn fennec_block(handle: u32, op: u32) -> *mut u8 {
-    let r = with_db(handle, |db| match op {
-        0 => db.begin(),
-        1 => db.commit(),
-        _ => {
-            db.rollback();
-            Ok(())
+    let r = with_slot(handle, |s| {
+        s.lines = match op {
+            0 | 4 => Lines::Shared,
+            3 => Lines::Asked,
+            _ => Lines::Alone,
+        };
+        match op {
+            0 => s.db.begin(),
+            1 => s.db.commit(),
+            3 | 4 => Ok(()),
+            _ => {
+                s.db.rollback();
+                Ok(())
+            }
         }
+        .inspect_err(|_| s.lines = Lines::Alone)
     });
     let out = match r {
         None => no_handle(handle),
-        Some(Ok(())) => String::from("{\"kind\":\"ok\"}"),
+        Some(Ok(())) if op == 3 => String::from("{\"kind\":\"ok\",\"asks\":true}"),
+        Some(Ok(())) => String::from(OK),
         Some(Err(e)) => json::error_to_string(&e),
     };
     boxed(out.as_bytes())
 }
+
+/// What a call with nothing to say answers.
+const OK: &str = "{\"kind\":\"ok\"}";
 
 // ----------------------------------------------------------- collation
 

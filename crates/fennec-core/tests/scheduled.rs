@@ -901,6 +901,36 @@ fn a_run_reads_its_start_once_and_its_slot() {
     assert!(e.contains("unknown function `slot`"), "{e}");
 }
 
+/// A `set` finds its functions before it reads a row, and `slot()` is one of
+/// a run's wherever a value calls it: inside a `case`, which asks each row,
+/// and beside a field.
+#[test]
+fn a_runs_set_reads_its_slot_inside_a_value() {
+    let tap = Tap::default();
+    let mut db = holds(&tap);
+    run(&mut db, STAMPS).unwrap();
+    run(&mut db, "put stamps [{id: 1}, {id: 2, slot: 5, at: 5}]").unwrap();
+    run(
+        &mut db,
+        "create statement fill every 1h scans as set stamps \
+         {slot: case when slot is null then slot() else slot end, at: coalesce(at, slot())} where true",
+    )
+    .unwrap();
+    let late = t0() + HOUR + MINUTE;
+    let slot = due(&db, late).run.unwrap().0;
+    db.begin().unwrap();
+    db.run_slot("fill", slot, late).unwrap();
+    db.commit().unwrap();
+    let ts = Value::Timestamp;
+    assert_eq!(stamped(&db), vec![(ts(slot), ts(slot)), (ts(5), ts(5))]);
+    // Out of a run `slot()` is no function, there either.
+    let e = refused(run(
+        &mut db,
+        "set stamps {slot: case when id = 1 then slot() else slot end}",
+    ));
+    assert!(e.contains("unknown function `slot`"), "{e}");
+}
+
 /// The server's token runs one by hand with `call`: its body runs, its
 /// `slot()` the latest slot at or before the call's `now()` -- the slot
 /// that has come, under its label -- and no slot is marked, landed or

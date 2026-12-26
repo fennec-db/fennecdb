@@ -3147,9 +3147,10 @@ than it said was refused before it.
   the database, each with another exit code. `:memory:`, SQLite's name for a
   database in memory, was a file so named -- a test suite moved over from
   SQLite would have kept its rows from one run to the next -- and is refused
-  by the servers, the shell, `fennec mcp --file` and `fennec import --file`,
-  so a 1.x may still give it that meaning; a file so named is reached by its
-  path, `./:memory:`.
+  by the servers, the shell, `fennec mcp --file`, `fennec import --file` and
+  the native library's `fennec_open`, in the same words, so a 1.x may still
+  give it that meaning; a file so named is reached by its path,
+  `./:memory:`.
 - *A secret's file is its secret, or refused* (`unmarked`): a byte order mark
   before the text, which Windows PowerShell's `-Encoding utf8` writes, Notepad
   can and few editors show, was taken into a JWT secret or a hook's, which

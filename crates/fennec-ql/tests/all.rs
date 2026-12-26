@@ -15,6 +15,8 @@ mod e2e;
 #[cfg(feature = "statements")]
 mod hooked;
 mod join;
+// Texts read as something other than what they say: refused, or read so.
+mod meant;
 // Named statements' syntax, read where the parser reads it.
 #[cfg(feature = "statements")]
 mod named;

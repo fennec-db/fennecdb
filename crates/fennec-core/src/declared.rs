@@ -613,11 +613,17 @@ fn index(v: &Value, at: &str) -> Result<IndexKind> {
         },
         "text" => {
             let mut spec = TextIndexSpec::default();
-            for (key, pct) in [("k1", &mut spec.k1_pct), ("b", &mut spec.b_pct)] {
+            // As the parser bounds them: `b` a share, 0 to 1, and each kept
+            // to hundredths, a finer one refused and never rounded.
+            for (key, pct, most) in [("k1", &mut spec.k1_pct, 100.0), ("b", &mut spec.b_pct, 1.0)] {
                 if let Some(v) = member(o, key) {
-                    match v.as_f64().filter(|x| (0.0..=100.0).contains(x)) {
-                        Some(x) => *pct = (x * 100.0 + 0.5) as u16,
-                        None => return Err(bad(at, "has a k1 or b that is not 0 to 100")),
+                    let x = v.as_f64().filter(|x| (0.0..=most).contains(x));
+                    *pct = (x.unwrap_or(0.0) * 100.0).round() as u16;
+                    if x != Some(*pct as f64 / 100.0) {
+                        return Err(bad(
+                            at,
+                            "has a k1 that is not 0 to 100, or a b that is not 0 to 1, in hundredths",
+                        ));
                     }
                 }
             }
@@ -630,6 +636,17 @@ fn index(v: &Value, at: &str) -> Result<IndexKind> {
                     Some(x) if x <= 64 => *n = x as u8,
                     Some(_) => return Err(bad(at, "has a prefix that is not 0 to 64")),
                 }
+            }
+            // As the parser refuses them: a setting shown and not there.
+            // `prefix: 0` is off, and says so.
+            if spec.prefix_max < spec.prefix_min
+                && (spec.prefix_max != 0
+                    || member(o, "prefix").is_none() && member(o, "prefix_min").is_some())
+            {
+                return Err(bad(
+                    at,
+                    "has a prefix that indexes none: it is at least `prefix_min`, 3 unless given",
+                ));
             }
             // Without prefixes the shortest one means nothing, and the
             // index as written leaves it out: kept, the declaration would
@@ -1986,6 +2003,48 @@ mod tests {
             (s.m, s.ef_construction, s.ef_search),
             (32767, 4, 4294967295)
         );
+        // A text index's: `b` past 1 took a short text's score below 0,
+        // `1.234` was kept as 1.23, and a prefix shorter than the shortest
+        // indexed was declared and indexed nothing.
+        let text = |ix: &str| {
+            parse(&format!(
+                r#"{{"format":1,"collections":[{{"name":"t","fields":[{{"name":"e","type":"text","index":{{"kind":"text",{ix}}}}}]}}]}}"#
+            ))
+        };
+        let knobs = "t.e has a k1 that is not 0 to 100, or a b that is not 0 to 1, in hundredths";
+        let none =
+            "t.e has a prefix that indexes none: it is at least `prefix_min`, 3 unless given";
+        for (ix, why) in [
+            (r#""b":4"#, knobs),
+            (r#""b":1.01"#, knobs),
+            (r#""b":-0.5"#, knobs),
+            (r#""b":0.756"#, knobs),
+            (r#""k1":1.234"#, knobs),
+            (r#""k1":100.01"#, knobs),
+            (r#""k1":"1.2""#, knobs),
+            (r#""prefix":2"#, none),
+            (r#""prefix":4,"prefix_min":5"#, none),
+            (r#""prefix_min":4"#, none),
+        ] {
+            let e = text(ix).unwrap_err().to_string();
+            assert!(e.ends_with(why), "{e} / {ix}");
+        }
+        let d = text(r#""k1":1.15,"b":0.29,"prefix":4,"prefix_min":4"#).unwrap();
+        let IndexKind::Text(s) = d.collections[0].fields[0].index else {
+            panic!("{:?}", d.collections[0].fields[0].index)
+        };
+        assert_eq!(
+            (s.k1_pct, s.b_pct, s.prefix_max, s.prefix_min),
+            (115, 29, 4, 4)
+        );
+        // `prefix: 0` is off, as `@text(prefix=0)` is.
+        for ix in [
+            r#""prefix":0"#,
+            r#""prefix":0,"prefix_min":4"#,
+            r#""k1":100,"b":1"#,
+        ] {
+            text(ix).unwrap();
+        }
     }
 
     /// A dimension's digits are read whole in a `u32` or not at all, on

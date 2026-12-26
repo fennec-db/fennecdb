@@ -116,7 +116,9 @@ add time (<a href="http-reference.html#gzip">Compressed answers</a>).</p>
 <h2>Raw FennecQL</h2>
 
 <p>When the REST routes do not fit, send FennecQL to <code>/query</code>.
-Parameters stay parameters.</p>
+Parameters stay parameters: one for each <code>$n</code> the text names, and
+none besides (400) — the documents of <code>insert docs $1</code> are one,
+<code>"params": [[{…}, {…}]]</code>.</p>
 
 <pre data-lang="bash">curl -X POST http://127.0.0.1:8080/query \
   -H 'content-type: application/json' \
@@ -194,7 +196,8 @@ answer says so.</p>
 <p>Each line brings its own <code>params</code>, and <code>$1</code> is its
 line's. A line may bring more than its text names, so every line of a
 transfer can carry the one list they all draw on (<a
-href="/docs/fennecql-writing#transfers">Transfers</a>).</p>
+href="/docs/fennecql-writing#transfers">Transfers</a>). One that brings
+fewer stops the batch before its first line runs.</p>
 
 <p>A statement that matches no row is no error, and the batch goes on. To
 make a count a condition, end the write with <code>require N</code>: unless
@@ -221,7 +224,9 @@ Dart; a batch that stops throws the client's error with the statement's
 <code>at</code>, the status and the <code>reason</code> where it gave one.</p>
 
 <details class="deep"><summary>How a batch runs, fails and is split into lines</summary>
-<p><code>POST /batch</code> takes one query body per line as NDJSON. The
+<p><code>POST /batch</code> takes one query body per line as NDJSON. Its
+lines may each carry one list of parameters and name what they need of it,
+where <code>/query</code> refuses a parameter its text does not name. The
 statements run in order under a single write lock, as one block: their writes
 land in the file as one record, or none of them do. The first error puts back
 what the statements before it did, and the answer says so: <code>at</code>

@@ -207,7 +207,7 @@ fn a_case_is_charged_the_conditions_it_reached() {
 #[test]
 fn what_is_light_alone_is_charged_together() {
     let db = database();
-    for when in ["false", "null", "$1", "1 is null"] {
+    for when in ["false", "null", "$1 is null", "1 is null"] {
         let pairs = many(1000, " ", |_| format!("when {when} then 1"));
         let q = format!("get t select count(*) where case {pairs} end = 1");
         // A comparison by itself is three units, 32 of them a row's read.

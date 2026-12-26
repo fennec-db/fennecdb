@@ -52,7 +52,7 @@ extern "C" {
 #define FENNEC_UNMET 14     /* a write's `require <n>` not met; its block put back */
 #define FENNEC_QUOTA 15     /* a write past a server's quota; the library sets none */
 
-/* fennec_open's flags. */
+/* fennec_open's flags; any other bit is refused, FENNEC_MISUSE. */
 #define FENNEC_OPEN_NO_SYNC 1  /* writes wait for fennec_sync, not an fsync each */
 #define FENNEC_OPEN_IN_MEMORY 2 /* read the file into memory rather than map it */
 #define FENNEC_OPEN_NO_AUTO_COMPACT 4 /* no compact on its own once half the file is dead */
@@ -63,7 +63,10 @@ extern "C" {
 /* The library's version; static, not to be freed. */
 const char *fennec_version(void);
 
-/* Opens the file at path (made when missing) and writes its handle. */
+/*
+ * Opens the file at path (made when missing) and writes its handle. A
+ * database in memory is fennec_open_memory's: `:memory:` is refused.
+ */
 int32_t fennec_open(const uint8_t *path, size_t path_len, uint32_t flags,
                    uint64_t *handle, char **out, size_t *out_len);
 
@@ -74,7 +77,9 @@ int32_t fennec_open_memory(uint64_t *handle, char **out, size_t *out_len);
 int32_t fennec_close(uint64_t handle, char **out, size_t *out_len);
 
 /*
- * Runs FennecQL. params: a JSON array for $1, $2 ... (length 0 for none).
+ * Runs FennecQL. params: a JSON array for $1, $2 ... (length 0 for none),
+ * a value for each the text names and none besides: a list of documents for
+ * one $1 is one parameter, [[..]]. Anything but an array is refused.
  * vectors: the parameters that are vectors, as f32s -- for each, its place
  * and its length as little-endian uint32s, then its values -- where the
  * JSON holds null; NULL for none. A place with its top bit set
@@ -182,9 +187,17 @@ int32_t fennec_warm(uint64_t handle, const uint8_t *only, size_t only_len, char 
 #define FENNEC_SYNC_CLOSED 4   /* a stream ended (or never opened): why */
 #define FENNEC_SYNC_TIMER 5    /* a wait ran out */
 #define FENNEC_SYNC_SIGNAL 6   /* {"online":bool} | {"token":".."} | {"stop":true}
-                                  | {"token_failed":".."}: the provider gave none */
+                                  | {"token_failed":".."}: the provider gave none;
+                                  any other member or type is refused */
 
-/* config: {"url":..,"token":..,"seed":"<32 hex>","shapes":[{collection,where?,select?,key?}]}. */
+/*
+ * config: {"url":..,"token":..,"seed":"<32 hex>","shapes":[{collection,where?,select?,key?}]},
+ * and no other member. seed: 32 hexadecimal digits of the platform's secure
+ * random source, new at each start, and refused where missing or shorter.
+ * The keys the writes are sent under are made from it, and a server answers
+ * a key it has seen with the answer it gave: a seed used twice, on another
+ * device or at the next start, loses writes that were told made.
+ */
 int32_t fennec_sync_start(uint64_t handle, const uint8_t *config, size_t config_len,
                          char **out, size_t *out_len);
 

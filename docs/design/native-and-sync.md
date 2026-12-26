@@ -39,7 +39,14 @@ with it, whose change a later change's `seq` then passed over, the replica
 missing it until its next seed; a vector parameter left null for a `put`
 to store. No binding hands one over -- Swift a buffer's base and count,
 Dart at least a byte, JNI a `Vec`'s -- and `tests/bounds.rs` holds the
-refusal ([compatibility.md](compatibility.md#what-10-refuses-that-v020-took)). A panic leaves
+refusal ([compatibility.md](compatibility.md#what-10-refuses-that-v020-took)).
+So is a bit `fennec_open` does not know (`no fennec_open flag 0x8`), as an
+unknown schema mode and sync event already were: a 1.x will add a flag, and
+a library that took every bit would answer as if it kept the promise.
+`params` is a JSON array or refused (`json::PARAMS_LIST`), a value for each
+place the text names and none besides (`query::Params`,
+[fennecql.md](fennecql.md#parameters-counted)): an object was `$1`'s value,
+which no row's `a` equals, so `del docs where a != $1` took them all. A panic leaves
 the database as a failed write does, as a server's does
 ([engine.md](engine.md#blocks)): the lock it poisoned is taken as it
 stands, and the write side is `fennec_abi::held::Writing`, which puts back
@@ -189,7 +196,7 @@ timeout, Kotlin's on the executor's refusal and on its wait at the close,
 which a bound ends. The
 libraries are built alone
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
-the shared one 4% larger. 3.38 MB stripped on aarch64-apple-darwin, 3.92 on
+the shared one 4% larger. 3.48 MB stripped on aarch64-apple-darwin, 4.05 on
 x86_64 Linux with JNI (CI's figures, `integrations/ffi-sizes.md`, held by
 `site/build.py`; where the bytes went since v0.1.8 is
 [below](#where-the-librarys-bytes-went)), the sync (below) 165 and 198 KB
@@ -369,9 +376,22 @@ management. So `fennec_abi::sync` does no I/O -- a binding feeds it events
 `URLSession`, `HttpURLConnection` (Android's and the JVM's, one loop for
 both) or `dart:io`'s `HttpClient`, every event handed to the core in turn on
 one serial queue so a stream's bytes stay in order and no action outruns
-its cancel. Porting `FennecSync` would have been three more copies of the
-optimistic writes, the key reconciliation and the cursors, tested apiece;
-here the logic is once, held to the scenario file (below), and each
+its cancel. What it is handed at its start and in a signal is read whole or
+refused (`shape::only`): a member it does not take, a `token` or a flag of
+another type, a signal that says nothing, a shape's `select` of no field or
+a field's `{}`. A shape's
+`were` was no filter, so every row landed on the device, and `{"onlin":
+false}` left the sync online, each told nothing. The `seed` is 32
+hexadecimal digits or the start is refused (`SEED`): what was missing or not
+hexadecimal counted as 0, so two devices drew one `Idempotency-Key` for
+their first writes, the second told its own was used for another request,
+and one device started again was answered its earlier writes, its later ones
+lost with a status saying all was well. That a start needs a new one cannot
+be seen from here, so fennec.h says it; a seed of the library's own can come
+in a 1.x, a missing one being refused. Porting `FennecSync` would have been
+three more copies of the optimistic writes, the key reconciliation and the
+cursors, tested apiece; here the logic is once, held to the scenario file
+(below), and each
 binding's loop is a page. A write
 through `fennec_query` to a shape's collection is the sync's
 (`Sync::claims`, `write`): applied to the replica with what puts it back,
@@ -435,7 +455,25 @@ true`, or rows naming a
 field the replica has not got, has the collection made again from `GET
 /collections`, its rows kept in the fields left (`remake`), and the shape
 seeded whole (`Shape::fresh`): applied as they came, the rows of an alter
-failed the put and the stream retried the same change for good. A refusal
+failed the put and the stream retried the same change for good.
+
+An insert `if absent` goes a line a document (`Sync::if_absent`). A
+document whose id, or the shape's key, a row of the replica holds is passed
+over there at once, and the count the write answers says so: it was the
+documents given, so a lock held was told taken. The server passes over more
+-- a row outside the shapes, or made since, holds an id or a `@unique` value
+the replica knows nothing of -- and its answer counts each line. The row
+made here for one it did not write is taken back as a refused write's is,
+but where the server sent that id since (`passed_over`, the undo's step
+naming its line): no change ever names a row that was never the server's,
+so one under an id of its own stayed on the device for good. A `require`
+beside several documents is all of them or 0, and refused otherwise: a line
+can be asked for its own count alone. A write of no documents, a list an app
+handed over empty, answers 0 and sends nothing, as the page's does: written
+out, `insert tasks []` or an empty `/batch`, the server refused it (400), and
+the app was told of a write it lost.
+
+A refusal
 puts back what the replica held before the write, but never over what the
 server sent since: each id a change names -- a row as it is now, or an id
 deleted -- and for a seed every id but the temporary rows it keeps joins
@@ -753,7 +791,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 140 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 142 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the

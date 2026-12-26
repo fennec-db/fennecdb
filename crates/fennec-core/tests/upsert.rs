@@ -121,13 +121,6 @@ fn an_upsert_by_id_and_its_counts_and_refusals() {
     )
     .unwrap();
     assert_eq!(counts(&db, "m"), [("x".into(), 40)]);
-    // A field the collection does not have, read as the document's.
-    let e = run(
-        &mut db,
-        "put m {key: \"x\", n: 0} if absent else set {n: new.nope}",
-    )
-    .unwrap_err();
-    assert!(matches!(e, Error::NotFound(_)), "{e}");
     // `require` counts the rows set and made together, and puts the
     // statement back when they are not that many.
     let e = run(
@@ -140,6 +133,145 @@ fn an_upsert_by_id_and_its_counts_and_refusals() {
     // `else set` follows `if absent` alone.
     assert!(fennec_ql::parse_one("put m {key: \"x\"} else set {n: 1}").is_err());
     assert!(fennec_ql::parse_one("put m {key: \"x\"} if absent else {n: 1}").is_err());
+}
+
+/// The names an upsert's pairs write and read are held to the collection's
+/// before a document is written, conflict or none: a misspelt one landed
+/// every document until the first that met a row, and a name read as null
+/// wrote null over that row's value.
+#[test]
+fn an_upsert_naming_no_field_is_refused_where_nothing_conflicts_too() {
+    const WX: &str = "field `wx` in collection `m`: a text goes in quotes, `'wx'`";
+    const NOPE: &str = "field `nope` in collection `m`, read as `new.nope`";
+    let mut db = rollups();
+    run(&mut db, "put m {id: 1, key: \"held\", n: 5}").unwrap();
+    let seq = db.change_seq();
+    for (set, why) in [
+        ("{zz: 1}", "field `zz` in collection `m`"),
+        ("{n: wx}", WX),
+        ("{n: n + wx}", WX),
+        ("{n: new.nope}", NOPE),
+        ("{n: greatest(n, new.nope)}", NOPE),
+    ] {
+        for key in ["fresh", "held"] {
+            let sql = format!("put m {{key: \"{key}\", n: 1}} if absent else set {set}");
+            let e = run(&mut db, &sql).unwrap_err();
+            assert_eq!(e, Error::NotFound(why.into()), "{sql}");
+        }
+    }
+    // As SQL writes them.
+    for (set, why) in [
+        ("zz = 1", "field `zz` in collection `m`"),
+        ("n = m.wx + excluded.n", WX),
+        ("n = excluded.nope", NOPE),
+    ] {
+        let sql = format!(
+            "insert into m (key, n) values ('fresh', 1) on conflict (key) do update set {set}"
+        );
+        let e = run(&mut db, &sql).unwrap_err();
+        assert_eq!(e, Error::NotFound(why.into()), "{sql}");
+    }
+    assert_eq!(db.change_seq(), seq);
+    assert_eq!(counts(&db, "m"), [("held".into(), 5)]);
+}
+
+/// So is what else its first conflict would be refused for whatever the row
+/// holds -- a function there is none of, or handed another count of
+/// arguments, a value its field cannot hold, one that cannot be worked out:
+/// `grater(n, new.n)` made every row until a value came a second time.
+#[test]
+fn an_upsert_is_refused_at_its_first_insert_for_what_a_conflict_would_be() {
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection m (key text @unique, n int, at timestamp, tag text required)",
+    )
+    .unwrap();
+    run(&mut db, "put m {id: 1, key: 'held', n: 5, tag: 'a'}").unwrap();
+    let seq = db.change_seq();
+    for (set, sql, params, why) in [
+        (
+            "{n: grater(n, new.n)}",
+            "n = grater(m.n, 1)",
+            "[]",
+            "unknown function `grater`",
+        ),
+        (
+            "{n: grater(1)}",
+            "n = grater(1)",
+            "[]",
+            "unknown function `grater`",
+        ),
+        (
+            "{n: n + coalesce(n, least(n, lower()))}",
+            "n = m.n + coalesce(m.n, least(m.n, lower()))",
+            "[]",
+            "function `lower` expects 1-1 argument(s), got 0",
+        ),
+        (
+            "{n: case when n > 1 then grater(n) else n end}",
+            "n = case when m.n > 1 then grater(m.n) else m.n end",
+            "[]",
+            "unknown function `grater`",
+        ),
+        (
+            "{n: 'x'}",
+            "n = 'x'",
+            "[]",
+            "field `n`: expected int, found text",
+        ),
+        (
+            "{n: 2.5}",
+            "n = 2.5",
+            "[]",
+            "field `n`: expected int, found float",
+        ),
+        (
+            "{n: $1}",
+            "n = $1",
+            "[\"x\"]",
+            "field `n`: expected int, found text",
+        ),
+        ("{n: $1}", "n = $1", "[]", "parameter $1 is not bound"),
+        ("{at: 'soon'}", "at = 'soon'", "[]", "field `at`: "),
+        ("{tag: null}", "tag = null", "[]", "field `tag` is required"),
+        ("{n: 1 / 0}", "n = 1 / 0", "[]", "division by zero"),
+        (
+            "{n: n + 1 / 0}",
+            "n = m.n + 1 / 0",
+            "[]",
+            "division by zero",
+        ),
+    ] {
+        for key in ["fresh", "held"] {
+            for text in [
+                format!("put m {{key: '{key}', n: 1, tag: 'a'}} if absent else set {set}"),
+                format!(
+                    "insert into m (key, n, tag) values ('{key}', 1, 'a') on conflict (key) do update set {sql}"
+                ),
+            ] {
+                let e = run_with(&mut db, &text, params).unwrap_err();
+                assert!(e.to_string().contains(why), "{text}: {e}");
+            }
+        }
+    }
+    assert_eq!(db.change_seq(), seq);
+    assert_eq!(counts(&db, "m"), [("held".into(), 5)]);
+    // What is read off the row, or off the document, is judged by what it
+    // holds, at the first conflict.
+    run(
+        &mut db,
+        "put m {key: 'fresh', n: 1, tag: 'a'} if absent else set {n: new.tag}",
+    )
+    .unwrap();
+    let e = run(
+        &mut db,
+        "put m {key: 'fresh', n: 1, tag: 'b'} if absent else set {n: new.tag}",
+    );
+    assert!(e
+        .unwrap_err()
+        .to_string()
+        .contains("expected int, found text"));
 }
 
 #[test]

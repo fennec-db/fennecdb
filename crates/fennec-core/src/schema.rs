@@ -286,6 +286,21 @@ impl std::fmt::Debug for TextIndexSpec {
 }
 
 impl TextIndexSpec {
+    /// The settings as they act: `b`, a share, 1 at most, and a `prefix`
+    /// under its `prefix_min`, which indexes no prefix, none. No text may
+    /// write either now, and a file an older version wrote them in opens
+    /// with what they do -- so its listing says it, and is a schema again
+    /// ([`Self::args`]): a page's replica of a collection listed `b=4` was
+    /// refused its own `create collection` at every start.
+    pub fn resolved(mut self) -> TextIndexSpec {
+        self.b_pct = self.b_pct.min(100);
+        if self.prefix_max < self.prefix_min {
+            let none = TextIndexSpec::default();
+            (self.prefix_max, self.prefix_min) = (none.prefix_max, none.prefix_min);
+        }
+        self
+    }
+
     pub fn k1(&self) -> f32 {
         self.k1_pct as f32 / 100.0
     }
@@ -381,10 +396,16 @@ impl IndexKind {
     }
 
     /// The kind with a vector index's `ef_search` settled
-    /// ([`VectorIndexSpec::resolved`]).
+    /// ([`VectorIndexSpec::resolved`]), and a text index's settings
+    /// ([`TextIndexSpec::resolved`]).
     pub fn resolved(&self) -> IndexKind {
         match self {
             IndexKind::Vector(spec) => IndexKind::Vector(spec.resolved()),
+            // A schema built by hand, of which the browser module has none:
+            // each of its own is a text's, which takes no such setting, or is
+            // read off the bytes, settled there.
+            #[cfg(not(target_arch = "wasm32"))]
+            IndexKind::Text(spec) => IndexKind::Text(spec.resolved()),
             other => other.clone(),
         }
     }
@@ -762,6 +783,32 @@ pub fn one_expiry<'a>(collection: &str, fields: impl Iterator<Item = &'a Field>)
     }
 }
 
+/// Refuses what `create index if not exists` would call indexed already
+/// where the index there, `have`, does not keep the rule `want` is, or
+/// answers other rows. A `@unique` refuses a value held twice and a `@ttl`
+/// takes a row away at its time, and a setup script told they stood went on
+/// over duplicates and rows that stayed; `near` finds other rows by another
+/// metric, and `match` by other words. Any other kind answers the same rows,
+/// and a tuning -- `m`, `quant`, `k1` -- says how well or how fast.
+pub(crate) fn rule_kept(at: &str, have: &IndexKind, want: &IndexKind) -> Result<()> {
+    let words = |s: &TextIndexSpec| (s.prefix_max, s.prefix_min, s.chars, s.accents);
+    let kept = match (have, want) {
+        (IndexKind::Vector(a), IndexKind::Vector(b)) => a.metric == b.metric,
+        (IndexKind::Text(a), IndexKind::Text(b)) => words(a) == words(b),
+        (a, IndexKind::Hash { unique: true } | IndexKind::Sorted { ttl: Some(_) }) => a == want,
+        _ => true,
+    };
+    if kept {
+        return Ok(());
+    }
+    let named = |k| crate::declared::index_text(k).unwrap_or_default();
+    Err(Error::Exists(format!(
+        "{at}: it holds {}, not the {} asked for",
+        named(have),
+        named(want)
+    )))
+}
+
 /// A ttl as `@ttl(..)` spells it: in the largest of days, hours, minutes
 /// and seconds -- or milliseconds -- it is a whole number of, so `ttl(30m)`
 /// reads back as it was written and a schema printed parses as the one it
@@ -867,13 +914,18 @@ pub struct Schema {
 /// MongoDB's `_id`, which an agent reaches for, told the id is `id`.
 #[inline(never)]
 pub fn no_field(name: &str) -> Error {
-    let hint = match name {
+    let hint = field_hint(name);
+    Error::NotFound(format!("field `{name}`{hint}"))
+}
+
+/// What whoever wrote `name`, which is no field, may have meant.
+pub(crate) fn field_hint(name: &str) -> &'static str {
+    match name {
         "rowid" | "_id" | "oid" | "_rowid_" => ": a row's id is `id`",
         // `orders.total`: a `lookup` level's, named with its collection.
         _ if name.contains('.') => AFTER_LOOKUP,
         _ => "",
-    };
-    Error::NotFound(format!("field `{name}`{hint}"))
+    }
 }
 
 /// What a field a `lookup` level does not hold is said with: agents put
@@ -1017,10 +1069,16 @@ pub fn place(dropped: &[usize], pos: usize) -> usize {
 }
 
 impl Schema {
-    /// A collection's schema as a `create` declares it: no more fields
-    /// than [`MAX_PLACES`], each checked as [`Schema::checked`] checks it.
+    /// A collection's schema as a `create` declares it: a name, which every
+    /// route and policy finds it by, and no more fields than
+    /// [`MAX_PLACES`], each checked as [`Schema::checked`] checks it. A file
+    /// holding one with none opens: `decode` asks neither.
     pub fn new(name: impl Into<String>, fields: Vec<Field>) -> Result<Schema> {
-        Schema::checked(name.into(), fields, true)
+        let name = name.into();
+        if name.is_empty() {
+            return Err(Error::Query("a collection has a name".into()));
+        }
+        Schema::checked(name, fields, true)
     }
 
     /// Each field's name, type, collation and index checked, no two of one
@@ -1040,6 +1098,10 @@ impl Schema {
         }
         for f in &mut fields {
             f.index = f.index.resolved();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                f.beside = f.beside.map(TextIndexSpec::resolved);
+            }
         }
         // The names met so far. Natively in a set: each against every one
         // before it was 5.4e8 comparisons for the 32 767 fields an import of
@@ -1837,14 +1899,15 @@ fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
                 }
                 _ => 0,
             };
-            IndexKind::Text(TextIndexSpec {
+            let spec = TextIndexSpec {
                 k1_pct: get_uvarint(buf, pos)? as u16,
                 b_pct: get_uvarint(buf, pos)? as u16,
                 prefix_max: get_uvarint(buf, pos)? as u8,
                 prefix_min: get_uvarint(buf, pos)? as u8,
                 chars: flags & TEXT_CHARS != 0,
                 accents: flags & TEXT_ACCENTS != 0,
-            })
+            };
+            IndexKind::Text(spec.resolved())
         }
         4 => IndexKind::SORTED,
         9 => IndexKind::Sorted {

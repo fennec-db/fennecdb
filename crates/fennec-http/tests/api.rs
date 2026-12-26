@@ -417,6 +417,26 @@ fn aggregates_over_the_query_string() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.body.trim(), "[{\"count\":1,\"max(stars)\":5}]");
+    // With no order to pick them by, a page beside the one row is refused,
+    // as it is beside `count`: `limit=1`, written by habit, counted one.
+    for (page, named) in [
+        ("limit=1", "limit"),
+        ("offset=1", "offset"),
+        ("limit=5&offset=1", "limit"),
+    ] {
+        for list in ["count(*)", "max(stars)", "sum(stars)%20as%20n"] {
+            let r = get(h.port, &format!("/remarks?select={list}&{page}"));
+            assert_eq!(r.status, 400, "{list} {page}: {}", r.body);
+            let says = format!("cannot be used together with `{named}`");
+            assert!(r.body.contains(&says), "{list} {page}: {}", r.body);
+        }
+    }
+    // Groups are paged.
+    let r = get(
+        h.port,
+        "/remarks?select=article_id,count(*)&group=article_id&limit=1&offset=1",
+    );
+    assert_eq!(r.body.trim(), "[{\"article_id\":3,\"count\":1}]");
     // Expressions: a column worked out, keys of several, a distinct count
     // and `first`, each the list's FennecQL.
     let r = get(
@@ -1248,6 +1268,16 @@ fn near_is_a_post_endpoint() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(rows(&r.body), 1);
     assert!(r.body.contains("wasm guide"), "{}", r.body);
+
+    // The body's own compares a field with its kind alone, as any `where`.
+    let bad = r#"{"vector":[1.0,0.0,0.0],"where":"year < '2024'"}"#;
+    let r = call(h.port, "POST", "/articles/near", Some(bad));
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(
+        r.body.contains("`year` is int, and '2024' is text"),
+        "{}",
+        r.body
+    );
 
     // `field` is optional with a single vector field, and a wrong type is rejected.
     let r = call(
@@ -2950,6 +2980,19 @@ fn a_level_that_folds_from_the_query_string() {
     );
     assert_eq!(r.status, 400, "{}", r.body);
     assert!(r.body.contains("not a column"), "{}", r.body);
+    // A page beside a level's one row, as beside the query's own.
+    let level = "/shops?select=name&lookup=orders&orders.on=shop&orders.select=sum(total)";
+    let r = get(h.port, &format!("{level}&orders.limit=1"));
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(r.body.contains("together with `limit`"), "{}", r.body);
+    let r = get(
+        h.port,
+        &format!("{level}&orders.order=total.desc&orders.limit=1&name=eq.Merkez"),
+    );
+    assert_eq!(
+        r.body,
+        r#"[{"name":"Merkez","orders":[{"sum(total)":10}]}]"#
+    );
 }
 
 /// Every way of getting it wrong, with the status the shape implies.
@@ -3234,6 +3277,32 @@ fn a_json_field_is_native_over_http() {
     let r = call(h.port, "POST", "/docs", Some(r#"{"meta":{"a":1,"a":2}}"#));
     assert_eq!(r.status, 400, "{}", r.body);
 
+    // `meta.*` was the key `*`, which no row held: a column of nulls, and a
+    // filter that deleted every row.
+    let all = get(h.port, "/docs").body;
+    let says = "`meta.*` is no column: every one is `*`, a json field's `meta.k`";
+    for (method, target, body) in [
+        ("GET", "/docs?select=meta.*", None),
+        ("GET", "/docs?select=title,meta.source.*", None),
+        ("GET", "/docs?order=meta.*.desc", None),
+        ("GET", "/docs?meta.*=eq.1", None),
+        ("GET", "/docs?where=meta.*%20is%20null", None),
+        ("DELETE", "/docs?meta.*=is.null", None),
+        ("PATCH", "/docs?meta.*=is.null", Some(r#"{"title":"z"}"#)),
+        ("PATCH", "/docs?title=eq.a", Some(r#"{"meta.*":1}"#)),
+        ("POST", "/docs", Some(r#"{"title":"z","meta.*":1}"#)),
+        ("POST", "/docs?returning=meta.*", Some(r#"{"title":"z"}"#)),
+    ] {
+        let r = call(h.port, method, target, body);
+        assert_eq!(r.status, 400, "{method} {target}: {}", r.body);
+        let says = match target.contains("source") {
+            true => says.replace("meta.", "meta.source."),
+            false => says.to_string(),
+        };
+        assert!(r.body.contains(&says), "{method} {target}: {}", r.body);
+    }
+    assert_eq!(get(h.port, "/docs").body, all, "nothing was written");
+
     // A list of numbers is kept as written, in the statement's text and as
     // a parameter, alone and in a batch, and a path compared with one
     // finds it: read into a vector's f32s, 12345678901 was 12345679000.
@@ -3295,6 +3364,115 @@ fn a_field_goes_before_the_paths_into_it() {
             stored();
         }
     }
+}
+
+/// A parameter the text does not name is refused at `/query` with nothing
+/// written: `put articles $1` handed two documents wrote the first and
+/// answered 200, and `'$1'` in quotes is a text, which every row differs
+/// from, whether or not a `$2` follows. One missing is refused too, where it
+/// was an answer over no rows. A `/batch`'s lines may share one list, each
+/// naming its part of it.
+#[test]
+fn a_parameter_no_text_names_is_refused_but_in_a_batch() {
+    let h = start(Config::default());
+    let post = |body: &str| call(h.port, "POST", "/query", Some(body));
+    let before = post(r#"{"query":"get articles order id"}"#).body;
+    for (sql, params, says) in [
+        (
+            "put articles $1",
+            r#"[{"title":"a"},{"title":"b"},{"title":"c"}]"#,
+            "3 parameters were given and the text does not name `$2`: a list of documents is \
+             one parameter, `[docs]`",
+        ),
+        (
+            "del articles where title != '$1'",
+            r#"["a"]"#,
+            "1 parameter was given and the text does not name `$1`: in quotes, `'$1'` is a text",
+        ),
+        (
+            "del articles where title != '$1' and year > $2",
+            r#"["a", 0]"#,
+            "2 parameters were given and the text does not name `$1`: in quotes, `'$1'` is a text",
+        ),
+        (
+            "insert articles {title: $1, year: $3}",
+            r#"["a", 1, 2]"#,
+            "3 parameters were given and the text does not name `$2`",
+        ),
+        (
+            "get articles where year > $1 and year > $2 limit 1",
+            "[1, 2, 3, 4]",
+            // And no more: a `get` takes no documents to be told of.
+            "4 parameters were given and the text does not name `$3`: in quotes",
+        ),
+        (
+            "del articles where title = 'nobody' and year > $1",
+            "[]",
+            "parameter $1 is not bound",
+        ),
+        (
+            "del articles where title = $1 and year > $2",
+            r#"["nobody"]"#,
+            "parameter $2 is not bound",
+        ),
+    ] {
+        // Counted as its text is read, then as its kept statement is.
+        for _ in 0..2 {
+            let r = post(&format!(r#"{{"query":"{sql}","params":{params}}}"#));
+            assert_eq!(r.status, 400, "{sql}: {}", r.body);
+            assert!(r.body.contains(says), "{sql}: {}", r.body);
+        }
+    }
+    assert_eq!(post(r#"{"query":"get articles order id"}"#).body, before);
+    // One for each place, in whatever order it names them; and none.
+    for body in [
+        r#"{"query":"get articles where year > $2 and title != $1 limit 1","params":["", 0]}"#,
+        r#"{"query":"get articles limit 1","params":[]}"#,
+        r#"{"query":"put articles $1","params":[[{"title":"a"},{"title":"b"}]]}"#,
+    ] {
+        let r = post(body);
+        assert_eq!(r.status, 200, "{body}: {}", r.body);
+    }
+    let list = r#""params":["a", 2001, "b"]"#;
+    let r = call(
+        h.port,
+        "POST",
+        "/batch",
+        Some(&format!(
+            "{{\"query\":\"set articles {{year: $2}} where title = $1 require 1\",{list}}}\n\
+             {{\"query\":\"set articles {{year: $2}} where title = $3 require 1\",{list}}}\n"
+        )),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    // A query string has no list, and a `$1` it writes names nothing.
+    for (method, path, body) in [
+        (
+            "GET",
+            "/articles?where=title%20=%20'nobody'%20and%20year%20=%20$1",
+            None,
+        ),
+        (
+            "DELETE",
+            "/articles?where=title%20=%20'nobody'%20and%20year%20=%20$1",
+            None,
+        ),
+        (
+            "PATCH",
+            "/articles?where=title%20=%20'nobody'%20and%20year%20=%20$1",
+            Some(r#"{"year":1}"#),
+        ),
+    ] {
+        let r = call(h.port, method, path, body);
+        assert_eq!(r.status, 400, "{method}: {}", r.body);
+        assert!(
+            r.body.contains("parameter $1 is not bound"),
+            "{method}: {}",
+            r.body
+        );
+    }
+    let r = get(h.port, "/articles?where=title%20!=%20'$1'%20limit%20");
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert_eq!(get(h.port, "/articles?where=title%20!=%20'$1'").status, 200);
 }
 
 /// `limit $n`, `offset $n` and `top $n` over `/query` and a `/batch` line

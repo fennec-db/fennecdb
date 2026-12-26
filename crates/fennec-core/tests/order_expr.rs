@@ -345,11 +345,16 @@ fn what_an_order_key_cannot_be() {
         let e = run(&mut db, sql, &[]).unwrap_err().to_string();
         assert!(e.contains(why), "{sql}: {e}");
     }
-    // A key of no row's fields orders nothing: the ids' order.
-    assert_eq!(
-        ids(&rows(&mut db, "get tw order 1 + 1 limit 3", &[])),
-        [1, 2, 3]
-    );
+    // A key of no row's fields orders nothing, and is refused as it is read;
+    // one a statement stored before 1.0 holds is the ids' order, as it was.
+    let text = "get tw order id * 0 + 1 limit 3";
+    assert_eq!(ids(&rows(&mut db, text, &[])), [1, 2, 3]);
+    let mut stmt = fennec_ql::parse_one(text).unwrap();
+    if let Statement::Select(sel) = &mut stmt {
+        sel.order[0].expr = Some(Expr::Lit(Value::Int(1)));
+    }
+    let r = db.query(&stmt, &[]).unwrap();
+    assert_eq!(ids(r.rows().unwrap()), [1, 2, 3]);
 }
 
 /// Sixteen couriers each claim the ready order nearest them, one at a

@@ -27,6 +27,10 @@ with none is answered at a look (`Database::exactly_needs`).
 **[A replica's sync is a state machine; the network is the
 binding's.](../../docs/design/native-and-sync.md#sync-core)** `fennec_abi::sync`
 does no I/O: a binding feeds it events in turn and performs its actions.
+Its configuration, a shape and a signal are read whole or refused
+(`shape::only`): a member passed over was rows on a device its app never
+asked for; and `seed` is 32 hexadecimal digits, since the writes' keys are
+drawn from it.
 Only `fennec-ffi` turns on `fennec-abi`'s `sync` feature; the browser module
 has none of it. A replica is one account's
 ([native-and-sync.md](../../docs/design/native-and-sync.md#one-account)):

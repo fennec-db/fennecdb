@@ -1500,6 +1500,100 @@ fn where_filter_applies_to_sqlite() {
     assert_eq!(rs.rows[0].values[0], Value::Int(50));
 }
 
+/// A condition keeps the rows a `get` finds by it in the whole table
+/// imported, each value read as its field holds it: a time stored as a text
+/// or as a number, both in one column, or cast to one; a `real` whose whole
+/// numbers SQLite stores as integers; bytes stored as a text; and a column
+/// compared without case. Read as SQLite stored them, `created >
+/// 1640995200000` kept every row of texts, `ms > '2022-01-01'` none, and
+/// `price / 2` divided an integer.
+#[test]
+fn a_condition_keeps_the_rows_a_get_finds_by_it() {
+    let db = fixture!(
+        "where-get",
+        "create table t (id integer primary key, created datetime, day date, ms integer,
+           price real, raw blob, who text collate nocase);
+         insert into t values
+           (1, '2021-03-04 10:00:00', '2021-03-04', 1614852000000, 5, 'abc', 'Ana'),
+           (2, '2022-03-04T10:00:00Z', '2022-03-04', 1646388000000, 4.5, x'c3a9', 'bo'),
+           (3, 1677924000000, 1677888000000, 1677924000000, 3, 'é', 'ANA'),
+           (4, null, null, null, null, null, null),
+           (5, '2025-03-04T13:00:00+03:00', '2025-03-04', 1741082400000, 0.5, '', 'Bo');"
+    );
+    let import = |condition: Option<&str>| {
+        let mut opts = Options::new("m");
+        opts.casts.push(("ms".into(), DataType::Timestamp));
+        if let Some(c) = condition {
+            fennec_import::args::option(&mut opts, "--where", c)
+                .unwrap()
+                .unwrap();
+        }
+        let mut target = Database::new();
+        load::run(&mut Reader::open(&db, "t").unwrap(), &mut target, &opts).unwrap();
+        target
+    };
+    let ids = |db: &Database, text: &str| -> Vec<Value> {
+        let q = fennec_ql::parse_one(text).unwrap();
+        let Response::Rows(rs) = db.query(&q, &[]).unwrap() else {
+            panic!("{text}")
+        };
+        rs.rows.into_iter().map(|r| r.values[0].clone()).collect()
+    };
+    let whole = import(None);
+    for (condition, found) in [
+        ("created > 1640995200000", &[2, 3, 5][..]),
+        ("created < 1640995200000", &[1]),
+        ("created > '2022-03-04T09:00:00Z'", &[2, 3, 5]),
+        ("created = '2022-03-04T10:00:00Z'", &[2]),
+        (
+            "created in [1677924000000, '2025-03-04T10:00:00Z']",
+            &[3, 5],
+        ),
+        ("created between '2022-01-01' and '2023-12-31'", &[2, 3]),
+        ("created is null", &[4]),
+        ("bucket(created, 1d) = day and id != 4", &[1, 2, 3, 5]),
+        ("day >= '2023-03-04'", &[3, 5]),
+        ("ms > '2022-01-01'", &[2, 3, 5]),
+        ("ms = created", &[1, 2, 3, 4, 5]),
+        ("price / 2 > 2", &[1, 2]),
+        ("len(raw) = 2", &[2, 3]),
+        ("who = 'ana'", &[1, 3]),
+        ("who ~ 'O'", &[2, 5]),
+    ] {
+        let found: Vec<Value> = found.iter().map(|n| Value::Int(*n)).collect();
+        let get = format!("get m select id where {condition} order id");
+        assert_eq!(ids(&whole, &get), found, "a get where {condition}");
+        let kept = ids(&import(Some(condition)), "get m select id order id");
+        assert_eq!(kept, found, "--where {condition}");
+    }
+}
+
+/// A text that names no time, in a column of them, is read as it came: a
+/// condition may leave its row out, as an import of the rest has it, and kept,
+/// the row is refused.
+#[test]
+fn a_text_that_names_no_time_may_be_left_out() {
+    let db = fixture!(
+        "no-time",
+        "create table t (id integer primary key, created datetime);
+         insert into t values (1, '2021-03-04 10:00:00'), (2, ''), (3, 'never');"
+    );
+    let import = |condition: &str| {
+        let mut opts = Options::new("m");
+        fennec_import::args::option(&mut opts, "--where", condition)
+            .unwrap()
+            .unwrap();
+        let mut target = Database::new();
+        load::run(&mut Reader::open(&db, "t").unwrap(), &mut target, &opts)
+            .map(|s| (s.rows, s.skipped))
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(import("created != '' and created != 'never'"), Ok((1, 2)));
+    assert_eq!(import("id = 1"), Ok((1, 2)));
+    let e = import("created != ''").unwrap_err();
+    assert!(e.contains("never") && e.contains("(rows 1-2)"), "{e}");
+}
+
 /// Counting only counts the cells without decoding the record body; on a
 /// multi-page table it has to descend through the interior nodes too.
 #[test]

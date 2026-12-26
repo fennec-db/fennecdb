@@ -1144,7 +1144,7 @@ impl super::Database {
                 continue;
             }
             if let (None, Some(read)) = (&s.tree, crate::named::reader()) {
-                match read(&s.text) {
+                match read(&s.text, s.digest) {
                     // A definition's record (op 1) holds a callable
                     // statement, a bound one's (op 3) the collection and
                     // events its text binds, a scheduled one's (op 4) the
@@ -1348,7 +1348,7 @@ impl super::Database {
         // as an open reads it: a `Definition` cloned was 5.7 KB of the
         // server for a statement read once.
         let tree = crate::named::reader()
-            .and_then(|read| read(&def.text).ok())
+            .and_then(|read| read(&def.text, digest).ok())
             .filter(|(read, _)| *read == digest)
             .map(|(_, t)| Arc::new(t));
         // A schedule starts at its own landing: no slot before it runs, and
