@@ -35,7 +35,8 @@ or refused saying what to write, never as the nearest thing it holds: where
 a test stands a value alone is none (`Parser::condition`, never `expr` there),
 a key of `order` or `group` reads the row (`Parser::keyed`), `by` before a
 number names the list's item, a column's type is a type's words
-(`sqltypes::declared`), a letter after a `\` is JSON's escape. New syntax
+(`sqltypes::declared`), a letter after a `\` is JSON's escape and a
+pattern's `\%` none. New syntax
 taking a value where a test, a name or a unit may be meant owes its refusal
 and the nearest text that stays, in `tests/meant.rs`, and `crate::stored`'s
 reading of one stored before.

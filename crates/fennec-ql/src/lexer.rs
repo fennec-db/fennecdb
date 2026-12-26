@@ -373,14 +373,16 @@ pub fn json_operator(rest: &str) -> bool {
     }
 }
 
-/// The letter or the digit `e` after a `\` at byte `i`, none of `\n`, `\t`,
-/// `\r` and `\0`: the character it says, and how many bytes from it on it
-/// takes. JSON's `\b`, `\f` and `\u00e9` are JSON's, by the one reading of a
-/// `\u` ([`fennec_core::json::unicode_escape`]); every other was read as the
-/// letter, its `\` dropped -- what `json.dumps` wrote for `café` stored as
-/// `cafu00e9`, `'C:\Users'` as `C:Users` -- and is refused, `\\` naming the
-/// `\` itself. A mark after one stays the mark (`\%`, `\/`). A stored
-/// definition's text reads as it did (`crate::stored`).
+/// The letter, the digit or `like`'s `%` or `_` after a `\` at byte `i`, none
+/// of `\n`, `\t`, `\r` and `\0`: the character it says, and how many bytes
+/// from it on it takes. JSON's `\b`, `\f` and `\u00e9` are JSON's, by the one
+/// reading of a `\u` ([`fennec_core::json::unicode_escape`]); every other was
+/// read as the letter, its `\` dropped -- what `json.dumps` wrote for `café`
+/// stored as `cafu00e9`, `'C:\Users'` as `C:Users` -- and is refused, `\\`
+/// naming the `\` itself. So are `\%` and `\_`, PostgreSQL's in a pattern,
+/// where `like '50\%'` took `500 euros`. Any other mark after one stays the
+/// mark (`\/`). A stored definition's text reads as it did
+/// (`crate::stored`).
 #[cold]
 #[inline(never)]
 fn escape(src: &str, chars: usize, counted: usize, i: usize, e: char) -> Result<(char, usize)> {
@@ -402,12 +404,20 @@ fn escape(src: &str, chars: usize, counted: usize, i: usize, e: char) -> Result<
             // As the text holds it: a `char` formatted was 274 bytes of the
             // browser module for this alone.
             let e = (src.get(i..).and_then(|t| t.get(..own))).unwrap_or_default();
-            let why = format!("unknown escape `\\{e}`: a backslash itself is written `\\\\`");
+            let hint = match e {
+                "%" | "_" => UNESCAPED,
+                _ => "",
+            };
+            let why = format!("unknown escape `\\{e}`: a backslash itself is written `\\\\`{hint}");
             // Back over the `\` before it.
             Err(refused(src, chars, counted, i.saturating_sub(1), &why))
         }
     }
 }
+
+/// What a `\%` or a `\_` is told beside: how a pattern says the mark itself.
+const UNESCAPED: &str = ", and a pattern has no escape but the one it names: `like '50!%' escape \
+                         '!'`, or `~ '50%'`, which finds a text as it is";
 
 /// A date with no quotes, the ten bytes from `s`, at the character `at`:
 /// refused. `2026-01-01` was a number and two subtractions, 2024 stored as
@@ -1624,7 +1634,7 @@ fn lex_with(
                             't' => '\t',
                             'r' => '\r',
                             '0' => '\0',
-                            e if e.is_alphanumeric() => {
+                            e if e.is_alphanumeric() || matches!(e, '%' | '_') => {
                                 let read = escape(src, chars, counted, i, e)?;
                                 elen = read.1;
                                 read.0
@@ -2271,9 +2281,13 @@ mod tests {
                                 let digits = hex.bytes().all(|c| c.is_ascii_hexdigit());
                                 digits.then(|| u32::from_str_radix(&hex, 16).unwrap())
                             };
+                            let hint = match b[i] {
+                                '%' | '_' => UNESCAPED,
+                                _ => "",
+                            };
                             let unknown = Err(Error::Query(format!(
                                 "position {}: unknown escape `\\{}`: a backslash itself is written \
-                                 `\\\\`",
+                                 `\\\\`{hint}",
                                 i - 1,
                                 b[i]
                             )));
@@ -2301,6 +2315,7 @@ mod tests {
                                     char::from_u32(code).unwrap_or('\u{FFFD}')
                                 }
                                 other if other.is_alphanumeric() => return unknown,
+                                '%' | '_' => return unknown,
                                 other => other,
                             });
                             i += 1;
@@ -2559,7 +2574,9 @@ mod tests {
             "'\\ude00\\ud83d'",
             "'\\u00g0'",
             "'\\u12'",
-            "'\\b\\f\\/\\%'",
+            "'\\b\\f\\/'",
+            "'50\\%'",
+            "\"a\\_\"",
             "'\\1'",
             "'ü\\d'",
             "#>",

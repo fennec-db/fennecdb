@@ -1533,6 +1533,14 @@ fn hooked_row(name: &str) -> String {
     )
 }
 
+/// How many items the list of `sel` holds.
+fn items(sel: &Select) -> usize {
+    match (&sel.project, sel.aggregate.len()) {
+        (Some(p), 0) => p.len(),
+        (_, n) => n,
+    }
+}
+
 /// What `new.<field>` or `old.<field>` in a scheduled statement is refused
 /// with: no write runs it, so no row is new or old.
 #[cfg(feature = "statements")]
@@ -1710,7 +1718,7 @@ pub fn parse_group_list(src: &str) -> Result<Vec<Expr>> {
         def: None,
         noting: Noting::off(),
     };
-    let list = p.group_list(false)?;
+    let list = p.group_list(None)?;
     if !p.ended() {
         return p.err("a group list ends where the text does");
     }
@@ -4067,10 +4075,7 @@ impl Parser {
         // The list's names read in place: a copy of them was made for
         // every `order by`, a number in it or not.
         let (aggregate, project) = (&sel.aggregate, &sel.project);
-        let len = match (project, aggregate.len()) {
-            (Some(p), 0) => p.len(),
-            (_, n) => n,
-        };
+        let len = items(sel);
         let item = |k: &Expr| match k {
             Expr::Lit(Value::Int(n)) => Some(*n),
             _ => None,
@@ -4156,11 +4161,11 @@ impl Parser {
                 }
                 Clause::Facet => sel.facets = self.facet_list()?,
                 Clause::Group => {
-                    // SQL's `group by 1` names the list's first item;
-                    // FennecQL's `group 1`, written before SQL was read,
-                    // keeps its tree.
                     by.0 |= self.peek_kw("by");
-                    sel.group = self.group_list(true)?;
+                    // Those a group may be of: an aggregate is of its rows.
+                    let plain = (sel.aggregate.iter()).take_while(|c| !c.expr.has_aggregate());
+                    let items = plain.count();
+                    sel.group = self.group_list(Some(items))?;
                 }
                 Clause::Having => sel.having = Some(self.condition()?),
                 Clause::Where => sel.filter = Some(self.condition()?),
@@ -4183,7 +4188,8 @@ impl Parser {
                 }
                 Clause::Order => {
                     by.1 |= self.peek_kw("by");
-                    self.order_list(&mut sel.order, true)?;
+                    let items = items(&sel);
+                    self.order_list(&mut sel.order, Some(items))?;
                 }
                 Clause::Count => sel.count = true,
                 Clause::Limit => sel.limit = Some(self.count("limit")?),
@@ -4566,10 +4572,11 @@ impl Parser {
     /// `order year desc, title asc` -- keys in priority order. Over groups a
     /// key may be an aggregate, `order sum(total) desc`, named by its column.
     /// Any other expression is a key worked out of each row: `order
-    /// distance(loc, $1)`, `order price * qty desc`. `listed`: a `get`'s,
-    /// whose `by 1` is an item of its list ([`Self::ordinals`]).
-    fn order_list(&mut self, out: &mut Vec<Sort>, listed: bool) -> Result<()> {
-        let number = !self.eat_kw("by") || listed;
+    /// distance(loc, $1)`, `order price * qty desc`. `items`: how many the
+    /// list of a `get` holds as far as it is read, whose `by 1` is one of
+    /// them ([`Self::ordinals`]); no other clause has one.
+    fn order_list(&mut self, out: &mut Vec<Sort>, items: Option<usize>) -> Result<()> {
+        let by = self.eat_kw("by");
         loop {
             // A field, or an aggregate of one, by the name it answers
             // under -- what a key was before it could be an expression.
@@ -4581,7 +4588,7 @@ impl Parser {
             if self.alone(ti) {
                 return Err(self.quoted(ti));
             }
-            self.keyed(&e, number)?;
+            self.keyed(&e, by, items, "order")?;
             let (field, expr) = match e {
                 Expr::Field(f) => (f, None),
                 e @ Expr::Call(..) if e.aggregate_name().is_some() => match label_of(&e) {
@@ -4628,18 +4635,19 @@ impl Parser {
         Ok(())
     }
 
-    /// `e`, a key of an `order` or a `group`, reads the row: a value alone
-    /// is refused, the same in every one of them. `order by $1` given `price
-    /// desc` answered a page that looked sorted, and `del docs order 'a'
-    /// limit 1` deleted the first row by its `id`. A whole number is a key
-    /// where `number` says so -- FennecQL's `order 1`, as it always was,
-    /// and a `get`'s `order by 1`. A stored definition's text reads as it
-    /// did (`crate::stored`).
+    /// `e`, a key of a `clause`, an `order` or a `group`, reads the row: one
+    /// value whatever the row, a literal, a parameter or an expression of
+    /// them, is refused. `order by $1` given `price desc` answered a page
+    /// that looked sorted, and `del docs order 1 desc limit 1` deleted the
+    /// first row by its `id`. A whole number after `by` is an item of the
+    /// list where there is one (`items`). A stored definition's text reads
+    /// as it did (`crate::stored`).
     #[inline(always)]
-    fn keyed(&self, e: &Expr, number: bool) -> Result<()> {
+    fn keyed(&self, e: &Expr, by: bool, items: Option<usize>, clause: &str) -> Result<()> {
         match e {
-            Expr::Lit(Value::Int(_)) if number => Ok(()),
-            Expr::Lit(_) | Expr::Param(_) => self.unkeyed(),
+            Expr::Field(_) => Ok(()),
+            Expr::Lit(Value::Int(_)) if by && items.is_some() => Ok(()),
+            e if e.same_every_row() => self.unkeyed(e, items, clause),
             _ => Ok(()),
         }
     }
@@ -4647,13 +4655,22 @@ impl Parser {
     /// [`Self::keyed`]'s refusal, out of line.
     #[cold]
     #[inline(never)]
-    fn unkeyed(&self) -> Result<()> {
-        match crate::stored() {
-            true => Ok(()),
-            false => {
-                Err(self.taught("a value alone is no key, the same in every row: name the field"))
-            }
+    fn unkeyed(&self, e: &Expr, items: Option<usize>, clause: &str) -> Result<()> {
+        if crate::stored() {
+            return Ok(());
         }
+        let place = match e {
+            Expr::Lit(Value::Int(n)) if (1..=items.unwrap_or(0) as i64).contains(n) => *n,
+            _ => 0,
+        };
+        let mut why =
+            String::from("a value alone is no key, the same in every row: name the field");
+        if place > 0 {
+            why.push_str(&format!(
+                ", or write `{clause} by {place}` for item {place} of the list"
+            ));
+        }
+        Err(self.taught(&why))
     }
 
     /// pgvector's `emb <-> $1` as an order's key, the field on either side:
@@ -4777,11 +4794,11 @@ impl Parser {
                     }
                     (l.project, l.aggregate) = (list.project, list.aggregate);
                 }
-                Clause::Group => l.group = self.group_list(false)?,
+                Clause::Group => l.group = self.group_list(None)?,
                 Clause::Having => l.having = Some(self.condition()?),
                 Clause::Where => l.filter = Some(self.condition()?),
                 Clause::Order => {
-                    self.order_list(&mut l.order, false)?;
+                    self.order_list(&mut l.order, None)?;
                     if l.order.iter().any(crate::join::sort_is_distance) {
                         return self.err("a `lookup` level orders its children by fields");
                     }
@@ -4918,10 +4935,10 @@ impl Parser {
     }
 
     /// `group symbol, bucket(at, 1m)`: the keys, each an expression over the
-    /// row or a name the select list gives an item. `listed` as
+    /// row or a name the select list gives an item. `items` as
     /// [`Self::order_list`]'s.
-    fn group_list(&mut self, listed: bool) -> Result<Vec<Expr>> {
-        let number = !self.eat_kw("by") || listed;
+    fn group_list(&mut self, items: Option<usize>) -> Result<Vec<Expr>> {
+        let by = self.eat_kw("by");
         let mut out = Vec::new();
         loop {
             let ti = self.i;
@@ -4929,7 +4946,7 @@ impl Parser {
             if self.alone(ti) {
                 return Err(self.quoted(ti));
             }
-            self.keyed(&e, number)?;
+            self.keyed(&e, by, items, "group")?;
             out.push(e);
             if !matches!(self.peek(), Tok::Comma) {
                 return Ok(out);
@@ -5162,7 +5179,7 @@ impl Parser {
                     filter = Some(e?);
                 }
                 Clause::Order => {
-                    self.order_list(&mut pick.order, false)?;
+                    self.order_list(&mut pick.order, None)?;
                     if pick.order.iter().any(crate::join::sort_is_distance) {
                         return self.err(
                             "pgvector's distance ranks a `get`: `where id in (get ... near \

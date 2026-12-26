@@ -365,9 +365,10 @@ one character — of however many bytes. There is no escape character
 unless <code>ESCAPE</code> names one, as in standard SQL and SQLite;
 PostgreSQL's default is <code>\</code>, and a FennecQL string reads
 <code>\</code> as an <a href="/docs/fennecql#escapes">escape of its
-own</a>, so <code>'50\%'</code> is the text <code>50%</code>: write
-<code>LIKE '50!%' ESCAPE '!'</code>. A pattern that ends in its escape is
-refused.</p>
+own</a>, so <code>'50\%'</code>, which would take <code>500 euros</code>, is
+refused: write <code>LIKE '50!%' ESCAPE '!'</code>, or
+<code>~ '50%'</code>, which finds the text as it is. A pattern that ends in
+its escape is refused.</p>
 
 <p>A <code>nocase</code> field compares by its case fold wherever it is
 compared, <code>LIKE</code> too, as PostgreSQL's <code>citext</code> does.
@@ -448,12 +449,11 @@ it lists it changes nothing, and <code>DISTINCT ON</code> is refused:
 <code>first(name by signup)</code> is the row of each key it asks for.
 <code>ORDER BY 2</code> and <code>GROUP BY 1</code> name the list's items
 by their places — written with <code>BY</code>, as SQL writes them, a
-<code>get</code>'s <code>order by 2</code> too: in FennecQL's <code>order
-1</code> and <code>group 1</code> the number is a key, as it always was.
-Any other value alone is no key and is refused, the same in every row: a
-text (<code>ORDER BY 'name'</code>), a parameter, a <code>NULL</code>. An
-expression is a key whatever it names, so one that names no field,
-<code>ORDER BY lower('name')</code>, orders nothing.
+<code>get</code>'s <code>order by 2</code> too. Any other value alone is no
+key and is refused, the same in every row: a text (<code>ORDER BY
+'name'</code>), a parameter, a <code>NULL</code>, a number with no
+<code>BY</code> (<code>order 1</code>), an expression that names no field
+(<code>ORDER BY lower('name')</code>).
 Over <code>*</code>, whose places the parser
 reading no schema cannot count, a number is refused, saying to name the
 columns; one naming an aggregate as a group's key is refused as SQL

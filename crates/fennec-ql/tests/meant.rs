@@ -807,8 +807,8 @@ fn an_escape_is_jsons_or_refused() {
         (r"\udd8a\ud83e", "\u{FFFD}\u{FFFD}"),
         (r"\b\f\n\t\r\0", "\u{8}\u{c}\n\t\r\0"),
         (r"\u0000\u001f", "\0\u{1f}"),
-        // A mark after one is the mark, as it was.
-        (r#"\"\/\%\_\-\."#, "\"/%_-."),
+        // A mark after one is the mark, as it was, but for a pattern's two.
+        (r#"\"\/\-\."#, "\"/-."),
         (r"C:\\Users\\new", r"C:\Users\new"),
     ] {
         assert_eq!(text(escaped), says, "{escaped}");
@@ -842,6 +842,64 @@ fn an_escape_is_jsons_or_refused() {
                 "{text}"
             );
         }
+    }
+}
+
+/// PostgreSQL's `\%` and `\_` in a pattern, which has no escape here but the
+/// one it names: read as the mark, `like '50\%'` took `500 euros`.
+#[test]
+fn a_patterns_mark_takes_no_backslash() {
+    let mut db = Database::new();
+    db.execute(&parse_one("create collection t (b text)").unwrap())
+        .unwrap();
+    let rows = "insert t [{b: '50%'}, {b: '500 euros'}, {b: 'a_b'}, {b: 'axb'}, {b: 'a\\\\_b'}]";
+    db.execute(&parse_one(rows).unwrap()).unwrap();
+    for (mark, text) in [
+        ('%', r"get t where b like '50\%'"),
+        ('%', r"del t where b not like '%\%%'"),
+        ('_', r#"get t where b ilike "a\_b""#),
+        ('_', r"get t where b = 'a\_b'"),
+        ('_', r"insert t {b: 'a\_b'}"),
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(at, text.find('\\').unwrap(), "{text}");
+        let says = format!(
+            "unknown escape `\\{mark}`: a backslash itself is written `\\\\`, and a pattern has no \
+             escape but the one it names: `like '50!%' escape '!'`, or `~ '50%'`, which finds a \
+             text as it is"
+        );
+        assert_eq!(words, says, "{text}");
+    }
+    // What the words say to write finds the mark alone.
+    for (filter, want) in [
+        ("like '50!%' escape '!'", vec!["50%"]),
+        (r"like '50\\%' escape '\\'", vec!["50%"]),
+        ("~ '50%'", vec!["50%"]),
+        ("like 'a!_b' escape '!'", vec!["a_b"]),
+        ("~ 'a_b'", vec!["a_b"]),
+        (r"~ '\\_'", vec![r"a\_b"]),
+        ("like '50%'", vec!["50%", "500 euros"]),
+    ] {
+        let sel = parse_one(&format!("get t select b where b {filter}")).unwrap();
+        let Response::Rows(r) = db.query(&sel, &[]).unwrap() else {
+            panic!("{filter}")
+        };
+        let found: Vec<_> = r
+            .rows
+            .iter()
+            .map(|r| r.values[0].as_text().unwrap())
+            .collect();
+        assert_eq!(found, want, "{filter}");
+    }
+    // A definition stored with one reads as it did.
+    #[cfg(feature = "statements")]
+    {
+        let of =
+            |mark: &str| format!("create statement s() as get t select b where b like '50{mark}'");
+        let e = fennec_ql::definition(&of(r"\%")).unwrap_err().to_string();
+        assert!(e.contains(r"unknown escape `\%`"), "{e}");
+        let stored = |text: &str| fennec_ql::stored_definition(text).unwrap().0;
+        assert_eq!(stored(&of(r"\%")), stored(&of("%")));
     }
 }
 
@@ -905,12 +963,26 @@ fn a_value_alone_is_no_key() {
                 assert!(words.starts_with(SAME), "{text}: {words}");
             }
             read(&format!("{head} {}", clause.replace('?', "a")));
-            // An expression reads the row, and `1 + 1` says it is one; a
-            // `lookup` level's keys are fields.
-            for key in ["a + 1", "1 + 1", "lower(b)", "$1 * a", "a is null"] {
+            // An expression that reads the row is a key, and one that reads
+            // no field of it is a value alone; a `lookup` level's keys are
+            // fields.
+            for key in ["a + 1", "lower(b)", "$1 * a", "a is null", "drawn(1)"] {
                 if !head.contains("lookup") {
                     read(&format!("{head} {}", clause.replace('?', key)));
                 }
+            }
+            for key in [
+                "1 + 1",
+                "lower('x')",
+                "$1 * 2",
+                "now()",
+                "1 = 1",
+                "case when $1 = 'a' then 1 else 2 end",
+                "distance($1, $2)",
+            ] {
+                let text = format!("{head} {}", clause.replace('?', key));
+                let (_, words) = refused(&text);
+                assert!(words.starts_with(SAME), "{text}: {words}");
             }
         }
     }
@@ -932,21 +1004,51 @@ fn a_value_alone_is_no_key() {
         .contains("double quotes make text"));
     read("select id from t order by v <-> $1 limit 2");
     read("select id from t order by $1 <-> v limit 2");
-    // A whole number with no `by` is FennecQL's own, a key as it always was.
-    read("get t select a order 1");
-    read("del t order 1 limit 1");
-    read("get t select count(*) as n group 1");
-    // With one it is an item of a list, and a write has none.
+    // A whole number is an item of the list where `by` says so, and a write
+    // has none, nor a `lookup` level.
     for text in [
         "del t order by 1 desc limit 1",
+        "del t order 1 desc limit 1",
+        "set t {a: 1} order 1 limit 1",
         "get t lookup u on t_id select a order by 1",
+        "get t lookup u on t_id select a order 1",
         "get t lookup u on t_id select count(*) group by 1",
+        "get t order 1",
+        "get t select a order 2",
+        "get t select a order 0",
+        "get t select count(*) as n group 1",
+        "get t select a, count(*) as n group 2",
     ] {
-        assert!(refused(text).1.starts_with(SAME), "{text}");
+        let (_, words) = refused(text);
+        assert!(
+            words.starts_with(SAME) && !words.contains("or write"),
+            "{text}: {words}"
+        );
+    }
+    // With no `by`, the item it may have meant is said.
+    for (text, by) in [
+        ("get t select a, b order 2 desc", "order by 2` for item 2"),
+        ("get t select a, b order a, 1", "order by 1` for item 1"),
+        ("select a, b from t order 2", "order by 2` for item 2"),
+        (
+            "get t select count(*) as n order 1",
+            "order by 1` for item 1",
+        ),
+        (
+            "get t select a, count(*) as n group 1",
+            "group by 1` for item 1",
+        ),
+    ] {
+        let (_, words) = refused(text);
+        let says = format!("{SAME}, or write `{by} of the list");
+        assert!(words.starts_with(&says), "{text}: {words}");
     }
     // A query string's `group=` has no list beside it.
-    assert!(fennec_ql::parse_group_list("by 1").is_err());
-    assert!(fennec_ql::parse_group_list("1").is_ok());
+    for keys in ["by 1", "1", "a, 1"] {
+        assert!(fennec_ql::parse_group_list(keys).is_err(), "{keys}");
+    }
+    // A group's aggregates are no field of a row's, and no value alone.
+    read("get t select a, count(*) as n group a order count(*) desc");
 }
 
 /// `by` says a number is the list's item, in a `get` as in SQL's order; and

@@ -195,14 +195,19 @@ that it is no literal, and the refusal is out of line.
 **A key reads the row** (`Parser::keyed`): `order by $1` handed `price desc`
 answered a page that looked sorted, and `del docs order 'a' desc limit 1`
 deleted the first row by its `id`. SQL's quoted column in double quotes was
-refused already (`quoted`), and keeps its words. A whole number is a key with
-no `by`, as FennecQL's `order 1` was before SQL's `order by 1` was read, and
-with it an item of the list (`ordinals`), in a `get` as in SQL's order: the
-page said the word decided, and the code went by the statement's order. A
-write's `order` and a `lookup` level's have no list `ordinals` reads, so
-there a number with `by` is refused too. A value alone is what is looked for:
-an expression that names no field, `order by lower('a')`, is one value in
-every row as well, and is taken, as `order 1` is.
+refused already (`quoted`), and keeps its words. What is refused is what is
+one answer over every row (`Expr::same_every_row`): a value alone, a whole
+number with no `by`, as FennecQL's `order 1` was a key before SQL's `order by
+1` was read, and an expression that names no field, `1 + 1`, `lower('a')`,
+`now()`. Taken at first, as `order 1` had always been, `del docs order 1 desc
+limit 1` deleted the row of the lowest `id` beside an `order by 1 desc` that
+was refused. An aggregate answers by its group, and a function the engine
+does not know, an embedder's, may differ a row without a field, a random draw
+among them: both stay. After `by` a whole number is an item of the list
+(`ordinals`), in a `get` as in SQL's order, and the refusal of one without
+says so where the list read so far holds it. A write's `order` and a `lookup`
+level's have no list, so there a number with `by` is refused too, and a query
+string's `group=1`.
 
 **SQL pages the row an aggregate answers**, and FennecQL's clauses pick the
 rows it folds, so `select count(*) from docs limit 1`, which hands and
@@ -240,7 +245,11 @@ at a `-`, and `2026 - 1 - 1` is the subtraction it says. A letter after a `\`
 was the letter, so `C:\Users` lost its `\` and what `json.dumps` wrote for `é`
 was stored as `u00e9`: JSON's escapes are read as the JSON reader reads them,
 a `\u` by its own code (`json::unicode_escape`), and any other letter or digit
-is refused; a mark after one stays the mark, `\%`, which the SQL page tells.
+is refused. A mark after one stays the mark, `\/`, but for `\%` and `\_`,
+PostgreSQL's in a pattern: a pattern here has no escape but the one it names,
+so `like '50\%'` was `like '50%'` and took `500 euros`. Refused wherever a
+text stands, since a text says nothing of what reads it, in words that name
+`escape` and `~`.
 
 **What `create table` takes.** SQLite reads a column's type out of any words,
 looking for `INT`, `CHAR` or `TEXT` anywhere in them, and so did `create
@@ -422,7 +431,8 @@ review's own texts: 7 620 texts, 15 240 parses with `parse` and
 no tree changed and none broke; 34 parse that were refused, 42 are refused
 in other words. **The exception, deliberate:** SQL's `order by <n>` and
 `group by <n>` in a `select ... from` -- written with `by`; FennecQL's
-`order 1` and `group 1` keep their trees -- name the list's items, where
+`order 1` and `group 1` kept their trees, until each was refused
+([above](#read-as-it-says)) -- name the list's items, where
 main read the number as a key the same in every row, which ordered nothing
 and grouped every row as one: never SQL's meaning, and no text of the
 repository's writes it. So `select name from users order by 1`, `select
