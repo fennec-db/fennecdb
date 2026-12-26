@@ -713,8 +713,8 @@ export class Fennec {
     let asks;
     try {
       const names = inOrder(list, false, (sql, params) => {
-        // One missing is the module's to refuse, before any to spare, as is a
-        // value it cannot be handed, where what runs before it is kept.
+        // The module refuses one missing before any to spare, and beside a
+        // `compact` a value it cannot be handed before the first runs.
         const kept = whole && this.#named.get(sql);
         if (kept && kept.every((i) => i < params.length)) return kept;
         asks ??= !!block(this, 3).asks;
