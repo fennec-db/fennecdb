@@ -34,7 +34,8 @@ internal class Lives(private val db: Fennec) {
         val rows: suspend () -> Rows,
         val reads: Set<String>?,
         val deliver: (Rows) -> Unit,
-        val fail: (Throwable) -> Unit,
+        /** Ends the flow, with why where a run failed; with nothing at the database's close. */
+        val end: (Throwable?) -> Unit,
     ) {
         @Volatile var on = true
     }
@@ -79,8 +80,12 @@ internal class Lives(private val db: Fennec) {
         subs.remove(sub)
     }
 
+    /** The close: each flow still collected ends, or its collector waited for good. */
     fun clear() {
-        subs.forEach { it.on = false }
+        subs.forEach {
+            it.on = false
+            it.end(null)
+        }
         subs.clear()
         scope.cancel()
     }
@@ -103,7 +108,7 @@ internal class Lives(private val db: Fennec) {
             // Stopped while it ran: its rows go nowhere.
             if (s.on) s.deliver(rows)
         } catch (e: Throwable) {
-            if (s.on) s.fail(e)
+            if (s.on) s.end(e)
         }
     }
 
@@ -122,7 +127,7 @@ internal class Lives(private val db: Fennec) {
                 },
                 reads = reads,
                 deliver = { trySend(it) },
-                fail = { close(it) },
+                end = { close(it) },
             )
             add(sub)
             awaitClose { remove(sub) }

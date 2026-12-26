@@ -905,7 +905,9 @@ wait on the replica ends at the close, or at once after it: Swift's
 <code>statuses()</code> and <code>refusals()</code> end, and with them
 <code>ready()</code> and <code>pushed()</code>, which return; Kotlin's
 <code>refresh()</code>, <code>ready()</code> and <code>pushed()</code> are
-refused as a call after the close is.</p>
+refused as a call after the close is. A live query still listened to ends
+with the close, in every language: the loop over it, or the
+<code>collect</code>, goes on past it.</p>
 
 <p>A phone ends an app in the background without a word, so an app opened
 with <code>noSync</code> calls <code>flush()</code> or <code>sync()</code>
