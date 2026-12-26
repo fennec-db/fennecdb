@@ -573,7 +573,7 @@ class Files(unittest.TestCase):
         self.assertEqual(code, 0)
         groups, _ = check.load()
         self.assertEqual(len(out.splitlines()), 2 + sum(len(e) for e in groups.values()))
-        self.assertIn("| pub | `fennecdb_flutter.tar.gz` | 13809812 | 14900000 | tools/flutter_archive_check.py's "
+        self.assertIn("| pub | `fennecdb_flutter.tar.gz` | 13809812 | 15400000 | tools/flutter_archive_check.py's "
                       "LIMIT_PACKED |", out)
 
 

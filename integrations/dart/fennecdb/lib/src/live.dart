@@ -81,7 +81,7 @@ class Lives {
     );
     sub = _Sub(() async {
       if (failure != null) throw failure;
-      return (await _db.runQuiet(text, params, quiet: true)).rows;
+      return (await _db.runQuiet(text, params)).rows;
     }, reads, out);
     return out.stream;
   }

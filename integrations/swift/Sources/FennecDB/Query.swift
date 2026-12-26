@@ -1731,11 +1731,14 @@ public struct Query: Sendable {
     public func rows<T: Decodable>(as type: T.Type) async throws -> [T] { try decoded(try await rows()) }
 
     /// The first row with `limit 1`, or `nil`; an ungrouped aggregate's one
-    /// row as it is.
+    /// row as it is. An aggregate this release does not know, written through
+    /// `.expr`, is read with `rows()`: a limit over one picks the rows it
+    /// folds.
     public func first() async throws -> Row? { try await one().rows().first }
 
     /// The first row with `limit 1` as a `T`, or `nil`; an ungrouped
-    /// aggregate's one row as it is.
+    /// aggregate's one row as it is, but for one this release does not know,
+    /// as `first()` says.
     public func first<T: Decodable>(as type: T.Type) async throws -> T? { try await one().rows(as: T.self).first }
 
     // What `first` sends. A limit over an ungrouped aggregate picks the rows

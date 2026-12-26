@@ -193,7 +193,11 @@ curl -X PUT router.eu.internal:8090/_shard/tenants/acme -H "Authorization: Beare
   <li><b>What needs every region waits for them:</b> a create (the name is
     global), a delete and a move across regions go through the global router
     and are refused with <code>503</code> and <code>Retry-After</code> while a
-    region they touch cannot be reached — nothing is done by half.</li>
+    region they touch cannot be reached — nothing is done by half. Where a
+    region's router took a change and its answer was lost, the
+    <code>503</code> says the change may have been made there, and which
+    <code>GET</code> of that router tells; a create sent again finds its tenant
+    there (<code>409</code>), and it is reached from then on.</li>
   <li><b>Every router reaches every tenant:</b> one asked for a tenant of
     another region relays the request to that region's router.</li>
 </ul>

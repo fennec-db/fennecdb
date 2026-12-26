@@ -14,6 +14,12 @@
  * length through `out_len` (either may be NULL); the caller frees it with
  * fennec_free_string. An error is {"kind":"error","message":"..."}.
  *
+ * A later 1.x adds codes, and to this JSON members, kinds and actions, and
+ * changes none of those here; a sync's three states and a token's three
+ * stages stay as they are. Take a code you do not know for an error with
+ * its message, and pass over the rest: an action that must be performed
+ * comes only where the config asked for it.
+ *
  * Pointers and lengths: text or bytes go in as a pointer and a length (a
  * path, a text, its params, its vectors, a description, the indexes, a
  * config, an event's bytes), read where they lie during the call and never
@@ -218,7 +224,9 @@ int32_t fennec_sync_feed(uint64_t handle, uint32_t kind, uint64_t id, int32_t st
  * {"online":true} asks again; code, had_token and attempt the action's, or
  * the next one's while delayed. While a token is wanted the error is the
  * token's -- "the token provider failed: <why>" once failed -- whatever else
- * failed since, a stream that ended among them.
+ * failed since, a stream that ended among them. With no connection failed and
+ * no write refused, it is why the server's schema was not read, or a
+ * collection not made of it, until one is; or what one is kept without.
  */
 int32_t fennec_sync_status(uint64_t handle, char **out, size_t *out_len);
 

@@ -19,7 +19,9 @@ from llama_index.core.vector_stores.types import (
 )
 
 from conftest import TOKEN, URL, fresh
+from fennecdb import FennecError
 from fennecdb.llama_index import FennecVectorStore
+from test_later import ANOTHER_404, NOT_THERE, Refusing
 
 
 @pytest.fixture()
@@ -300,3 +302,27 @@ def test_modes_are_refused_without_their_index(store, nodes):
         FennecVectorStore(fresh("li"), url=URL, token=TOKEN, metric="l2", quant="bit")
     with pytest.raises(ValueError):
         FennecVectorStore(fresh("li"), url=URL, token=TOKEN, quant="pq")
+
+
+def test_a_name_read_with_its_line_break_is_the_collection_s_name():
+    """A name read from a file ends in one: kept in the name, a store nothing
+    was written to raised the 404 that names the collection without it."""
+    for words in NOT_THERE:
+        store = FennecVectorStore("docs\n", client=Refusing(words))
+        assert store.collection == "docs" and store.get_nodes(["a"]) == []
+        store.clear()
+
+
+def test_a_store_nothing_was_written_to_is_empty_and_any_other_refusal_is_raised():
+    """Another collection's 404, a rule's, read as an empty store."""
+    near = VectorStoreQuery(query_embedding=[1.0, 0.0, 0.0], similarity_top_k=2)
+    for words in NOT_THERE:
+        store = FennecVectorStore("docs", client=Refusing(words))
+        assert ids(store.query(near)) == [] and store.get_nodes(["a"]) == []
+        store.clear()
+    for words in ANOTHER_404:
+        store = FennecVectorStore("docs", client=Refusing(words))
+        for asked in (lambda: store.query(near), store.clear):
+            with pytest.raises(FennecError) as e:
+                asked()
+            assert str(e.value) == words

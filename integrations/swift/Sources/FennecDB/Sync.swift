@@ -129,7 +129,9 @@ public struct SyncStatus: Sendable, Equatable {
     public let pending: Int
     /// The last error: a connection's until it is back, a refused write's
     /// until the next -- the token's while one is wanted, whatever else
-    /// failed since (a stream that ended, as streams end offline).
+    /// failed since (a stream that ended, as streams end offline). With none
+    /// of these, why the server's schema was not read, or a collection not
+    /// made of it, until one is; or what one is kept without.
     public let error: Failure?
     /// The token the sync waits on, nil while it waits on none: nothing is
     /// sent meanwhile.
@@ -184,7 +186,7 @@ public struct Refusal: Sendable, Equatable {
     public let query: String
     /// The tenant's quota that refused it -- "bytes" or "rows", a 507 --
     /// nil for any other refusal: room is made by deleting, and the writes
-    /// behind it went on.
+    /// behind it went on. A string later releases may add to.
     public let quota: String?
     /// What the write's `require n else '<reason>'` said, where one refused
     /// it (a 412): the app says "the seat was taken" rather than
@@ -465,11 +467,14 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         lock.lock()
         // Under the lock: a watcher asked for off the queue finds it set or is finished here.
         stopped = true
-        watchers.values.forEach { $0.finish() }
-        refusalWatchers.values.forEach { $0.finish() }
+        let (statuses, refusals) = (Array(watchers.values), Array(refusalWatchers.values))
         watchers.removeAll()
         refusalWatchers.removeAll()
         lock.unlock()
+        // Past the lock, which each one's `onTermination` takes on this thread as it ends: finished
+        // under it, one still listened to held the close, and the sync's queue, for good.
+        statuses.forEach { $0.finish() }
+        refusals.forEach { $0.finish() }
     }
 
     private func signal(_ fields: Row) {

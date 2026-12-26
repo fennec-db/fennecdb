@@ -1777,12 +1777,14 @@ fn a_move_whose_landing_the_global_directory_refuses_is_undone() {
 }
 
 /// Cuts a [`Proxy`] as the directory it is installed in lands the first
-/// `tenants` row of one kind after it -- a delete (a release), or an
-/// insert (an import's record) -- the router going on with what it was
-/// asked while the answer its caller waits for over the proxy is lost, as
-/// a link cut at that moment loses it. The proxy stays cut until healed.
+/// row of a collection and one kind after it -- of `tenants` a delete (a
+/// release), or an insert (an import's record) -- the router going on with
+/// what it was asked while the answer its caller waits for over the proxy is
+/// lost, as a link cut at that moment loses it. The proxy stays cut until
+/// healed.
 #[derive(Clone)]
 struct CutAt {
+    coll: &'static str,
     delete: bool,
     armed: Arc<AtomicBool>,
     cut: Arc<AtomicBool>,
@@ -1790,8 +1792,14 @@ struct CutAt {
 }
 
 impl CutAt {
-    fn install(db: &Arc<RwLock<fennec_core::prelude::Database>>, proxy: &Proxy, delete: bool) {
+    fn install(
+        db: &Arc<RwLock<fennec_core::prelude::Database>>,
+        proxy: &Proxy,
+        coll: &'static str,
+        delete: bool,
+    ) {
         let plugin = CutAt {
+            coll,
             delete,
             armed: Arc::new(AtomicBool::new(true)),
             cut: Arc::clone(&proxy.cut),
@@ -1818,7 +1826,7 @@ impl fennec_core::prelude::Hook for CutAt {
             true => matches!(op, fennec_core::prelude::WriteOp::Delete),
             false => matches!(op, fennec_core::prelude::WriteOp::Insert),
         };
-        if coll == "tenants" && kind && self.armed.swap(false, Ordering::SeqCst) {
+        if coll == self.coll && kind && self.armed.swap(false, Ordering::SeqCst) {
             self.cut.store(true, Ordering::SeqCst);
             for s in self.open.lock().unwrap().drain(..) {
                 let _ = s.shutdown(Shutdown::Both);
@@ -1829,8 +1837,9 @@ impl fennec_core::prelude::Hook for CutAt {
 }
 
 impl fennec_core::prelude::Plugin for CutAt {
+    // One a collection: a directory takes a plugin's name once.
     fn name(&self) -> &str {
-        "cut-at"
+        self.coll
     }
     fn init(&self, reg: &mut fennec_core::prelude::Registry) -> fennec_core::prelude::Result<()> {
         reg.register_hook(Arc::new(self.clone()));
@@ -1854,7 +1863,7 @@ fn a_release_whose_answer_is_lost_is_not_undone_and_is_finished_forward() {
     w.replicated("acme");
     assert!(write_one(&w, "acme").contains(r#""count":2"#));
 
-    CutAt::install(&w.us_db, &w.to_us, true);
+    CutAt::install(&w.us_db, &w.to_us, "tenants", true);
     let (status, body) = move_to(&w, "acme", "eu");
     assert_eq!(status, 503, "{body}");
     assert!(body.contains("stays noted"), "{body}");
@@ -1890,7 +1899,7 @@ fn a_release_whose_answer_is_lost_is_not_undone_and_is_finished_forward() {
 fn an_import_whose_answer_is_lost_is_taken_back_by_a_finish_never_forward() {
     let w = World::new("lostimport");
     made_in_eu(&w, "acme");
-    CutAt::install(&w.us_db, &w.to_us, false);
+    CutAt::install(&w.us_db, &w.to_us, "tenants", false);
     let (status, body) = move_to(&w, "acme", "us");
     assert_eq!(status, 503, "{body}");
     assert!(body.contains("may have run there"), "{body}");
@@ -1917,6 +1926,85 @@ fn an_import_whose_answer_is_lost_is_taken_back_by_a_finish_never_forward() {
     let (status, body) = move_to(&w, "acme", "us");
     assert_eq!(status, 200, "{body}");
     assert!(write_one(&w, "acme").contains(r#""count":3"#));
+}
+
+/// A tenant us's router made but whose answer the global router lost is told
+/// as what it is, a change that may have been made and which read of us's
+/// router tells, where the client was told nothing was changed. Its name was
+/// given back, so the global router answers for no such tenant until its
+/// create is sent again: us's router refuses that in the words the global
+/// one reads (`region::EXISTS`), the name is kept, and the tenant is
+/// reached.
+#[test]
+fn a_create_whose_answer_is_lost_is_told_it_may_have_been_made() {
+    let w = World::new("lostcreate");
+    CutAt::install(&w.us_db, &w.to_us, "tenants", false);
+    let made = r#"{"region":"us","schema":"create collection notes (title text)"}"#;
+    let create = || shard(w.global, "PUT", "/_shard/tenants/acme", made);
+    let (status, body) = create();
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("may have been made there"), "{body}");
+    assert!(body.contains("GET /_shard/tenants/acme of"), "{body}");
+    assert!(!body.contains("nothing was changed"), "{body}");
+    until("us's router tells it was", || {
+        shard(w.us, "GET", "/_shard/tenants/acme", "").0 == 200
+    });
+    assert_eq!(w.globally("acme"), (None, false));
+
+    // Refused in other words while the first create still runs in us, its
+    // name given back again.
+    w.to_us.heal();
+    until("us's router says it exists", || {
+        let (status, body) = create();
+        assert_eq!(status, 409, "{body}");
+        body.contains("already exists")
+    });
+    assert_eq!(w.globally("acme"), (Some("@us".into()), false));
+    until("acme is written through the global router", || {
+        query(w.global, "acme", r#"put notes {title: "eu"}"#).0 == 200
+    });
+}
+
+/// A quota, a hook and a read replica us's router took, each answer lost on
+/// its way to the global router: the 503 names the read of us's router that
+/// shows the change. It named the tenant's for each, which answers the same
+/// whichever way the change went.
+#[test]
+fn a_change_whose_answer_is_lost_names_the_read_that_shows_it() {
+    let w = World::new("lostchange");
+    made_in_eu(&w, "beta");
+    let made = r#"{"region":"us","schema":"create collection notes (title text)"}"#;
+    let (status, body) = shard(w.global, "PUT", "/_shard/tenants/acme", made);
+    assert_eq!(status, 201, "{body}");
+    let hook = r#"{"scheme":"stripe","secrets":["whsec_lost"]}"#;
+    for (coll, change, sent, shown) in [
+        (
+            "quotas",
+            "acme/quota",
+            r#"{"rows":7}"#,
+            r#""set":{"rows":7}"#,
+        ),
+        ("hook_sets", "acme/hooks/stripe", hook, r#""name":"stripe""#),
+        ("readers", "beta/read-replicas/us", "", r#""node":"us"#),
+    ] {
+        CutAt::install(&w.us_db, &w.to_us, coll, false);
+        // Refused while us's router ends the change before: its caller is
+        // gone, and it holds the tenant until its copies were sent it.
+        let (mut status, mut body) = (409, String::new());
+        until("us's router takes the change", || {
+            (status, body) = shard(w.global, "PUT", &format!("/_shard/tenants/{change}"), sent);
+            status != 409
+        });
+        assert_eq!(status, 503, "{change}: {body}");
+        let read = body
+            .split_once("may have been made there, which GET ")
+            .and_then(|(_, rest)| rest.split(' ').next())
+            .unwrap_or_else(|| panic!("{change}: {body}"));
+        w.to_us.heal();
+        until(&format!("GET {read} shows {change}"), || {
+            shard(w.us, "GET", read, "").1.contains(shown)
+        });
+    }
 }
 
 /// Lets the next `0` writes into the global directory's `moves` through,

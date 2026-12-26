@@ -562,6 +562,10 @@ impl Run {
                         data.push((k, v.clone()));
                     }
                 }
+                // Members no release writes there yet, a later server's.
+                if let Some(Value::Object(m)) = member(step, "after") {
+                    data.extend(m.iter().map(|(k, v)| (k.as_str(), v.clone())));
+                }
                 let name = text(member(step, "do"));
                 self.event(&c, &name, &obj(data));
             }
@@ -715,17 +719,22 @@ impl Run {
     }
 
     fn rows(&self, collection: &str) -> Value {
-        let stmt = fennec_ql::parse_one(&format!("get {collection}")).unwrap();
-        let Ok(Response::Rows(rs)) = self.db.query(&stmt, &[]) else {
-            return Value::List(vec![]);
+        let mut rows = self.read(&format!("get {collection}")).unwrap_or_default();
+        rows.sort_by_key(|r| int(member(r, "id")));
+        Value::List(rows)
+    }
+
+    /// The rows `text`, a read, answers on the replica itself.
+    fn read(&self, text: &str) -> Result<Vec<Value>> {
+        let Response::Rows(rs) = self.db.query(&fennec_ql::parse_one(text)?, &[])? else {
+            panic!("a read answers rows: {text}")
         };
         let mut out = String::new();
         json::rows_array_into(&mut out, &rs);
-        let Value::List(mut rows) = json::parse_json(&out).unwrap() else {
-            unreachable!()
-        };
-        rows.sort_by_key(|r| int(member(r, "id")));
-        Value::List(rows)
+        match json::parse_json(&out)? {
+            Value::List(rows) => Ok(rows),
+            _ => unreachable!(),
+        }
     }
 
     fn check(&self, expect: &Value, binds: &mut HashMap<String, String>) -> Check {
@@ -738,6 +747,12 @@ impl Run {
         if let Some(Value::Object(cs)) = member(expect, "rows") {
             for (c, e) in cs {
                 matches(e, &self.rows(c), binds, &format!("rows.{c}"))?;
+            }
+        }
+        if let Some(Value::Object(reads)) = member(expect, "reads") {
+            for (q, e) in reads {
+                let got = self.read(q).map_err(|e| format!("reads `{q}`: {e}"))?;
+                matches(e, &Value::List(got), binds, &format!("reads `{q}`"))?;
             }
         }
         if let Some(e) = member(expect, "pending") {

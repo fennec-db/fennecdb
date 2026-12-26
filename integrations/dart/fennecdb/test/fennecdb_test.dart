@@ -259,6 +259,22 @@ void main() {
     }
   });
 
+  test('a live query still listened to ends at the close, in its own loop too', () async {
+    final db = await Fennec.open(scratch());
+    await db.execute('create collection t (a int @hash)');
+    var seen = 0;
+    final listening = db.liveText('get t').forEach((_) => seen++);
+    Future<void> loop() async {
+      await for (final _ in db.liveText('get t')) {
+        await db.close();
+      }
+    }
+
+    await loop().timeout(const Duration(seconds: 10));
+    await listening.timeout(const Duration(seconds: 10));
+    expect(seen, 1);
+  });
+
   // A call sent after the close's, whose answer the killed isolate never
   // sends: the worker's stop answers it, and every call made after.
   test("a call waiting at the worker's stop is answered as a closed handle's", () async {
@@ -730,6 +746,18 @@ void main() {
   // The workspace's, as `make version` writes it: three numbers, and a
   // release candidate's `-rc.N` after them (1.0.0-rc.1), which is four
   // parts between its periods.
+  // Public members of the class, 1.x would keep them for an app that called
+  // one. The live queries reach them through an extension the library leaves
+  // out, which a dynamic call sees no more than an app does.
+  test('what the package keeps to itself is no member of a Fennec', () async {
+    final db = await Fennec.memory();
+    final dynamic seen = db;
+    expect(() => seen.lives, throwsNoSuchMethodError);
+    expect(() => seen.writing, throwsNoSuchMethodError);
+    expect(() => seen.runQuiet('collections', const <Object?>[], quiet: true), throwsNoSuchMethodError);
+    await db.close();
+  });
+
   test('the version is the library\'s', () async {
     final form = RegExp(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$');
     expect(await Fennec.version(), matches(form));

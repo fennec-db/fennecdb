@@ -4076,6 +4076,10 @@ test("a write answered after its lease lapsed says its outcome is unknown, and w
       status: 500,
       headers: { 'content-type': 'application/json' },
     }),
+    // A later server's word, handed on as a code is; what is no word is none.
+    ...['partly', 7].map(
+      (outcome) => new Response(JSON.stringify({ error: 'half of it', outcome, seq: 9, history: '1-00000000000000ab' }), { status: 500 }),
+    ),
   ];
   const db = new FennecHttp('http://x', { fetch: async () => answers.shift() });
   const lapsed = await db.run('put notes {n: 1}').catch((e) => e);
@@ -4084,6 +4088,10 @@ test("a write answered after its lease lapsed says its outcome is unknown, and w
   assert.equal(db.seq, null, "the answer's position is not the client's");
   const failed = await db.run('put notes {n: 2}').catch((e) => e);
   assert.deepEqual([failed.status, failed.outcome, failed.seq], [500, undefined, undefined]);
+  const later = await db.run('put notes {n: 3}').catch((e) => e);
+  assert.deepEqual([later.status, later.outcome, later.seq, later.history], [500, 'partly', 9, '1-00000000000000ab']);
+  const none = await db.run('put notes {n: 4}').catch((e) => e);
+  assert.deepEqual([none.status, none.outcome, none.seq], [500, undefined, undefined]);
 });
 
 // ------------------------------------------------------------------ lookup

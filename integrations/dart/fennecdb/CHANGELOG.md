@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Changed before 1.0, which freezes the API:
+
+- `Fennec.lives`, `Fennec.writing` and `Fennec.runQuiet`, which the package
+  kept for itself, are no longer members of it: a live query is `live` or
+  `liveText`, a statement `run`.
+
 ## 1.0.0-rc.1
 
 The release notes: https://github.com/fennec-db/fennecdb/releases/tag/v1.0.0-rc.1

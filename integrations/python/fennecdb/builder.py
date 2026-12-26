@@ -1596,7 +1596,9 @@ class Query(_Builder):
 
     def first(self) -> dict | None:
         """The first row, or None: the query with `limit 1`, but over an
-        ungrouped aggregate, which answers one row as it is."""
+        ungrouped aggregate, which answers one row as it is. An aggregate
+        this release does not know, written through `expr()`, is read with
+        `rows()`: a limit over one picks the rows it folds."""
         rows = self._one().rows()
         return rows[0] if rows else None
 

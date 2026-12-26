@@ -4,6 +4,7 @@ import Foundation
 /// A difference no open applies -- one that would lose data or could mean
 /// two things -- and how to resolve it, as the engine writes them.
 public struct SchemaRefusal: Sendable, Equatable {
+    /// Which difference it is, a string later releases may add to.
     public let kind: String
     public let collection: String
     /// The field, or the path into a json field; `nil` for the collection.

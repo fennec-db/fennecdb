@@ -3013,7 +3013,8 @@ func RowsAs[T any](ctx context.Context, b *Builder) ([]T, error) {
 // First runs the query with Limit(1) and hands back its row, or nil. An
 // ungrouped aggregate answers one row as it is, and a limit over it picks
 // the rows folded -- Select("count(*)").First counted one -- so it is asked
-// without.
+// without. An aggregate this release does not know, written through Expr, is
+// read with Rows.
 func (b *Builder) First(ctx context.Context) (Row, error) {
 	one := b
 	if !b.aggregate || len(b.group) > 0 {

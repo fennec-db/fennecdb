@@ -1,6 +1,7 @@
 package com.fennecdb
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.nio.file.Files
 import java.util.Collections
@@ -19,6 +21,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -260,6 +263,32 @@ class SyncTest {
             assertEquals(FennecException.Code.MISUSE to "the database was closed", refused?.code to refused?.message, "$e")
         }
         assertEquals(1, replica.status.value.pending)
+    }
+
+    /**
+     * A close from a collector of the status, on a thread of its own and on the sync's, where
+     * [Dispatchers.Unconfined] -- and a test's eager dispatcher -- resumes it: there the close waited
+     * for the queue it stood on, for good. A scope of its own, which a failure does not wait for.
+     */
+    @Test
+    fun aCloseFromACollectorOfTheStatusComesBack() = runBlocking {
+        val s = server("listen-close")
+        for (on in listOf(Dispatchers.IO, Dispatchers.Unconfined)) {
+            val path = path("listen-close")
+            val db = Fennec.sync(url = s.url, shapes = listOf(open), path = path)
+            val replica = db.replica!!
+            replica.ready()
+            val closed = CompletableDeferred<Unit>()
+            val listening = CoroutineScope(on).launch {
+                replica.status.first { it.state == SyncStatus.State.OFFLINE }
+                db.close()
+                closed.complete(Unit)
+            }
+            replica.setOnline(false)
+            assertNotNull(withTimeoutOrNull(10_000) { closed.await() }, "the close, from $on")
+            listening.join()
+            Fennec.open(path).close()
+        }
     }
 
     @Test
