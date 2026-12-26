@@ -1848,7 +1848,9 @@ struct Seen {
     hint: Option<Arc<[usize]>>,
     /// The text read as written, where its shard kept it ([`Cached::exact`]).
     exact: Option<Arc<Statement>>,
-    listing: Option<fennec_ql::Listing>,
+    /// Boxed: a line of a `/batch` holds one of these, and no short text a
+    /// listing.
+    listing: Option<Box<fennec_ql::Listing>>,
     said: Said,
 }
 
@@ -1891,14 +1893,28 @@ pub fn orders(text: &str) -> bool {
     })
 }
 
-/// [`orders`] of what a REST request holds of FennecQL: a `where=`, a list,
-/// and what `POST /<name>/near` reads of its body, which its statement alone
+/// [`orders`] of what a REST request holds of FennecQL ([`holds_text`]), and
+/// of what `POST /<name>/near` reads of its body, which its statement alone
 /// tells. `?n=lt.5` reads its value by the field's type, and refuses another
 /// there.
+#[inline]
 pub fn routed_orders(req: &Request, stmt: &Statement) -> bool {
     matches!(stmt, Statement::Select(s) if s.near.is_some())
-        || req.query.iter().any(|(_, v)| orders(v))
+        || req.query.iter().any(|(k, v)| holds_text(k) && orders(v))
 }
+
+/// Whether the parameter `k` is one FennecQL's parser reads, a `where=` or a
+/// list, the query's or a `lookup` level's (`lines.where`), told by how it
+/// ends. A filter's value is looked over only where its field ends so too:
+/// all of them were half of what a read of a row by its id was asked here.
+#[inline]
+fn holds_text(k: &str) -> bool {
+    k.len() > 4 && TEXTS.iter().any(|t| k.ends_with(t))
+}
+
+/// The clauses of a query string that are FennecQL: each one that hands its
+/// value to `fennec_ql` is here.
+const TEXTS: [&str; 4] = ["where", "select", "group", "facet"];
 
 /// The body of `POST /query`: `{"query": "...", "params": [...]}`, `sql`
 /// taken for `query`, and nothing beside them: an option it does not know --
@@ -1978,7 +1994,7 @@ pub fn parse_query(body: &str) -> Result<Query> {
                         named: listing.named,
                         orders: true,
                     };
-                    seen.listing = Some(listing);
+                    seen.listing = Some(Box::new(listing));
                     Arc::new(stmt)
                 })
                 .map_err(unparsed)
@@ -2125,6 +2141,7 @@ pub struct Alone {
 /// A `POST /query` body, or the one MCP's tools make of theirs, read as a
 /// json field needs it ([`exactly`]), its list the text's own, a value for
 /// each place it names and none besides (`Params::held`).
+#[inline]
 pub fn alone(db: &std::sync::RwLock<Database>, body: &str) -> Result<Alone> {
     let q = parse_query(body)?;
     let Said { named, orders } = q.seen.said;
@@ -3151,6 +3168,45 @@ mod tests {
             "get t where a != 1 and b in ['b', 'be'] and c is not null order betwee desc limit 5",
         ] {
             assert!(!compares(text) && !orders(text), "{text}");
+        }
+        // Over REST, each clause FennecQL's parser reads, the query's and a
+        // level's; a filter by order is held to its field's type as it is
+        // read, and asked nothing.
+        let mut db = Database::new();
+        for text in [
+            "create collection t (a int, b text)",
+            "create collection u (t int, a int)",
+        ] {
+            db.execute(&fennec_ql::parse_one(text).unwrap()).unwrap();
+        }
+        let level = "/t?lookup=u&u.on=t&u";
+        for (target, asked) in [
+            ("/t?where=a%20%3C%205".to_string(), true),
+            ("/t?select=(a%20%3C%205)%20as%20k".into(), true),
+            ("/t?select=count(*)&group=(a%20%3C%205)".into(), true),
+            (format!("{level}.where=a%20%3E%205"), true),
+            (
+                format!("{level}.select=sum(case%20when%20a%20%3E%205%20then%201%20end)%20as%20s"),
+                true,
+            ),
+            (
+                format!("{level}.select=count(*)&u.group=(a%20%3E%205)"),
+                true,
+            ),
+            ("/t?a=lt.5".into(), false),
+            ("/t?a=eq.5&b=eq.%3C".into(), false),
+        ] {
+            let head = format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n");
+            let mut r = std::io::BufReader::new(head.as_bytes());
+            let req = crate::http::read_request(&mut r, 1 << 20).ok().flatten();
+            let req = req.unwrap_or_else(|| panic!("{target}"));
+            let stmt = route(&db, &req).map(|r| r.statement);
+            let stmt = stmt.unwrap_or_else(|e| panic!("{target}: {e}"));
+            assert_eq!(routed_orders(&req, &stmt), asked, "{target}");
+            assert!(
+                !asked || fennec_core::engine::compares_kinds(&stmt),
+                "{target}"
+            );
         }
     }
 

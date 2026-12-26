@@ -1533,13 +1533,17 @@ fn hooked_row(name: &str) -> String {
     )
 }
 
-/// How many items the list of `sel` holds.
-fn items(sel: &Select) -> usize {
-    match (&sel.project, sel.aggregate.len()) {
+/// How many items a list holds, a select's fields or what it works out.
+fn items(project: &Option<Vec<String>>, aggregate: &[Column]) -> usize {
+    match (project, aggregate.len()) {
         (Some(p), 0) => p.len(),
         (_, n) => n,
     }
 }
+
+/// How many items the list a key names one of by its place holds, counted
+/// only for a refusal's words; `None` for a clause with no list.
+type Listed<'l> = Option<&'l dyn Fn() -> usize>;
 
 /// What `new.<field>` or `old.<field>` in a scheduled statement is refused
 /// with: no write runs it, so no row is new or old.
@@ -4075,7 +4079,7 @@ impl Parser {
         // The list's names read in place: a copy of them was made for
         // every `order by`, a number in it or not.
         let (aggregate, project) = (&sel.aggregate, &sel.project);
-        let len = items(sel);
+        let len = items(project, aggregate);
         let item = |k: &Expr| match k {
             Expr::Lit(Value::Int(n)) => Some(*n),
             _ => None,
@@ -4163,9 +4167,9 @@ impl Parser {
                 Clause::Group => {
                     by.0 |= self.peek_kw("by");
                     // Those a group may be of: an aggregate is of its rows.
-                    let plain = (sel.aggregate.iter()).take_while(|c| !c.expr.has_aggregate());
-                    let items = plain.count();
-                    sel.group = self.group_list(Some(items))?;
+                    let list = &sel.aggregate;
+                    let items = || list.iter().take_while(|c| !c.expr.has_aggregate()).count();
+                    sel.group = self.group_list(Some(&items))?;
                 }
                 Clause::Having => sel.having = Some(self.condition()?),
                 Clause::Where => sel.filter = Some(self.condition()?),
@@ -4188,8 +4192,9 @@ impl Parser {
                 }
                 Clause::Order => {
                     by.1 |= self.peek_kw("by");
-                    let items = items(&sel);
-                    self.order_list(&mut sel.order, Some(items))?;
+                    let (project, aggregate) = (&sel.project, &sel.aggregate);
+                    let items = || items(project, aggregate);
+                    self.order_list(&mut sel.order, Some(&items))?;
                 }
                 Clause::Count => sel.count = true,
                 Clause::Limit => sel.limit = Some(self.count("limit")?),
@@ -4575,7 +4580,7 @@ impl Parser {
     /// distance(loc, $1)`, `order price * qty desc`. `items`: how many the
     /// list of a `get` holds as far as it is read, whose `by 1` is one of
     /// them ([`Self::ordinals`]); no other clause has one.
-    fn order_list(&mut self, out: &mut Vec<Sort>, items: Option<usize>) -> Result<()> {
+    fn order_list(&mut self, out: &mut Vec<Sort>, items: Listed) -> Result<()> {
         let by = self.eat_kw("by");
         loop {
             // A field, or an aggregate of one, by the name it answers
@@ -4643,7 +4648,7 @@ impl Parser {
     /// list where there is one (`items`). A stored definition's text reads
     /// as it did (`crate::stored`).
     #[inline(always)]
-    fn keyed(&self, e: &Expr, by: bool, items: Option<usize>, clause: &str) -> Result<()> {
+    fn keyed(&self, e: &Expr, by: bool, items: Listed, clause: &str) -> Result<()> {
         match e {
             Expr::Field(_) => Ok(()),
             Expr::Lit(Value::Int(_)) if by && items.is_some() => Ok(()),
@@ -4655,12 +4660,12 @@ impl Parser {
     /// [`Self::keyed`]'s refusal, out of line.
     #[cold]
     #[inline(never)]
-    fn unkeyed(&self, e: &Expr, items: Option<usize>, clause: &str) -> Result<()> {
+    fn unkeyed(&self, e: &Expr, items: Listed, clause: &str) -> Result<()> {
         if crate::stored() {
             return Ok(());
         }
         let place = match e {
-            Expr::Lit(Value::Int(n)) if (1..=items.unwrap_or(0) as i64).contains(n) => *n,
+            Expr::Lit(Value::Int(n)) if (1..=items.map_or(0, |n| n()) as i64).contains(n) => *n,
             _ => 0,
         };
         let mut why =
@@ -4937,7 +4942,7 @@ impl Parser {
     /// `group symbol, bucket(at, 1m)`: the keys, each an expression over the
     /// row or a name the select list gives an item. `items` as
     /// [`Self::order_list`]'s.
-    fn group_list(&mut self, items: Option<usize>) -> Result<Vec<Expr>> {
+    fn group_list(&mut self, items: Listed) -> Result<Vec<Expr>> {
         let by = self.eat_kw("by");
         let mut out = Vec::new();
         loop {

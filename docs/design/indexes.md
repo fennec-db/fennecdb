@@ -1114,20 +1114,24 @@ owes its line.
 
 A text with no `<`, no `>` and no `between` compares nothing by order, and
 over HTTP is asked nothing (`api::orders`): its parsed statement's shard
-keeps that beside it, with the places it names (`Said`). The fuzz
+keeps that beside it, with the places it names (`Said`). Of a REST request
+the texts are its `where=`, `select=`, `group=` and `facet=`, a `lookup`
+level's among them (`api::holds_text`); a filter by a field, `?n=lt.5`,
+is read by the field's type, which refuses another there. The fuzz
 target `fennecql` holds it, a tree that compares by order (`compares_kinds`)
 coming of a text that says so.
 
 Counted single-stepped on an M1 (`tools/instr/trace.py`), the thirtieth
 request, fennecdb's own code: a `get ... where n < $1 order n limit 10` over
-`/query` 19 102 -> 19 697 instructions, some 460 of them the walk's, and
+`/query` 19 235 -> 19 685 instructions, some 460 of them the walk's, and
 through the native library's `run`, which reads its text anew each time and
-so walks what it says, 24 982 -> 25 606. A `set` by id over `/query` went
-13 080 -> 13 285 and a `put` of one document 12 215 -> 12 354, the walk no
-part of either: the names a `set` reads held to its collection
-([writes.md](writes.md#arithmetic-in-set)) and the parameters counted
-([fennecql.md](fennecql.md#parameters-counted)). Below the check, through
-`Database::execute`, the `get` is what it was. In the browser module the
+so walks what it says, 25 153 -> 25 849. Two copies of the statement went
+from every read with it ([http.md](http.md#row-tags)), 324 and 308
+instructions of the system's. A `set` by id over `/query` went
+13 065 -> 13 042 and a `put` of one document 12 231 -> 12 266, asking the
+names a `set` reads of its collection
+([writes.md](writes.md#arithmetic-in-set)) and counting the parameters
+([fennecql.md](fennecql.md#parameters-counted)). In the browser module the
 check is 5.5 KB of code, 1.1 of it since it works out what an expression
 comes to; written with an `==` between two expressions, to tell `-a` from `a
 * b`, it was 4 KB more.

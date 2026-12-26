@@ -2324,6 +2324,20 @@ conditional write is the two reads of its row under the write lock, a look
 and a tag, opt-in: the write lock is held that much longer, which a client
 asking for the check pays and no other write does.
 
+*A statement runs where it was made.* It is 800 bytes, and a REST request's
+was handed to `scoped_under` and back for a token that has no rules, then
+out of `Database::answered` twice, a `Cow` whichever it held. `rest_scoped`
+makes it what its token may run in place, `api::route`'s answer stays where
+it was made, and a statement made anew -- its collection's rows expire, an
+inner `get` answered -- goes into a slot of its caller's. A box, which needs
+no slot, was four blocks and 1.9 KB of heap more a keyed write, the `get` of
+its key being one of those. In instructions a request against the commit
+before (the gate's workloads run natively on an M1, the median of 7 runs):
+`http-get-row` 11 804 -> 10 157, `http-patch` 13 983 -> 12 424,
+`http-scoped-get` 16 331 -> 15 985, `core-get-id` 6 111 -> 5 693, with what
+[the kinds' check](indexes.md#between-kinds) and the parameters' count ask
+in it.
+
 *Its size.* fennec-server's release binary, stripped, 6 792 432 bytes on
 main and 6 809 024 here: +16 592 (+0.24%; macOS arm64, its text in 16 KiB
 pages). Its code, by symbol, +18 496 bytes: the second copy of `rest_run`,

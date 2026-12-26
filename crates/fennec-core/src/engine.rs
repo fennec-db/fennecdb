@@ -11891,8 +11891,8 @@ impl Database {
     /// (the caller separates them first with [`Statement::is_read_only`]).
     pub fn query(&self, stmt: &Statement, params: &[Value]) -> Result<Response> {
         self.refuse_inexact(stmt, params)?;
-        let stmt = self.answered(stmt, params)?;
-        match &*stmt {
+        let mut made = None;
+        match self.answered(stmt, params, &mut made)? {
             Statement::Select(sel) => read_required(sel, self.select(sel, params)?),
             Statement::Explain(sel) => Ok(Response::Rows(self.explain(sel, params)?)),
             Statement::ListCollections => Ok(Response::Schemas(
@@ -11979,8 +11979,8 @@ impl Database {
             return Ok(None);
         }
         self.refuse_inexact(stmt, params)?;
-        let stmt = self.answered(stmt, params)?;
-        let Statement::Select(sel) = &*stmt else {
+        let mut made = None;
+        let Statement::Select(sel) = self.answered(stmt, params, &mut made)? else {
             return Ok(None);
         };
         // A SQL join's probe, read in its list's place, is a `lookup`'s,
@@ -12186,8 +12186,8 @@ impl Database {
 
     fn execute_inner(&mut self, stmt: &Statement, params: &[Value]) -> Result<Response> {
         self.refuse_inexact(stmt, params)?;
-        let answered = self.answered(stmt, params)?;
-        match &*answered {
+        let mut made = None;
+        match self.answered(stmt, params, &mut made)? {
             Statement::CreateCollection {
                 schema,
                 if_not_exists,
@@ -12291,12 +12291,16 @@ impl Database {
     /// filters and at each collection's fields -- a handful, against a
     /// query's rows. `explain` answers its own ([`Self::explain`]), so its
     /// plan holds the inner `get`s.
+    ///
+    /// One made anew is left in `made`, the caller's: handed back as a
+    /// `Cow`, whichever it held, a statement's 800 bytes were copied at each
+    /// return, twice a read, 6% of a row's by its id.
     fn answered<'s>(
         &self,
         stmt: &'s Statement,
         params: &[Value],
-    ) -> Result<std::borrow::Cow<'s, Statement>> {
-        use std::borrow::Cow;
+        made: &'s mut Option<Statement>,
+    ) -> Result<&'s Statement> {
         if !crate::FULL {
             self.refuse_unbuilt(stmt)?;
         }
@@ -12315,10 +12319,11 @@ impl Database {
         }
         let (collection, filter) = match stmt {
             Statement::Select(sel) => {
-                return Ok(match self.answered_top(sel, params)? {
-                    Cow::Borrowed(s) if std::ptr::eq(s, sel) => Cow::Borrowed(stmt),
-                    // A join's probe, read in its place.
-                    s => Cow::Owned(Statement::Select(s.into_owned())),
+                let mut anew = None;
+                self.answered_top(sel, params, &mut anew)?;
+                return Ok(match anew {
+                    None => stmt,
+                    Some(sel) => made.insert(Statement::Select(sel)),
                 });
             }
             Statement::Update {
@@ -12327,20 +12332,20 @@ impl Database {
             | Statement::Delete {
                 collection, filter, ..
             } => (collection, filter),
-            _ => return Ok(Cow::Borrowed(stmt)),
+            _ => return Ok(stmt),
         };
         // The walk first: the collection looked up by name for every write
         // took a `set` by id 1.09 -> 1.14 us.
         let asks = |f: &Expr| f.has_subquery() || (f.calls_now() && self.ordered(collection));
         if !filter.as_ref().is_some_and(asks) && self.ttl_of(collection).is_none() {
-            return Ok(Cow::Borrowed(stmt));
+            return Ok(stmt);
         }
         let mut filter = filter.clone();
         self.answer_filter(collection, &mut filter, params, 0)?;
         let collection = collection.clone();
         // Made anew rather than the statement cloned whole: `Statement`'s
         // clone was its every variant's, a schema's among them.
-        Ok(Cow::Owned(match stmt {
+        Ok(made.insert(match stmt {
             Statement::Update {
                 set, require, pick, ..
             } => Statement::Update {
@@ -12400,35 +12405,37 @@ impl Database {
     /// and read so at once where the list is past the bound before a row is
     /// read, or would read more of the joined table than the probe reads of
     /// `first`, the table it drives ([`Self::probe_wins`]).
-    fn answered_top<'s>(
+    fn answered_top(
         &self,
-        sel: &'s Select,
+        sel: &Select,
         params: &[Value],
-    ) -> Result<std::borrow::Cow<'s, Select>> {
+        made: &mut Option<Select>,
+    ) -> Result<()> {
         if !sel.flat.as_ref().is_some_and(|f| f.probe) {
-            return self.answered_select(sel, params, 0);
+            return self.answered_select(sel, params, 0, made);
         }
         // The probe made where it is read, and only then, and only over a
         // key its `lookup` takes beside the joined table's `id`
         // ([`Self::probe_keyed`]).
         let probe = || sel.probed().filter(|p| self.probe_keyed(p));
-        let probed = |p: Select| {
+        let probed = |p: Select, made: &mut Option<Select>| {
             plan(|| "join: its list past the bound, the lookup probed instead".into());
-            Ok(std::borrow::Cow::Owned(
-                self.answered_select(&p, params, 0)?.into_owned(),
-            ))
+            let mut anew = None;
+            self.answered_select(&p, params, 0, &mut anew)?;
+            *made = anew.or(Some(p));
+            Ok(())
         };
         // Read at once where the list would read more than the probe, or
         // be refused before a row was read.
         if (sel.filter.as_ref()).is_some_and(|f| self.probe_wins(f, &sel.collection, params)) {
             if let Some(p) = probe() {
-                return probed(p);
+                return probed(p, made);
             }
         }
         OVERFLOWED.with(|o| o.set(false));
-        match self.answered_select(sel, params, 0) {
+        match self.answered_select(sel, params, 0, made) {
             Err(e) if OVERFLOWED.with(|o| o.get()) => match probe() {
-                Some(p) => probed(p),
+                Some(p) => probed(p, made),
                 None => Err(e),
             },
             answered => answered,
@@ -12503,13 +12510,14 @@ impl Database {
     }
 
     /// [`Self::answered`] for a `get`, which an inner one is as well,
-    /// `depth` levels down.
-    fn answered_select<'s>(
+    /// `depth` levels down: `made` left `None` where it runs as it is.
+    fn answered_select(
         &self,
-        sel: &'s Select,
+        sel: &Select,
         params: &[Value],
         depth: usize,
-    ) -> Result<std::borrow::Cow<'s, Select>> {
+        made: &mut Option<Select>,
+    ) -> Result<()> {
         let expiring = self.ttl_of(&sel.collection).is_some()
             || sel
                 .lookup
@@ -12548,12 +12556,11 @@ impl Database {
             }
         }
         if !expiring && !sel.has_subquery() && !unsplit && !timed() {
-            return Ok(std::borrow::Cow::Borrowed(sel));
+            return Ok(());
         }
-        let mut sel = sel.clone();
+        let sel = made.insert(sel.clone());
         sel.split_facets()?;
-        sel.each_filter_mut(&mut |collection, f| self.answer_filter(collection, f, params, depth))?;
-        Ok(std::borrow::Cow::Owned(sel))
+        sel.each_filter_mut(&mut |collection, f| self.answer_filter(collection, f, params, depth))
     }
 
     /// Refuses a write to a collection that declares what this build was
@@ -12703,9 +12710,9 @@ impl Database {
             )));
         }
         inner.check_subquery()?;
-        let mut inner = self
-            .answered_select(&inner, params, depth + 1)?
-            .into_owned();
+        let mut made = None;
+        self.answered_select(&inner, params, depth + 1, &mut made)?;
+        let mut inner = made.unwrap_or(*inner);
         // A `match` beside `order` or an aggregate is a filter: its rows
         // are bounded as a `where`'s are, and read through the select,
         // since `distinct_column` reads the filter alone.
@@ -13536,13 +13543,8 @@ impl Database {
         // only where no hook may change one.
         #[cfg(not(target_arch = "wasm32"))]
         let encoded = !hooks.iter().any(|h| h.rewrites());
-        if let Some(set) = else_set {
-            self.weighed(built.len().max(1), || set_units(set, params))?;
-        }
-        // An upsert's pairs, bound once a statement as a `set`'s are, `new.f`
-        // reading the document put.
         let assigns = match else_set {
-            Some(set) => Some(assigned(&schema, set, &ctx, true)?),
+            Some(set) => Some(self.upserting(&schema, set, &ctx, built.len())?),
             None => None,
         };
         if collate::PARTIAL {
@@ -16404,9 +16406,10 @@ impl Database {
     fn explain(&self, sel: &Select, params: &[Value]) -> Result<ResultSet> {
         PLAN.with(|p| *p.borrow_mut() = Some(Vec::new()));
         // The inner `get`s run inside the plan, which names what each found.
+        let mut made = None;
         let result = self
-            .answered_top(sel, params)
-            .and_then(|sel| self.select(&sel, params));
+            .answered_top(sel, params, &mut made)
+            .and_then(|()| self.select(made.as_ref().unwrap_or(sel), params));
         let mut steps = PLAN.with(|p| p.borrow_mut().take()).unwrap_or_default();
         let rs = result?;
         steps.push(match rs.rows.first().map(|r| &r.values[..]) {
@@ -17702,6 +17705,22 @@ impl Database {
             nested: None,
             facets: Vec::new(),
         })
+    }
+
+    /// An upsert's pairs, bound once a statement as a `set`'s are, `new.f`
+    /// reading the document put, `docs` of them. Out of line, and its two
+    /// refusals one way out of `put_with`: a second one there had every
+    /// `put` pay for what it drops as it leaves.
+    #[inline(never)]
+    fn upserting<'q>(
+        &self,
+        schema: &Schema,
+        set: &'q [(String, Expr)],
+        ctx: &EvalCtx,
+        docs: usize,
+    ) -> Result<Vec<Assign<'q>>> {
+        self.weighed(docs.max(1), || set_units(set, ctx.params))?;
+        assigned(schema, set, ctx, true)
     }
 
     /// Each of `ids` set by `assigns`: how many there were. Of the
@@ -19666,7 +19685,8 @@ enum Calc<'q> {
     /// `new.f` in an upsert's `else set`: the document's `f`.
     New(&'q str),
     Arith(ArithOp, Box<Calc<'q>>, Box<Calc<'q>>),
-    Call(Arc<dyn crate::plugin::ScalarFn>, Vec<Calc<'q>>),
+    /// Boxed: in line it made every pair's value half as long again.
+    Call(Box<(Arc<dyn crate::plugin::ScalarFn>, Vec<Calc<'q>>)>),
     Eval(&'q Expr),
 }
 
@@ -19691,18 +19711,39 @@ fn assigned<'q>(
     for (key, e) in set {
         let at = schema.field_pos(key);
         if at.is_none() && schema.path_of(key)?.is_none() {
-            return Err(Error::NotFound(format!(
-                "field `{key}` in collection `{}`",
-                schema.name
-            )));
+            return Err(unwritten(schema, key));
         }
         let mut calc = Calc::bound(schema, e, ctx, upsert)?;
         if let (Calc::Value(v), Some(p)) = (&mut calc, at) {
-            *v = held_by(&schema.fields[p], std::mem::replace(v, Value::Null))?;
+            let f = &schema.fields[p];
+            // Nearly every one is, and stays where it is.
+            if !of_type(v, &f.ty) {
+                *v = held_by(f, std::mem::replace(v, Value::Null))?;
+            }
         }
         out.push(Assign { key, at, calc });
     }
     Ok(out)
+}
+
+/// The refusal of a pair that writes `key`, which `schema` has no field of.
+#[cold]
+#[inline(never)]
+fn unwritten(schema: &Schema, key: &str) -> Error {
+    Error::NotFound(format!("field `{key}` in collection `{}`", schema.name))
+}
+
+/// Whether `v` is of the type `ty` as it stands, handed back by `coerce`.
+#[inline]
+fn of_type(v: &Value, ty: &DataType) -> bool {
+    matches!(
+        (v, ty),
+        (Value::Int(_), DataType::Int)
+            | (Value::Text(_), DataType::Text)
+            | (Value::Float(_), DataType::Float)
+            | (Value::Bool(_), DataType::Bool)
+            | (Value::Timestamp(_), DataType::Timestamp)
+    )
 }
 
 /// `v` as the field `f` holds it, or why it cannot.
@@ -19768,13 +19809,20 @@ impl<'q> Calc<'q> {
             Calc::Field(_) => 0,
             Calc::New(f) => new.and_then(|d| d.get(f)).map_or(0, |v| v.held(SLOT)),
             Calc::Arith(_, a, b) => a.given(params, new) + b.given(params, new),
-            Calc::Call(_, args) => args.iter().map(|a| a.given(params, new)).sum(),
+            Calc::Call(c) => c.1.iter().map(|a| a.given(params, new)).sum(),
             Calc::Eval(e) => e.given(params) + new.map_or(0, |d| d.held(SLOT)),
         }
     }
 
     fn bound(schema: &Schema, e: &'q Expr, ctx: &EvalCtx, upsert: bool) -> Result<Calc<'q>> {
         Ok(match e {
+            // As `eval` reads them: what nearly every `set` writes, asked
+            // nothing of the fields and functions either has none of.
+            Expr::Lit(v) => Calc::Value(v.clone()),
+            Expr::Param(i) => match ctx.params.get(*i) {
+                Some(v) => Calc::Value(v.clone()),
+                None => return Err(crate::query::unbound(*i)),
+            },
             // `strip_prefix`, not a slice: a slice that can panic brought a
             // `char`'s formatting and Unicode's tables into the browser
             // module (`make size-report WHY=slice_error_fail`).
@@ -19818,7 +19866,7 @@ impl<'q> Calc<'q> {
                         for a in args {
                             of.push(Calc::bound(schema, a, ctx, upsert)?);
                         }
-                        Calc::Call(f, of)
+                        Calc::Call(Box::new((f, of)))
                     }
                     e => calls_held(e, ctx.registry).map(|()| Calc::Eval(e))?,
                 }
@@ -19842,7 +19890,8 @@ impl<'q> Calc<'q> {
                 &a.value(schema, row, ctx, new)?,
                 &b.value(schema, row, ctx, new)?,
             )?,
-            Calc::Call(f, args) => {
+            Calc::Call(c) => {
+                let (f, args) = &**c;
                 let mut of = Vec::with_capacity(args.len());
                 for a in args {
                     of.push(a.value(schema, row, ctx, new)?);

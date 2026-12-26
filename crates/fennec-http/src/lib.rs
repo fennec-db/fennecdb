@@ -842,6 +842,7 @@ impl<S> Sent<S> {
 
 /// What is sent, before a token's rules are joined to it: `orders`, whether
 /// it may compare by order ([`api::orders`]), and what to keep of it then.
+#[inline]
 fn as_sent<S>(who: &Who, orders: bool, kept: impl FnOnce() -> S) -> Sent<S> {
     match who.scope() {
         _ if !orders => Sent::Unasked,
@@ -855,6 +856,7 @@ fn as_sent<S>(who: &Who, orders: bool, kept: impl FnOnce() -> S) -> Sent<S> {
 /// token's rules are joined to it as literals that hold a claim to its kind
 /// by the order between kinds, and once those rules let it through, since a
 /// refusal before them would tell the token of a field they withhold.
+#[inline]
 fn kinds_held<S: std::borrow::Borrow<Statement>>(
     db: &Database,
     sent: &Sent<S>,
@@ -908,6 +910,49 @@ fn scoped_under(
             Ok((stmt, Some(Who::Scoped(bound))))
         }
         _ => Ok((scoped(who, stmt, params, mask)?, None)),
+    }
+}
+
+/// `stmt`, what a REST request was routed to, made what `who` may run over
+/// `db` ([`scoped_under`]) where it stands: handed over and back, its 800
+/// bytes were copied twice a request of the server's token, which runs it as
+/// it is. Its kinds are asked where it may compare by order (`orders`,
+/// [`kinds_held`]). The token its writes are checked as, as
+/// [`scoped_under`] gives it; a refusal comes with whether it is read from
+/// what the database holds.
+fn rest_scoped(
+    who: &Who,
+    db: &Database,
+    (stmt, orders): (&mut Statement, bool),
+    mask: &mut Option<access::Mask>,
+) -> std::result::Result<Option<Who>, (Error, bool)> {
+    let asked = |stmt: &Statement| match orders {
+        true => db.kinds_held(stmt, &[]).map_err(|e| (e, true)),
+        false => Ok(()),
+    };
+    if who.scope().is_none() {
+        access::own_refused(stmt).map_err(|e| (e, false))?;
+        asked(stmt)?;
+        return Ok(None);
+    }
+    // As its writer sent it, kept before the rules are joined to it.
+    let sent = orders.then(|| Box::new(stmt.clone()));
+    let unscoped = std::mem::replace(stmt, Statement::ListCollections);
+    match scoped_under(who, db, unscoped, &[], mask) {
+        Ok((scoped, bound)) => {
+            *stmt = scoped;
+            if let Some(sent) = &sent {
+                asked(sent)?;
+            }
+            Ok(bound)
+        }
+        // A token's own rules -- a field a rule withholds (403), a write
+        // outside them -- read nothing of the database; one whose rules
+        // read another collection read that.
+        Err(e) => {
+            let read = who.reaches_out() && read_from_writes(&e);
+            Err((e, read))
+        }
     }
 }
 
@@ -3372,9 +3417,11 @@ fn handle_for(
         rest_write(db, cfg, req, &who, key, early.as_ref(), &mut ready)
     } else {
         let guard = held::read(db);
-        let routed = match api::route(&guard, req) {
+        // Held where it was made: a `Statement` is most of a kilobyte.
+        let mut routed = api::route(&guard, req);
+        let routed = match &mut routed {
             Ok(r) => r,
-            Err(e) => return error_response(&path_refusal(&who, req).unwrap_or(e)),
+            Err(e) => return error_response(path_refusal(&who, req).as_ref().unwrap_or(e)),
         };
         // `GET /<name>/<id>`: the row and its tag. The path is read for its
         // name on that route alone.
@@ -3389,17 +3436,14 @@ fn handle_for(
         }
         let mut mask = None;
         let orders = api::routed_orders(req, &routed.statement);
-        let sent = as_sent(&who, orders, || routed.statement.clone());
-        let (stmt, bound) = match scoped_under(&who, &guard, routed.statement, &[], &mut mask) {
-            Ok(s) => s,
-            Err(e) => return error_response(&path_refusal(&who, req).unwrap_or(e)),
+        let stmt = (&mut routed.statement, orders);
+        let bound = match rest_scoped(&who, &guard, stmt, &mut mask) {
+            Ok(b) => b,
+            Err((e, _)) => return error_response(&path_refusal(&who, req).unwrap_or(e)),
         };
-        if let Err(e) = kinds_held(&guard, &sent, &stmt, &[]) {
-            return error_response(&e);
-        }
         let shows = bound.as_ref().unwrap_or(&who);
         let running = trace::span("execute");
-        let result = guard.query(&stmt, &[]);
+        let result = guard.query(&routed.statement, &[]);
         drop(running);
         match result {
             Ok(resp) => {
@@ -3520,29 +3564,26 @@ fn rest_write(
     // it waits for nothing ([`api::refusal_read`]).
     // A path naming a collection the token may not reach is refused by
     // that ([`path_refusal`]), which reads nothing the writes made.
-    let routed = match api::route(&guard, req) {
+    let mut routed = api::route(&guard, req);
+    let routed = match &mut routed {
         Ok(r) => r,
         Err(e) => {
             if let Some(told) = path_refusal(who, req) {
                 return refused_under(db, cfg, guard, false, error_response(&told));
             }
-            let read = read_from_writes(&e) && api::refusal_read(req, &e);
-            return refused_under(db, cfg, guard, read, error_response(&e));
+            let read = read_from_writes(e) && api::refusal_read(req, e);
+            return refused_under(db, cfg, guard, read, error_response(e));
         }
     };
     let mut mask = None;
     let orders = api::routed_orders(req, &routed.statement);
-    let sent = as_sent(who, orders, || routed.statement.clone());
-    let (stmt, bound) = match scoped_under(who, &guard, routed.statement, &[], &mut mask) {
-        Ok(s) => s,
-        // A token's own rules -- a field a rule withholds (403), a write
-        // outside them -- read nothing of the database; one whose rules
-        // read another collection read that ([`scoped_under`]).
-        Err(e) => {
+    let stmt = (&mut routed.statement, orders);
+    let bound = match rest_scoped(who, &guard, stmt, &mut mask) {
+        Ok(b) => b,
+        Err((e, read)) => {
             if let Some(told) = path_refusal(who, req) {
                 return refused_under(db, cfg, guard, false, error_response(&told));
             }
-            let read = who.reaches_out() && read_from_writes(&e);
             let e = match (e, req.method, routed.row) {
                 (Error::Denied(_), Method::Put, Some(_)) => put_row_refused(),
                 (e, _, _) => e,
@@ -3550,12 +3591,9 @@ fn rest_write(
             return refused_under(db, cfg, guard, read, error_response(&e));
         }
     };
-    if let Err(e) = kinds_held(&guard, &sent, &stmt, &[]) {
-        return refused_under(db, cfg, guard, true, error_response(&e));
-    }
     let run = Run {
         shape: &routed.shape,
-        stmt: &stmt,
+        stmt: &routed.statement,
         bound,
         mask: mask.as_ref(),
     };
