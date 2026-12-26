@@ -657,6 +657,33 @@ test("a shape's in follows the texts it lists, whatever they hold", opts, async 
   }
 });
 
+// JavaScript writes 2 ** 60 as 1152921504606847000, which is another int.
+test("a shape's number follows the rows of the int it is", opts, async () => {
+  const s = await server();
+  await s.run('create collection wide (n int, x float)');
+  await s.run('put wide [{n: 1152921504606846976, x: 0.1}, {n: 1152921504606847000, x: 1e300}, {n: 5, x: 5}]');
+  try {
+    for (const [where, ids] of [
+      [{ n: 2 ** 60 }, [1]],
+      [{ n: 2n ** 60n }, [1]],
+      [{ n: { in: [5, 2 ** 60] } }, [1, 3]],
+      [{ n: { gt: 2 ** 60 } }, [2]],
+      [{ x: 0.1 }, [1]],
+      [{ x: 1e300 }, [2]],
+    ]) {
+      const db = await open(s.url, { shapes: [{ collection: 'wide', where }] });
+      try {
+        await db.ready();
+        assert.deepEqual((await db.from('wide').order('id').rows()).map((r) => r.id), ids, String(Object.values(where)[0]));
+      } finally {
+        db.close();
+      }
+    }
+  } finally {
+    s.close();
+  }
+});
+
 /** The titles a shape of the `named` tasks by `title` seeds; the error its stream is refused by, thrown. */
 async function followed(url, title) {
   let refused;

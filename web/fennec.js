@@ -2402,7 +2402,11 @@ function restValue(v, field) {
   if (v === null || v === undefined) {
     throw new FennecError(`a shape value cannot be empty (field: ${field})`);
   }
-  if (typeof v !== 'object') return String(sent(v, field));
+  if (typeof v !== 'object') {
+    const x = sent(v, field);
+    // Every digit of its int: by its shortest, a shape of 2 ** 60 followed another's rows.
+    return typeof x === 'number' ? jsonOf(x) : String(x);
+  }
   if (v instanceof Date) return v.toISOString();
   throw new FennecError(`a shape value must be a scalar (field: ${field})`);
 }
