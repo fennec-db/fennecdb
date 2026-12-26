@@ -762,7 +762,7 @@ hold, keeping the rows of writes the server has not answered -- and of those
 it answered after the seed was taken -- whose copies come later. Written over
 rather than cleared first, a row that stayed keeps its vector's node.</p>
 
-<p><b>The server's schema changed.</b> A change says so
+<p id="schema-changed"><b>The server's schema changed.</b> A change says so
 (<code>"schema": true</code>), or rows come with a field the replica has not
 got: the replica asks <code>GET /collections</code> again, makes the
 collection again as the server now declares it, its rows kept in the fields
@@ -771,6 +771,14 @@ name a field the server did not list either, it asks again with backoff,
 <code>onError</code> told which. A schema declared in code is
 checked against the server's again, and a difference goes to
 <code>onError</code>.</p>
+
+<p>A seed says nothing of the schema, and one may have changed while the app
+was away, or between two statements of a migration. So after a seed — but the
+first of all, whose listing is milliseconds old — and after rows the replica
+could not take, it asks <code>GET /collections</code> once more, for all its
+shapes together, and makes a collection again only where the listing now says
+otherwise. No row and no write waits for it. An app that starts, or goes on
+from where it was, asks nothing more.</p>
 
 <p>When the server restarts, the horizon is set to the counter: a database
 loaded from a file has no history, only its present state. A cursor standing

@@ -584,15 +584,19 @@ type is held as <code>json</code>, compared and ordered as the JSON it came as,
 the rest is left out, the status's error naming each piece once, and the rows,
 the other collections and every write go on
 (<a href="sync.html#later-server">a server a release ahead of the app</a>).</p>
-<p>The file holds five collections of the sync's own beside the
+<p>The file holds seven collections of the sync's own beside the
 replica's: <code>_sync_shapes</code> (each shape's cursor),
 <code>_sync_queue</code> (the writes not yet answered),
 <code>_sync_temps</code> (rows an insert made under a temporary id, until
 the server's copy), <code>_sync_seed</code> (the parts of a seed that
-came in parts, until the last) and <code>_sync_history</code> (the history
+came in parts, until the last), <code>_sync_history</code> (the history
 each cursor is of, as its seed named it: the stream resumes naming it, and
 is seeded again where a server's power loss took changes it had, <a
-href="sync.html#power-loss">after a server's power loss</a>). A collection with no shape is the app's own, written
+href="sync.html#power-loss">after a server's power loss</a>),
+<code>_sync_schema</code> (what each collection was made of, held beside the
+server's listing after a seed, <a href="sync.html#schema-changed">which says
+nothing of the schema</a>) and <code>_sync_account</code> (whose the replica is).
+A collection with no shape is the app's own, written
 and read as in a file of its own; a synced collection's schema is the
 server's, and <code>create index</code> or <code>drop</code> over it is
 refused. A change of one row costs the replica 18.4 µs against 7.1 for the
@@ -609,7 +613,7 @@ when the replica opens again, and the next stream seeds from its start.</p>
 <p>The browser's <code>sync</code> (<a href="sync.html">Sync</a>) is
 written apart -- this core in the browser module was 21 KB brotli more --
 and the two are held to one script: <code>integrations/sync-scenarios.json</code>,
-154 scenarios of shapes, writes, answers and server events, each step's
+168 scenarios of shapes, writes, answers and server events, each step's
 replica, queue and requests stated once and run against both. What is left
 between them is the platforms':</p>
 <ul>

@@ -22,7 +22,7 @@
 use crate::clock::Clock;
 use crate::disk::{Cut, Disk};
 use crate::net::{Link, Net, LINKS};
-use crate::oracle::{self, Failure, Outcome};
+use crate::oracle::{self, sync_checks::made, Failure, Outcome};
 use crate::plan::{Entry, Node, Plan, Top};
 use crate::{Ask, Choice, Draws, Key, Queue, Rng};
 use fennec_abi::sync::{shape::member, Sync};
@@ -856,6 +856,10 @@ pub struct World {
     rated: u64,
     server_cuts: u64,
     lost_changes: u64,
+    /// The server's schema last changed while the app held no seed: S-end-5's
+    /// documented window, a change between the listing a collection was first
+    /// made of and its first rows, which no start asks twice for.
+    pub(crate) unseen: bool,
 }
 
 fn text(v: Option<&Value>) -> String {
@@ -966,6 +970,7 @@ impl World {
             rated: 0,
             server_cuts: 0,
             lost_changes: 0,
+            unseen: false,
         };
         w.say(Node::App, &format!("faults {:?}", w.faults));
         for i in 0..w.plan.len() {
@@ -1253,7 +1258,7 @@ impl World {
 
     /// A violation inside a documented window: counted and named, never
     /// failed.
-    fn window(&mut self, what: &str) {
+    pub(crate) fn window(&mut self, what: &str) {
         self.documented += 1;
         self.say(Node::App, &format!("documented: {what}"));
     }
@@ -1847,6 +1852,7 @@ impl World {
             return;
         }
         let Entry { id, top, .. } = self.plan[i].clone();
+        let before = made(&self.server.read());
         match top {
             Top::App(d) => self.app_write(id, d),
             Top::Other(d) => self.other_write(d),
@@ -1889,6 +1895,10 @@ impl World {
             }
             Top::Restart => self.restart(id),
             Top::Clog { link, ms } => self.net.clog(link, self.q.now + ms),
+        }
+        // An index made or dropped, or one a power loss took back.
+        if made(&self.server.read()) != before {
+            self.unseen = !self.seeded();
         }
     }
 
@@ -2455,6 +2465,16 @@ impl World {
                     .any(|k| self.landed.get(k).is_some_and(|l| l > c))
             })
             .count()
+    }
+
+    /// Whether a seed of the app's shape landed in the replica it has.
+    fn seeded(&self) -> bool {
+        let status = json::parse_json(&self.sync.status());
+        let shape = match status.as_ref().map(|st| member(st, "shapes")) {
+            Ok(Some(Value::List(shapes))) => shapes.first(),
+            _ => None,
+        };
+        shape.and_then(|s| member(s, "seeded")) == Some(&Value::Bool(true))
     }
 
     pub(crate) fn pending(&self) -> i64 {

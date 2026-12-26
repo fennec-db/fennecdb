@@ -1427,18 +1427,23 @@ test('a tab joining before the leader is seeded is not left hanging', opts, asyn
   }
 });
 
-// The leader answers a tab's hello with its rows before the tab has read the
-// server's collections, as it always is here: with no collection to land in,
-// they told `onError` "not found: collection `tasks`" in every second tab of
-// a page as it opened.
+// The leader's rows reach every tab, the one that opens too, before it has read
+// the server's collections, as they always do here: with no collection to land
+// in, they told `onError` "not found: collection `tasks`" in every second tab
+// of a page as it opened.
 test('a second tab is told nothing as it opens, and asks for its rows once it can hold them', opts, async () => {
   const s = await server();
   const locks = fakeLocks();
   const Channel = globalThis.BroadcastChannel;
   const wait = globalThis.setTimeout;
+  let name;
   let handed;
   const early = new Promise((r) => (handed = r));
   globalThis.BroadcastChannel = class extends Channel {
+    constructor(n) {
+      super(n);
+      name = n;
+    }
     set onmessage(f) {
       super.onmessage = (e) => {
         f(e);
@@ -1451,6 +1456,7 @@ test('a second tab is told nothing as it opens, and asks for its rows once it ca
   const told = [];
   let a;
   let b;
+  let old;
   try {
     a = await open(s.url, { leader: 'auto', locks });
     await a.ready();
@@ -1458,8 +1464,13 @@ test('a second tab is told nothing as it opens, and asks for its rows once it ca
       leader: 'auto',
       locks,
       onError: (e) => told.push(e.message),
+      // A tab of an earlier release asks for every shape's rows as it opens.
       fetch: async (u, init) => {
-        if (String(u).endsWith('/collections')) await early;
+        if (String(u).endsWith('/collections')) {
+          old = new Channel(name);
+          old.postMessage({ t: 'hello' });
+          await early;
+        }
         return fetch(u, init);
       },
     });
@@ -1470,7 +1481,167 @@ test('a second tab is told nothing as it opens, and asks for its rows once it ca
   } finally {
     globalThis.BroadcastChannel = Channel;
     globalThis.setTimeout = wait;
+    old?.close();
     a?.close();
+    b?.close();
+    s.close();
+  }
+});
+
+// The leader posts the rows a hello asks for to every tab. Said every 400 ms by
+// a tab with a collection it could not make, it was every shape's each time.
+test('a second tab asks the leader for the rows it has room for and none of, and for nothing while there are none', opts, async () => {
+  const s = await server();
+  await s.run('create collection notes (key text @unique, body text)');
+  await s.run('put notes {key: "n", body: "red fox"}');
+  const locks = fakeLocks();
+  const Channel = globalThis.BroadcastChannel;
+  const wait = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const said = [];
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage(m) {
+      if (m.t === 'hello' || m.t === 'seed') said.push(`${m.t} ${m.c}`);
+      super.postMessage(m);
+    }
+  };
+  // The hello said again every 400 ms runs as it is asked to (`due`), counted.
+  const waiting = new Set();
+  globalThis.setTimeout = (f, ms, ...args) => {
+    if (ms !== 400) return wait(f, ms, ...args);
+    const t = { f, unref() {} };
+    waiting.add(t);
+    return t;
+  };
+  globalThis.clearTimeout = (t) => waiting.delete(t) || clear(t);
+  const due = async () => {
+    for (const t of [...waiting]) if (waiting.delete(t)) t.f();
+    await new Promise((r) => wait(r, 20));
+  };
+  const shapes = [{ collection: 'tasks', where: { status: 'open' }, key: 'key' }, { collection: 'notes', key: 'key' }];
+  let listed = false;
+  let a;
+  let b;
+  try {
+    a = await open(s.url, { leader: 'auto', locks, shapes });
+    await until(() => said.length === 2, 'its own seeds, told to every tab');
+    said.length = 0;
+    b = await open(s.url, {
+      leader: 'auto',
+      locks,
+      shapes,
+      onError: () => {},
+      // `notes` is not listed yet for the second tab: a node behind the first's.
+      fetch: async (u, init) => {
+        const r = await fetch(u, init);
+        if (listed || !String(u).endsWith('/collections')) return r;
+        return Response.json((await r.json()).filter((c) => c.name !== 'notes'));
+      },
+    });
+    const seeded = () => b.status().filter((x) => x.seeded).map((x) => x.collection);
+    await until(() => seeded().includes('tasks'), 'the rows it has room for', 30_000);
+    assert.deepEqual(said, ['hello tasks', 'seed tasks']);
+    for (let i = 0; i < 5; i++) await due();
+    assert.deepEqual(said, ['hello tasks', 'seed tasks'], 'nothing for a collection it cannot make');
+    listed = true;
+    b.setOnline(true);
+    await until(() => seeded().length === 2, 'the rows of the one made since', 30_000);
+    assert.deepEqual(said.slice(2), ['hello notes', 'seed notes']);
+    for (let i = 0; i < 5; i++) await due();
+    assert.equal(said.length, 4, 'nothing once it holds them all');
+    assert.deepEqual((await b.from('notes').rows()).map((r) => r.body), ['red fox']);
+    assert.equal(b.status()[0].leader, false, 'fed by the first');
+  } finally {
+    globalThis.BroadcastChannel = Channel;
+    globalThis.setTimeout = wait;
+    globalThis.clearTimeout = clear;
+    a?.close();
+    b?.close();
+    s.close();
+  }
+});
+
+// An older client kept no word of what it made a collection of (`_sync_schema`),
+// so nothing tells a listing that says the same: it is made again, and once.
+// The native core's is crates/fennec-abi/tests/sync.rs's.
+test('a replica an older client wrote has its collections made again once, at its next seed', opts, async () => {
+  const s = await server();
+  const local = await Fennec.open(wasm);
+  const asked = [];
+  // A resume is answered by a seed, as one past the server's change ring is.
+  const seeded = (u, init) => {
+    asked.push(new URL(u).pathname + (String(u).includes('since=') ? '?since' : ''));
+    return fetch(String(u).replace(/&since=\d+/, ''), init);
+  };
+  const again = async (asks, priority) => {
+    asked.length = 0;
+    const db = await open(s.url, { local, fetch: seeded });
+    try {
+      await until(() => asked.length >= asks && local.run('get _sync_schema').rows?.[0]?.sure, 'the listing looked at', 30_000);
+      await s.run("set tasks {priority: $1} where key = 'b'", [priority]);
+      await until(async () => (await db.from('tasks').where({ key: 'b' }).first())?.priority === priority, 'a change after it', 30_000);
+      return [...asked];
+    } finally {
+      db.close();
+    }
+  };
+  try {
+    const db = await open(s.url, { local });
+    await db.ready();
+    db.close();
+    local.run('drop collection _sync_schema');
+    const resumed = ['/tasks/changes?since', '/collections'];
+    assert.deepEqual(await again(4, 7), [...resumed, '/tasks/changes', '/collections'], 'made again, its own seed looked at too');
+    assert.deepEqual(await again(2, 8), resumed, 'looked at, and left as it is');
+  } finally {
+    local.close();
+    s.close();
+  }
+});
+
+// The leader finds by the listing alone what no stream told it, so nothing told
+// the tabs it feeds either: their `match` was refused beside one whose ran.
+test('an index made between the listing and the stream reaches the tab that leads and the one that follows', opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  let next = null;
+  const asked = { a: 0, b: 0 };
+  // As a migration's second statement does, it lands once the first had the listing read again.
+  const by = (tab) => async (u, init) => {
+    const r = await fetch(u, init);
+    if (!String(u).endsWith('/collections')) return r;
+    asked[tab]++;
+    const body = await r.text();
+    if (next) {
+      const q = next;
+      next = null;
+      await s.run(q);
+    }
+    return new Response(body, { status: r.status });
+  };
+  const a = await open(s.url, { leader: 'auto', locks, fetch: by('a') });
+  let b;
+  try {
+    await a.ready();
+    b = await open(s.url, { leader: 'auto', locks, fetch: by('b') });
+    await b.ready();
+    assert.deepEqual(asked, { a: 1, b: 1 });
+    next = 'create index on tasks (title) @text';
+    await s.run('alter collection tasks add field due int');
+    const found = (db) => {
+      try {
+        return db.local.run(`get tasks match title 'two' select key`).rows?.length === 1;
+      } catch {
+        return false;
+      }
+    };
+    await until(() => found(a) && found(b), 'the index in both', 30_000);
+    await until(() => a.status()[0].seeded && a.status()[0].connected, 'the stream open again', 30_000);
+    await s.run("set tasks {title: 'second', due: 7} where key = 'b'");
+    await until(async () => (await b.from('tasks').where({ key: 'b' }).first())?.due === 7, 'a change after it', 30_000);
+    assert.deepEqual(asked, { a: 4, b: 1 }, 'the change, its seed and the seed of the collection made again; the tab that follows asks nothing');
+  } finally {
+    a.close();
     b?.close();
     s.close();
   }
@@ -2676,6 +2847,14 @@ test("tabs that move to their account's election are seeded again by its leader"
   const s = await server();
   const locks = fakeLocks();
   const token = fakeJwt({ sub: 'alice', exp: 1 });
+  const hellos = [];
+  const Channel = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage(msg) {
+      if (msg.t === 'hello') hellos.push(msg.c);
+      super.postMessage(msg);
+    }
+  };
   const m = await open(s.url, { leader: 'auto', locks, token });
   await m.ready();
   const l = await open(s.url, { leader: 'auto', locks, persist: 'tabs' });
@@ -2693,7 +2872,10 @@ test("tabs that move to their account's election are seeded again by its leader"
       await until(async () => (await t.from('tasks').where('key', 'z').first())?.title === 'missed', `${name} was seeded by alice's leader`);
     }
     assert.deepEqual([m, l, f].map((t) => t.status()[0].leader), [true, false, false]);
+    // The leader that moved asked who leads there, and had no tab posted rows for it.
+    assert.ok(hellos.some((c) => c?.length === 0) && hellos.every(Array.isArray), JSON.stringify(hellos));
   } finally {
+    globalThis.BroadcastChannel = Channel;
     m.close();
     l.close();
     f.close();
