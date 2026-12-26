@@ -300,6 +300,16 @@ def test_modes_and_codes_are_checked(store):
         FennecVectorStore(embeddings, "ok", quant="pq")
 
 
+def test_a_name_read_with_its_line_break_is_the_collection_s_name():
+    """A name read from a file ends in one: kept in the name, a store nothing
+    was written to raised the 404 that names the collection without it."""
+    embeddings = VectorStoreIntegrationTests.get_embeddings()
+    for words in NOT_THERE:
+        store = FennecVectorStore(embeddings, "docs\n", client=Refusing(words))
+        assert store.collection == "docs"
+        assert store.similarity_search("x", k=2) == [] and store.delete()
+
+
 def test_a_store_nothing_was_written_to_is_empty_and_any_other_refusal_is_raised():
     """Another collection's 404, a rule's, read as an empty store."""
     embeddings = VectorStoreIntegrationTests.get_embeddings()
