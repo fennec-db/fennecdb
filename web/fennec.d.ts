@@ -320,14 +320,14 @@ type ChildKey<C extends Fields> = keyof Row<C> & string;
  * server and to the module alike, and refused past 64 bits; an answer's ints
  * are JavaScript's numbers either way.
  */
-export type Writable<T> = Sent<T> | Param<Sent<T>>;
+export type Writable<T> = Plain<T> | Param<Plain<T>>;
 
-type Sent<T> = Plain<T> | ([Json] extends [T] ? JsonSent : never);
+type Plain<T> = Sent<T> | ([Json] extends [T] ? JsonSent : never);
 
 /** A `json` field's value as it is written: `Json`, a `bigint` where a number goes. */
 type JsonSent = null | boolean | number | bigint | string | JsonSent[] | { [key: string]: JsonSent };
 
-type Plain<T> = T extends Timestamp
+type Sent<T> = T extends Timestamp
   ? Timestamp | string | number | Date
   : T extends Vector
     ? number[] | Float32Array
@@ -341,7 +341,7 @@ type Plain<T> = T extends Timestamp
       ? (number | bigint)[]
       : T;
 
-type Elem<T> = T extends readonly (infer U)[] ? U : never;
+type Elem<T> = T extends readonly (infer U)[] ? Sent<U> : never;
 
 /**
  * Fields of type `vector<N>`, `sparse<N>` or `geo` -- the only ones `near` accepts.
@@ -390,7 +390,7 @@ export interface Spec<T> {
   contains?: string;
   /** SQL's pattern: `%` for any run of characters, `_` for one. */
   like?: string;
-  has?: Plain<Elem<T>>;
+  has?: Elem<T>;
   /**
    * A list, or a query whose one column is the list: `from('customers')
    * .select('id').where(...)` runs once, before the outer query
@@ -473,7 +473,8 @@ export interface Computed {
  * it is null (`n: coalesce(n, 0) + $1`), worked out under the write lock --
  * increments from many clients all land.
  */
-export function inc(by?: number | bigint): Computed;
+export function inc(by?: number): Computed;
+export function inc(by: bigint): Computed;
 
 /**
  * A value as a FennecQL expression over the row, `?` placeholders bound to
@@ -871,7 +872,7 @@ export declare class Query<
   where<K extends keyof Row<F> & string>(
     field: K,
     op: 'has',
-    value: Plain<Elem<Row<F>[K]>>,
+    value: Elem<Row<F>[K]>,
   ): Query<F, P, L, Rel, At, Fa>;
   where<K extends keyof Row<F> & string>(
     field: K,

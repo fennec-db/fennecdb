@@ -502,8 +502,7 @@ export class Fennec {
     // First: it refuses a cycle in words, which `written` would follow.
     // Not `jsonOf`: the module reads an int no double holds as the double
     // it rounds to (`as_double`), and a look here cost every `run`. Beside
-    // a BigInt, which `JSON.stringify` throws at, every number goes as every
-    // digit of its int, and a space ahead tells the module so.
+    // a BigInt each goes as every digit, which a space ahead tells it.
     let text;
     try {
       text = JSON.stringify(json);
@@ -1218,7 +1217,7 @@ function written(v, what, within) {
   }
 }
 
-/** The BigInts `written` met, which an app's own `BigInt.prototype.toJSON` makes a text of. */
+/** The BigInts `written` met: `JSON.stringify` throws at none the app gave a `toJSON`. */
 let bigs = 0;
 
 /** One value `written` stops at; `at` its place in a list within a value (`sent`). */
@@ -2649,20 +2648,15 @@ function paced(res, c, ms) {
 /** A key's text, as the native core writes it: a text as it is, else its JSON. */
 const keyText = (k) => (typeof k === 'string' ? k : JSON.stringify(k));
 
-/**
- * `d`, its id and its shape's `key` the numbers a replica's rows are read
- * back with: by a BigInt, no write found its row again.
- */
+/** `d`, a BigInt its id or its shape's `key` the number a replica reads its row back by. */
 function numbered(d, key) {
-  if (typeof d?.id !== 'bigint' && typeof d?.[key] !== 'bigint') return d;
-  const out = { ...d };
-  for (const f of ['id', key]) {
-    const v = out[f];
+  for (const f of [key, 'id']) {
+    const v = d?.[f];
     if (typeof v !== 'bigint') continue;
-    out[f] = Number(v);
-    if (BigInt(out[f]) !== v) throw new FennecError(`${f} is ${v}, which no JavaScript number holds, and a replica finds its rows by numbers`);
+    d = { ...d, [f]: Number(v) };
+    if (BigInt(d[f]) !== v) throw new FennecError(`${f} is ${v}, which no JavaScript number holds, and a replica finds its rows by numbers`);
   }
-  return out;
+  return d;
 }
 
 /**

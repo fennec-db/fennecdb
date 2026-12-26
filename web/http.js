@@ -38,10 +38,9 @@ function keyed(key) {
 }
 
 /**
- * A token as requests carry it, null for none: the white space around it is
- * none of it, as a file read whole ends in a line break, and one no request
- * carries is refused where it is given, never shown. `fetch` wrote it whole in
- * a `TypeError`, and sent a letter outside ASCII as another byte.
+ * A token as requests carry it, null for none: without the white space around
+ * it, as a file read whole ends in a line break. One no request carries is
+ * refused, never shown, as `fetch`'s `TypeError` showed it.
  */
 export function tokenOf(token) {
   if (!token) return null;
@@ -160,10 +159,6 @@ export class FennecHttp {
    * `{ after: { seq, history } }`: a read answered from no earlier than
    * that position -- one another client's write answered, handed here --
    * home or near (`Fennec-After`, `Fennec-History`).
-   *
-   * A write sent again under its key whose first answer was more than the
-   * 64 KB the server keeps throws, its `status` 200: it landed, and the rows
-   * its `returning` asked for, or a call's, are to be read again.
    */
   async run(sql, params = [], opts = {}) {
     // The builder's own reads say theirs, by a mark no caller has.
@@ -183,7 +178,7 @@ export class FennecHttp {
     if (typeof body?.affected === 'number' && !Array.isArray(body.rows)) {
       return { kind: 'affected', count: body.affected, seq, history, replayed };
     }
-    // The server's note in the place of an answer it did not keep.
+    // The server's note in the place of an answer past the 64 KB it keeps.
     if (replayed && body?.idempotent) {
       throw refused({ status: 200 }, null, `the write landed the first time, and its rows are not kept: ${body.idempotent}`);
     }
@@ -233,8 +228,7 @@ export class FennecHttp {
    * and `replayed`: a reader elsewhere handed `{ seq, history }` reads
    * after the batch with `{ after }`. With `{ idempotencyKey }` a retry
    * after a timeout is answered as the first try was and writes nothing
-   * twice; where the first answer was more than the 64 KB the server keeps,
-   * `results` is empty and `note` says so in its words.
+   * twice; past the 64 KB kept of an answer, by a `note` and no `results`.
    *
    * A statement that stops it throws a `FennecError` whose `at` is that
    * statement's place (from 0), `status` the refusal's kind -- 412 a
@@ -263,7 +257,6 @@ export class FennecHttp {
       { ...opts, read: opts.read ?? built, [BUILT]: built },
     );
     const got = { results: body?.results ?? [], seq, history, replayed };
-    // Said nothing, `results[1].rows` broke on the retry alone.
     if (replayed && body?.idempotent) got.note = body.idempotent;
     return got;
   }
@@ -939,9 +932,8 @@ export const PROVED_MS = 20000;
 
 /**
  * Whether a refusal is the same however often it is asked: a token's (401),
- * one lapsed under an open stream too, which the server ends at its `exp`,
- * and that of what the server does not do (501), as a database in a Durable
- * Object has no streams. Asked again it was refused every 15 s for good.
+ * one lapsed under an open stream too, and that of what a server has not
+ * (501), as a Durable Object's database has no streams.
  */
 const stands = (err) => err?.status === 401 || err?.status === 501;
 

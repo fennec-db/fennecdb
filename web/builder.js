@@ -354,18 +354,17 @@ export function whole(n, what) {
  * `v`, no object, as JSON carries it. `JSON.stringify` writes `null` for a
  * NaN, an infinity, a function and a symbol, or leaves a member out: a null
  * nobody wrote, over the value it was stored on, and in a filter the rows
- * whose field is null -- `del docs where x != $1` was every row. A BigInt it
- * throws at: a number where one holds it, and past 2^53 itself, whose digits
- * `jsonOf` writes. `at` is its place in the list `what` names, a vector's or
- * a hole's, where no `null` is meant.
+ * whose field is null -- `del docs where x != $1` was every row. `at` is its
+ * place in the list `what` names, a vector's or a hole's, where no `null` is
+ * meant.
  */
 export function sent(v, what = 'value', at) {
   if (typeof v === 'number' ? v - v === 0 : typeof v === 'string' || typeof v === 'boolean' || v === null) return v;
-  return wideOr(v, what, at);
+  return unsent(v, what, at);
 }
 
-/** What `sent` does not pass as it is: a BigInt, or none of JSON's. */
-function wideOr(v, what, at) {
+/** What JSON has no text for: a BigInt, a number where one holds it, else for `jsonOf`; the rest refused. */
+function unsent(v, what, at) {
   const place = at === undefined ? '' : `[${at}]`;
   if (typeof v === 'bigint') {
     if (Number.isSafeInteger(Number(v))) return Number(v);
@@ -526,12 +525,11 @@ const MARK = '\u0000fennec-int:';
 const MARKED = /"\\u0000fennec-int:(-?\d+)"/g;
 
 /**
- * `v` as `JSON.stringify` writes it, but a `wide` number and a BigInt as
- * every digit of its int: what a server is sent. `holds` says whether `v`
- * has one; else it is walked, once `JSON.stringify` has refused a cycle. A
- * replacer cannot write a number's text, so it writes a mark the text then
- * loses; a text or a key starting with the mark keeps `JSON.stringify`'s
- * text.
+ * `v` as `JSON.stringify` writes it, but a `wide` number or a BigInt as every
+ * digit of its int: what a server is sent. `holds` says whether `v` has one;
+ * else it is walked, once `JSON.stringify` has refused a cycle. A replacer
+ * cannot write a number's text, so it writes a mark the text then loses; a
+ * text or a key starting with the mark keeps `JSON.stringify`'s text.
  */
 export function jsonOf(v, holds) {
   if (!holds) {
@@ -539,13 +537,13 @@ export function jsonOf(v, holds) {
       const text = JSON.stringify(v);
       if (holds === false || !holdsWide([v])) return text;
     } catch {
-      // A BigInt, or a cycle, refused again below.
+      // A BigInt; a cycle throws again.
     }
   }
   let clash = false;
   const marked = JSON.stringify(v, function (k, x) {
     if (k.startsWith(MARK) || (typeof x === 'string' && x.startsWith(MARK))) clash = true;
-    // The value as held: a `BigInt.prototype.toJSON` of the app's makes `x` a text.
+    // Not `x`, a text where the app gave BigInt a `toJSON`.
     if (typeof this[k] === 'bigint') return MARK + this[k];
     return typeof x === 'number' && wide(x) ? MARK + BigInt(x) : x;
   });

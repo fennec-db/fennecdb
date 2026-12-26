@@ -57,7 +57,8 @@ type Article = {
 };
 type Review = { product_id: number; stars: number; text: string };
 type Place = { name: string; loc: Point | null };
-type Schema = { articles: Article; reviews: Review; places: Place };
+type Counted = { days: number[] | null; n: number | null };
+type Schema = { articles: Article; reviews: Review; places: Place; counted: Counted };
 
 const expect = <T>(value: T): T => value;
 
@@ -295,8 +296,11 @@ export async function local(bytes: Uint8Array, module: WebAssembly.Module) {
   await db.from('articles').where('year', big).orWhere('year', 'in', [big, 2024]).update({ year: inc(big) });
   expect<number | null>((await db.from('articles').where({ year: { gte: big, not: 3n } }).rows())[0].year);
   db.from('articles').where('year', '>', param(big)).toDelete({ require: 1 });
+  db.from('counted').where('days', 'has', big).where({ days: { has: 3 } }).toUpdate({ days: [big, 1], n: null });
   // @ts-expect-error -- a text field takes no bigint
   db.from('articles').where('title', big);
+  // @ts-expect-error -- nor a list of texts
+  db.from('articles').where('tags', 'has', big);
   // @ts-expect-error -- a count is a number
   db.from('articles').limit(10n);
   expect<number>(await db.from('articles').where('id', 1).delete({ require: 1 }));

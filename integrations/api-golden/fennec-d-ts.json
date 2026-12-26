@@ -29,6 +29,9 @@
     "history": [
      "history: string | null"
     ],
+    "note": [
+     "note?: string"
+    ],
     "replayed": [
      "replayed: boolean"
     ],
@@ -1636,7 +1639,8 @@
   "inc": {
    "kind": "function",
    "declarations": [
-    "function inc(by?: number): Computed"
+    "function inc(by?: number): Computed",
+    "function inc(by: bigint): Computed"
    ]
   },
   "last": {
