@@ -529,11 +529,11 @@ is on the path of an answer with no length alone, which no request with
 one takes, and a stream of a node's own is copied as it was. The
 router's own calls to a node still take no answer without a length
 ([pooled connections](#pooled-connections)). A node of a later 1.x puts
-none of its own into chunks for that: a router before 1.0.0 passes the
-framing on, and a replica, an archiver and a backup read none in a
-primary's stream (`replication::read_head`), so one behind such a proxy
-does not come up. Held by
-`an_answer_a_proxy_put_into_chunks_goes_on_without_them`.
+none of its own into chunks for that: a router of a release before 1.0.0
+passes the framing on, and a replica of one takes it for a message ([the
+follower's
+steps](replication.md#the-followers-steps-and-the-streams-turn)). Held
+by `an_answer_a_proxy_put_into_chunks_goes_on_without_them`.
 
 **Cost.** Under the ceiling nothing changed: the comparison of the length
 `answer_out` reads anyway, on a path it takes for every forward. The copy

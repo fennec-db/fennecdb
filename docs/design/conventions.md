@@ -684,7 +684,7 @@ outside the workspace; its seeds are fennec-wire's test certificates and
 a certificate's shape for each signature algorithm the walk tells
 apart) and `stream` (a primary's
 answer as a replica, `fennec archive` and `fennec backup` read it --
-`replication::read_head`, each message held to its kind's bound,
+`replication::past_head`, out of a proxy's chunks too, each message held to its kind's bound,
 `read_message`, and decoded, `Receiver::receive`, an image its hello
 promised taken as the follower takes one, `loaded`, and adopted by a copy
 mapped as a server's, `Database::adopt`'s `repoint` and `rebind` -- and a
@@ -1682,7 +1682,7 @@ fennec-http's `replication.rs`, fennec-archive's `node_archive.rs` and the wire'
 `client.rs` mix reading with a feed, a session or a connection, and deny
 it on each reading function or `impl`: a primary's and a node's messages
 (`read_head`, `kind_head`, `kind_body`, `read_kind`, `grown`, `decode`,
-`Receiver::receive`, `answered`, `taken_of`, `passed_over`, `arrived`,
+`Receiver::receive`, `past_head`, `taken_of`, `passed_over`, `arrived`,
 `loaded`, `read_answer`, `read_each`, `peer_words_within`), a follower's
 session and the lag its primary's stamps set (`Follower::session`,
 `Lag`), the feed's answers to a reader's place and the times a `W`

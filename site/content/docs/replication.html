@@ -45,6 +45,11 @@ curl -X POST replica:8081/_replication/promote -H "Authorization: Bearer $REPL"
     roots, or against the CAs of <code>--tls-ca &lt;pem&gt;</code> in their place
     for a private CA, and a certificate refused is refused before the token is
     sent (<a href="/docs/server#dialing-https">Dialing HTTPS</a>).</li>
+  <li><b>A proxy may stand between the two</b>: a platform's front, a service
+    mesh, Caddy or nginx on their defaults. <code>fennec archive</code> and
+    <code>fennec backup</code> read through one as a replica does. Releases
+    before 1.0.0-rc.2 did not, and say <code>a message of a kind none is sent
+    of</code>.</li>
 </ul>
 
 <details class="deep"><summary>What a replica is and answers</summary>

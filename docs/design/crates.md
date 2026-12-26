@@ -630,8 +630,8 @@ dials by `dial`. No code of fennec-http called the moved files but
 `node_archive.rs`, which moved with them, so nothing needed a seam: what
 the archive takes from fennec-http was widened from `pub(crate)` to `pub`
 -- the stream's bounds (`MESSAGE`, `LONGEST`, `SHORT`, `SILENCE`,
-`VERSION`) and readers (`read_head`, `read_kind`, `kind_head`, `u64_at`,
-`answered`, `taken_of`, `passed_over`, `connect`), `Upstream`'s address
+`VERSION`) and readers (`past_head`, `read_kind`, `kind_head`, `u64_at`,
+`taken_of`, `passed_over`, `connect`), `Upstream`'s address
 and token, `Moment`'s clock and `conn::open_to` -- and nothing else.
 `fennec-server` (`--archive-to`, `--restore-from`), the shell (its
 `backup` feature) and the fuzzer link it. `tools/deps_check.py`'s `ABOVE`

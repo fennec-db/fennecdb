@@ -54,7 +54,8 @@ pub mod bucket;
 use crate::archive::{Archive, Incoming, Parent, Took, Writer};
 use crate::seal::Key;
 use fennec_core::history::History;
-use fennec_http::replication::{self, kind_head, read_head, read_kind, u64_at, Upstream, MESSAGE};
+use fennec_http::http::answer::Body;
+use fennec_http::replication::{self, kind_head, read_kind, u64_at, Upstream, MESSAGE};
 use fennec_http::tenants::{a_device, shaped};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -892,9 +893,8 @@ pub(crate) fn open(upstream: &Upstream, places: &str) -> io::Result<Receiver> {
     );
     // Head and body in one write: over TLS, one plaintext.
     fennec_http::http::write_parts(&mut s, request.as_bytes(), places.as_bytes())?;
-    let mut r = BufReader::with_capacity(MESSAGE + 64, s);
-    let (status, length) = read_head(&mut r)?;
-    replication::answered(&mut r, status, length, "node")?;
+    let r = BufReader::with_capacity(MESSAGE + 64, s);
+    let r = replication::past_head(r, "the node")?;
     Ok(Receiver { r, unread: 0 })
 }
 
@@ -911,7 +911,7 @@ fn node_sends(tag: u8) -> Option<u64> {
     }
 }
 
-pub(crate) struct Receiver<R = BufReader<fennec_http::dial::Stream>> {
+pub(crate) struct Receiver<R = Body<BufReader<fennec_http::dial::Stream>>> {
     r: R,
     /// The bytes of an image a hello announced that are still on the
     /// stream: passed over before the next message, where nothing took them
@@ -936,8 +936,7 @@ pub fn read_answer(r: &mut impl BufRead) -> (usize, io::Error) {
 
 #[deny(clippy::arithmetic_side_effects)]
 fn read_each(r: &mut impl BufRead, n: &mut usize) -> io::Result<std::convert::Infallible> {
-    let (status, length) = read_head(r)?;
-    replication::answered(r, status, length, "node")?;
+    let r = replication::past_head(r, "the node")?;
     let mut rx = Receiver { r, unread: 0 };
     loop {
         rx.receive()?;

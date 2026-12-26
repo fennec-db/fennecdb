@@ -177,6 +177,99 @@ fn write_some(node: &Node, from: usize, n: usize) {
     }
 }
 
+/// A proxy that speaks HTTP/1.1 to both sides, as a platform's front, a
+/// service mesh and Caddy do: an answer of no length goes on in chunks of
+/// `piece` bytes at most, its connection kept open past its end, and any
+/// other as it came. Its address.
+fn front(to: &str, piece: usize) -> String {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    let to = to.to_string();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let (Ok(mut c), Ok(mut up)) = (c, TcpStream::connect(&to)) else {
+                continue;
+            };
+            let (mut asking, mut asked) = (c.try_clone().unwrap(), up.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut asking, &mut asked);
+                let _ = asked.shutdown(std::net::Shutdown::Both);
+            });
+            std::thread::spawn(move || {
+                let (mut got, mut buf) = (Vec::new(), vec![0u8; piece]);
+                let end = loop {
+                    if let Some(i) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i + 4;
+                    }
+                    match up.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                };
+                let head = String::from_utf8(got[..end].to_vec()).unwrap();
+                if head.to_ascii_lowercase().contains("\r\ncontent-length:") {
+                    let _ = c.write_all(&got).map(|_| std::io::copy(&mut up, &mut c));
+                    return;
+                }
+                let framed = head.trim_end().to_string() + "\r\nTransfer-Encoding: chunked\r\n\r\n";
+                if c.write_all(framed.as_bytes()).is_err() {
+                    return;
+                }
+                let mut rest = got.split_off(end);
+                loop {
+                    for p in rest.chunks(piece) {
+                        let chunk = [format!("{:x}\r\n", p.len()).as_bytes(), p, b"\r\n"].concat();
+                        if c.write_all(&chunk).is_err() {
+                            return;
+                        }
+                    }
+                    match up.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => rest = buf[..n].to_vec(),
+                    }
+                }
+                let _ = c.write_all(b"0\r\n\r\n");
+                // Open still, as a proxy keeps it, until its client goes.
+                let _ = c.read(&mut buf);
+            });
+        }
+    });
+    addr
+}
+
+/// Through a proxy that puts every body of no length into chunks, which
+/// each front of a platform and a service mesh is, a replica takes its
+/// primary's image and its writes, is told of its end as of a connection's,
+/// and compares digests. The first chunk's size was read as a message,
+/// `a message of a kind none is sent of (55)`, and the replica asked again
+/// for good.
+#[test]
+fn a_replica_follows_through_a_proxy_that_answers_in_chunks() {
+    for piece in [1, 100, 1 << 16] {
+        let d = dir(&format!("proxied-{piece}"));
+        let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
+        assert_eq!(query(&p, SCHEMA).0, 200);
+        write_some(&p, 0, 20);
+        let through = front(&format!("127.0.0.1:{}", p.port), piece);
+        let port = through.rsplit_once(':').unwrap().1.parse().unwrap();
+        let r = replica(&d.join("r.fennec"), port);
+        caught_up(&r, &p);
+        write_some(&p, 20, 5);
+        caught_up(&r, &p);
+        let all = "get items select name, n order id";
+        assert_eq!(rows(&r, all), rows(&p, all));
+        let f = r.follower.as_ref().unwrap();
+        let (status, digest) = f.ask_digest().unwrap();
+        let direct = http(p.port, "GET", "/_replication/digest", Some(TOKEN), "");
+        assert_eq!((status, String::from_utf8(digest).unwrap()), direct);
+        // A read waiting for the next chunk's size ends as any does.
+        halt(f);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
 const SCHEMA: &str =
     "create collection items (name text @text, n int @sorted, e vector<3> @hnsw(cosine))";
 

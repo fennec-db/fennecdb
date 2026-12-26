@@ -7,7 +7,8 @@
 //! to the comparison's own thread -- and how the last comparison came out,
 //! for the status and `/_metrics`.
 
-use super::{connect, lineage_of, lock, read_head_seq, Follower, Link, Watched, SILENCE};
+use super::{connect, lineage_of, lock, read_head, Follower, Head, Link, Watched, SILENCE};
+use crate::http::answer::Body;
 use fennec_core::engine::{records_through, Pinned};
 use fennec_core::prelude::Database;
 use std::io::{self, BufRead, BufReader, Write};
@@ -122,8 +123,13 @@ impl Follower {
         // Read as the stream's answer is, its readers' code shared: a
         // reader of its own was 3.3 KB of the server's text (arm64).
         let mut r = BufReader::new(Watched { s, stop: None });
-        let mut seq = None;
-        let (status, length) = read_head_seq(&mut r, &mut seq)?;
+        let Head {
+            status,
+            length,
+            chunked,
+            seq,
+        } = read_head(&mut r)?;
+        let mut r = Body::of(r, chunked, "the primary");
         // The change the answer is of comes in its head, before the
         // primary's walk, which reads every document: the copy is waited
         // for from here, its follower landing on meanwhile. Waited for once

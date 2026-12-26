@@ -1,7 +1,9 @@
 //! An HTTP/1.x answer read off a connection this process dialed: its head,
 //! held to [`MAX_HEAD`] bytes and [`MAX_FIELDS`] fields, and its body, by
 //! its length or its chunks, held to what the request expects -- never read
-//! to the connection's close, never past the most its caller takes. A
+//! to the connection's close, never past the most its caller takes; and a
+//! stream's body as it comes, out of the chunks a proxy put it into
+//! ([`Body`]), which a replica reads its primary's through. A
 //! parser of untrusted bytes: whoever answers at an address is read here,
 //! fennec-bucket's S3 store first (its `bucket_answer` fuzz target reaches
 //! every line of this file).
@@ -26,7 +28,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::fmt;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 
 /// The most a head may hold, its status line and fields together, and
 /// the most a chunked body's extensions and trailers may hold together.
@@ -362,6 +364,57 @@ fn spend(spare: usize, n: usize, who: &str) -> io::Result<usize> {
     spare.checked_sub(n).ok_or_else(|| spent(who))
 }
 
+/// The line of the next chunk's size, read into `buf` ([`chunk_size`]).
+fn size_line<R: BufRead>(
+    r: &mut R,
+    buf: &mut Vec<u8>,
+    spare: &mut usize,
+    who: &str,
+) -> io::Result<u64> {
+    line(r, buf, MAX_CHUNK_LINE, Line::Size, who)?;
+    chunk_size(buf, spare, who)
+}
+
+/// The CRLF after a chunk's data.
+fn chunk_end<R: BufRead>(r: &mut R, who: &str) -> io::Result<()> {
+    let mut end = [0u8; 2];
+    r.read_exact(&mut end).map_err(|e| match e.kind() {
+        io::ErrorKind::UnexpectedEof => cut(who, "its answer"),
+        _ => e,
+    })?;
+    match &end {
+        b"\r\n" => Ok(()),
+        [b'\n', _] => Err(bad(who, "ends a line of its chunks in a bare LF")),
+        _ => Err(bad(who, "has a chunk longer than its size")),
+    }
+}
+
+/// The trailer after the last chunk: fields to an empty line, each a
+/// field, within the budget `spare` the extensions left; dropped.
+fn trailer<R: BufRead>(
+    r: &mut R,
+    buf: &mut Vec<u8>,
+    mut spare: usize,
+    who: &str,
+) -> io::Result<()> {
+    for _ in 0..=MAX_FIELDS {
+        // A line within what is left, its CRLF counted: at most
+        // MAX_HEAD + 2.
+        let n = line(r, buf, spare.saturating_add(2), Line::Trailer, who)?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        spare = spend(spare, n, who)?;
+        if buf[0] == b' ' || buf[0] == b'\t' || field_of(buf).is_none() {
+            return Err(bad(who, "has a trailer that is no field"));
+        }
+    }
+    Err(bad(
+        who,
+        format_args!("has more than {MAX_FIELDS} trailer fields"),
+    ))
+}
+
 /// The body framed by `framing` into `out`, refused once it would pass
 /// `most` bytes -- by its length before a byte of it is read, by its
 /// chunks as they come: how many bytes it held. A chunked body's
@@ -394,46 +447,139 @@ pub fn read_body<R: BufRead>(
             let mut spare = MAX_HEAD;
             let mut buf = Vec::with_capacity(32);
             loop {
-                line(r, &mut buf, MAX_CHUNK_LINE, Line::Size, who)?;
-                let size = chunk_size(&buf, &mut spare, who)?;
+                let size = size_line(r, &mut buf, &mut spare, who)?;
                 if size == 0 {
-                    break;
+                    trailer(r, &mut buf, spare, who)?;
+                    return Ok(total);
                 }
                 total = match total.checked_add(size) {
                     Some(t) if t <= most => t,
                     _ => return Err(past(total.saturating_add(size))),
                 };
                 copy(r, size, out, who)?;
-                let mut end = [0u8; 2];
-                r.read_exact(&mut end).map_err(|e| match e.kind() {
-                    io::ErrorKind::UnexpectedEof => cut(who, "its answer"),
-                    _ => e,
-                })?;
-                match &end {
-                    b"\r\n" => {}
-                    [b'\n', _] => return Err(bad(who, "ends a line of its chunks in a bare LF")),
-                    _ => return Err(bad(who, "has a chunk longer than its size")),
-                }
+                chunk_end(r, who)?;
             }
-            // The trailer: fields to an empty line, each a field, within
-            // the budget the extensions left; dropped.
-            for _ in 0..=MAX_FIELDS {
-                // A line within what is left, its CRLF counted: at most
-                // MAX_HEAD + 2.
-                let n = line(r, &mut buf, spare.saturating_add(2), Line::Trailer, who)?;
-                if buf.is_empty() {
-                    return Ok(total);
-                }
-                spare = spend(spare, n, who)?;
-                if buf[0] == b' ' || buf[0] == b'\t' || field_of(&buf).is_none() {
-                    return Err(bad(who, "has a trailer that is no field"));
-                }
-            }
-            Err(bad(
-                who,
-                format_args!("has more than {MAX_FIELDS} trailer fields"),
-            ))
         }
+    }
+}
+
+/// What follows an answer's head, read off `r` as it comes: as it is, or
+/// out of the chunks a proxy put it into. For what takes its answer by
+/// pieces of its own -- a replica its primary's stream a message at a time
+/// -- where [`read_body`] copies one whole. The framing is held as that
+/// holds it: the last chunk is the end, read as a connection's is, and a
+/// connection that ends before it is `UnexpectedEof`.
+pub struct Body<R> {
+    r: R,
+    /// `None`: as it comes.
+    chunks: Option<Box<Chunks>>,
+}
+
+/// Where in its chunks a [`Body`] is read.
+struct Chunks {
+    /// What the chunk being read has left.
+    left: u64,
+    /// What extensions and trailers may hold yet.
+    spare: usize,
+    /// A chunk was read, whose CRLF comes before the next one's size.
+    begun: bool,
+    /// The last chunk was read, and its trailer.
+    over: bool,
+    buf: Vec<u8>,
+    /// Whose answer it is, in a refusal.
+    who: &'static str,
+}
+
+impl Chunks {
+    /// Past the chunk read to its end to the next one's data: `false` at
+    /// the last one, which holds none.
+    #[cold]
+    #[inline(never)]
+    fn next(&mut self, mut r: &mut dyn BufRead) -> io::Result<bool> {
+        if self.over {
+            return Ok(false);
+        }
+        if std::mem::replace(&mut self.begun, true) {
+            chunk_end(&mut r, self.who)?;
+        }
+        self.left = size_line(&mut r, &mut self.buf, &mut self.spare, self.who)?;
+        if self.left == 0 {
+            trailer(&mut r, &mut self.buf, self.spare, self.who)?;
+            self.over = true;
+        }
+        Ok(!self.over)
+    }
+}
+
+impl<R: BufRead> Body<R> {
+    /// The body `r` stands at the beginning of, `who`'s, in chunks where
+    /// its head named them.
+    pub fn of(r: R, chunked: bool, who: &'static str) -> Body<R> {
+        let chunks = chunked.then(|| {
+            Box::new(Chunks {
+                left: 0,
+                spare: MAX_HEAD,
+                begun: false,
+                over: false,
+                buf: Vec::with_capacity(32),
+                who,
+            })
+        });
+        Body { r, chunks }
+    }
+}
+
+impl<R: BufRead> Read for Body<R> {
+    #[inline]
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.chunks.is_none() {
+            return self.r.read(out);
+        }
+        let mut got = self.fill_buf()?;
+        let n = got.read(out)?;
+        self.consume(n);
+        Ok(n)
+    }
+
+    /// As it comes, the reader's own, which a buffer answers with a copy.
+    #[inline]
+    fn read_exact(&mut self, mut out: &mut [u8]) -> io::Result<()> {
+        if self.chunks.is_none() {
+            return self.r.read_exact(out);
+        }
+        while !out.is_empty() {
+            match self.read(out) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => out = &mut out[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<R: BufRead> BufRead for Body<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        let Some(c) = &mut self.chunks else {
+            return self.r.fill_buf();
+        };
+        if c.left == 0 && !c.next(&mut self.r)? {
+            return Ok(&[]);
+        }
+        let got = self.r.fill_buf()?;
+        if got.is_empty() {
+            return Err(cut(c.who, "a body"));
+        }
+        let most = usize::try_from(c.left).map_or(got.len(), |l| l.min(got.len()));
+        Ok(&got[..most])
+    }
+
+    fn consume(&mut self, n: usize) {
+        if let Some(c) = &mut self.chunks {
+            c.left = c.left.saturating_sub(n as u64);
+        }
+        self.r.consume(n);
     }
 }
 
@@ -622,6 +768,97 @@ mod tests {
         let mut held = Held::new(3, "the server");
         assert!(held.write_all(b"abcd").is_err());
         assert!(held.write_all(b"abc").is_ok());
+    }
+
+    /// A stream read as it comes ([`Body`]) is what [`read_body`] copies out
+    /// of the same chunks, whatever its reader asks at a time and however
+    /// few bytes the connection gives one: a piece goes on before the next
+    /// chunk's size is waited for, the last chunk is the end, and what
+    /// stands after it stays in the reader; every framing `read_body`
+    /// refuses is refused, and a connection ended before the last chunk is
+    /// no end. With no chunks it is the reader as it was.
+    #[test]
+    fn a_stream_in_chunks_reads_as_it_comes() {
+        /// Bytes given a few at a time, an error where they end: a
+        /// connection with nothing more to read yet.
+        struct Slow<'a>(&'a [u8], usize);
+        impl Read for Slow<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                if self.0.is_empty() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                let n = self.1.min(out.len()).min(self.0.len());
+                out[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let wire =
+            b"3;x=y\r\nabc\r\n2 ;a=b\r\nde\r\n000a\r\n0123456789\r\n0\r\nTrailer: t\r\n\r\nHTTP";
+        let whole = b"abcde0123456789";
+        for step in [1, 2, 3, 7, 64] {
+            for ask in [1, 2, 5, 64] {
+                let r = io::BufReader::with_capacity(step, Slow(wire, step));
+                let mut b = Body::of(r, true, "the server");
+                let mut got = Vec::new();
+                loop {
+                    let mut out = vec![0u8; ask];
+                    match b.read(&mut out).unwrap() {
+                        0 => break,
+                        n => got.extend_from_slice(&out[..n]),
+                    }
+                }
+                assert_eq!(got, whole, "{step} {ask}");
+                // The end stays one, and what follows is not read.
+                assert_eq!(b.read(&mut [0; 4]).unwrap(), 0);
+                let mut after = [0; 4];
+                b.r.read_exact(&mut after).unwrap();
+                assert_eq!(&after, b"HTTP");
+            }
+        }
+        // A piece is handed on with nothing past it there yet.
+        let mut b = Body::of(
+            io::BufReader::new(Slow(b"3\r\nabc", 64)),
+            true,
+            "the server",
+        );
+        let mut three = [0; 3];
+        b.read_exact(&mut three).unwrap();
+        assert_eq!(&three, b"abc");
+        assert_eq!(
+            b.read(&mut three).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let read = |wire: &str| {
+            let mut got = Vec::new();
+            (Body::of(wire.as_bytes(), true, "the server").read_to_end(&mut got)).map(|_| got)
+        };
+        for wire in [
+            "3\r\nabcd\r\n0\r\n\r\n",
+            "zz\r\n",
+            "FFFFFFFFFFFFFFFFF\r\n",
+            "1\r\na\n0\r\n\r\n",
+            "5x\r\nhello\r\n0\r\n\r\n",
+            "1\r\na\r\n0\r\nno colon\r\n\r\n",
+        ] {
+            let e = read(wire).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{wire:?}: {e}");
+            assert!(body(Framing::Chunked, wire, 1 << 20).is_err(), "{wire:?}");
+        }
+        for cut in [
+            "",
+            "3",
+            "3\r\nab",
+            "1\r\na",
+            "1\r\na\r\n",
+            "1\r\na\r\n0\r\n",
+        ] {
+            let e = read(cut).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof, "{cut:?}: {e}");
+        }
+        let mut plain = Vec::new();
+        (Body::of(&b"3\r\nabc"[..], false, "the server").read_to_end(&mut plain)).unwrap();
+        assert_eq!(plain, b"3\r\nabc");
     }
 
     /// Chunks are read as the server reads a request's: a size of hex
