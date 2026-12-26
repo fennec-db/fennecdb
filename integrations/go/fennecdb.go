@@ -489,35 +489,21 @@ func (c *Client) Exec(ctx context.Context, text string, params ...any) (Result, 
 	return r, nil
 }
 
-// resultOf reads a write's answer: {"affected": n}, {"message": ...}, or
-// the rows a write with returning answered, a bare array.
+// resultOf reads a write's answer -- {"affected": n}, {"message": ...} --
+// or the rows a write with returning, or a call's last read, answered, and
+// what a facet clause counted beside them.
 func resultOf(raw []byte) (Result, error) {
 	var r Result
-	if t := bytes.TrimSpace(raw); len(t) > 0 && t[0] == '[' {
-		rows, err := rowsOf(raw)
-		if err != nil {
-			return r, err
-		}
-		if rows == nil {
-			rows = []Row{}
-		}
-		r.Rows, r.Affected = rows, int64(len(rows))
-		return r, nil
+	rows, facets, answer := split(raw)
+	if !answer {
+		err := json.Unmarshal(raw, &r)
+		return r, err
 	}
-	// A read that asked for facets answers its rows and their counts.
-	if rows, facets, err := split(raw); err == nil && facets != nil {
-		var out []Row
-		if err := json.Unmarshal(rows, &out); err != nil {
-			return r, err
-		}
-		if out == nil {
-			out = []Row{}
-		}
-		r.Rows, r.Facets, r.Affected = out, facets, int64(len(out))
-		return r, nil
+	if err := json.Unmarshal(rows, &r.Rows); err != nil {
+		return Result{}, err
 	}
-	err := json.Unmarshal(raw, &r)
-	return r, err
+	r.Facets, r.Affected = facets, int64(len(r.Rows))
+	return r, nil
 }
 
 // Call runs the named statement name with args, an object of values by
@@ -804,31 +790,31 @@ func (c *Client) headers(req *http.Request) {
 	}
 }
 
-// split is an answer's rows, as their JSON, and its facets: a query that
-// asked for facets answers {"rows": [...], "facets": {...}}, any other the
-// bare array -- or, for a write or a create, one object, which is one row.
-func split(raw []byte) (json.RawMessage, Facets, error) {
+// split is an answer's rows, as their JSON, its facets, and whether it is an
+// answer: a query that asked for facets answers {"rows": [...], "facets":
+// {...}}, any other the bare array -- or, for a write or a create, one
+// object, which is one row.
+func split(raw []byte) (rows json.RawMessage, facets Facets, answer bool) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {
-		return raw, nil, nil
+		return raw, nil, true
 	}
-	var both struct {
+	var body struct {
 		Rows   json.RawMessage `json:"rows"`
-		Facets *Facets         `json:"facets"`
+		Facets Facets          `json:"facets"`
 	}
-	// Only the two keys together: an object of a write's is a row, and so
-	// is one that merely holds a "rows" field of its own.
-	if err := json.Unmarshal(raw, &both); err == nil && both.Facets != nil && len(both.Rows) > 0 && both.Rows[0] == '[' {
-		return both.Rows, *both.Facets, nil
+	// Rows that are a list make an object an answer, whatever a later
+	// server says beside them: asked for facets too, one given a page's
+	// token was one row holding the whole of it, and a Call's no rows and
+	// no error. An object of a write's holds no such list, and is a row.
+	if err := json.Unmarshal(raw, &body); err == nil && len(body.Rows) > 0 && body.Rows[0] == '[' {
+		return body.Rows, body.Facets, true
 	}
-	return append(append([]byte{'['}, raw...), ']'), nil, nil
+	return append(append([]byte{'['}, raw...), ']'), nil, false
 }
 
 func answerOf(raw []byte) (Answer, error) {
-	rows, facets, err := split(raw)
-	if err != nil {
-		return Answer{}, err
-	}
+	rows, facets, _ := split(raw)
 	var a Answer
 	if err := json.Unmarshal(rows, &a.Rows); err != nil {
 		return Answer{}, fmt.Errorf("fennecdb: the answer is not rows: %w", err)
@@ -843,10 +829,7 @@ func rowsOf(raw []byte) ([]Row, error) {
 }
 
 func rowsAs[T any](raw []byte) ([]T, error) {
-	rows, _, err := split(raw)
-	if err != nil {
-		return nil, err
-	}
+	rows, _, _ := split(raw)
 	var out []T
 	if err := json.Unmarshal(rows, &out); err != nil {
 		return nil, fmt.Errorf("fennecdb: the answer is not rows: %w", err)

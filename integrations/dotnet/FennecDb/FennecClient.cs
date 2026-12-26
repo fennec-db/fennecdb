@@ -230,7 +230,7 @@ public sealed partial class FennecClient : IDisposable
         var (body, head) = await RunAsync(query, parameters, cancellationToken).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(body);
         // A write with returning answers the rows it wrote.
-        if (doc.RootElement.ValueKind == JsonValueKind.Array)
+        if (doc.RootElement.ValueKind == JsonValueKind.Array || Answer.IsAnswer(doc.RootElement))
         {
             var rows = AnswerOf(body).Rows;
             return new ExecResult(rows.Count, null, head.Seq, head.Replayed, rows);
@@ -281,7 +281,7 @@ public sealed partial class FennecClient : IDisposable
         using var doc = JsonDocument.Parse(body);
         var r = doc.RootElement;
         // Rows: a bare array, or {"rows": [...], "facets": {...}} when the last statement asked facets.
-        if (r.ValueKind == JsonValueKind.Array || (r.ValueKind == JsonValueKind.Object && r.TryGetProperty("rows", out _)))
+        if (r.ValueKind == JsonValueKind.Array || Answer.IsAnswer(r))
         {
             var rows = AnswerOf(body).Rows;
             return new ExecResult(rows.Count, null, head.Seq, head.Replayed, rows);

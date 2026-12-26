@@ -158,7 +158,8 @@ export class FennecHttp {
     // The endpoint returns rows as a plain array; the builder expects `{rows}`.
     // A write's (`returning`) says the change it left the database at too.
     if (Array.isArray(body)) return seq === null ? { rows: body } : { rows: body, seq, history, replayed };
-    if (body && typeof body.affected === 'number') {
+    // A list of rows is the answer, whatever a later server says beside it.
+    if (typeof body?.affected === 'number' && !Array.isArray(body.rows)) {
       return { kind: 'affected', count: body.affected, seq, history, replayed };
     }
     return body;

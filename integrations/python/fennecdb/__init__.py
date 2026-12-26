@@ -1070,9 +1070,12 @@ def _faceted(answer: Any) -> Any:
     """A `/query` answer as it came, but for a query that asked facets:
     the server sends `{"rows": [...], "facets": {...}}` for it rather than
     the bare array, and that becomes `Rows` -- a list of the rows, as every
-    other read answers, with the counts as its `facets`. A `/batch` answer
-    is left as it came, each read's result `{"rows": ..., "facets": ...}`."""
-    if isinstance(answer, dict) and "facets" in answer and isinstance(answer.get("rows"), list):
+    other read answers, with the counts as its `facets`. So does any object
+    whose `rows` is a list, whatever a later server says beside them: asked
+    for `facets` too, one given a page's token was a dict where every other
+    read answers a list. A `/batch` answer is left as it came, each read's
+    result `{"rows": ..., "facets": ...}`."""
+    if isinstance(answer, dict) and isinstance(answer.get("rows"), list):
         return _rows(answer)
     return answer
 

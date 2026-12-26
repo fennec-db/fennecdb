@@ -26,8 +26,8 @@ public sealed record Answer(IReadOnlyList<JsonElement> Rows, IReadOnlyDictionary
 
     /// <summary>An answer as the server writes it: a bare array of rows, <c>{"rows": [...], "facets": {...}}</c>
     /// when the query asked facets -- what <c>/query</c> answers, and each rows item of a batch's
-    /// <see cref="BatchResult.Results"/>. Any other object, a write's <c>{"affected": n}</c>, is one row
-    /// holding it.</summary>
+    /// <see cref="BatchResult.Results"/>. An object whose <c>rows</c> is a list is one, whatever a later server
+    /// says beside them; any other, a write's <c>{"affected": n}</c>, is one row holding it.</summary>
     public static Answer Of(JsonElement body)
     {
         if (body.ValueKind == JsonValueKind.Array) return new(body.EnumerateArray().Select(e => e.Clone()).ToList(), None);
@@ -36,11 +36,11 @@ public sealed record Answer(IReadOnlyList<JsonElement> Rows, IReadOnlyDictionary
         return new([body.Clone()], None);
     }
 
-    // `{"rows": [...]}` with `facets` at most beside it: a write's answer or a create's message is an object too,
-    // and stays the one row it was.
-    static bool IsAnswer(JsonElement body) =>
+    // `{"rows": [...]}`, whatever stands beside the list: held to `facets` alone, an answer a later server gives a
+    // total or a page's token was one row holding the whole of it. A write's answer or a create's message is an
+    // object too, holds no such list, and stays the one row it was.
+    internal static bool IsAnswer(JsonElement body) =>
         body.ValueKind == JsonValueKind.Object
-        && body.EnumerateObject().All(p => p.Name is "rows" or "facets")
         && body.TryGetProperty("rows", out var v) && v.ValueKind == JsonValueKind.Array;
 
     static IReadOnlyDictionary<string, IReadOnlyList<FacetCount>> FacetsOf(JsonElement body)
