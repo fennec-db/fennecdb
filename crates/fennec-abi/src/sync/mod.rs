@@ -716,6 +716,18 @@ fn key_text(v: &Value) -> Option<String> {
     }
 }
 
+/// The ids a step of an undo would delete or write back.
+fn ids_of(step: &Value) -> Vec<DocId> {
+    let mut ids = id_list(step, "del");
+    if let Some(Value::Text(rows)) = shape::member(step, "put") {
+        if let Ok(Value::List(rows)) = json::parse_json(rows) {
+            let id = |r| shape::member(r, "id").map(|v| int_of(v) as DocId);
+            ids.extend(rows.iter().filter_map(id));
+        }
+    }
+    ids
+}
+
 /// An undo's ids: `[(collection, the ids its steps would delete or write
 /// back)]`, but those a step's `kept` names. An undo that cannot be read
 /// touches nothing, so a change is never held up by one.
@@ -728,7 +740,7 @@ fn touched_by(undo: &str) -> Vec<(String, HashSet<DocId>)> {
         let Some(Value::Text(c)) = shape::member(step, "c") else {
             continue;
         };
-        let kept = id_list(step, "kept");
+        let kept: HashSet<DocId> = id_list(step, "kept").into_iter().collect();
         let at = match by.iter().position(|(k, _)| k == c) {
             Some(at) => at,
             None => {
@@ -736,22 +748,8 @@ fn touched_by(undo: &str) -> Vec<(String, HashSet<DocId>)> {
                 by.len() - 1
             }
         };
-        let ids = &mut by[at].1;
-        ids.extend(
-            id_list(step, "del")
-                .into_iter()
-                .filter(|id| !kept.contains(id)),
-        );
-        if let Some(Value::Text(rows)) = shape::member(step, "put") {
-            if let Ok(Value::List(rows)) = json::parse_json(rows) {
-                ids.extend(
-                    rows.iter()
-                        .filter_map(|r| shape::member(r, "id"))
-                        .map(|v| int_of(v) as DocId)
-                        .filter(|id| !kept.contains(id)),
-                );
-            }
-        }
+        let ids = ids_of(step).into_iter().filter(|id| !kept.contains(id));
+        by[at].1.extend(ids);
     }
     by
 }
@@ -819,20 +817,28 @@ fn id_list(step: &Value, name: &str) -> Vec<DocId> {
     }
 }
 
-/// `undo` again with `hit` among the `kept` of each of its steps over `c`.
+/// `undo` again with `hit` among the `kept` of its steps over `c`: of several,
+/// each its own of them, since an insert `if absent` is a step a document and
+/// every id in each was the square of them, 425 MB at 5 000.
 fn keep_in(undo: &str, c: &str, hit: &[DocId]) -> Result<String> {
     let mut steps = json::parse_json(undo)?;
     let Value::List(list) = &mut steps else {
         return Ok(undo.to_string());
     };
-    for step in list {
-        if !matches!(shape::member(step, "c"), Some(Value::Text(t)) if t == c) {
-            continue;
+    let over = |s: &Value| matches!(shape::member(s, "c"), Some(Value::Text(t)) if t == c);
+    let several = list.iter().filter(|s| over(s)).nth(1).is_some();
+    let sent: HashSet<DocId> = hit.iter().copied().collect();
+    for step in list.iter_mut().filter(|s| over(s)) {
+        let mut own = hit.to_vec();
+        if several {
+            own = ids_of(step);
+            own.retain(|id| sent.contains(id));
         }
         let Value::Object(m) = step else { continue };
-        let more = hit.iter().map(|&id| Value::Int(id as i64));
+        let more = own.iter().map(|&id| Value::Int(id as i64));
         match m.iter_mut().find(|(k, _)| k == "kept") {
             Some((_, Value::List(kept))) => kept.extend(more),
+            _ if own.is_empty() => {}
             _ => m.push(("kept".into(), Value::List(more.collect()))),
         }
     }
@@ -2240,7 +2246,7 @@ impl Sync {
         let Some(Value::Text(c)) = shape::member(step, "c") else {
             return Ok(());
         };
-        let kept = id_list(step, "kept");
+        let kept: HashSet<DocId> = id_list(step, "kept").into_iter().collect();
         let ids: Vec<DocId> = id_list(step, "del")
             .into_iter()
             .filter(|id| !kept.contains(id))
@@ -4104,6 +4110,28 @@ mod tests {
             _ => Vec::new(),
         };
         assert_eq!(kept, (1..=N).collect::<Vec<_>>(), "{undo}");
+    }
+
+    /// An insert `if absent` is a step a document, and each held the id of
+    /// every row the server had sent: 425 MB of undo at 5 000 documents.
+    #[test]
+    fn of_several_steps_each_keeps_its_own_ids() {
+        let undo = concat!(
+            r#"[{"c":"t","del":[7],"line":0,"put":"[]"},{"c":"u","del":[8],"put":"[]"},"#,
+            r#"{"c":"t","del":[],"kept":[8],"put":"[{\"id\":8,\"a\":1},{\"id\":9,\"a\":2}]"},"#,
+            r#"{"c":"t","del":[5],"put":"[]"}]"#
+        );
+        let kept = concat!(
+            r#"[{"c":"t","del":[7],"line":0,"put":"[]","kept":[7]},{"c":"u","del":[8],"put":"[]"},"#,
+            r#"{"c":"t","del":[],"kept":[8,9],"put":"[{\"id\":8,\"a\":1},{\"id\":9,\"a\":2}]"},"#,
+            r#"{"c":"t","del":[5],"put":"[]"}]"#
+        );
+        assert_eq!(keep_in(undo, "t", &[9, 7]).unwrap(), kept);
+        let left: HashSet<DocId> = [5].into();
+        assert_eq!(touched_by(kept)[0], ("t".to_string(), left));
+        let one = r#"[{"c":"t","del":[7,9],"put":"[]"}]"#;
+        let kept = r#"[{"c":"t","del":[7,9],"put":"[]","kept":[9,7]}]"#;
+        assert_eq!(keep_in(one, "t", &[9, 7]).unwrap(), kept);
     }
 
     /// H2 (docs/design/simulation.md): a refused write's rows, gone once

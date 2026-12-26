@@ -2014,6 +2014,38 @@ test('a lock taken back stays back when the write behind it is refused, and two 
   }
 });
 
+// A step of undo a document: each held the id of every row the stream had
+// brought, 425 MB of 5 000 documents, and the page ran out of memory.
+test('the undo of an insert if absent of many documents holds an id once, its rows come before its answer', opts, async () => {
+  const s = await server();
+  await s.run('create collection locks (name text @unique, owner text @hash)');
+  let answer;
+  const answered = new Promise((r) => (answer = r));
+  const db = await open(s.url, {
+    shapes: [{ collection: 'locks', key: 'name' }],
+    fetch: async (u, init) => {
+      const r = await fetch(u, init);
+      if (init?.method === 'POST') await answered;
+      return r;
+    },
+  });
+  try {
+    await db.ready();
+    const docs = Array.from({ length: 300 }, (_, i) => ({ name: `n${i}`, owner: 'w2' }));
+    const p = db.from('locks').insert(docs, { ifAbsent: true });
+    await until(() => db.local.rows('get _sync_temps count')[0].count === 0, "the server's copies");
+    const steps = JSON.parse(db.local.rows('get _sync_queue select undo')[0].undo);
+    assert.deepEqual(steps.map((st) => st.kept), steps.map((st) => st.del));
+    answer();
+    assert.equal(await p, 300);
+    assert.equal(await db.from('locks').count(), 300);
+  } finally {
+    answer();
+    db.close();
+    s.close();
+  }
+});
+
 // 1.0.0-rc.1's leader relays an answer without its body: its follower took
 // the lock for taken, and kept a row the server never had.
 test('a lock whose answer a leader relays without its body is no lock taken', opts, async () => {

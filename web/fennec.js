@@ -4419,7 +4419,13 @@ export class FennecSync {
       if (!ids) for (const id of hit) mine.delete(id);
       if (!hit.length) continue;
       const steps = JSON.parse(op.undo);
-      for (const st of steps) if (st.c === c) st.kept = [...(st.kept ?? []), ...hit];
+      const over = steps.filter((st) => st.c === c);
+      const sent = new Set(hit);
+      for (const st of over) {
+        // Each its own: an insert `if absent` is a step a document, and every id in each ran a page out of memory at 5 000.
+        const own = over.length > 1 ? idsOf(st).filter((id) => sent.has(id)) : hit;
+        if (own.length) st.kept = [...(st.kept ?? []), ...own];
+      }
       op.undo = JSON.stringify(steps);
       this.#keep(op);
     }
@@ -5372,20 +5378,22 @@ function why(status, body) {
   return `HTTP ${status}: ${String(body).slice(0, 200)}`;
 }
 
-/** What another tab needs of a write to send it. */
+/** The ids a step of an undo would delete or write back. */
+const idsOf = (step) => [...step.del, ...JSON.parse(step.put).map((r) => r.id)];
+
 /** The ids each collection's steps of an undo would delete or write back, by collection. */
 function touchedBy(undo) {
   const by = new Map();
   for (const s of JSON.parse(undo)) {
     const kept = new Set(s.kept);
-    let ids = by.get(s.c);
-    if (!ids) by.set(s.c, (ids = new Set()));
-    for (const id of s.del) if (!kept.has(id)) ids.add(id);
-    for (const r of JSON.parse(s.put)) if (!kept.has(r.id)) ids.add(r.id);
+    const ids = by.get(s.c) ?? new Set();
+    for (const id of idsOf(s)) if (!kept.has(id)) ids.add(id);
+    by.set(s.c, ids);
   }
   return by;
 }
 
+/** What another tab needs of a write to send it. */
 function wire(op) {
   return { path: op.path, body: op.body, key: op.key, label: op.label };
 }

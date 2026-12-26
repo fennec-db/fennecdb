@@ -497,7 +497,11 @@ puts back what the replica held before the write, but never over what the
 server sent since: each id a change names -- a row as it is now, or an id
 deleted -- and for a seed every id but the temporary rows it keeps joins
 the `kept` of every unanswered write's undo steps over that collection
-(`Sync::heard`, `#heard`), and the undo leaves those ids alone. A seed
+(`Sync::heard`, `#heard`), and the undo leaves those ids alone. Of a write of
+several steps each keeps its own ids of them (`keep_in`, `idsOf`): an insert `if
+absent` is a step a document, and every id in each was their square, 425 MB of
+undo at 5 000 documents whose rows came before their answer, and a page out of
+memory. A seed
 marks more than the ids it holds or deletes: a row a waiting delete took
 away is held no longer, so a seed lacking it would not name it, and the
 delete refused (a 412, a 403) put it back for good -- on every reconnect
