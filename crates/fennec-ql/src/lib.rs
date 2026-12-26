@@ -1438,6 +1438,28 @@ mod tests {
             for text in deeper {
                 assert!(refusal(&text).ends_with(TOO_DEEP), "{}", &text[..60]);
             }
+            // A `check` whose text may stand beside a time is walked as it is
+            // worked out, a term of it worked out more than once.
+            install();
+            for check in [
+                format!("{}$s > now()", "$s = '' or ".repeat(509)),
+                format!("{}$s <= now()", "not ".repeat(509)),
+                shape(
+                    "case when $s = '' then false else ",
+                    " end",
+                    509,
+                    "$s > now()",
+                ),
+            ] {
+                let def = format!(
+                    "create or replace statement c($s text) public check {check} as get a count"
+                );
+                db.execute(&parse_one(&def).unwrap()).unwrap();
+                let call = |s: &str| parse_one(&format!("call c('{s}')")).unwrap();
+                db.query(&call("2999-01-01"), &[]).unwrap();
+                let e = db.query(&call("forever"), &[]).unwrap_err().to_string();
+                assert!(e.contains("names no time"), "{}: {e}", &check[..30]);
+            }
         });
     }
 }

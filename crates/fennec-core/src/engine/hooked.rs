@@ -537,7 +537,7 @@ fn judge_one(
 ) -> Result<Option<Callee>> {
     if let Some(c) = &h.condition {
         if s.asks.hook {
-            super::call::condition_kinds(def, "where", c, &[])?;
+            super::call::condition_kinds(def, "where", c, Some((&mut EventRow(e), ctx)))?;
         }
         if !truthy(&eval(c, &mut EventRow(e), ctx)?) {
             return Ok(None);

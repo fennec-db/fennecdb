@@ -10,6 +10,8 @@
 
 use super::Database;
 use crate::error::{Error, Result};
+#[cfg(feature = "statements")]
+use crate::query::{eval, truthy, EvalCtx, RowAccess};
 use crate::query::{ArithOp, CmpOp, Column, Expr, Facet, Lookup, Named, Select, Sort, Statement};
 use crate::schema::{split_path, Schema};
 use crate::value::{DataType, Value};
@@ -75,26 +77,35 @@ impl Database {
     }
 }
 
+/// What a condition is worked out of at a run: the event, or no row, and
+/// the arguments and claims of a call.
+#[cfg(feature = "statements")]
+pub(super) type Run<'a, 'e, 'c> = (&'a mut dyn RowAccess, &'e EvalCtx<'c>);
+
 /// [`Database::kinds_held`] of a condition a definition holds beside its
 /// body and asks of no row: its `check`, of its parameters and its claims,
 /// or its hook's, of the event, which is json. Each value is of the type
-/// `declared`, and `params` is what a call or an event hands it, nothing as
-/// it is defined: a text beside a time names one by what it holds.
+/// `declared`. As it is defined it is asked whole; at a `run`, a text beside
+/// a time naming one or none by what it holds, each comparison where the
+/// condition comes to it ([`Asked::reached`]).
 #[cfg(feature = "statements")]
 pub(super) fn condition_held(
     e: &Expr,
-    params: &[Value],
+    run: Option<Run>,
     named: &dyn Fn(usize) -> String,
     declared: Declared,
 ) -> Result<()> {
     let asked = Asked {
         of: &|_| None,
-        params,
+        params: run.as_ref().map_or(&[], |(_, ctx)| ctx.params),
         named,
         declared: Some(declared),
         met: Cell::new(false),
     };
-    asked.expr(&Over::row(""), e)
+    match run {
+        Some((row, ctx)) => asked.reached(e, row, ctx),
+        None => asked.expr(&Over::row(""), e),
+    }
 }
 
 /// Whether [`condition_held`] may refuse `e` at a run of its definition:
@@ -495,6 +506,45 @@ impl<'a, 't> Asked<'a, 't> {
         e.each_child(&mut |c| {
             if held.is_ok() {
                 held = self.expr(over, c);
+            }
+        });
+        held
+    }
+
+    /// [`Self::expr`] of a condition alone, as [`eval`] works it out: what
+    /// stands before a comparison in an `or`, an `and` or a `case` decides
+    /// whether it is asked. `$s = '' or $s > now()`, `''` what an argument left
+    /// out is, was refused its own default as a text that names no time. A
+    /// body's filter is asked whole, before a row.
+    #[cfg(feature = "statements")]
+    fn reached(&self, e: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<()> {
+        match e {
+            Expr::And(a, b) | Expr::Or(a, b) => {
+                self.reached(a, row, ctx)?;
+                return match truthy(&eval(a, row, ctx)?) == matches!(e, Expr::And(..)) {
+                    true => self.reached(b, row, ctx),
+                    false => Ok(()),
+                };
+            }
+            Expr::Call(name, args) if name == "case" => {
+                let (pairs, rest) = args.as_chunks::<2>();
+                for [c, v] in pairs {
+                    self.reached(c, row, ctx)?;
+                    if truthy(&eval(c, row, ctx)?) {
+                        return self.reached(v, row, ctx);
+                    }
+                }
+                return rest.iter().try_for_each(|e| self.reached(e, row, ctx));
+            }
+            Expr::Cmp(op, a, b) if !matches!(op, CmpOp::Eq | CmpOp::Ne) => {
+                self.ordered(&Over::row(""), *op, a, b)?;
+            }
+            _ => {}
+        }
+        let mut held = Ok(());
+        e.each_child(&mut |c| {
+            if held.is_ok() {
+                held = self.reached(c, row, ctx);
             }
         });
         held

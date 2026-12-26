@@ -25,7 +25,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
-use super::kinds::Declared;
+use super::kinds::{Declared, Run};
 use super::{Database, NoRow};
 use crate::error::{Error, Result};
 use crate::named::{Args, Call, Definition, MAX_CLAIM_VALUES};
@@ -435,10 +435,11 @@ impl Database {
 
     /// What `callee` compares by order held to its kinds
     /// ([`Database::kinds_held`]) before a call, an event or a run of the
-    /// clock's runs anything of it: its `check`, by the types it declares,
-    /// and its body, by the values handed, each where a run may be refused
-    /// for it ([`Asks`]). A definition stored before was asked neither, and a
-    /// text names a time or none by what it holds.
+    /// clock's runs anything of it: its `check`, which held, by the types it
+    /// declares and where it comes to a comparison, and its body, by the
+    /// values handed, each where a run may be refused for it ([`Asks`]). A
+    /// definition stored before was asked neither, and a text names a time or
+    /// none by what it holds.
     ///
     /// Not in [`Self::callee`], whose refusals a scoped token is told as they
     /// are: these name the statement's own literals and fields.
@@ -447,7 +448,12 @@ impl Database {
             def, values, asks, ..
         } = callee;
         if let (true, Some(check)) = (asks.check, &def.check) {
-            condition_kinds(def, "check", check, values)?;
+            let ctx = EvalCtx {
+                params: values,
+                registry: &self.registry,
+                clock: self.clock,
+            };
+            condition_kinds(def, "check", check, Some((&mut NoRow, &ctx)))?;
         }
         match asks.body {
             true => self.body_kinds(def, values, None),
@@ -477,10 +483,10 @@ impl Database {
     /// place of a row it reads.
     fn definition_kinds(&self, def: &Definition) -> Result<()> {
         if let Some(e) = &def.check {
-            condition_kinds(def, "check", e, &[])?;
+            condition_kinds(def, "check", e, None)?;
         }
         if let Some(e) = def.hook.as_ref().and_then(|h| h.condition.as_ref()) {
-            condition_kinds(def, "where", e, &[])?;
+            condition_kinds(def, "where", e, None)?;
         }
         let Some(b) = &def.after else {
             return self.body_kinds(def, &[], Some(&|i| declared(def, i)));
@@ -1738,15 +1744,15 @@ fn declared(def: &Definition, i: usize) -> Option<&DataType> {
 }
 
 /// `e`, a condition `def` holds beside its body and asks of no row -- its
-/// `check`, or its hook's `where` -- held to its kinds, `values` what a call
-/// or an event hands it, none as it is defined.
+/// `check`, or its hook's `where` -- held to its kinds: whole as it is
+/// defined, and at a `run` as it is worked out.
 pub(super) fn condition_kinds(
     def: &Definition,
     part: &str,
     e: &Expr,
-    values: &[Value],
+    run: Option<Run>,
 ) -> Result<()> {
-    super::kinds::condition_held(e, values, &|i| argument(def, i), &|i| declared(def, i))
+    super::kinds::condition_held(e, run, &|i| argument(def, i), &|i| declared(def, i))
         .map_err(|e| beside_body(def, part, e))
 }
 

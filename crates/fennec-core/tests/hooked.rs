@@ -1067,6 +1067,35 @@ fn an_event_is_refused_a_comparison_between_kinds() {
     }
 }
 
+/// A hook's condition stored before is asked so where an event comes to the
+/// comparison: one its first term passes over is passed over, as it was.
+#[test]
+fn an_event_passed_over_before_a_comparison_between_kinds_is_not_refused() {
+    let tap = Tap::default();
+    let mut db = orders(&tap);
+    run(&mut db, "create collection t (n int)").unwrap();
+    let text = "create statement kd on hook gh where event.n > 9 and len(event.s) < 'x' as \
+                insert t {n: 1}";
+    let mut hook = Vec::new();
+    encode_str(&mut hook, "gh");
+    let record = hooked_record("kd", text, &hook, db.change_seq() + 1);
+    let mut db = opened(&with_record(&db.snapshot(), &record));
+    db.set_clock(Some(t0()));
+    db.allow_hooks();
+    assert_eq!(db.misordered().len(), 1, "{:?}", db.misordered());
+    let body = |n: i64| fennec_core::json::parse_json(&format!(r#"{{"s": "5", "n": {n}}}"#));
+    let (over, met) = (body(9).unwrap(), body(10).unwrap());
+    let event = |body, key| Event {
+        hook: "gh",
+        ..event(body, key, 1)
+    };
+    assert_eq!(db.take_event(&event(&over, "k-1")).unwrap(), Took::Passed);
+    let err = db.take_event(&event(&met, "k-2")).unwrap_err();
+    let why = "statement `kd`, its `where`: `len(...)` is a number, and 'x' is text";
+    assert!(err.to_string().contains(why), "{err}");
+    assert_eq!(rows(&db, "get t count"), [[Value::Int(0)]]);
+}
+
 /// One `--call-max-rows` for every statement an event wakes: each alone
 /// within it, the two together past it.
 #[test]

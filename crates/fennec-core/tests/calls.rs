@@ -550,6 +550,63 @@ fn a_check_s_text_beside_a_time_names_one() {
     assert_eq!(entries(&db), 5);
 }
 
+/// It is asked where the `check` comes to it, as it is worked out: what stands
+/// before a comparison in an `or`, an `and` or a `case` decides first, as `$s =
+/// ''` does of an argument left out. Asked whole, each of these was refused
+/// its own default. A body's filter is, before a row.
+#[test]
+fn a_check_is_asked_its_kinds_where_it_comes_to_them() {
+    let mut db = ledger();
+    let refused = |db: &mut Database, call: &str, why: &str| {
+        let was = entries(db);
+        let e = run(db, call).unwrap_err().to_string();
+        assert!(e.contains(why), "{call}: {e}");
+        assert_eq!(entries(db), was, "{call}");
+    };
+    for check in [
+        "$s = '' or $s > now()",
+        "not ($s != '' and $s < now())",
+        "($s = '' or $s > now()) = true",
+        "case when $s = '' then true else $s > now() end",
+        "case when $s = '' then true when $s > now() then true end",
+        "$s = '' or $s > '2020-01-01' and not ($s < now() or $s = 'x')",
+    ] {
+        let opt = format!(
+            "create or replace statement opt($s text = '') public check {check} as insert \
+             entries {{amount: 1}}"
+        );
+        run(&mut db, &opt).unwrap();
+        let was = entries(&db);
+        for call in ["call opt()", "call opt('2999-01-01')"] {
+            run(&mut db, call).unwrap_or_else(|e| panic!("{check}: {call}: {e}"));
+        }
+        assert_eq!(entries(&db), was + 2, "{check}");
+        let none = "statement `opt`, its `check`: `forever` names no time: `now(...)` is";
+        refused(&mut db, "call opt('forever')", none);
+    }
+    run(
+        &mut db,
+        "create collection visits (at timestamp);
+         create statement since($s text = '') as get visits select id where $s = '' or at > \
+          $s",
+    )
+    .unwrap();
+    run(&mut db, "call since('2020-01-01')").unwrap();
+    refused(
+        &mut db,
+        "call since()",
+        "of its body: `` names no time: `at`",
+    );
+    // Nor is one stored before asked what its types refuse, but there.
+    let low = "create statement low($n int) public check $n > 5 or $n < '100' as insert entries \
+               {amount: $n}";
+    let mut db = with_stored(&ledger(), &[(low, &["entries"])]);
+    run(&mut db, "call low(6)").unwrap();
+    let every = "statement `low`, its `check`: `$n` is int, and '100' is text";
+    refused(&mut db, "call low(5)", every);
+    assert!(db.misordered()[0].contains(every), "{:?}", db.misordered());
+}
+
 /// A body is asked at each call, whatever its definition was: its collection
 /// made again under it, the name of its field kept, holds another kind.
 /// Mutation: what a body is asked known as its text is read (`Asks`).
