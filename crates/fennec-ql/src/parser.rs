@@ -3066,7 +3066,13 @@ impl Parser {
     /// a whole number of milliseconds, seconds, minutes, hours or days.
     /// FennecQL had no duration of its own to follow.
     fn ttl_args(&mut self) -> Result<u64> {
-        self.expect(Tok::LParen)?;
+        if !matches!(self.peek(), Tok::LParen) {
+            return Err(self.taught(
+                "@ttl takes how long a row lives past its timestamp, `@ttl(30m)`, and a field \
+                 that is itself the end `@ttl(1ms)`",
+            ));
+        }
+        self.skip();
         let n = self.int()?;
         let unit = match self.peek() {
             // `1M` is no minute ([`Self::unit`]), and no ttl counts months:
@@ -3096,7 +3102,10 @@ impl Parser {
             .and_then(|n| n.checked_mul(ms))
         {
             Some(ttl) if ttl <= i64::MAX as u64 => Ok(ttl),
-            _ => self.err(format!("@ttl takes a duration past zero, not {n}{unit}")),
+            _ => self.err(format!(
+                "@ttl takes a duration past zero, not {n}{unit}: a field that is itself the end \
+                 takes `@ttl(1ms)`"
+            )),
         }
     }
 

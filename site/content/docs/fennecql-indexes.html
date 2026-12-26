@@ -527,6 +527,9 @@ while.</p>
     <code>m</code>, <code>h</code> or <code>d</code>: <code>@ttl(45s)</code>,
     <code>@ttl(12h)</code>, <code>@ttl(7d)</code>. A capital <code>M</code>
     is refused, a month to whoever writes one and never a minute.</li>
+  <li><b>A field that is itself the end</b>, <code>until</code> or
+    <code>expires</code>, takes the least there is, <code>@ttl(1ms)</code>:
+    a row is gone a millisecond past it.</li>
 </ul>
 
 <details class="deep"><summary>The reaper, and what @ttl costs, measured</summary>

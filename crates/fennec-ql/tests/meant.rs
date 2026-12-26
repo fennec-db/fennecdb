@@ -962,6 +962,37 @@ fn a_capital_m_is_no_minute() {
     }
 }
 
+/// A field that is itself the end expires its row a millisecond past it, the
+/// least an expiry takes: one of no time, or of none past zero, says so.
+#[test]
+fn an_expiry_takes_a_time_past_zero() {
+    let end = "a field that is itself the end";
+    let bare = |found: &str| {
+        format!(
+            "@ttl takes how long a row lives past its timestamp, `@ttl(30m)`, and {end} \
+             `@ttl(1ms)`; found {found}"
+        )
+    };
+    let zero =
+        |n: &str| format!("@ttl takes a duration past zero, not {n}: {end} takes `@ttl(1ms)`");
+    for (head, tail, next) in [
+        ("create collection t (at timestamp ", ")", "`)`"),
+        ("create collection t (at timestamp ", ", n int)", "`,`"),
+        ("alter collection t alter field at ", "", "end of input"),
+        ("create index on t (at) ", "", "end of input"),
+    ] {
+        for (ttl, says) in [
+            ("@ttl", bare(next)),
+            ("@ttl(0s)", zero("0s")),
+            ("@ttl(-5m)", zero("-5m")),
+        ] {
+            let (_, words) = refused(&format!("{head}{ttl}{tail}"));
+            assert_eq!(words, says, "{head}{ttl}{tail}");
+        }
+        read(&format!("{head}@ttl(1ms){tail}"));
+    }
+}
+
 const SAME: &str = "a value alone is no key, the same in every row: name the field";
 
 /// A key that is one value orders nothing: a sort column handed as a
