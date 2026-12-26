@@ -154,7 +154,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: 'A release tag (v1.0.0, or v1.0.0-rc.2 for a candidate) to bundle the server of and attach the app to: the DMG signed where the desktop-signing Environment holds the secrets, unsigned (ad hoc) where it does not, and the Windows and Linux downloads; from main only. Empty: this checkout (macOS) or 0.2.0 (Windows, Linux), nothing attached.'
+        description: 'A release tag (v1.0.0, or v1.0.0-rc.2 for a candidate) to bundle the server of and attach the app to: the DMG, unsigned (ad hoc), and the Windows and Linux downloads; from main only. No DMG where the desktop-signing Environment holds its secrets, until the signing job is made ready. Empty: this checkout (macOS) or 0.2.0 (Windows, Linux), nothing attached.'
         required: false
         default: ''
       systems:
