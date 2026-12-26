@@ -41,6 +41,19 @@ export class Refused extends Error {
   }
 }
 
+/**
+ * `v` as JSON, an int no JavaScript number holds as every digit of it, which
+ * is what fennecdb reads: a BigInt, or a number from 2^53 on, whose shortest
+ * digits are another int's. A replacer cannot write a number's text, so it
+ * writes a mark the text then loses, a new one each time: one a user could
+ * guess, in a claim of theirs, would make a text a number.
+ */
+export function exactly(v) {
+  const mark = crypto.randomUUID();
+  const wide = (x) => typeof x === 'bigint' || (typeof x === 'number' && Math.abs(x) >= 2 ** 53 && Math.abs(x) < 2 ** 63);
+  return JSON.stringify(v, (_, x) => (wide(x) ? mark + BigInt(x) : x))?.replace(new RegExp(`"${mark}(-?\\d+)"`, 'g'), '$1');
+}
+
 /** What an error says, whatever was thrown. */
 export const said = (e) => e?.message || String(e);
 

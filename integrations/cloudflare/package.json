@@ -32,6 +32,7 @@
     "front.js",
     "front.d.ts",
     "answers.js",
+    "module.js",
     "README.md"
   ],
   "peerDependencies": {

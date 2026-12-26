@@ -11,11 +11,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import * as nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Actor, Clock, Disk, namespace } from './actors.js';
 import { binaries, request, start } from './entry/cluster.mjs';
+import { hooked } from './runtime.mjs';
 
 const wasm = await readFile(new URL('./fennec.wasm', import.meta.url)).catch(() => null);
 const sqlite = await import('node:sqlite').catch(() => null);
@@ -23,7 +23,7 @@ const skip = !wasm
   ? 'no integrations/cloudflare/fennec.wasm (make wasm-object)'
   : !sqlite
     ? 'no node:sqlite'
-    : !nodeModule.registerHooks && 'no module.registerHooks';
+    : !hooked && 'no module.registerHooks';
 // CI builds the module and runs a Node with both: skipped there, these would
 // pass unrun.
 if (skip && process.env.CI) throw new Error(`object.test.js cannot run: ${skip}`);
@@ -35,19 +35,6 @@ const opened = [];
 /** The export whose next call traps once it ran: `fennec_request`, `fennec_drain`. */
 const trap = { next: null };
 if (!skip) {
-  const durable = 'export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }';
-  nodeModule.registerHooks({
-    resolve(specifier, context, next) {
-      if (specifier === 'cloudflare:workers') return { url: `data:text/javascript,${encodeURIComponent(durable)}`, shortCircuit: true };
-      if (specifier === '@fennecdb/web') return next(new URL('../../web/fennec.js', import.meta.url).href, context);
-      return next(specifier, context);
-    },
-    load(url, context, next) {
-      if (!url.endsWith('.wasm')) return next(url, context);
-      const source = `import { readFileSync } from 'node:fs'; export default new WebAssembly.Module(readFileSync(new URL(${JSON.stringify(url)})));`;
-      return { format: 'module', source, shortCircuit: true };
-    },
-  });
   ({ Fennec } = await import('../../web/fennec.js'));
   ({ FennecObject } = await import('./object.js'));
 
@@ -65,7 +52,8 @@ if (!skip) {
       };
       exports[name] = Object.defineProperty(run, 'length', { value: x[name].length });
     }
-    return { instance: { exports } };
+    // `Fennec.open` takes an instance as its maker made it.
+    return Object.create(WebAssembly.Instance.prototype, { exports: { value: exports } });
   };
   const { open } = Fennec;
   Fennec.open = async (...args) => {

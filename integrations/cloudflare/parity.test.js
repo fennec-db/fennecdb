@@ -22,7 +22,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Fennec } from '../../web/fennec.js';
+import { Fennec } from './runtime.mjs';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const SERVER = process.env.FENNEC_SERVER ?? here('../../target/debug/fennec-server');

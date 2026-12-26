@@ -16,11 +16,12 @@
 // next is opened after that, so two never write to one storage.
 
 import { DurableObject } from 'cloudflare:workers';
-import { Fennec, FennecError } from '@fennecdb/web';
+import { FennecError } from '@fennecdb/web';
 import wasm from './fennec.wasm';
 import { READS, Refused, answer, bodyOf, idOf, later, refusal, said, textsOf, unknown } from './answers.js';
 import { CLAIMS } from './front.js';
 import { maintain, persist, release, restore, schedule } from './index.js';
+import { Checked, open, stopped } from './module.js';
 
 export { front } from './front.js';
 
@@ -105,16 +106,6 @@ function told(storage) {
 
 /** The database that could not be opened, `cause` why: whoever asked for it did nothing yet. */
 class Unopened extends Error {}
-
-/** Whether a trap stopped `db`'s module (`guarded`, fennec.js): asked of it, not read off an error's words. */
-function stopped(db) {
-  try {
-    db.changeSeq;
-    return false;
-  } catch {
-    return true;
-  }
-}
 
 export class FennecObject extends DurableObject {
   /** The database, as the promise of it: opened once, by whichever call found none. */
@@ -355,7 +346,7 @@ export class FennecObject extends DurableObject {
 
   async #restored() {
     const { memory = 128 << 20, answer, rows, data } = (this.#limits ??= limitsOf(this));
-    const db = await Fennec.open(wasm, { memory });
+    const db = await open(wasm, { memory });
     try {
       db.hold({ answer, rows, data });
       const stored = await restore(db, this.#storage);
@@ -449,7 +440,7 @@ function claimsOf(headers) {
     // refused below
   }
   if (claims === null || typeof claims !== 'object' || Array.isArray(claims)) throw new Refused(refusal(400, 'Fennec-Claims is a JSON object'));
-  return claims;
+  return new Checked(text.trim());
 }
 
 /**
