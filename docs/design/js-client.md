@@ -2415,7 +2415,11 @@ into a replica in Node (`--predictable --single-threaded`, whole process less
 the same with an empty seed, medians of seven alternated): 3 639.8 M
 instructions before and 3 638.6 M after with no wide int; one in the 50 000
 rows +2.4%, its part of the seven read again; one in every row +17.7%; none,
-beside a json field of nine values looked through, +2.4%.
+beside a json field of nine values looked through, +2.4%. A seed of 10 000
+rows, a vector of 128 dimensions in each: +1.4% with none, less than two runs
+differ by, and +29.6% with one in every row, the vectors apart as `f32`s still;
+with those sent as JSON beside the marks, as the first form of this did,
++91.1%.
 
 *Weighed.* A reviver, which newer browsers hand each number's source
 (`context.source`), reads the same digits: 21 ms a MiB of a seed against 4
