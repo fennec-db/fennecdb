@@ -274,7 +274,8 @@ never a field an older router would skip (RELEASING.md).
 **[The OpenAPI document is held to the routes.](../../docs/design/http.md#openapi)**
 `GET /_openapi.json` is written once a process from one table
 (`openapi::OPS`), the binary's whatever the flags, so it asks no token
-and names no build (`DOCUMENT_VERSION`). A route gets its row in the same
+and names no build (`DOCUMENT_VERSION`). Every object of an answer says it is
+open, and no answer has an `enum`. A route gets its row in the same
 change: `every_route_the_server_matches_is_documented` reads every route
 fennec-http's and fennec-shard's dispatchers match and finds each in the
 table at every place its code serves it (`REGIONS`: a new routing function

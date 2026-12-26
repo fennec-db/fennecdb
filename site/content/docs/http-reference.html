@@ -210,7 +210,10 @@ description. A body that takes any field, a document or a hook's event,
 is described as open, and held only to being an object; one the server <a
 href="#whole">reads whole</a> is closed (<code>additionalProperties:
 false</code>), so a contract test finds a member the server would
-refuse.</p>
+refuse. Every object of an answer says it takes more
+(<code>additionalProperties: true</code>), and no answer lists its words as an
+<code>enum</code>, so a client generated from today's document reads a later
+server's answers.</p>
 
 <div class="tbl">
 <table>
