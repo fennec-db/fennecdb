@@ -473,7 +473,10 @@ runs over.
   class.
 - **Go: a field on a struct, a function for an option.** A caller's literal
   names its fields, and a step takes its options as values, so both are
-  additions as they stand.
+  additions, the first where a struct that can be compared stays so. A field
+  that is a slice, a map or a function ends that: `a == b` and `map[HeldSlot]bool`
+  stop compiling, so `FacetCount`, `LastRun` or `HeldSlot` gains a pointer to
+  one, never the thing itself. `growth_test.go` holds the eleven that compare.
 
 ## Audit of the published packages' dependencies
 

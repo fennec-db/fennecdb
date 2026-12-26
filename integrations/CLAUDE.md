@@ -32,7 +32,8 @@ it, and the grown one stands beside it, the option without a default and
 before a last lambda, a data class's old `copy` alone hidden
 (`@Deprecated(level = HIDDEN)`: Java source sees no hidden form); in Dart a
 method grows by one beside it, or by an option the changelog names, which
-stops a stand-in that writes the method out. Go's and .NET's SDKs
+stops a stand-in that writes the method out; in Go a struct that compares
+gains no slice, map or function (`growth_test.go`). Go's and .NET's SDKs
 bound a request by its context or token, never the HTTP client's
 timeout; Python's, Go's and .NET's clients, and Swift's, Kotlin's and
 Dart's `FennecRemote`, send a request again by `FennecHttp`'s rule
