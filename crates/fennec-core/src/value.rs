@@ -1204,7 +1204,7 @@ fn bytes_beside(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
 /// kinds pays for the parse's code.
 #[inline(never)]
 fn time_beside(t: i64, text: &str) -> std::cmp::Ordering {
-    match crate::time::parse(text) {
+    match crate::time::parse_told(text, false) {
         Ok(ms) => t.cmp(&ms),
         Err(_) => std::cmp::Ordering::Less,
     }

@@ -124,10 +124,20 @@ fn names_zone(name: &str) -> bool {
 /// shows the form by a time of it, the least that says it: 32 bytes of the
 /// browser module, none of them once it is compressed.
 pub fn parse(text: &str) -> Result<i64> {
+    parse_told(text, true)
+}
+
+/// [`parse`], a refusal's words left out where no one is `told` them: a
+/// filter that compares each row's text with a time (`Value::cmp_read`)
+/// wrote a refusal for each that names none, and dropped it, 1 172
+/// instructions a comparison where 506 do. An `Option` in its place was 314
+/// bytes more of the browser module, this 59.
+pub(crate) fn parse_told(text: &str, told: bool) -> Result<i64> {
     read(text.trim()).ok_or_else(|| {
-        Error::Type(format!(
-            "invalid timestamp: `{text}`, not like `2026-12-25T07:00:00Z`"
-        ))
+        Error::Type(match told {
+            true => format!("invalid timestamp: `{text}`, not like `2026-12-25T07:00:00Z`"),
+            false => String::new(),
+        })
     })
 }
 
@@ -518,6 +528,9 @@ mod tests {
             format!("type error: invalid timestamp: `yesterday`, not like `{shown}`")
         );
         assert_eq!(format_iso(parse(shown).unwrap()), shown);
+        // To a comparison, which drops it, no word of it is written.
+        let dropped = parse_told("yesterday", false).unwrap_err();
+        assert!(matches!(dropped, Error::Type(m) if m.capacity() == 0));
     }
 
     /// What names the zone after the offset takes nothing from the time, and
