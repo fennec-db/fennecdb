@@ -2456,6 +2456,46 @@
       ]
     },
     {
+      "name": "what a collection is kept without is the status's error until a listing leaves nothing of it out",
+      "covers": "sync.html#later-server: said as it is made and while it stands, a stream that ends showing over it until it is back; taken back by a listing that makes the collection held with nothing left out, by one it is made again of, and by a start, which tells nothing anew",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "trigram", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "start", "expect": {"status_error": "the index `trigram` of `title`; a release of the app"}},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [], "expect": {"ready": true, "status_error": "the index `trigram` of `title`"}},
+        {"do": "drop", "expect": {"status_error": "the subscription to `"}},
+        {"do": "fire", "expect": {
+          "streams": [{"path": "/tasks/changes?since=3"}, {"path": "/notes/changes?since=3"}], "status_error": "the index `trigram` of `title`"}},
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "status_error": null}},
+        {"do": "seed", "seq": 4, "rows": "@open", "expect": {"requests": [{"path": "/collections"}], "streams": []}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "decimal(12, 2)", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 5, "puts": [], "dels": [], "schema": true, "expect": {
+          "streams": [{"path": "/tasks/changes"}], "status_error": "the type `decimal(12, 2)` of `priority`, held as json"}},
+        {"do": "seed", "seq": 5, "rows": "@open", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "status_error": "the type `decimal(12, 2)` of `priority`, held as json"}},
+        {"do": "restart", "expect": {"requests": [], "status_error": null}},
+        {"do": "change", "seq": 6, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "status_error": null}},
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "seed", "seq": 6, "rows": "@open", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "status_error": null}},
+        {"do": "seed", "seq": 6, "rows": "@open", "expect": {"rows": {"tasks": [{"id": 1, "priority": 1}, {"id": 2, "priority": 5}]}}}
+      ]
+    },
+    {
       "name": "a replica first started beside a later server makes every collection of what it reads, and its writes land",
       "covers": "compatibility.html, a replica of one release syncs with a server of another: an app installed after the server's upgrade, each kind of news at once; the status's error names each collection's",
       "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
@@ -3129,6 +3169,44 @@
         {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
           "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [], "status_error": null}},
         {"do": "seed", "seq": 6, "rows": "@open", "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}]}, "ready": true}}
+      ]
+    },
+    {
+      "name": "why a collection cannot be made, or the listing not read, is the status's error until a listing makes it, whatever opens or lands meanwhile",
+      "covers": "compatibility.html, sync.html#schema-changed: another shape's stream and an answered write take back a connection's error, never the listing's, which names the collection the app waits for; a stream that ends and a write refused show over it, and the next listing that fails over them",
+      "shapes": [{"collection": "notes", "key": "key"}, {"collection": "tasks", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@notes"]},
+        {"do": "start", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/notes/changes"}], "waits": [[250, 325]],
+          "status_error": "the server has no `tasks` collection"}},
+        {"do": "seed", "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}], "expect": {
+          "status_error": "the server has no `tasks` collection", "rows": {"notes": [{"id": 1}]}}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {"pending": 1}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {
+          "pending": 0, "status_error": "the server has no `tasks` collection"}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "black crow"}]}, "expect": {"pending": 1}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
+          "pending": 0, "refused": [403], "status_error": "not yours to write"}},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [[500, 650]], "status_error": "the server has no `tasks` collection"}},
+        {"do": "drop", "expect": {"streams": [], "status_error": "the subscription to `notes` ended"}},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/notes/changes?since=3"}],
+          "status_error": "the server has no `tasks` collection"}},
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "status_error": null}},
+        {"do": "seed", "shape": 1, "seq": 5, "rows": "@open", "expect": {"ready": true, "status_error": null}},
+        {"do": "schema_status", "status": 503, "body": {"error": "the tenant is moving"}},
+        {"do": "change", "shape": 1, "seq": 6, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [[250, 325]],
+          "status_error": "could not read the server's collections: the tenant is moving"}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "white owl"}]}, "expect": {"pending": 1}},
+        {"do": "answer", "status": 200, "seq": 7, "body": {"affected": 1}, "expect": {
+          "pending": 0, "status_error": "could not read the server's collections: the tenant is moving"}},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "status_error": null}}
       ]
     },
     {

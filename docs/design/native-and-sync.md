@@ -663,7 +663,12 @@ So a collection is made alone, in a block of its own (`Sync::make`, the
 page's `#create`): one that cannot be made at all -- the server lists it no
 more, or a field of it twice -- keeps its rows and is asked for again after
 the backoff, the status saying why, the other shapes and every write going on
-(`kick`). And its schema is read as it is listed, whole; only where that is
+(`kick`). What the listing says is kept apart from a connection's fault
+(`Shape::unmade`, `Sync::listing`): in one slot with it, the next stream that
+opened and the next write answered took it back, and an app whose server never
+had one of its collections read `offline` with no error 18 seconds of 24. Only
+a listing takes it back; a connection's fault and a refusal show over it, and
+the next listing that fails over them. And its schema is read as it is listed, whole; only where that is
 refused, a piece at a time (`shape::read`, `schemaDDL`), each kept where its
 line reads with it:
 
@@ -684,7 +689,9 @@ since a module built without a feature refuses its words only as they run. A
 field's line is asked alone, so a wide collection is read in one pass. What
 was left out is told once, as the collection is made: each piece as the
 server lists it, and that a release of the app with a later client reads it
-(`onError`, and the status's error until the next). A server of the replica's
+(`onError`; the status's error too, until a listing leaves nothing out,
+`Shape::lacks`: it stayed after the collection was whole again, and went at the
+first stream that dropped while it was not). A server of the replica's
 own release or an earlier one lists nothing it does not read, and its
 collection is made of the one text it always was, asked once.
 

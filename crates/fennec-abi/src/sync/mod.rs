@@ -260,6 +260,11 @@ struct Shape {
     /// The comparisons in a row that differed, each second one of them a
     /// wait ([`Sync::make`]).
     differed: u32,
+    /// Why the listing did not make its collection, until one does.
+    unmade: Option<String>,
+    /// What its collection was made without, as the app is told it, until it
+    /// is made whole ([`Sync::make`]).
+    lacks: Option<String>,
     /// A seed in parts under way: its change, and how many of its parts
     /// are in `_sync_seed`.
     staged: Option<(u64, u64)>,
@@ -513,6 +518,12 @@ pub struct Sync {
     paused: bool,
     stopped: bool,
     fault: Option<Fault>,
+    /// Why `GET /collections` was not answered with one, until it is. Apart
+    /// from `fault`, as each shape's `unmade` and `lacks` are: a write's
+    /// answer and another shape's stream take a connection's back, and with
+    /// it went why a shape stood still, `offline` with no error between two
+    /// tries.
+    listing: Option<Fault>,
     last_state: &'static str,
 }
 
@@ -1089,6 +1100,8 @@ impl Sync {
                     refused: false,
                     asked: false,
                     differed: 0,
+                    unmade: None,
+                    lacks: None,
                     staged: None,
                     loose: false,
                 });
@@ -1160,6 +1173,7 @@ impl Sync {
             paused: false,
             stopped: false,
             fault: None,
+            listing: None,
             last_state: "",
         };
         sync.load(db)?;
@@ -1537,6 +1551,11 @@ impl Sync {
     /// providers fail -- was written over it, the error naming the stream
     /// with the code and the ask's members gone, and an app handing its
     /// tokens over by the status missed the ask while nothing was sent.
+    ///
+    /// Otherwise it is the last failure of a connection or a refusal, and
+    /// where there is none, what the listing says ([`Sync::on_schemas`]): why
+    /// it was not read, the first collection it could not make, and what the
+    /// others were made without.
     pub fn status(&self) -> String {
         let mut out = format!(
             "{{\"state\":\"{}\",\"pending\":{},\"error\":",
@@ -1544,22 +1563,22 @@ impl Sync {
             self.queue.len()
         );
         let want = self.want.as_ref().filter(|_| self.paused);
-        match (want, &self.fault) {
-            (Some(w), _) => {
+        let error = match (want, self.fault.as_ref().or(self.listing.as_ref())) {
+            (Some(w), _) => Some((w.message(), 401, None, w.code.as_deref())),
+            (None, Some(f)) => Some((f.message.clone(), f.status, f.quota.as_deref(), None)),
+            (None, None) => self.listed().map(|why| (why, 0, None, None)),
+        };
+        match error {
+            None => out.push_str("null"),
+            Some((why, status, quota, code)) => {
                 out.push_str("{\"message\":");
-                json::escape_into(&mut out, &w.message());
-                out.push_str(",\"status\":401,\"quota\":null,\"code\":");
-                text_or_null(&mut out, w.code.as_deref());
+                json::escape_into(&mut out, &why);
+                out.push_str(&format!(",\"status\":{status},\"quota\":"));
+                text_or_null(&mut out, quota);
+                out.push_str(",\"code\":");
+                text_or_null(&mut out, code);
                 out.push('}');
             }
-            (None, Some(f)) => {
-                out.push_str("{\"message\":");
-                json::escape_into(&mut out, &f.message);
-                out.push_str(&format!(",\"status\":{},\"quota\":", f.status));
-                text_or_null(&mut out, f.quota.as_deref());
-                out.push_str(",\"code\":null}");
-            }
-            (None, None) => out.push_str("null"),
         }
         out.push_str(",\"token\":");
         match want {
@@ -1592,6 +1611,18 @@ impl Sync {
         }
         out.push_str("]}");
         out
+    }
+
+    /// What the last listing left standing: the first collection it could not
+    /// make, or what the others were made without.
+    fn listed(&self) -> Option<String> {
+        let unmade = self.shapes.iter().find_map(|s| s.unmade.clone());
+        unmade.or_else(|| {
+            let lacks: Vec<&str> = (self.shapes.iter())
+                .filter_map(|s| s.lacks.as_deref())
+                .collect();
+            (!lacks.is_empty()).then(|| lacks.join(". "))
+        })
     }
 
     /// Whether `collection` is one of the shapes'.
@@ -1823,9 +1854,19 @@ impl Sync {
         }
     }
 
+    /// The listing's answer. What it could not say or make is the status's
+    /// error until a listing does, and shows over what failed before it.
     fn on_schemas(&mut self, db: &mut Database, status: u16, body: &str, carried: Option<u64>) {
-        match status {
-            200..=299 => {}
+        let (why, status, said) = match status {
+            200..=299 => match json::parse_json(body) {
+                Ok(Value::List(all)) => return self.make_all(db, &all),
+                Ok(_) => (
+                    "the server's collections are not a list".to_string(),
+                    0,
+                    Said::default(),
+                ),
+                Err(e) => (e.to_string(), 0, Said::default()),
+            },
             // Refused for a token since replaced, `kick` asks again with it.
             401 => {
                 self.token_refused(said(body), carried);
@@ -1833,71 +1874,68 @@ impl Sync {
             }
             _ => {
                 let why = message(status, body);
-                let said = said(body);
-                self.fault_naming(
-                    format!("could not read the server's collections: {why}"),
-                    status,
-                    true,
-                    said.quota,
-                );
-                self.schema_waiting = true;
-                let a = self.schema_attempt;
-                self.schema_attempt += 1;
-                return self.wait(Timer::Schema, a, said.retry_ms);
+                let why = format!("could not read the server's collections: {why}");
+                (why, status, said(body))
             }
-        }
-        let mut unread = Vec::new();
-        match self.make_all(db, body, &mut unread) {
-            Ok(()) => {
-                // Answered now, where no stream is opened after it to say so.
-                if self.schema_attempt > 0 && self.fault.as_ref().is_some_and(|f| f.connection) {
-                    self.fault = None;
-                    self.once("{\"do\":\"status\"}");
-                }
-                self.schema_attempt = 0;
-            }
-            Err(e) => {
-                self.fault(e.to_string(), 0, true);
-                self.schema_waiting = true;
-                let a = self.schema_attempt;
-                self.schema_attempt += 1;
-                self.wait(Timer::Schema, a, 0);
-            }
-        }
-        // Told once, as the collections are made: no connection's fault, it
-        // stays the status's error until the next.
-        if !unread.is_empty() {
-            self.fault(unread.join(". "), 0, false);
-        }
+        };
+        self.fault = None;
+        self.listing = Some(Fault {
+            message: why,
+            status,
+            connection: true,
+            quota: said.quota,
+        });
+        self.once("{\"do\":\"status\"}");
+        self.list_again(said.retry_ms);
     }
 
-    /// Every shape that wanted `body`, the server's schemas, as it was asked
+    /// The listing asked for again after the backoff, or the server's
+    /// `retry_ms`.
+    fn list_again(&mut self, retry_ms: u64) {
+        self.schema_waiting = true;
+        let a = self.schema_attempt;
+        self.schema_attempt += 1;
+        self.wait(Timer::Schema, a, retry_ms);
+    }
+
+    /// Every shape that wanted `all`, the server's schemas, as it was asked
     /// for held to it ([`Self::make`]), each in a block of its own: one refused
-    /// leaves the others made, the first refusal answered after them.
-    fn make_all(&mut self, db: &mut Database, body: &str, unread: &mut Vec<String>) -> Result<()> {
-        let Value::List(all) = json::parse_json(body)? else {
-            return Err(Error::Query(
-                "the server's collections are not a list".into(),
-            ));
-        };
-        let mut r = Ok(());
+    /// leaves the others made.
+    fn make_all(&mut self, db: &mut Database, all: &[Value]) {
+        let mut told = self.listing.take().is_some();
+        let (mut failed, mut newer) = (false, false);
         for i in 0..self.shapes.len() {
             if !std::mem::take(&mut self.shapes[i].asked) {
                 continue;
             }
-            match self.make(db, &all, i) {
-                Ok(left) => unread.extend(left),
-                Err(e) => r = r.and(Err(e)),
-            }
+            let (says, why) = match self.make(db, all, i) {
+                Ok(says) => (says, None),
+                Err(e) => (false, Some(e.to_string())),
+            };
+            let s = &mut self.shapes[i];
+            failed |= why.is_some();
+            newer |= says && s.lacks.is_some();
+            told |= says || why != s.unmade;
+            s.unmade = why;
         }
-        r
+        if failed || newer {
+            self.fault = None;
+        }
+        if failed || told {
+            self.once("{\"do\":\"status\"}");
+        }
+        match failed {
+            true => self.list_again(0),
+            false => self.schema_attempt = 0,
+        }
     }
 
     /// Shape `i`'s collection made as `all`, the server's, lists it, or made
     /// again over the one held ([`remake`]): refused, the replica keeps what
     /// it holds. A listing that makes what it was made of leaves it as it is.
-    /// Answers what of the listing this library does not read, in words
-    /// ([`shape::read`]).
+    /// What of the listing this library does not read ([`shape::read`]) is
+    /// told as the collection is made, and taken back once a listing leaves
+    /// nothing out (`Shape::lacks`): answers whether either came.
     ///
     /// Where no change said the schema changed, the listing alone does, and
     /// the shape is sent whole again. Two nodes of a rolling upgrade behind one
@@ -1905,7 +1943,7 @@ impl Sync {
     /// each second time in a row that a comparison differs is asked again
     /// after the backoff, the stream open meanwhile, and one that agrees ends
     /// the row.
-    fn make(&mut self, db: &mut Database, all: &[Value], i: usize) -> Result<Option<String>> {
+    fn make(&mut self, db: &mut Database, all: &[Value], i: usize) -> Result<bool> {
         let c = self.shapes[i].spec.collection.clone();
         let schema = all
             .iter()
@@ -1916,11 +1954,22 @@ impl Sync {
             text,
             unread,
         } = shape::read(schema)?;
+        let lacks = (!unread.is_empty()).then(|| {
+            format!(
+                "`{c}` is kept without what this client does not read of its server's schema: \
+                 {}; a release of the app with a later client reads it",
+                unread.join(", ")
+            )
+        });
         let held = db.collection(&c).is_ok();
         let s = &mut self.shapes[i];
         if held && text == s.made {
             (s.rebuild, s.unsure, s.refused, s.differed) = (false, false, false, 0);
-            return self.save_schema(db, i, &text, true).map(|()| None);
+            // A look tells nothing anew: an app opened again was told.
+            let was = std::mem::take(&mut s.lacks);
+            s.lacks = was.as_ref().and(lacks);
+            let told = was != s.lacks;
+            return self.save_schema(db, i, &text, true).map(|()| told);
         }
         let compared = held && !s.rebuild;
         if compared && s.differed % 2 == 1 {
@@ -1954,13 +2003,8 @@ impl Sync {
         (s.rebuild, s.unsure, s.refused) = (false, false, false);
         s.fresh |= held;
         (s.made, s.first) = (text, !held);
-        Ok((!unread.is_empty()).then(|| {
-            format!(
-                "`{c}` is kept without what this client does not read of its server's schema: \
-                 {}; a release of the app with a later client reads it",
-                unread.join(", ")
-            )
-        }))
+        let was = std::mem::replace(&mut s.lacks, lacks);
+        Ok(was.is_some() || s.lacks.is_some())
     }
 
     fn on_answer(
@@ -2991,8 +3035,9 @@ impl Sync {
             Some(n) => format!("its rows name `{n}`, which the server did not list"),
             None => "its schema changed again before its rows came".into(),
         };
-        let why = format!("`{c}` is asked for again after a wait: {why}");
-        self.fault(why, 0, true);
+        s.unmade = Some(format!("`{c}` is asked for again after a wait: {why}"));
+        self.fault = None;
+        self.once("{\"do\":\"status\"}");
         self.retry_stream(i, 0);
     }
 

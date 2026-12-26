@@ -2470,6 +2470,13 @@ function schemaDDL(schema, reads = () => true, left = []) {
   return `create collection if not exists ${ident(schema.name, 'collection')} (${lines.join(', ')})`;
 }
 
+/** What of its server's schema (`left`) the collection `c` was made without, in the native core's words; null for nothing. */
+const lacking = (c, left) =>
+  left.length
+    ? `\`${c}\` is kept without what this client does not read of its server's schema: ` +
+      `${left.join(', ')}; a release of the app with a later client reads it`
+    : null;
+
 function newKey() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
   return `k${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
@@ -2823,6 +2830,13 @@ export class FennecSync {
   /** Waiting for a token after a 401. */
   #paused = false;
   #fault = null;
+  /**
+   * Why `GET /collections` was not answered with one, until it is. Apart from
+   * `#fault`, as each shape's `unmade` and `lacks` are: a write's answer and
+   * another shape's stream take a connection's back, and with it went why a
+   * shape stood still, no error between two tries.
+   */
+  #listing = null;
   #waits = new Set();
   #pushed = [];
   #listeners = null;
@@ -2948,14 +2962,19 @@ export class FennecSync {
     // written over it, and an app handing its tokens over by the status
     // missed the ask while nothing was sent.
     const token = this.#paused && this.#want ? Object.freeze({ stage: this.#stage, refusal: this.#want }) : null;
-    const fault = token ? { message: this.#tokenMessage(), quota: null, code: this.#want.errorCode } : this.#fault;
-    return [...this.#shapes.values()].map((s) => ({
+    const fault = token ? { message: this.#tokenMessage(), quota: null, code: this.#want.errorCode } : this.#fault ?? this.#listing;
+    const shapes = [...this.#shapes.values()];
+    // What the last listing left standing: the first collection it could not
+    // make, or what the others were made without.
+    const of = (k) => shapes.map((s) => s[k]).filter(Boolean);
+    const listed = of('unmade')[0] || of('lacks').join('. ') || null;
+    return shapes.map((s) => ({
       collection: s.collection,
       cursor: s.cursor,
       seeded: s.seeded,
       connected: s.connected,
       pending: this.#queue.length,
-      error: fault?.message ?? (s.error ? String(s.error.message ?? s.error) : null),
+      error: fault?.message ?? listed ?? (s.error ? String(s.error.message ?? s.error) : null),
       // The tenant's quota the error names: a stream over the `streams`
       // quota is not connected, as one the network dropped is not.
       quota: fault?.quota ?? null,
@@ -3731,22 +3750,27 @@ export class FennecSync {
       return this.#tokenRefused(said(body).code, carried) || this.#kick();
     }
     const news = [];
+    let failed;
     try {
       if (status < 200 || status > 299) throw new FennecError(`could not read the server's collections: ${why(status, body)}`);
-      await this.#make(JSON.parse(body), news);
-      // Answered now, where no stream is opened after it to say so.
-      if (this.#schemaAttempt) this.#clearConnectionFault();
-      this.#schemaAttempt = 0;
+      const all = JSON.parse(body);
+      if (!Array.isArray(all)) throw new FennecError("the server's collections are not a list");
+      this.#listing = null;
+      failed = await this.#make(all, news);
     } catch (e) {
-      const s = said(body);
-      this.#setFault(String(e.message ?? e), status, true, s.quota);
-      this.#told(e);
+      failed = e;
+      this.#listing = { message: String(e.message ?? e), quota: said(body).quota };
+    }
+    if (failed) {
+      // What the listing could not say or make shows over what failed before.
+      this.#fault = null;
+      this.#told(failed);
       this.#schemaWaiting = true;
-      this.#wait('schema', this.#schemaAttempt++, s.retryMs, () => {
+      this.#wait('schema', this.#schemaAttempt++, said(body).retryMs, () => {
         this.#schemaWaiting = false;
         this.#kick();
       });
-    }
+    } else this.#schemaAttempt = 0;
     this.#schemaBusy = false;
     if (this.#closed) return;
     this.#news(news);
@@ -3757,7 +3781,7 @@ export class FennecSync {
     if (this.#leader) for (const s of this.#shapes.values()) s.first &&= !!s.stream;
   }
 
-  /** Every shape that wanted the listing held to it, each alone: the first refusal is thrown after the others are made. */
+  /** Every shape that wanted the listing held to it, each alone: one that cannot be made says why until it is (`unmade`), the first refusal answered. */
   async #make(all, news) {
     let failed = null;
     for (const s of this.#shapes.values()) {
@@ -3766,16 +3790,18 @@ export class FennecSync {
         const schema = all.find((x) => x?.name === s.collection);
         if (!schema) throw new FennecError(`the server has no \`${s.collection}\` collection`);
         if (await this.#remake(s, schema, news)) this.#relay({ t: 'schema', c: s.collection, s: schema });
+        s.unmade = null;
       } catch (e) {
+        s.unmade = String(e.message ?? e);
         failed ??= e;
       }
     }
-    if (failed) throw failed;
+    return failed;
   }
 
-  /** What each collection was made without (`#create`), told once: no connection's fault, the status's error until the next. */
+  /** What each collection was made without (`#create`), told once, and the status's error until it is made whole. */
   #news(news) {
-    if (news.length) this.#setFault(news.join('. '), 0, false);
+    if (news.length) this.#fault = null;
     for (const n of news) this.#told(new FennecError(n));
   }
 
@@ -3799,7 +3825,8 @@ export class FennecSync {
     const had = made();
     // A listing under way is from before this one.
     s.asked = false;
-    const same = !!had && !!s.text && (s.text === schemaDDL(schema) || s.text === schemaDDL(schema, this.#reads));
+    const left = [];
+    const same = !!had && !!s.text && (s.text === schemaDDL(schema) || s.text === schemaDDL(schema, this.#reads, left));
     const compared = had && !same && !told;
     if (compared && s.differed % 2) {
       this.#schemaAttempt = s.differed++ >> 1;
@@ -3811,7 +3838,8 @@ export class FennecSync {
       if (d) checked(this.#remote, d, 'follow').catch((e) => this.#told(e));
     };
     if (same) {
-      Object.assign(s, { rebuild: false, unsure: false, refused: false, differed: 0 });
+      // A look tells nothing anew: an app opened again was told.
+      Object.assign(s, { rebuild: false, unsure: false, refused: false, differed: 0, lacks: s.lacks && lacking(c, left) });
       this.#local.run(PUT_SCHEMA, [s.row, c, s.text, true]);
       this.#persistSoon();
       if (told) check();
@@ -3852,8 +3880,8 @@ export class FennecSync {
    * `had`: refused, the replica and its store keep what they hold, which a
    * drop of its own had taken from a page a release behind its server. As it
    * is listed, whole; only where the module refuses that, of the pieces it
-   * takes (`schemaDDL`, `#reads`). Answers the text, `news` told what it
-   * leaves out.
+   * takes (`schemaDDL`, `#reads`). Answers the text, `news` and the status
+   * (`lacks`) told what it leaves out.
    *
    * Over one it `had`, the shape is kept at change 0 until the next seed
    * lands: a page that ended before it went on from a cursor past the rows.
@@ -3861,22 +3889,17 @@ export class FennecSync {
   #create(s, schema, had, news) {
     const c = schema.name;
     const before = had ? [`drop collection ${c}`, [PUT_SHAPE, [s.row, c, s.fingerprint, 0, s.seeded]]] : [];
+    const left = [];
     const make = (text) => {
       this.#block(true, ...before, text, [PUT_SCHEMA, [s.row, c, text, true]]);
+      s.lacks = lacking(c, left);
+      if (s.lacks) news.push(s.lacks);
       return text;
     };
     try {
       return make(schemaDDL(schema));
     } catch {
-      const left = [];
-      const text = make(schemaDDL(schema, this.#reads, left));
-      if (left.length) {
-        news.push(
-          `\`${c}\` is kept without what this client does not read of its server's schema: ` +
-            `${left.join(', ')}; a release of the app with a later client reads it`,
-        );
-      }
-      return text;
+      return make(schemaDDL(schema, this.#reads, left));
     }
   }
 
@@ -3921,7 +3944,8 @@ export class FennecSync {
     if (s.fresh) {
       const why = name != null ? `its rows name \`${name}\`, which the server did not list` : 'its schema changed again before its rows came';
       const e = new FennecError(`\`${s.collection}\` is asked for again after a wait: ${why}`);
-      this.#setFault(e.message, 0, true);
+      s.unmade = e.message;
+      this.#fault = null;
       this.#told(e);
       // Waiting for a token, nothing is sent: the token asks again.
       if (!this.#paused) this.#retry(s, 0);
@@ -4964,6 +4988,7 @@ export class FennecSync {
         throw Object.assign(e, { status: refusal.status }, refusal.quota && { quota: refusal.quota });
       }
       s.connected = true;
+      s.error = null;
       // The count starts again once the stream stays open, not at its
       // head: `PROVED_MS`, the native core's too.
       if (s.attempt) {
@@ -5376,6 +5401,10 @@ function normalizeShape(spec, url) {
     asked: false,
     // The comparisons in a row that differed, each second one a wait (`#remake`).
     differed: 0,
+    // Why the listing did not make its collection, until one does.
+    unmade: null,
+    // What its collection was made without, as the app is told it, until it is made whole.
+    lacks: null,
     // A seed in parts under way: its change and its parts' texts (`#seedPart`).
     parts: null,
     // A landing of parts the page ended half way, found as it opened (`start`).

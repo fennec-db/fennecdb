@@ -129,7 +129,9 @@ public struct SyncStatus: Sendable, Equatable {
     public let pending: Int
     /// The last error: a connection's until it is back, a refused write's
     /// until the next -- the token's while one is wanted, whatever else
-    /// failed since (a stream that ended, as streams end offline).
+    /// failed since (a stream that ended, as streams end offline). With none
+    /// of these, why the server's schema was not read, or a collection not
+    /// made of it, until one is; or what one is kept without.
     public let error: Failure?
     /// The token the sync waits on, nil while it waits on none: nothing is
     /// sent meanwhile.
