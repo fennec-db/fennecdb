@@ -241,12 +241,13 @@ openapi-golden:
 	$(CARGO) test -p fennec-server --test all openapi::
 	python3 tools/openapi_compat.py --write
 
-## fennec.h's prototypes and macros, web/fennec.d.ts's and web/client.d.ts's
-## exports, the flags and exit codes of fennec, fennec-server and fennec-shard
-## and the metrics the server and the router serve, held to the baselines in
+## fennec.h's prototypes and macros, the exports of web/fennec.d.ts,
+## client.d.ts and schema.d.ts and of integrations/react/index.d.ts, the flags
+## and exit codes of fennec, fennec-server and fennec-shard and the metrics
+## the server and the router serve, held to the baselines in
 ## integrations/api-golden/ (frozen at the 1.0 tag): a removed or changed one
 ## fails unless tools/api_compat.py's BREAKS names it, and every dump is held
-## to BASE's (origin/main). The three files' dumps must be what the sources
+## to BASE's (origin/main). The sources' dumps must be what the sources
 ## dump to; the CLI's and the metrics' what the binaries give, which their
 ## crates' tests/api_golden.rs hold under `cargo test` (make test), not here.
 ## `make api-golden` after an addition. First the checker's own tests, then

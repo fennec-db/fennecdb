@@ -3689,6 +3689,15 @@ impl Router {
             return written.is_ok() && req.keep_alive;
         }
 
+        // Asked here alone: an answer with a length goes out by it, so none
+        // of those pays for the look.
+        if answer.header("transfer-encoding").is_some() {
+            forwarding.error("transfer-encoding");
+            drop(forwarding);
+            metrics::unreachable(node);
+            return reply(out, region::homed(in_chunks(node), home));
+        }
+
         // No length: a stream. It is copied as it arrives until either side
         // closes, and the client connection ends with it; it is counted,
         // and timed to its head.
@@ -6801,7 +6810,7 @@ impl Router {
         let _claim = self.claim(tenant)?;
         // A name at home in a region keeping its own directory is taken too.
         if self.read_dir().exists(tenant) {
-            return Err(Fail(409, format!("tenant `{tenant}` already exists")));
+            return Err(Fail(409, format!("tenant `{tenant}` {}", region::EXISTS)));
         }
         // And so is one a deleted tenant's read replicas still answer to.
         self.no_reader_traces(tenant)?;
@@ -8719,6 +8728,23 @@ fn unreached(
         }
     };
     region::homed(resp, home)
+}
+
+/// The 502 of an answer from `node` that came in chunks. No node sends one:
+/// a proxy in front of it wrote its answer again, as nginx does one it
+/// compresses. Taken for a stream -- it says no length either -- its client
+/// was sent the framing as the body, no header saying so, and then nothing,
+/// the connection kept open behind it. The node took the request whole, so
+/// it may have run, as with every 502.
+#[cold]
+#[inline(never)]
+fn in_chunks(node: &str) -> Response {
+    let why = format!(
+        "node `{node}` answered in chunks (Transfer-Encoding), as no node does: a proxy in front \
+         of it wrote its answer again. It may have run the request. Have the proxy pass its \
+         answers on as they come, none compressed"
+    );
+    Response::error(502, &why)
 }
 
 /// The 404 of a path under `/_shard/` no route takes.

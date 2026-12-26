@@ -70,15 +70,20 @@ fn listed<'a>(schema: &'a Value, key: &str) -> &'a [Value] {
 }
 
 /// What `v`, at `at`, holds that `schema` does not say, if anything: the
-/// keywords the document writes, a `oneOf` met by one at the least -- a
-/// count is a `Faceted` and an `Outcome` both.
+/// keywords the document writes, read as the strictest of its readers do --
+/// a `oneOf` met by one alternative and no more, which a client generated
+/// from the document refuses otherwise, and an object listing members that
+/// says nothing of others closed to them (`additionalProperties`), as
+/// OpenAPI Generator takes one.
 fn unsaid(doc: &Value, schema: &Value, v: &Value, at: &str) -> Option<String> {
     let schema = resolved(doc, schema);
     let one_of = listed(schema, "oneOf");
     if !one_of.is_empty() {
-        let all: Option<Vec<String>> = one_of.iter().map(|s| unsaid(doc, s, v, at)).collect();
-        if let Some(all) = all {
-            return Some(all.join("; or "));
+        let each: Vec<Option<String>> = one_of.iter().map(|s| unsaid(doc, s, v, at)).collect();
+        match each.iter().filter(|why| why.is_none()).count() {
+            1 => {}
+            0 => return Some(each.into_iter().flatten().collect::<Vec<_>>().join("; or ")),
+            n => return Some(format!("{at} is {n} of its oneOf's alternatives: {v:?}")),
         }
     }
     if let Some(why) = (listed(schema, "allOf").iter()).find_map(|s| unsaid(doc, s, v, at)) {
@@ -125,6 +130,9 @@ fn unsaid(doc: &Value, schema: &Value, v: &Value, at: &str) -> Option<String> {
                     None => match get(schema, "additionalProperties") {
                         Some(Value::Bool(false)) => Some(format!("{at} is not listed")),
                         Some(s @ Value::Object(_)) => unsaid(doc, s, v, &at),
+                        None if known.is_some() => {
+                            Some(format!("{at} is not listed, and others are not said taken"))
+                        }
                         _ => None,
                     },
                 }
@@ -549,6 +557,134 @@ fn every_operation_of_a_files_server_is_answered() {
         http.query(q).unwrap_or_else(|e| panic!("{q}: {e:?}"));
     }
     every_operation_is_answered(server.port, &doc, 35);
+}
+
+/// `v` as a later server would say it: a member more in it, or in each row
+/// of a list.
+fn grown(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut m = m.clone();
+            m.push(("later".into(), Value::Int(1)));
+            Value::Object(m)
+        }
+        Value::List(all) => Value::List(all.iter().map(grown).collect()),
+        v => v.clone(),
+    }
+}
+
+/// Every kind of answer -- a write's, a schema change's, a read's with its
+/// facets, a batch's, a REST route's -- is what the document says of it,
+/// one alternative of its schema and no other, and is so still once it
+/// holds a member more: what a client generated from this document reads
+/// today's answers and a later server's by. `Answer` was a list or one of
+/// two open objects, so a client holding a `oneOf` to one refused every
+/// write's, a batch's and a facet's, and one member more made any answer
+/// that said nothing of others too many for OpenAPI Generator's.
+#[test]
+fn every_kind_of_answer_is_one_the_document_says_with_room_for_more() {
+    let tag = "openapi-kinds";
+    let data = tmp(tag, "data.fennec");
+    let server = start(&["--file", data.to_str().unwrap()]);
+    let written = std::str::from_utf8(document(Kind::File)).unwrap();
+    let doc = fennec_core::json::parse_json(written).unwrap();
+    // Each: the method, the path sent, the path listed, the body, and a
+    // member its answer holds (none, a bare list).
+    let text = |q: &str| {
+        let mut out = String::from("{\"query\":");
+        fennec_core::json::escape_into(&mut out, q);
+        out.push('}');
+        out
+    };
+    let query = |q: &str, holds: &'static str| ("POST", "/query", "/query", text(q), holds);
+    let rest = |m, path, listed, body: &str, holds| (m, path, listed, body.to_string(), holds);
+    let (all, one) = ("/{collection}", "/{collection}/{id}");
+    let batch = [
+        "insert k {t: \"e\", n: 1}",
+        "get k count",
+        "get k match b \"red\" facet t",
+        "describe k",
+        "create index on k (n) @sorted",
+    ];
+    let asked = [
+        query(
+            "create collection k (t text @hash, n int, b text @text)",
+            "message",
+        ),
+        query(
+            "put k [{t: \"a\", n: 1, b: \"red hen\"}, {t: \"b\", n: 2}]",
+            "affected",
+        ),
+        query("insert k {t: \"c\"} returning id", ""),
+        query("set k {n: 5} where t = \"a\"", "affected"),
+        query("set k {n: 6} where t = \"a\" returning id, n", ""),
+        query("get k", ""),
+        query("get k count", ""),
+        query("get k match b \"red\" facet t", "facets"),
+        query("get k count facet t", "facets"),
+        query("explain get k where t = \"a\"", ""),
+        query("describe k", ""),
+        query(
+            "create statement seven($t text) public as set k {n: 7} where t = $t",
+            "message",
+        ),
+        (
+            "POST",
+            "/_call/seven",
+            "/_call/{statement}",
+            "{\"params\":{\"t\":\"a\"}}".into(),
+            "affected",
+        ),
+        (
+            "POST",
+            "/batch",
+            "/batch",
+            batch.map(text).join("\n"),
+            "results",
+        ),
+        rest("POST", "/k", all, "{\"t\":\"r\"}", "inserted"),
+        rest("POST", "/k?returning=id", all, "{\"t\":\"r\"}", ""),
+        rest("GET", "/k?limit=1", all, "", ""),
+        rest("GET", "/k?count", all, "", "count"),
+        rest("GET", "/k?count&facet=t", all, "", "count"),
+        rest("GET", "/k?facet=t", all, "", "facets"),
+        rest("PATCH", "/k?t=eq.r", all, "{\"n\":8}", "updated"),
+        rest("PUT", "/k/77", one, "{\"t\":\"q\"}", "written"),
+        rest("DELETE", "/k?t=eq.r", all, "", "deleted"),
+        query("del k where t = \"b\"", "affected"),
+        query("compact", "message"),
+        query("get nosuch", "error"),
+        query("del k where n = 9 require 1 else \"gone\"", "reason"),
+        rest("GET", "/k/9999", one, "", "error"),
+        rest("GET", "/", "/", "", "fennecdb"),
+        rest("GET", "/collections", "/collections", "", ""),
+        rest("GET", "/_schema", "/_schema", "", "format"),
+        rest("GET", "/_whoami", "/_whoami", "", "kind"),
+    ];
+    let mut wrong = Vec::new();
+    for (method, path, of, body, holds) in &asked {
+        let mut http = server.http();
+        let a = http.ask(method, path, body);
+        let said = fennec_core::json::parse_json(&a.body).unwrap_or_else(|e| {
+            panic!("{method} {path} {body}: {e}: {}", a.body);
+        });
+        let what = format!("{} {method} {path} {body}", a.status);
+        match holds.is_empty() {
+            true => assert!(matches!(said, Value::List(_)), "{what}: {}", a.body),
+            false => assert!(get(&said, holds).is_some(), "{what}: {}", a.body),
+        }
+        let op = get(get(&doc, "paths").unwrap(), of).and_then(|p| get(p, &method.to_lowercase()));
+        let answers = get(op.unwrap_or_else(|| panic!("{method} {of}")), "responses");
+        let listed = get(answers.unwrap(), &a.status.to_string());
+        let listed = listed.or(get(answers.unwrap(), "default")).unwrap();
+        let schema = json_of(resolved(&doc, listed)).unwrap();
+        for (v, when) in [(&said, "today"), (&grown(&said), "with a member more")] {
+            if let Some(why) = unsaid(&doc, schema, v, "the answer") {
+                wrong.push(format!("{what}: {when}: {why}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

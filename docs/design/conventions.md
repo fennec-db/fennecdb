@@ -2941,7 +2941,10 @@ product whose answer it changes.
 
 ## API baselines
 
-`fennec.h`, `web/fennec.d.ts`, `web/client.d.ts`, the flags and exit codes of
+`fennec.h`, `web/fennec.d.ts`, `web/client.d.ts`, `web/schema.d.ts` and
+`integrations/react/index.d.ts` (the last two since just before 1.0: 47
+exports of `@fennecdb/web/schema` and five of `@fennecdb/react` were in no
+dump, and a break there passed unseen), the flags and exit codes of
 `fennec`, `fennec-server` and `fennec-shard`, and the metrics the server and
 the router serve are held to the dumps in `integrations/api-golden/` by
 `tools/api_compat.py` (`make api-check`; CI's `test` job runs it as a step,
@@ -2960,7 +2963,23 @@ says `null` until `python3 tools/api_compat.py --freeze 1.0` (once, at the
 tag; it needs the dumps current and no entry for a release not made), and
 until then an entry's release is `"1.0"`; after it, a break is a major
 version above the frozen one, and `make version` refuses 1.0.0 or later while
-the baselines are not frozen. A candidate of 1.0.0 is written without the
+the baselines are not frozen. *What grew is a minor's.* A declaration, its
+heading or a member changed so that every caller goes on compiling -- an
+aggregate more in `Aggregate`, an option of `require()`, a member of a batch
+line's answer, a parameter widened -- is "changed" to a scanner that compares
+text, and an entry for it that named 1.1 was refused: of 41 ordinary additions
+tried under the frozen rule 30 were, 20 of which broke no caller, and the only
+way in was an entry saying 2.0, which is false. So an entry of a later minor
+is taken where its change is one of those three and its reason starts with
+`grows: ` and says what was compiled (`grows: 'stddev' joins Aggregate;
+web/types/usage.ts and the docs' examples compile`). The scanner takes the
+word on trust, and review reads it: a return widened, an option made required
+or a union's case dropped is no growth, whatever it is called; a union an
+answer holds that gains a case is, a caller having been told that one may
+([compatibility.md](compatibility.md#the-frozen-surfaces)). What is removed,
+reordered or made of another kind, and every change of the header, the CLI
+and the metrics, takes no such entry
+(`test_a_minor_takes_a_declaration_that_grew_and_nothing_else`). A candidate of 1.0.0 is written without the
 freeze (`tools/version.py`'s `guard`): by semver's order `1.0.0-rc.N` comes
 before 1.0.0, it carries no promise, and the freeze is the 1.0 tag's own
 step, so what holds a candidate's API is this check on its commit; a later
@@ -2977,7 +2996,8 @@ runs as plain Python: every export is a record, a class's, interface's,
 enum's or namespace's members are grouped by name, and a declaration is
 compared as written, so any change to one -- narrowed parameter, widened
 return, optional member made required, overload dropped or reordered --
-fails, and a harmless widening is named in `BREAKS` too. Overloads are held
+fails, and a harmless widening is named in `BREAKS` too, a minor's from 1.0
+on. Overloads are held
 in the order written, since the first that fits is the one resolved; one
 added anywhere passes. What the scanner does not know it refuses with exit 2,
 never skips: `export { a as b }`, `export * from`, `export default`, a
@@ -3081,9 +3101,15 @@ the server's test holds every `fennec_` literal of fennec-http's,
 fennec-server's and fennec-shard's sources to a dump (`fennec_router_` the
 router's, every other the server's), refusing a name built at run time:
 a family a configuration does not show, or a new one, fails there. A
-metric removed or renamed, its type changed or a label of it removed is a
-break; a metric or a label added passes, a selector naming the labels it
-had still matching.
+metric removed or renamed, its type changed, or a label of it removed or
+added is a break; a metric added passes. A label added passed until just
+before 1.0, a selector naming the labels it had still matching -- but a rule
+that divides one metric by another, or holds each series to a bound, goes by
+every label: `fennec_cgroup_memory_bytes / fennec_cgroup_memory_limit_bytes >
+0.9`, which `deploy/alerts/` ships, said nothing at 95% of the limit once the
+first had a label the second had not (promtool). No metric had ever gained
+one, 58 of the server's 77 having none, so the promise cost nothing to make: a
+new dimension is a new metric, beside the old one.
 
 ## What a binary is given
 

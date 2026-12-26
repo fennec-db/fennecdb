@@ -176,6 +176,8 @@ export async function opened(bytes: Uint8Array) {
   expect<{ title: string }[]>(await text.from('notes').select('title').rows());
   expect<string[]>(raw.statements);
   expect<string | null>(raw.refusals[0].field);
+  // A server's plan may name a kind a later release added.
+  if (raw.refusals[0].kind === 'default_changed') expect<string>(raw.refusals[0].kind);
 }
 
 export async function elsewhere() {

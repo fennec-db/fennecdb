@@ -14,6 +14,12 @@
  * length through `out_len` (either may be NULL); the caller frees it with
  * fennec_free_string. An error is {"kind":"error","message":"..."}.
  *
+ * A later 1.x adds codes, and to this JSON members, kinds and actions, and
+ * changes none of those here; a sync's three states and a token's three
+ * stages stay as they are. Take a code you do not know for an error with
+ * its message, and pass over the rest: an action that must be performed
+ * comes only where the config asked for it.
+ *
  * Pointers and lengths: text or bytes go in as a pointer and a length (a
  * path, a text, its params, its vectors, a description, the indexes, a
  * config, an event's bytes), read where they lie during the call and never

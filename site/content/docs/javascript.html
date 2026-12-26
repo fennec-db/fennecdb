@@ -167,7 +167,7 @@ const stop = db.subscribe('tasks', { team: 'eq.design', select: ['title', 'statu
     if (ev.part === 0) tasks.clear();        // part 0 replaces what was held
     for (const r of ev.rows) tasks.set(r.id, r);
     if (!ev.more) console.log(tasks.size);   // the last part: the seed is whole
-  } else {
+  } else if (ev.type === 'change') {         // a later release may add an event: passed over
     for (const r of ev.puts) tasks.set(r.id, r);
     for (const id of ev.dels) tasks.delete(id);
   }

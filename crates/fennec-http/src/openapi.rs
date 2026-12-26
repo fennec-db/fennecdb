@@ -287,7 +287,11 @@ const DEFAULT: Op = Op {
     deprecated: None,
 };
 
-const OBJECT: &str = r#"{"type":"object"}"#;
+/// An answer of an object described in words alone. Open, as every object
+/// an answer holds is and says it is (`an_answer_takes_what_a_later_server_adds`):
+/// a later server's answer holds a member more, and OpenAPI Generator takes
+/// an object that says nothing of it for a closed one.
+const OBJECT: &str = r#"{"type":"object","additionalProperties":true}"#;
 const READ: &[&str] = &["FennecAfter", "FennecHistory", "FennecRead"];
 const WRITE: &[&str] = &["IdempotencyKey"];
 const HELD: &[&str] = &["IdempotencyKey", "FennecWait"];
@@ -844,7 +848,7 @@ const OPS: &[Op] = &[
         tag: "Server",
         summary: "Whether the server is up: no token, no lock",
         auth: Auth::Open,
-        answer: Answer::Json(200, r#"{"type":"object","properties":{"ok":{"type":"boolean"}}}"#, "Up"),
+        answer: Answer::Json(200, r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"additionalProperties":true}"#, "Up"),
         ..DEFAULT
     },
     Op {
@@ -855,7 +859,7 @@ const OPS: &[Op] = &[
         tag: "Server",
         summary: "Whether the server answers requests: always without a bucket, under its generation's lease with one (--archive-to s3://); 503 naming why not. No token, no lock",
         auth: Auth::Open,
-        answer: Answer::Json(200, r#"{"type":"object","properties":{"ok":{"type":"boolean"},"state":{"type":"string"},"generation":{"type":"integer"}}}"#, "Ready"),
+        answer: Answer::Json(200, r#"{"type":"object","properties":{"ok":{"type":"boolean"},"state":{"type":"string"},"generation":{"type":"integer"}},"additionalProperties":true}"#, "Ready"),
         ..DEFAULT
     },
     Op {
@@ -912,7 +916,7 @@ const OPS: &[Op] = &[
         summary: "The open tenants: name, memory, frozen",
         flag: "--admin-token",
         auth: Auth::Admin,
-        answer: Answer::Json(200, r#"{"type":"array","items":{"type":"object"}}"#, "The open tenants"),
+        answer: Answer::Json(200, r#"{"type":"array","items":{"type":"object","additionalProperties":true}}"#, "The open tenants"),
         ..DEFAULT
     },
     Op {
@@ -944,7 +948,7 @@ const OPS: &[Op] = &[
         summary: "Every tenant's quota and usage",
         flag: "--admin-token",
         auth: Auth::Admin,
-        answer: Answer::Json(200, r#"{"type":"array","items":{"type":"object"}}"#, "The quotas"),
+        answer: Answer::Json(200, r#"{"type":"array","items":{"type":"object","additionalProperties":true}}"#, "The quotas"),
         ..DEFAULT
     },
     Op {
@@ -1634,7 +1638,7 @@ fn answer_into(o: &mut String, answer: Answer, deprecated: Option<&Deprecated>, 
             200,
             "This OpenAPI 3.1 document",
             "application/json",
-            r#"{"type":"object","description":"An OpenAPI 3.1 document"}"#,
+            r#"{"type":"object","description":"An OpenAPI 3.1 document","additionalProperties":true}"#,
             false,
         ),
     };
@@ -1773,9 +1777,9 @@ const COMPONENTS: &str = r##"{
 "FennecNext":{"description":"The since of the next page.","schema":{"type":"integer"}},
 "RetryAfter":{"description":"Seconds to wait before coming back.","schema":{"type":"integer"}},
 "ETag":{"description":"The row's tag: a hash of the row as the token is shown it, the same on every server for the same row. On a write, where it was sent with a precondition: the row's tag as the write left it.","schema":{"type":"string"}},
-"NoTransform":{"description":"no-transform, beside a row's ETag: a proxy compressing the answer would weaken the tag, which If-Match compares strongly.","schema":{"type":"string","enum":["no-transform"]}}},
+"NoTransform":{"description":"no-transform, beside a row's ETag: a proxy compressing the answer would weaken the tag, which If-Match compares strongly. A later server may name other directives beside it.","schema":{"type":"string"}}},
 "schemas":{
-"Error":{"type":"object","required":["error"],"properties":{"error":{"type":"string"},"code":{"type":"string","description":"What a program tells the refusal by, where it has one: token_expired, a token past its exp (401), which a fresh token cures. A later server may name others; a 401 naming none may be cured by a fresh token too."},"retry_after":{"type":"integer","description":"Seconds to wait, as Retry-After says."},"retry_after_ms":{"type":"integer","description":"A quota's wait, to the millisecond."},"quota":{"type":"string","description":"The quota refused."},"reason":{"type":"string","description":"A require's else words."},"at":{"type":"integer","description":"The statement of a batch that stopped."},"completed":{"type":"integer"},"binding":{"type":"string"},"outcome":{"type":"string","enum":["unknown"],"description":"A write whose outcome the server cannot know."},"seq":{"type":"integer"},"history":{"type":"string"},"since":{"type":"integer","description":"Of /_changes: the first since whose writes are still kept (410), or where the consumer stands (409)."},"instance":{"type":["string","null"],"description":"Of a reclaim or a follow of another file (409): the instance the file there carries."}}},
+"Error":{"type":"object","required":["error"],"properties":{"error":{"type":"string"},"code":{"type":"string","description":"What a program tells the refusal by, where it has one: token_expired, a token past its exp (401), which a fresh token cures. A later server may name others; a 401 naming none may be cured by a fresh token too."},"retry_after":{"type":"integer","description":"Seconds to wait, as Retry-After says."},"retry_after_ms":{"type":"integer","description":"A quota's wait, to the millisecond."},"quota":{"type":"string","description":"The quota refused."},"reason":{"type":"string","description":"A require's else words."},"at":{"type":"integer","description":"The statement of a batch that stopped."},"completed":{"type":"integer"},"binding":{"type":"string"},"outcome":{"type":"string","description":"unknown: a write whose outcome the server cannot know. A later server may name others."},"seq":{"type":"integer"},"history":{"type":"string"},"since":{"type":"integer","description":"Of /_changes: the first since whose writes are still kept (410), or where the consumer stands (409)."},"instance":{"type":["string","null"],"description":"Of a reclaim or a follow of another file (409): the instance the file there carries."}},"additionalProperties":true},
 "Document":{"type":"object","description":"A document: its fields, id among them. Open on purpose: any field is taken, the collection's schema (GET /_schema) holding each it declares to its type.","additionalProperties":true},
 "Fields":{"type":"object","minProperties":1,"description":"The fields to set on each row it reaches, each to its value, the rest left as they are. Open on purpose: any of the collection's fields, the schema (GET /_schema) saying which.","additionalProperties":true},
 "Event":{"type":"object","description":"The sender's event as it signed it, read only once its signature verifies. Open on purpose: any JSON object its sender sends; a Stripe event names its id, which keys it.","additionalProperties":true},
@@ -1785,18 +1789,20 @@ const COMPONENTS: &str = r##"{
 "Reclaim":{"type":"object","required":["instances"],"description":"Open on purpose: a member the node does not know, a newer router's, is passed over, but a dry_run, refused (400) whatever its value.","properties":{"instances":{"$ref":"#/components/schemas/Instances"}}},
 "Freeze":{"type":"object","description":"Left out, a freeze whatever stands. Open on purpose: a member the node does not know, a newer router's, is passed over, but a dry_run, refused (400) whatever its value; one it knows of another type is refused (400).","properties":{"hold":{"type":"boolean","description":"Leave a freeze that stands and is not the named move's as it is."}}},
 "Promote":{"type":"object","description":"What the router knows of the tenant, which the copy is held to (409 where it differs); left out, nothing is said. Open on purpose: a member the node does not know, a newer router's, is passed over, but a dry_run, refused (400) whatever its value; one it knows of another type is refused (400).","properties":{"lineage":{"$ref":"#/components/schemas/Lineage"},"history":{"type":"string","pattern":"^[0-9a-fA-F]{16}$","description":"The history its primary forked at its last failover."},"force":{"type":"boolean","description":"Promote it whatever it holds."}}},
-"Promoted":{"type":"object","description":"The copy promoted, and what it knew of its primary as it was: a failover promotes it where it stands, and what it was not sent -- a write its primary answered among it -- is lost. lineage and instance besides, each null where it has none.","properties":{"promoted":{"type":"string","description":"The tenant."},"seq":{"type":"integer","description":"The change its history forked at."},"history":{"type":"string","pattern":"^[0-9a-f]{16}$","description":"The history it took writes on."},"connected":{"type":"boolean","description":"Connected to its primary as the promotion began: true until a read of its stream fails, at once where its primary's process was killed, 10 s on where its machine was lost or cut off. last_contact_ms past two keep-alives says it was hearing nothing."},"behind":{"type":"integer","minimum":0,"description":"Writes on its primary's disk, as its primary last said -- every 2 s, behind or caught up -- it had not applied."},"last_contact_ms":{"type":"integer","minimum":-1,"description":"How long before the promotion its primary was last heard from, a keep-alive every 2 s included; -1, not since the copy was opened."}}},
+"Promoted":{"type":"object","description":"The copy promoted, and what it knew of its primary as it was: a failover promotes it where it stands, and what it was not sent -- a write its primary answered among it -- is lost. lineage and instance besides, each null where it has none.","properties":{"promoted":{"type":"string","description":"The tenant."},"seq":{"type":"integer","description":"The change its history forked at."},"history":{"type":"string","pattern":"^[0-9a-f]{16}$","description":"The history it took writes on."},"connected":{"type":"boolean","description":"Connected to its primary as the promotion began: true until a read of its stream fails, at once where its primary's process was killed, 10 s on where its machine was lost or cut off. last_contact_ms past two keep-alives says it was hearing nothing."},"behind":{"type":"integer","minimum":0,"description":"Writes on its primary's disk, as its primary last said -- every 2 s, behind or caught up -- it had not applied."},"last_contact_ms":{"type":"integer","minimum":-1,"description":"How long before the promotion its primary was last heard from, a keep-alive every 2 s included; -1, not since the copy was opened."}},"additionalProperties":true},
 "Follow":{"type":"object","description":"Whom the tenant follows; left out, this node's upstream. Open on purpose: a member the node does not know, a newer router's, is passed over, but a dry_run, refused (400) whatever its value; one it knows of another type is refused (400).","properties":{"from":{"type":"string","description":"The node to follow, its address."},"lineage":{"$ref":"#/components/schemas/Lineage"},"instances":{"$ref":"#/components/schemas/Instances"},"reader":{"type":"boolean","description":"A read replica's copy, which no hook's answer waits for."}}},
 "LeaseGrant":{"type":"object","required":["ms","epoch"],"description":"Open on purpose: a member the node does not know, a newer router's, is passed over.","properties":{"ms":{"type":"integer","minimum":1,"description":"How long it runs, from when the node answered the grant acked names."},"epoch":{"type":"string","description":"The list's: a node holding another answers 412, to be sent primaries."},"primaries":{"type":"array","items":{"type":"string"},"description":"The tenants the node is primary of."},"authority":{"type":"string","description":"Who grants it."},"term":{"type":"integer","minimum":0},"history":{"type":"string","pattern":"^[0-9a-fA-F]{1,16}$"},"grant":{"type":"string","pattern":"^[0-9a-fA-F]{1,16}$","description":"This grant's number."},"acked":{"type":"string","pattern":"^[0-9a-fA-F]{1,16}$","description":"The grant it acknowledges, sent beside grant."}}},
 "Hook":{"type":"object","required":["scheme","secrets"],"additionalProperties":false,"description":"A hook's scheme and secrets, refused (400) as a hooks file's line is.","properties":{"scheme":{"type":"string","enum":["stripe","github","standard"]},"secrets":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"string"},"description":"Its secret as its sender shows it, or two while one rolls."},"keep":{"type":["string","null"],"pattern":"^\\S+$","description":"How long an event's key is kept: 30d."},"tolerance":{"type":["string","null"],"pattern":"^\\S+$","description":"How far an event's time may be from the server's, 1s to 1h: 5m."},"key":{"type":["string","null"],"enum":["body",null],"description":"A github hook's: its events keyed by their body, which its signature covers (delivery, which it does not, is refused)."},"max_body":{"type":["string","null"],"pattern":"^\\S+$","description":"The most bytes an event takes: 64k."}}},
 "HookSecrets":{"type":"object","additionalProperties":false,"description":"A tenant's hook secrets whole, as GET .../hook-secrets answers them: a set holding a hook names its version.","properties":{"version":{"type":["string","null"],"pattern":"^[0-9a-fA-F]{16}$"},"hooks":{"type":"object","additionalProperties":{"type":"object","required":["scheme","secrets"],"additionalProperties":false,"properties":{"scheme":{"type":"string","enum":["stripe","github","standard"]},"secrets":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"string"}},"keep":{"type":["string","null"],"pattern":"^\\S+$"},"tolerance":{"type":["string","null"],"pattern":"^\\S+$"},"key":{"type":["string","null"],"enum":["body","delivery",null],"description":"A github hook's: body; delivery, 0.2.0's, kept as a set saved with it is, every event of its hook that verifies refused (409) until it is set again with body."},"max_body":{"type":["string","null"],"pattern":"^\\S+$"},"set":{"type":"integer","description":"When it was set, in ms since the epoch; left out, now."}}}},"tenant":{"description":"The answer's own, taken and not read."}}},
 "Documents":{"oneOf":[{"$ref":"#/components/schemas/Document"},{"type":"array","items":{"$ref":"#/components/schemas/Document"}}]},
 "Rows":{"type":"array","items":{"$ref":"#/components/schemas/Document"}},
-"Faceted":{"type":"object","properties":{"rows":{"$ref":"#/components/schemas/Rows"},"count":{"type":"integer"},"facets":{"type":"object","additionalProperties":{"type":"array","items":{"type":"object","properties":{"value":{},"count":{"type":"integer"}}}}}}},
+"Facets":{"type":"object","description":"Each facet's values and how many of the rows found hold each.","additionalProperties":{"type":"array","items":{"type":"object","properties":{"value":{},"count":{"type":"integer"}},"additionalProperties":true}}},
+"Faceted":{"type":"object","properties":{"rows":{"$ref":"#/components/schemas/Rows"},"count":{"type":"integer"},"facets":{"$ref":"#/components/schemas/Facets"}},"additionalProperties":true},
 "Read":{"oneOf":[{"$ref":"#/components/schemas/Rows"},{"$ref":"#/components/schemas/Faceted"}]},
-"Outcome":{"type":"object","description":"What a write did.","properties":{"inserted":{"type":"integer"},"updated":{"type":"integer"},"deleted":{"type":"integer"},"message":{"type":"string"}},"additionalProperties":true},
+"Outcome":{"type":"object","description":"What a write did.","properties":{"inserted":{"type":"integer"},"updated":{"type":"integer"},"deleted":{"type":"integer"},"written":{"type":"integer","description":"Of a PUT of one row."},"message":{"type":"string"}},"additionalProperties":true},
 "Written":{"oneOf":[{"$ref":"#/components/schemas/Outcome"},{"$ref":"#/components/schemas/Rows"}]},
-"Answer":{"description":"A statement's answer: its rows, a count, or what a write did.","oneOf":[{"$ref":"#/components/schemas/Rows"},{"$ref":"#/components/schemas/Faceted"},{"$ref":"#/components/schemas/Outcome"}]},
+"Answer":{"description":"A statement's answer, told by its JSON type: a list, its rows, or one object, whatever else it says.","oneOf":[{"$ref":"#/components/schemas/Rows"},{"$ref":"#/components/schemas/AnswerObject"}]},
+"AnswerObject":{"type":"object","description":"Every answer that is no bare list of rows, told by the members it holds: affected, how many rows a write changed; message, a schema change's or a compact's; rows with facets, a read that asked for both; ok and results, a batch's. A later server may add members.","properties":{"affected":{"type":"integer"},"message":{"type":"string"},"rows":{"$ref":"#/components/schemas/Rows"},"facets":{"$ref":"#/components/schemas/Facets"},"ok":{"type":"integer","description":"How many statements the batch ran."},"results":{"type":"array","items":{"type":"object","additionalProperties":true},"description":"Each statement's answer in turn, an object: rows for a read's, with its facets, affected, message, or collections for a listing's."},"count":{"type":"integer"},"inserted":{"type":"integer"},"updated":{"type":"integer"},"deleted":{"type":"integer"}},"additionalProperties":true},
 "Params":{"type":["array","null"],"description":"$1, $2 and on by their places, each a JSON value -- a vector a list of numbers; null is none, as is an empty object, which some libraries write for an empty list."},
 "Query":{"description":"One statement and its parameters. Its text goes by one of two names, and any other member is refused (400).","oneOf":[{"type":"object","required":["query"],"additionalProperties":false,"properties":{"query":{"type":"string","description":"A FennecQL statement, or SQL's spelling of one."},"params":{"$ref":"#/components/schemas/Params"}}},{"type":"object","required":["sql"],"additionalProperties":false,"properties":{"sql":{"type":"string","description":"The statement, in query's place."},"params":{"$ref":"#/components/schemas/Params"}}}]},
 "Call":{"type":"object","additionalProperties":false,"properties":{"params":{"type":["object","null"],"description":"The statement's arguments by name; null is none, as is an empty list, which some libraries write for an empty object."}}},
@@ -1815,23 +1821,23 @@ const COMPONENTS: &str = r##"{
 "match_prefix":{"type":"boolean","description":"The last word of match a prefix."},
 "fuse_k":{"type":"integer","minimum":0,"maximum":1000000,"description":"The fusion's rank offset."},
 "candidates":{"type":"integer","minimum":1,"maximum":10000,"description":"How many candidates each side ranks."}}},
-"Info":{"type":"object","properties":{"fennecdb":{"type":"string"},"collections":{"type":"array","items":{"type":"string"}}}},
-"Schemas":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"fields":{"type":"array","items":{"type":"object"}}}}},
+"Info":{"type":"object","properties":{"fennecdb":{"type":"string"},"collections":{"type":"array","items":{"type":"string"}}},"additionalProperties":true},
+"Schemas":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"fields":{"type":"array","items":{"type":"object","additionalProperties":true}}},"additionalProperties":true}},
 "Description":{"type":"object","required":["format"],"additionalProperties":false,"description":"A schema description, as Schema in code sends it and GET /_schema answers it: its collections once, as collections or as fennecql.","properties":{"format":{"type":"integer","enum":[1]},"collections":{"type":"array","items":{"type":"object"},"description":"Each collection's name and fields, their types and indexes, and the statements bound to its writes."},"fennecql":{"type":"string","description":"The collections as the statements that make them, the named statements after them."},"migrations":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object"}]},"description":"Each run once, in order, and recorded: FennecQL text, or {\"rebuild\": {collection, field}}."},"schedules":{"type":"array","items":{"type":"object"},"description":"The scheduled statements, as GET /_schema lists them."},"hooks":{"type":"array","items":{"type":"object"},"description":"The webhook statements, as GET /_schema lists them."}}},
-"Described":{"type":"object","required":["format"],"description":"The schema as a description, which /_schema/plan takes back as it is: collections, or fennecql with ?as=fennecql.","properties":{"format":{"type":"integer"},"collections":{"type":"array","items":{"type":"object"}},"fennecql":{"type":"string"},"schedules":{"type":"array","items":{"type":"object"}},"hooks":{"type":"array","items":{"type":"object"}}}},
-"Plan":{"type":"object","required":["kind","applied","ran","migrations","statements","refusals"],"properties":{"kind":{"type":"string","description":"schema."},"applied":{"type":"boolean","description":"Whether anything was written."},"ran":{"type":"boolean","description":"Whether the migrations ran, or would: a database made from the description records them without running them."},"migrations":{"type":"array","items":{"type":"integer"},"description":"The migrations recorded, or to be, by number from 1."},"statements":{"type":"array","items":{"type":"string"},"description":"The FennecQL that adds what is missing, in order."},"refusals":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string"},"collection":{"type":"string"},"field":{"type":["string","null"]},"message":{"type":"string"},"fix":{"type":"string"}}},"description":"What is not applied as it stands, each with how to resolve it."}}},
+"Described":{"type":"object","required":["format"],"description":"The schema as a description, which /_schema/plan takes back as it is: collections, or fennecql with ?as=fennecql.","properties":{"format":{"type":"integer"},"collections":{"type":"array","items":{"type":"object","additionalProperties":true}},"fennecql":{"type":"string"},"schedules":{"type":"array","items":{"type":"object","additionalProperties":true}},"hooks":{"type":"array","items":{"type":"object","additionalProperties":true}}},"additionalProperties":true},
+"Plan":{"type":"object","required":["kind","applied","ran","migrations","statements","refusals"],"properties":{"kind":{"type":"string","description":"schema."},"applied":{"type":"boolean","description":"Whether anything was written."},"ran":{"type":"boolean","description":"Whether the migrations ran, or would: a database made from the description records them without running them."},"migrations":{"type":"array","items":{"type":"integer"},"description":"The migrations recorded, or to be, by number from 1."},"statements":{"type":"array","items":{"type":"string"},"description":"The FennecQL that adds what is missing, in order."},"refusals":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string"},"collection":{"type":"string"},"field":{"type":["string","null"]},"message":{"type":"string"},"fix":{"type":"string"}},"additionalProperties":true},"description":"What is not applied as it stands, each with how to resolve it."}},"additionalProperties":true},
 "Since":{"type":"object","additionalProperties":false,"description":"Where a consumer starts: after this write, or left out, or null, after the last on disk.","properties":{"since":{"type":["integer","null"],"minimum":0}}},
 "Commit":{"type":"object","required":["since"],"additionalProperties":false,"description":"The last write the consumer is done with, or one before it, to read from there again.","properties":{"since":{"type":"integer","minimum":0}}},
-"Consumer":{"type":"object","required":["name","since"],"properties":{"name":{"type":"string"},"since":{"type":"integer","description":"The last write it is done with."},"behind":{"type":"integer","description":"In the list: the writes on disk after it."}}},
-"Whoami":{"type":"object","properties":{"node":{"type":"string"},"tenant":{"type":["string","null"]},"read_only":{"type":"boolean"},"kind":{"type":"string"}}},
+"Consumer":{"type":"object","required":["name","since"],"properties":{"name":{"type":"string"},"since":{"type":"integer","description":"The last write it is done with."},"behind":{"type":"integer","description":"In the list: the writes on disk after it."}},"additionalProperties":true},
+"Whoami":{"type":"object","properties":{"node":{"type":"string"},"tenant":{"type":["string","null"]},"read_only":{"type":"boolean"},"kind":{"type":"string"}},"additionalProperties":true},
 "Quota":{"type":"object","additionalProperties":false,"description":"What is set for the tenant over the node's: 0 for none, null, or left out, for the node's.","properties":{"bytes":{"type":["integer","null"],"minimum":0},"rows":{"type":["integer","null"],"minimum":0},"streams":{"type":["integer","null"],"minimum":0},"held":{"type":["integer","null"],"minimum":0},"requests":{"type":["integer","null"],"minimum":0},"writes":{"type":["integer","null"],"minimum":0},"write_bytes":{"type":["integer","null"],"minimum":0}}},
-"JsonRpc":{"type":"object","description":"A JSON-RPC 2.0 message (MCP).","properties":{"jsonrpc":{"const":"2.0"},"id":{},"method":{"type":"string"},"params":{},"result":{},"error":{}}}},
+"JsonRpc":{"type":"object","description":"A JSON-RPC 2.0 message (MCP).","properties":{"jsonrpc":{"const":"2.0"},"id":{},"method":{"type":"string"},"params":{},"result":{},"error":{}},"additionalProperties":true}},
 "responses":{
 "Refused":{"description":"A refusal: its status says what to do about it.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},
 "Unverified":{"description":"The event did not verify: its headers, scheme, time, size, hook or signature, one answer for each.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},
 "Unauthorized":{"description":"No token, or a wrong one; code token_expired where the token's exp passed, which a fresh token cures.","headers":{"WWW-Authenticate":{"schema":{"type":"string"}},"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},
 "TooManyRequests":{"description":"Come back after Retry-After seconds, or the body's retry_after_ms: a scoped caller past --request-rate or --call-rate, or a tenant past a quota of its node's that waiting makes room in (Fennec-Quota names it). Nothing of the request landed.","headers":{"Retry-After":{"$ref":"#/components/headers/RetryAfter"},"Fennec-Quota":{"schema":{"type":"string"}},"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/Error"},{"required":["retry_after"]}]}}}},
-"Unavailable":{"description":"Come back after Retry-After seconds. Fennec-Unserved (as the connection was taken) or, from fennec-shard, Fennec-Unsent: 1 says the request never ran.","headers":{"Retry-After":{"$ref":"#/components/headers/RetryAfter"},"Fennec-Unserved":{"schema":{"type":"string","enum":["ceiling","no_thread"]}},"Fennec-Unsent":{"schema":{"type":"string"}},"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/Error"},{"required":["retry_after"]}]}}}},
+"Unavailable":{"description":"Come back after Retry-After seconds. Fennec-Unserved (as the connection was taken) or, from fennec-shard, Fennec-Unsent: 1 says the request never ran.","headers":{"Retry-After":{"$ref":"#/components/headers/RetryAfter"},"Fennec-Unserved":{"description":"Why the connection was served nothing: ceiling, the server's --max-connections, or no_thread. A later server may name others.","schema":{"type":"string"}},"Fennec-Unsent":{"schema":{"type":"string"}},"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/Error"},{"required":["retry_after"]}]}}}},
 "NotModified":{"description":"Unchanged since the If-None-Match tag: no body, the read not run.","headers":{"ETag":{"schema":{"type":"string"}}}},
 "RowNotModified":{"description":"The row is the one the If-None-Match tag names: no body.","headers":{"ETag":{"$ref":"#/components/headers/ETag"},"Cache-Control":{"$ref":"#/components/headers/NoTransform"}}},
 "RowMade":{"description":"The row was made: there was none of that id. Its ETag where the PUT was sent with a precondition.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"},"Fennec-Seq":{"$ref":"#/components/headers/FennecSeq"},"Fennec-History":{"$ref":"#/components/headers/FennecHistory"},"ETag":{"$ref":"#/components/headers/ETag"},"Cache-Control":{"$ref":"#/components/headers/NoTransform"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Outcome"}}}},
@@ -1952,6 +1958,135 @@ mod tests {
                     resolve(&doc, r).is_some(),
                     "{kind:?}: {r} resolves to nothing"
                 );
+            }
+        }
+    }
+
+    /// `schema` and every schema under it, its `$ref`s followed, each
+    /// component once (`met`): `look` is handed each with where it stands.
+    fn schemas_under<'a>(
+        doc: &'a Value,
+        schema: &'a Value,
+        at: &str,
+        met: &mut Vec<&'a str>,
+        look: &mut dyn FnMut(&str, &'a Value),
+    ) {
+        if let Some(Value::Text(r)) = get(schema, "$ref") {
+            if met.contains(&r.as_str()) {
+                return;
+            }
+            met.push(r);
+            let name = r.rsplit('/').next().unwrap();
+            return schemas_under(doc, resolve(doc, r).expect(r), name, met, look);
+        }
+        look(at, schema);
+        for key in ["oneOf", "anyOf", "allOf"] {
+            if let Some(Value::List(all)) = get(schema, key) {
+                for s in all {
+                    schemas_under(doc, s, &format!("{at}.{key}"), met, look);
+                }
+            }
+        }
+        for (name, s) in members(get(schema, "properties")) {
+            schemas_under(doc, s, &format!("{at}.{name}"), met, look);
+        }
+        for key in ["items", "additionalProperties"] {
+            if let Some(s @ Value::Object(_)) = get(schema, key) {
+                schemas_under(doc, s, &format!("{at}.{key}"), met, look);
+            }
+        }
+    }
+
+    /// Whether `schema` takes an object, by its `type` or the members it
+    /// lists.
+    fn takes_an_object(schema: &Value) -> bool {
+        match get(schema, "type") {
+            Some(Value::Text(t)) => t == "object",
+            Some(Value::List(all)) => all.contains(&Value::Text("object".into())),
+            _ => get(schema, "properties").is_some(),
+        }
+    }
+
+    /// What a 1.x adds to an answer, a client made from today's document
+    /// takes: a member more, since every object an answer holds says it is
+    /// open -- OpenAPI Generator, which the docs name, reads one saying
+    /// nothing of `additionalProperties` as closed -- a value more, since
+    /// none lists its values as an `enum`, which such a client holds an
+    /// answer to; and an answer of several forms is one of them whatever it
+    /// gains, the forms told apart by their JSON types or each by what it
+    /// requires. Two open objects requiring nothing are both met by any
+    /// object: a write's answer was `Faceted` and `Outcome` at once, which a
+    /// `oneOf` refuses.
+    #[test]
+    fn an_answer_takes_what_a_later_server_adds() {
+        for kind in [Kind::File, Kind::Node, Kind::Router] {
+            let src = std::str::from_utf8(document(kind)).unwrap();
+            let doc = fennec_core::json::parse_json(src).unwrap();
+            let (mut met, mut wrong) = (Vec::new(), Vec::new());
+            let mut look = |at: &str, s: &Value| {
+                if get(s, "enum").is_some() {
+                    wrong.push(format!("{at} lists its values: name them in words"));
+                }
+                let open = get(s, "additionalProperties").is_some_and(|a| *a != Value::Bool(false));
+                if takes_an_object(s) && !open {
+                    wrong.push(format!("{at} does not say it is open"));
+                }
+                let forms = match get(s, "oneOf") {
+                    Some(Value::List(all)) => all.as_slice(),
+                    _ => &[],
+                };
+                let of = |s: &Value| {
+                    let s = match get(s, "$ref") {
+                        Some(Value::Text(r)) => resolve(&doc, r).expect(r),
+                        _ => s,
+                    };
+                    let requires =
+                        matches!(get(s, "required"), Some(Value::List(r)) if !r.is_empty());
+                    (text(get(s, "type")).to_string(), requires)
+                };
+                for (i, a) in forms.iter().enumerate() {
+                    for b in &forms[i + 1..] {
+                        let ((a, asks), (b, asks_too)) = (of(a), of(b));
+                        if a == b && !(asks && asks_too) {
+                            wrong.push(format!("{at}: two forms, each any {a}"));
+                        }
+                    }
+                }
+            };
+            for (path, item) in members(get(&doc, "paths")) {
+                for (method, op) in members(Some(item)) {
+                    for (status, r) in members(get(op, "responses")) {
+                        let r = match get(r, "$ref") {
+                            Some(Value::Text(name)) => resolve(&doc, name).expect(name),
+                            _ => r,
+                        };
+                        let at = format!("{method} {path} {status}");
+                        for (name, h) in members(get(r, "headers")) {
+                            let h = match get(h, "$ref") {
+                                Some(Value::Text(name)) => resolve(&doc, name).expect(name),
+                                _ => h,
+                            };
+                            let at = format!("the header {name}");
+                            schemas_under(
+                                &doc,
+                                get(h, "schema").unwrap(),
+                                &at,
+                                &mut met,
+                                &mut look,
+                            );
+                        }
+                        for (_, media) in members(get(r, "content")) {
+                            let schema = get(media, "schema").unwrap();
+                            schemas_under(&doc, schema, &at, &mut met, &mut look);
+                        }
+                    }
+                }
+            }
+            wrong.sort();
+            wrong.dedup();
+            assert!(wrong.is_empty(), "{kind:?}:\n{}", wrong.join("\n"));
+            for name in ["Error", "AnswerObject", "Plan", "Schemas"] {
+                assert!(met.iter().any(|m| m.ends_with(name)), "{name}: {met:?}");
             }
         }
     }

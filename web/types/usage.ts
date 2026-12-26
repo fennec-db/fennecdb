@@ -390,8 +390,12 @@ export async function local(bytes: Uint8Array, module: WebAssembly.Module) {
   openFile(db, 'app.fennec', { dir: 'data' });
   expect<boolean>(await restore(db, 'app'));
   expect<void>(await unpersist('app'));
-  // Asked of the lock manager the replicas were given.
+  // Asked of the lock manager the replicas were given: the browser's, or
+  // one written to the words on `locks`, which calls `fn(null)` where the
+  // lock is held.
   expect<void>(await unpersist('app', { locks: navigator.locks }));
+  const locked = new Set<string>();
+  await unpersist('app', { locks: { request: async (name, _opts, fn) => (locked.has(name) ? fn(null) : fn({ name })) } });
   // @ts-expect-error -- a key's store is dropped by its key, never a database
   void unpersist(db);
   db.close();
@@ -470,6 +474,13 @@ export async function remote() {
   } catch (e) {
     if (e instanceof FennecError) expect<string>(e.message);
     if (e instanceof FennecError && e.status === 401 && e.errorCode === 'token_expired') expect<string>(e.errorCode);
+    // What a server names by a word may gain one in a later 1.x: a word
+    // these types do not list is compared, and carried, as any text is.
+    if (e instanceof FennecError && e.quota === 'collections') expect<string>(e.quota);
+    if (e instanceof FennecError && e.outcome === 'not_run') expect<string>(e.outcome);
+    // A label for each this release lists, and one for the rest.
+    const label: Record<string, string> = { bytes: 'full', rows: 'full' };
+    if (e instanceof FennecError && e.quota) expect<string>(label[e.quota] ?? e.quota);
   }
 
   // Live queries over the server: a builder query knows what it reads, a
@@ -494,6 +505,25 @@ export async function remote() {
   expect<string | null>(done.history);
   const first = done.results[0];
   if ('affected' in first) expect<number>(first.affected);
+  // A `collections` or `describe` line's answer, told by its member.
+  else if ('collections' in first) expect<string>(first.collections[0].name);
+  // @ts-expect-error -- a line's answer is told by its member before it is read
+  void first.message;
+  // Every collection as a server lists it: a field with no index is `null`.
+  const listing = await http.schemas();
+  const field = listing.rows[0].fields[0];
+  expect<string | null | undefined>(field.index);
+  expect<boolean | undefined>(field.required);
+  expect<string | undefined>(field.collate);
+  expect<string[] | undefined>(listing.rows[0].indexes);
+  // @ts-expect-error -- a listing is `rows`, as every answer of a list
+  void listing.collections;
+  // A raw answer names its columns in the page and not over HTTP.
+  const answer = await articles.run();
+  expect<string>(answer.rows[0].title);
+  expect<number | undefined>(answer.columns?.length);
+  // @ts-expect-error -- a server names none
+  void answer.columns.length;
   try {
     await http.batch(['get articles']);
   } catch (e) {
@@ -508,6 +538,9 @@ export async function remote() {
   expect<string | null>(inPage.history);
   expect<string>(local.describe('fennecql').fennecql);
   expect<string>(local.describe().collections[0].name);
+  // An index of every kind the module describes.
+  const index = local.describe().collections[0].fields[0].index;
+  if (index?.kind === 'geo') expect<'geo'>(index.kind);
   // @ts-expect-error -- a statement is a query, a text or [text, params]
   void local.batch([42]);
   await http.run('put articles {title: $1}', ['a'], { idempotencyKey: 'k2' });
@@ -581,7 +614,8 @@ export async function remote() {
   // columns: each `null` where it says nothing.
   const listed = await bare.statements();
   expect<string | null>(listed[0].schedule);
-  expect<'ran' | 'refused' | undefined>(listed[0].last?.outcome);
+  expect<string | undefined>(listed[0].last?.outcome);
+  if (listed[0].last?.outcome === 'timed_out') expect<number | null>(listed[0].last.status);
   expect<number | undefined>(listed[0].held?.status);
   expect<[string, string] | null>(listed[0].after);
   // @ts-expect-error -- a slot is the server's ISO text, not a Date

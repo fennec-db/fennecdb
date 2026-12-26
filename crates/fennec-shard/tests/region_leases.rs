@@ -1919,6 +1919,43 @@ fn an_import_whose_answer_is_lost_is_taken_back_by_a_finish_never_forward() {
     assert!(write_one(&w, "acme").contains(r#""count":3"#));
 }
 
+/// A tenant us's router made but whose answer the global router lost is told
+/// as what it is, a change that may have been made and which read of us's
+/// router tells, where the client was told nothing was changed. Its name was
+/// given back, so the global router answers for no such tenant until its
+/// create is sent again: us's router refuses that in the words the global
+/// one reads (`region::EXISTS`), the name is kept, and the tenant is
+/// reached.
+#[test]
+fn a_create_whose_answer_is_lost_is_told_it_may_have_been_made() {
+    let w = World::new("lostcreate");
+    CutAt::install(&w.us_db, &w.to_us, false);
+    let made = r#"{"region":"us","schema":"create collection notes (title text)"}"#;
+    let create = || shard(w.global, "PUT", "/_shard/tenants/acme", made);
+    let (status, body) = create();
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("may have been made there"), "{body}");
+    assert!(body.contains("GET /_shard/tenants/acme of"), "{body}");
+    assert!(!body.contains("nothing was changed"), "{body}");
+    until("us's router tells it was", || {
+        shard(w.us, "GET", "/_shard/tenants/acme", "").0 == 200
+    });
+    assert_eq!(w.globally("acme"), (None, false));
+
+    // Refused in other words while the first create still runs in us, its
+    // name given back again.
+    w.to_us.heal();
+    until("us's router says it exists", || {
+        let (status, body) = create();
+        assert_eq!(status, 409, "{body}");
+        body.contains("already exists")
+    });
+    assert_eq!(w.globally("acme"), (Some("@us".into()), false));
+    until("acme is written through the global router", || {
+        query(w.global, "acme", r#"put notes {title: "eu"}"#).0 == 200
+    });
+}
+
 /// Lets the next `0` writes into the global directory's `moves` through,
 /// then refuses every one after, as a disk gone between them would.
 #[derive(Clone)]

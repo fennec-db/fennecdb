@@ -206,16 +206,19 @@ const ANSWER_DROPPED = ['connection', 'keep-alive', 'proxy-connection', 'te', 't
  * The headers fennec-http's `cors::headers` writes under `--http-cors`: the
  * entry answers a preflight itself with them, and puts them on its own
  * answers, never on a router's -- two `Access-Control-Allow-Origin`s are
- * refused whole by a browser. entry.test.js holds them to a router's.
+ * refused whole by a browser. Both lists end in `*`, so a page sends and
+ * reads a header no release of the entry knows; `authorization` is named,
+ * the one the wildcard does not cover. entry.test.js holds them to a
+ * router's.
  */
 export function corsHeaders(origin) {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'content-type, authorization, idempotency-key, fennec-after, fennec-history, fennec-wait, fennec-read, if-match, if-none-match, mcp-protocol-version, mcp-method, mcp-name',
+      'content-type, authorization, idempotency-key, fennec-after, fennec-history, fennec-wait, fennec-read, if-match, if-none-match, mcp-protocol-version, mcp-method, mcp-name, *',
     'Access-Control-Expose-Headers':
-      'fennec-seq, fennec-history, fennec-next, idempotent-replayed, etag, x-request-id, fennec-quota, retry-after, fennec-unsent, deprecation, sunset, link',
+      'fennec-seq, fennec-history, fennec-next, idempotent-replayed, etag, x-request-id, fennec-quota, retry-after, fennec-unsent, deprecation, sunset, link, *',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
   };
