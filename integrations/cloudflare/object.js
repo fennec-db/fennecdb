@@ -46,7 +46,7 @@ const LIMITS = {
  * The memory a database is opened in once its own was refused it (`#restored`):
  * the most that leaves an isolate's 128 MB some 10 for the code, the glue and
  * the rows on their way, 2 MB each. 3 000 vectors of 768 dimensions that
- * opened in no 64 MiB took 82 to be compacted, 18 000 of 128 took 86.
+ * opened in no 64 MiB took 97 to be compacted, 18 000 of 128 took 111.
  */
 const ROOM = 112 << 20;
 
