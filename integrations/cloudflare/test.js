@@ -1613,6 +1613,28 @@ each('a row past its time at a date JavaScript cannot read leaves its collection
   assert.deepEqual(again.rows('get z where expired() count'), [{ count: 0 }]);
 });
 
+each('a @ttl that reaches before year 0 is swept as any other', async (make) => {
+  const storage = make();
+  const clock = { now: T0 };
+  const db = await at(clock);
+  // 2 190 years of 365 days: written as a text the sweep's cut names no time.
+  const ttl = 800_000 * 24 * HOUR;
+  db.run('create collection s (n int, at timestamp @ttl(800000d))');
+  db.run('put s $1', [[{ n: 1, at: T0 - ttl - GRACE - 1 }, { n: 2, at: T0 - ttl + HOUR }, { n: 3, at: T0 }]]);
+  await persist(db, storage);
+  const was = console.error;
+  const said = [];
+  console.error = (m) => said.push(m);
+  try {
+    const r = await maintain(db, storage);
+    assert.deepEqual([r.swept, r.next, r.error], [1, T0 + HOUR + GRACE, null]);
+  } finally {
+    console.error = was;
+  }
+  assert.deepEqual(said, []);
+  assert.deepEqual(db.rows('get s select n where expired() or n > 0 order n'), [{ n: 2 }, { n: 3 }]);
+});
+
 // ------------------------------------------------------------------ copies
 
 /** The bytes storage holds, its rows or values end to end. */

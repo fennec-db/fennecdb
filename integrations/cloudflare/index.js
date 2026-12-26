@@ -556,8 +556,6 @@ const clock = (fennec) => fennec.now?.() ?? Date.now();
 /** The sooner of two times, either of which may be null for never. */
 const sooner = (a, b) => (a === null ? b : b === null ? a : Math.min(a, b));
 
-const iso = (ms) => new Date(ms).toISOString();
-
 /**
  * A timestamp as the module writes it, in milliseconds; `NaN` past the
  * dates JavaScript has. A year past 9999 is written in five digits or
@@ -734,6 +732,9 @@ function apiece(fennec, { name, field }, fn) {
  *
  * Where a `del` cannot name the field (`VALUE`) the rows are read first and
  * deleted by id: 2.2 ms for 1 000 of 100 000 where the one statement took 1.0.
+ *
+ * A time goes in as its milliseconds: written as a text, one before year 0
+ * -- a `@ttl` of 800 000 days before now -- names none and is refused.
  */
 function sweep(fennec, now, { grace = GRACE, sweep: most = SWEEP } = {}) {
   const collections = expiring(fennec);
@@ -742,7 +743,7 @@ function sweep(fennec, now, { grace = GRACE, sweep: most = SWEEP } = {}) {
   for (const c of collections) {
     apiece(fennec, c, () => {
       const { at, get, apart } = naming(c);
-      const cut = [iso(now - c.ttl - grace)];
+      const cut = [now - c.ttl - grace];
       const stale = `where expired() and ${at} <= $1`;
       for (;;) {
         const n = Math.min(BATCH, most - rows);
@@ -773,7 +774,7 @@ function sweepAt(fennec, s, now, { grace = GRACE, every = EVERY } = {}) {
     apiece(fennec, c, () => {
       const { at: field, get } = naming(c);
       const [row] = fennec.rows(`${get(c.field)} where expired() order by ${field} limit 1`);
-      const first = row ?? fennec.rows(`${get(c.field)} where ${field} > $1 order by ${field} limit 1`, [iso(now - c.ttl)])[0];
+      const first = row ?? fennec.rows(`${get(c.field)} where ${field} > $1 order by ${field} limit 1`, [now - c.ttl])[0];
       if (!first) return;
       let at = time(first[c.field]) + c.ttl + grace;
       // A time JavaScript has no date for: once `NaN`, every collection's
