@@ -9,7 +9,7 @@ import inspect
 import json
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -318,6 +318,33 @@ def test_a_tuple_a_numpy_like_list_and_a_naive_datetime_are_values():
     assert q.to_fennecql()[1] == [[0.5, 0.25], "a", "b", "2026-01-02T03:04:05.678Z"]
     with pytest.raises(FennecError, match="cannot be used as a fennecdb value"):
         collection("t").where("v", "=", object()).to_fennecql()
+
+
+class NumpyTimes:
+    """What NumPy's `datetime64[ns]`, one or an array of them, does: it lists
+    integers, its times only once it is of milliseconds."""
+
+    class dtype:
+        kind = "M"
+
+    def __init__(self, unit="ns"):
+        self.unit = unit
+
+    def astype(self, dtype):
+        assert dtype == "datetime64[ms]"
+        return NumpyTimes("ms")
+
+    def tolist(self):
+        return [1767323045678000000, None] if self.unit == "ns" else [datetime(2026, 1, 2, 3, 4, 5, 678000), None]
+
+
+def test_a_date_is_its_day_and_numpys_times_are_times():
+    q = collection("t").where("at", ">=", date(2026, 1, 2)).where("times", "=", NumpyTimes())
+    assert q.to_fennecql()[1] == ["2026-01-02", ["2026-01-02T03:04:05.678Z", None]]
+    assert collection("t").to_insert({"at": date(2026, 1, 2), "j": {"days": [date(2026, 1, 3)]}}) == (
+        "put t {at: $1, j: $2}",
+        ["2026-01-02", {"days": ["2026-01-03"]}],
+    )
 
 
 def test_a_param_is_one_parameter_by_its_identity():

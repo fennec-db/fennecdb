@@ -54,7 +54,7 @@ import {
   symbolOf,
   whole,
 } from './builder.js';
-import { ANSWER_MOST, ANSWER_PAST, FennecHttp, PROVED_MS, RUN, SAID, bounded, connect, heard, sseEvents, textOf } from './http.js';
+import { ANSWER_MOST, ANSWER_PAST, FennecHttp, PROVED_MS, RUN, SAID, bounded, connect, heard, sseEvents, textOf, tokenOf } from './http.js';
 
 export {
   FennecError, Query, Call, Param, from, call, or, and, not, raw, inc, expr, bucket, countDistinct, distance, first, last, param,
@@ -104,7 +104,7 @@ function held(list, names) {
   // takes an object of a class.
   const one = list.every(([, params]) => params === list[0][1]);
   const named = inOrder(list, false, (sql, params, at) => {
-    const set = (lists[one || JSON.stringify(params.map((v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)))] ??= new Set());
+    const set = (lists[one || jsonOf(params.map((v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)), false)] ??= new Set());
     for (const i of names[at]) set.add(i);
     return set;
   });
@@ -501,9 +501,17 @@ export class Fennec {
     if (known) return this.#run(sql, params, known, quiet, parsed);
     // First: it refuses a cycle in words, which `written` would follow.
     // Not `jsonOf`: the module reads an int no double holds as the double
-    // it rounds to (`as_double`), and a look here cost every `run`.
-    const text = JSON.stringify(json);
+    // it rounds to (`as_double`), and a look here cost every `run`. Beside
+    // a BigInt each goes as every digit, which a space ahead tells it.
+    let text;
+    try {
+      text = JSON.stringify(json);
+    } catch {
+      text = ` ${jsonOf(json, true)}`;
+    }
+    const was = bigs;
     if (!parsed) written(json, 'value');
+    if (bigs !== was && text[0] !== ' ') text = ` ${jsonOf(json, true)}`;
     const [sp, sl] = this.#write(sql);
     let pp = 0;
     let pl = 0;
@@ -1209,10 +1217,15 @@ function written(v, what, within) {
   }
 }
 
+/** The BigInts `written` met: `JSON.stringify` throws at none the app gave a `toJSON`. */
+let bigs = 0;
+
 /** One value `written` stops at; `at` its place in a list within a value (`sent`). */
 function odd(x, what, at) {
-  if (x === null || typeof x !== 'object') sent(x, what, at);
-  else if (Array.isArray(x)) written(x, what, true);
+  if (x === null || typeof x !== 'object') {
+    sent(x, what, at);
+    if (typeof x === 'bigint') bigs++;
+  } else if (Array.isArray(x)) written(x, what, true);
   else if (x instanceof Date) {
     if (Number.isNaN(x.getTime())) throw new FennecError(`${what} is an invalid Date -- did you mean 'null'?`);
   } else if (ArrayBuffer.isView(x)) {
@@ -2635,6 +2648,17 @@ function paced(res, c, ms) {
 /** A key's text, as the native core writes it: a text as it is, else its JSON. */
 const keyText = (k) => (typeof k === 'string' ? k : JSON.stringify(k));
 
+/** `d`, a BigInt its id or its shape's `key` the number a replica reads its row back by. */
+function numbered(d, key) {
+  for (const f of [key, 'id']) {
+    const v = d?.[f];
+    if (typeof v !== 'bigint') continue;
+    d = { ...d, [f]: Number(v) };
+    if (BigInt(d[f]) !== v) throw new FennecError(`${f} is ${v}, which no JavaScript number holds, and a replica finds its rows by numbers`);
+  }
+  return d;
+}
+
 /**
  * Query builder that goes through the optimistic write path.
  *
@@ -2801,7 +2825,7 @@ export class FennecSync {
   constructor(local, opts) {
     this.#local = local;
     this.#url = String(opts.url).replace(/\/+$/, '');
-    this.#token = opts.token ?? null;
+    this.#token = tokenOf(opts.token);
     // The token started with is the first one handed over.
     this.#untaken = this.#token ? 0 : null;
     this.#fetch = opts.fetch ?? globalThis.fetch;
@@ -2925,10 +2949,12 @@ export class FennecSync {
   /**
    * A new token of the replica's account: the requests from here on carry
    * it, and what a 401 stopped goes on. Another account's throws, taken no
-   * more than one never given (`#foreign`).
+   * more than one never given (`#foreign`), as one no request carries does
+   * (`tokenOf`).
    */
   setToken(token) {
-    const named = accountOf(token || null);
+    token = tokenOf(token);
+    const named = accountOf(token);
     if (named && this.#account && named !== this.#account) {
       this.#foreign();
       throw new FennecError(FOREIGN);
@@ -2937,10 +2963,10 @@ export class FennecSync {
     // Another token than the one held: a 401 to what was sent with that one
     // is no longer a refusal of the token held. The same one handed over
     // again keeps its number, and is asked about again where refused again.
-    const again = (token || null) === this.#token;
+    const again = token === this.#token;
     if (!again) {
       this.#tokenGen++;
-      this.#token = token || null;
+      this.#token = token;
       this.#remote = new FennecHttp(this.#url, { token: this.#token, fetch: this.#fetch });
       if (this.#untaken === null) this.#untaken = this.#carried();
     }
@@ -3177,7 +3203,7 @@ export class FennecSync {
       const docs = list.map((d) => {
         // Copied, a promise not awaited was a row of nothing but its key.
         if (!isSpec(d)) throw new FennecError('expected a document object');
-        const doc = Object.fromEntries(fieldsOf(d, 'a document'));
+        const doc = numbered(Object.fromEntries(fieldsOf(d, 'a document')), key);
         if (key && doc[key] == null) {
           delete doc[key];
           doc[key] = newKey();
@@ -3250,7 +3276,7 @@ export class FennecSync {
    * read first to put back.
    */
   #applyUpsert(c, base, key, [docs, patch], opts) {
-    const list = Array.isArray(docs) ? docs : [docs];
+    const list = (Array.isArray(docs) ? docs : [docs]).map((d) => numbered(d, key));
     if (list.length === 0) return null;
     const line = base.toUpsert(list, patch, opts);
     if (!list.every((d) => d.id != null || (key && d[key] != null))) {
@@ -3571,11 +3597,12 @@ export class FennecSync {
         (t) => {
           this.#providing = false;
           if (this.#closed) return;
-          if (!t) return this.#tokenFailed('it handed over no token');
-          // Another account's: the ask failed, `onError` told.
+          // Another account's, or one no request carries: the ask failed, `onError` told.
           try {
+            if (!(t = tokenOf(t))) return this.#tokenFailed('it handed over no token');
             this.setToken(t);
           } catch (e) {
+            this.#tokenFailed(e.message);
             this.#told(e);
           }
         },

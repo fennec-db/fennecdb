@@ -456,6 +456,55 @@ public sealed class ClientTests(Servers servers)
         Assert.Equal(3, count[0].GetProperty("count").GetInt32());
     }
 
+    /// <summary>The server keeps 64 KB of an answer with its key, and past them a note in its place: it was the one
+    /// row of a query, a write of nothing touched, and <c>BatchAsync</c> threw <c>KeyNotFoundException</c> at a load
+    /// that had landed.</summary>
+    [Fact]
+    public async Task AWriteSentAgainWhoseAnswerWasNotKeptSaysThatItLanded()
+    {
+        const string note = @"the first answer was \d{6} bytes, more than is kept$";
+        using var db = Root();
+        var name = Fresh("kept");
+        await db.ExecAsync($"create collection {name} (n int, body text)");
+        var docs = Enumerable.Range(0, 200).Select(i => new { n = i, body = new string('x', 500) }).ToList();
+        var load = db.WithIdempotencyKey(name + "-load");
+        Statement[] stmts = [new($"put {name} {{n: -1}}"), new($"put {name} $1 returning *", [docs])];
+        var first = await load.BatchAsync(stmts);
+        Assert.Equal((2, 200, false, null),
+            (first.Ok, Answer.Of(first.Results[1]).Rows.Count, first.Replayed, first.Note));
+        // A bulk load that never reads its answer goes on, told all the same.
+        var again = await load.BatchAsync(stmts);
+        Assert.Equal((2, 0, true, first.Seq), (again.Ok, again.Results.Count, again.Replayed, again.Seq));
+        Assert.Matches("^" + note, again.Note);
+        Assert.Equal(201, (await db.QueryAsync($"get {name} count"))[0].GetProperty("count").GetInt32());
+
+        // Asked for rows, a statement has none to give: an error whose words and status say that the write landed.
+        var text = $"set {name} {{n: 7}} where true returning *";
+        (string, Func<FennecClient, Task<int>>)[] writes =
+        [
+            ("ExecAsync", async c => (await c.ExecAsync(text)).Rows!.Count),
+            ("QueryAsync", async c => (await c.QueryAsync(text)).Count),
+            ("AnswerAsync", async c => (await c.AnswerAsync(text)).Rows.Count),
+            ("the builder", async c => (await c.From(name).Where("n", ">=", -1)
+                .UpdateAsync(new { n = 7 }, returning: ["*"])).Rows!.Count),
+        ];
+        foreach (var (what, write) in writes)
+        {
+            var keyed = db.WithIdempotencyKey($"{name}-{what}");
+            Assert.Equal((what, 201), (what, await write(keyed)));
+            var e = await Assert.ThrowsAsync<FennecException>(() => write(keyed));
+            Assert.Equal((what, 200), (what, e.Status));
+            Assert.Matches("^the write landed the first time, and its rows are not kept: " + note, e.Message);
+        }
+        // One whose answer was kept is answered as it was.
+        var small = db.WithIdempotencyKey(name + "-small");
+        for (var i = 0; i < 2; i++)
+        {
+            var r = await small.ExecAsync($"set {name} {{n: 1}} where id = 1 returning n");
+            Assert.Equal((i > 0, 1), (r.Replayed, Assert.Single(r.Rows!).GetProperty("n").GetInt32()));
+        }
+    }
+
     [Fact]
     public async Task AfterReadsYourWriteOnAReplica()
     {

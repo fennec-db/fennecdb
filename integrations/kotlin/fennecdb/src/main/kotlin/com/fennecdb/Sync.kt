@@ -249,7 +249,9 @@ data class Refusal @JvmOverloads constructor(
  * for another, and keeps the account of the first token it is handed -- a
  * JWT's `iss` and `sub`, any other token the server's own -- so a start with
  * another account's token throws, the file kept as it stands with its unsent
- * writes. A lambda asking
+ * writes. Each token is read as [Fennec.Companion.connect]'s is, the white space
+ * around it none of it; one no request carries throws here, and from the
+ * provider is an ask that failed. A lambda asking
  * nothing, `{ refresh() }`, still takes; a reference to a function of none,
  * `::refresh`, no longer does: `{ refresh() }` for it.
  */
@@ -261,14 +263,15 @@ suspend fun Fennec.Companion.sync(
     flags: Int = 0,
     tokenProvider: (suspend (TokenRefusal) -> String)? = null,
 ): Fennec = withContext(Dispatchers.IO) {
+    val carried = FennecRemote.carried(token)
     val db = Fennec.open(path, flags)
     try {
-        val replica = Replica(db, url, token, tokenProvider)
+        val replica = Replica(db, url, carried, tokenProvider)
         val seed = SecureRandom().let { r -> "%016x%016x".format(r.nextLong(), r.nextLong()) }
         val config = Json.write(
             buildMap {
                 put("url", url)
-                token?.let { put("token", it) }
+                carried?.let { put("token", it) }
                 put("seed", seed)
                 put("shapes", shapes.map { it.json() })
             },
@@ -375,11 +378,13 @@ class Replica internal constructor(
      * stopped goes on, whatever the status's `token` says -- a provider that never returned among them,
      * called no second time meanwhile. Another account's is not taken: nothing is sent under it and the
      * status's error says so, its `token` FAILED where one was wanted. Another account closes this
-     * replica and opens its own file.
+     * replica and opens its own file. One no request carries throws ([Fennec.Companion.connect]), the
+     * token held kept.
      */
     fun setToken(token: String) {
-        this.token = token
-        signal(mapOf("token" to token))
+        val carried = FennecRemote.carried(token)
+        this.token = carried
+        signal(mapOf("token" to (carried ?: "")))
     }
 
     /**
@@ -467,10 +472,9 @@ class Replica internal constructor(
                         // A provider's own timeout (`withTimeout`) is a
                         // cancellation too, so it is answered as any failure:
                         // after the close nothing takes the answer anyway.
-                        val got = runCatching { p(refusal) }
-                        val token = got.getOrNull()?.takeIf { it.isNotEmpty() }
+                        val got = runCatching { FennecRemote.carried(p(refusal)) }
                         val why = got.exceptionOrNull()?.let { it.message ?: it.toString() } ?: "it handed over no token"
-                        provided(token, why)
+                        provided(got.getOrNull(), why)
                     }
                 }
                 "changed" -> db.lives.touch()

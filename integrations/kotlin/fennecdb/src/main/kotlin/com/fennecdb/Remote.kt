@@ -50,7 +50,7 @@ class FennecRemote private constructor(
     private val built: Boolean = false,
 ) {
     internal constructor(url: String, token: String?, reads: Reads = Reads.HOME, timeout: Long = 30_000, retry: Retry? = Retry()) :
-        this(url, Shared(token, reads, timeout, retry), null) {
+        this(url, Shared(carried(token), reads, timeout, retry), null) {
         require(timeout > 0) { "a timeout is milliseconds, above 0" }
     }
 
@@ -144,9 +144,9 @@ class FennecRemote private constructor(
             shared.pausing = value
         }
 
-    /** A fresh token for the requests from here on. */
+    /** A fresh token for the requests from here on, read as [Fennec.Companion.connect]'s is. */
     fun setToken(token: String?) {
-        shared.token = token
+        shared.token = carried(token)
     }
 
     /**
@@ -163,7 +163,11 @@ class FennecRemote private constructor(
      * A copy whose writes -- [run], [batch] and the builder's -- carry [key]
      * as their `Idempotency-Key`: sent again after a timeout, a write is
      * answered as it was the first time and not made twice. One key a write:
-     * the same key with another request is refused (status 422).
+     * the same key with another request is refused (status 422). The server
+     * keeps an answer of 64 KB. Past them a statement sent again throws, its
+     * [FennecException.status] 200: it landed, and the rows its `returning`
+     * asked for, or a call's, are to be read again. A batch sent again has no
+     * results then ([BatchAnswer.note]).
      *
      * ```kotlin
      * db.withIdempotencyKey(orderId).from("orders").insert(order)
@@ -214,7 +218,7 @@ class FennecRemote private constructor(
     /** [run], its parameters as a list. With [idempotencyKey] a write runs once however often it is sent. */
     suspend fun runList(text: String, params: List<Any?>, idempotencyKey: String? = null): Answer {
         val body = Json.write(mapOf("query" to text, "params" to params.map { Values.normalize(it) }))
-        return answer(posting("/query", "application/json", body, idempotencyKey).first)
+        return had(posting("/query", "application/json", body, idempotencyKey))
     }
 
     /** The rows a statement answers. */
@@ -314,10 +318,18 @@ class FennecRemote private constructor(
 
     /**
      * What [batch] answers: each statement's answer in order, the change the
-     * batch left the database at, and whether the answer is the one kept for
-     * its idempotency key ([replayed]) -- a replayed answer carries no [seq].
+     * batch left the database at, whether the answer is the one kept for its
+     * idempotency key ([replayed]), and [note], null but where a batch sent
+     * again under its key landed the first time and its answer was more than
+     * the 64 KB kept: the server's words then, [results] empty however many
+     * statements ran.
      */
-    data class BatchAnswer(val results: List<Answer>, val seq: Long?, val replayed: Boolean)
+    data class BatchAnswer(
+        val results: List<Answer>,
+        val seq: Long?,
+        val replayed: Boolean,
+        val note: String? = null,
+    )
 
     /**
      * `POST /batch`: the statements in order under one write lock, as one
@@ -337,7 +349,7 @@ class FennecRemote private constructor(
         }
         val (v, seq, replayed) = posting("/batch", "application/x-ndjson", lines, idempotencyKey)
         val results = ((v as? Row)?.list("results") ?: emptyList()).map { answer(it ?: Row(emptyMap())) }
-        return BatchAnswer(results, seq, replayed)
+        return BatchAnswer(results, seq, replayed, if (replayed) note(v) else null)
     }
 
     /**
@@ -360,8 +372,25 @@ class FennecRemote private constructor(
 
     private fun send(text: String, params: List<Any?>, key: String?): Answer {
         val body = Json.write(mapOf("query" to text, "params" to params.map { Values.normalize(it) }))
-        return answer(post("/query", "application/json", body, key).first)
+        return had(post("/query", "application/json", body, key))
     }
+
+    /** A statement's answer. Asked for rows, a replayed one the server did not keep has none. */
+    private fun had(reply: Triple<Any, Long?, Boolean>): Answer {
+        val (v, _, replayed) = reply
+        if (replayed) {
+            note(v)?.let {
+                throw FennecException(
+                    FennecException.Code.IO, "the write landed the first time, and its rows are not kept: $it",
+                    status = 200,
+                )
+            }
+        }
+        return answer(v)
+    }
+
+    /** What the server kept in the place of an answer past its 64 KB, `{"idempotent": "..."}`: its words, or null. */
+    private fun note(v: Any): String? = (v as? Row)?.string("idempotent")
 
     /**
      * A POST's JSON answer, its `Fennec-Seq` and whether it was replayed; a
@@ -544,6 +573,23 @@ class FennecRemote private constructor(
         @Volatile internal var parsing: (() -> Unit)? = null
 
         /**
+         * [token] as a request carries it, null for none: the white space around it is none of it, as a
+         * file read whole ends in a line break. One no request carries is refused where it is given, the
+         * words naming the token and never showing it: `HttpURLConnection` threw all of it (`Illegal
+         * character(s) in message header value: Bearer ...`), on a replica's thread one no app catches.
+         */
+        fun carried(token: String?): String? {
+            val t = token?.trim(' ', '\t', '\n', '\u000c', '\r')
+            if (t.isNullOrEmpty()) return null
+            val what = when {
+                t.any { it < ' ' && it != '\t' || it == '\u007f' } -> "a line break or another control character, which no request can send"
+                t.any { it > '\u007f' } -> "a letter outside ASCII, which HttpURLConnection cannot send"
+                else -> return t
+            }
+            throw FennecException(FennecException.Code.MISUSE, "the token holds $what")
+        }
+
+        /**
          * A refusal as the error it is: its status and message, where a batch stopped, what a
          * `require n else '<reason>'` that refused it said and the statement bound to the write that
          * refused it, and where a tenant's quota refused it the
@@ -646,7 +692,10 @@ internal data class Position(val seq: Long, val history: String?) {
  * fennec-shard router has one, after the app's own writes ([FennecRemote.Reads]).
  * [timeout] is milliseconds to an answer's head and between the pieces of its
  * body; [retry] how a request goes again where it cannot have run or may run
- * twice, null for never ([FennecRemote.Retry]).
+ * twice, null for never ([FennecRemote.Retry]). The white space around [token]
+ * is none of it, as a file read whole ends in a line break, and an empty one is
+ * none. One no request carries, with a control character inside it or a letter
+ * outside ASCII, throws MISUSE, the error naming the token and never showing it.
  */
 fun Fennec.Companion.connect(
     url: String,

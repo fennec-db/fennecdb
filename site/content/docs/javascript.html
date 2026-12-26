@@ -51,7 +51,7 @@ the page does.</p>
 </div>
 
 <p>Beside a module the page loads <code>fennec.js</code> and the two modules it
-imports, 89 KB brotli as they are served with no build step; a bundler keeps
+imports, 91 KB brotli as they are served with no build step; a bundler keeps
 what the app uses of them. An app whose queries run on a server can import
 the client entry instead:</p>
 
@@ -73,6 +73,13 @@ const stop = db.live(db.from('docs').where('year', 2024), (rows) => console.log(
   <li><b>A live query over the server</b> runs the query there again after
     a write to a collection it reads; a FennecQL text names those with
     <code>{ collections }</code>.</li>
+  <li><b>The token</b>, a replica's too, goes without the white space around
+    it, as a file read whole ends in a line break. One that holds a control
+    character, or a letter outside ASCII, cannot be sent by
+    <code>fetch</code>: <code>connect</code>, <code>sync</code> and
+    <code>setToken</code> throw a <code>FennecError</code> that names the
+    token and never shows it, and a <code>tokenProvider</code>'s is an ask
+    that failed.</li>
 </ul>
 
 <details class="deep"><summary>What each entry bundles, and how a live query over a server runs</summary>
@@ -102,7 +109,9 @@ at its token's <code>exp</code> -- is a <code>FennecError</code> of status
 open it again with a fresh token: its <code>errorCode</code> is
 <code>'token_expired'</code> where the token's <code>exp</code> passed, and
 missing where the server named no code -- which a fresh token from the
-issuer may cure as well (<a href="/docs/auth#expiry">Expiry</a>).</p>
+issuer may cure as well (<a href="/docs/auth#expiry">Expiry</a>). It stops
+as well at a server without streams, as a database in a Durable Object is
+(501, told once): <code>{ poll: 1000 }</code> asks it every second instead.</p>
 </details>
 
 <p>Each way in the table has a full example in the repository, the same Notes app:
@@ -180,7 +189,8 @@ const stop = db.subscribe('tasks', { team: 'eq.design', select: ['title', 'statu
 <p>A stream that ends -- a tenant moved, the network -- is opened again
 (250 ms, doubling to 15 s, or the wait a 503 or the error ending it names
 where that is longer; the count starts again once a stream stayed open
-20 s) and seeds again; one refused or ended for its token is not. Its
+20 s) and seeds again; one refused or ended for its token is not, nor one
+a server without streams refuses (501). Its
 <code>timeout</code> is to its head alone: a stream with nothing to say
 stays open. A callback that throws is the page's error, never the
 stream's. <code>sseEvents(res)</code>, the reader under it, takes any
@@ -255,6 +265,12 @@ const stop = db.live(stock.select('available').where('sku', 'TENT-1'), (rows) =>
     one, as an unset variable gives it, and the <code>false</code> of
     <code>ready &amp;&amp; key</code> are refused: sent bare, the write was
     made at every try.</li>
+  <li><b>A server keeps 64 KB of an answer with its key.</b> Past them a
+    <code>batch</code> sent again has no <code>results</code> and a
+    <code>note</code> saying so, and a <code>run</code>, a <code>call</code>
+    or a builder's write that asked for rows throws a
+    <code>FennecError</code> whose <code>status</code> is 200: the write
+    landed the first time, and its rows are to be read again.</li>
   <li><b>A write answers where it left the database,</b>
     <code>seq</code>, and the client keeps the last as <code>db.seq</code>.</li>
   <li><b>A request goes again only where that is safe.</b> One the server
@@ -1268,7 +1284,7 @@ types take <code>'meta.lang'</code> as a path of it.</p>
 <tr><td><b>Word forms</b></td><td><code>eq</code> <code>ne</code> <code>lt</code> <code>lte</code> <code>gt</code> <code>gte</code> <code>contains</code> <code>has</code> <code>in</code>, <code>contains</code> being <code>~</code>, the text anywhere whatever its case; <code>like</code> is FennecQL's own, SQL's pattern with <code>%</code> and <code>_</code></td></tr>
 <tr><td><b>Null</b></td><td><code>{ summary: null }</code> becomes <code>is null</code>; <code>{ summary: { not: null } }</code> becomes <code>is not null</code></td></tr>
 <tr><td><b>Combining</b></td><td><code>or(...)</code> <code>not(...)</code> <code>and(...)</code> — <code>where</code> already <code>and</code>s; <code>or</code> takes one condition at least, so <code>or(...teams.map((t) =&gt; ({ team: t })))</code> of no team is refused and never every row; <code>not</code> takes one, and for several an <code>or(...)</code> or an <code>and(...)</code> of them</td></tr>
-<tr><td><b>Values</b></td><td>what JSON carries, a <code>Date</code> as its ISO text and a <code>Float32Array</code> as its numbers; a NaN, an infinity, a function, a symbol and a hole in a list, which JSON would write as a <code>null</code> nobody meant, are refused; an object with a <code>toJSON</code> goes as what that answers; <code>undefined</code> is refused in a filter, and a document's or an update's field that is <code>undefined</code> is left out</td></tr>
+<tr><td><b>Values</b></td><td>what JSON carries, a <code>Date</code> as its ISO text, a <code>Float32Array</code> as its numbers and a <code>BigInt</code> as its digits, one past 64 bits refused; a NaN, an infinity, a function, a symbol and a hole in a list, which JSON would write as a <code>null</code> nobody meant, are refused; an object with a <code>toJSON</code> goes as what that answers; <code>undefined</code> is refused in a filter, and a document's or an update's field that is <code>undefined</code> is left out</td></tr>
 <tr><td><b>Inner queries</b></td><td><code>where('customer', 'in', db.from('customers').select('id').where({ country: 'TR' }))</code> — <code>customer in (get customers select id where country = $1)</code>, run once before the query, its one column the list (<a href="fennecql-lookup.html#subqueries">Subqueries</a>)</td></tr>
 <tr><td><b>One value twice</b></td><td><code>const amount = param(300)</code>, then <code>amount</code> wherever a value goes: every use writes the same <code>$n</code> — <code>balance - $1 … balance &gt;= $1</code> — where a value given twice is two parameters</td></tr>
 <tr><td><b>Escape hatch</b></td><td><code>raw('cosine(embed, ?) > ?', vector, 0.5)</code>, a condition and never a clause, in parentheses beside another</td></tr>
@@ -1607,7 +1623,7 @@ one.</p>
 <table>
 <thead><tr><th>Schema</th><th>TypeScript</th></tr></thead>
 <tbody>
-<tr><td><code>bool</code> <code>int</code> <code>float</code> <code>text</code></td><td><code>boolean</code> <code>number</code> <code>number</code> <code>string</code> — a whole number of 2<sup>53</sup> or more is the number it is: <code>FennecHttp</code> sends every digit of it (<code>2 ** 60</code> as <code>1152921504606846976</code>, where <code>JSON.stringify</code> writes <code>1152921504606847000</code>, another int to the server), and the module reads <code>JSON.stringify</code>'s digits as the double they came from; an int past 2<sup>53</sup> reads back rounded, as any JavaScript number does. Such a number finds its row passed as a parameter (<code>$1</code>), not spliced into the statement's text: <code>`get t where n = ${2 ** 60}`</code> writes its shortest digits, <code>1152921504606847000</code>, another int</td></tr>
+<tr><td><code>bool</code> <code>int</code> <code>float</code> <code>text</code></td><td><code>boolean</code> <code>number</code> <code>number</code> <code>string</code> — a whole number of 2<sup>53</sup> or more is the number it is: <code>FennecHttp</code> sends every digit of it (<code>2 ** 60</code> as <code>1152921504606846976</code>, where <code>JSON.stringify</code> writes <code>1152921504606847000</code>, another int to the server), and the module reads <code>JSON.stringify</code>'s digits as the double they came from; an int past 2<sup>53</sup> reads back rounded, as any JavaScript number does, and a <code>bigint</code> names it exactly: <code>where('n', 9007199254740993n)</code> goes as every digit, to a server and to the module alike. Such a number finds its row passed as a parameter (<code>$1</code>), not spliced into the statement's text: <code>`get t where n = ${2 ** 60}`</code> writes its shortest digits, <code>1152921504606847000</code>, another int</td></tr>
 <tr><td><code>timestamp</code></td><td><code>Timestamp</code> — ISO text on read; a <code>Date</code> or number works on write</td></tr>
 <tr><td><code>vector&lt;N&gt;</code> / <code>bytes</code></td><td><code>Vector</code> / <code>Bytes</code> — <code>number[]</code> on read, each component the shortest decimal that reads back as its <code>f32</code> (<code>0.1</code> as written, not <code>0.10000000149011612</code>); <code>Float32Array</code> also accepted on write</td></tr>
 <tr><td><code>[type]</code></td><td><code>type[]</code></td></tr>

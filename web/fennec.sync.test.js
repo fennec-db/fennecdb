@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import { readFile, access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { Fennec, sync, connect, from, inc, raw, restore, putState, unpersist, FennecError } from './fennec.js';
 import { fennecTable, text, integer, index, rename } from './schema.js';
 import { installIndexedDB } from './idb.fake.js';
@@ -3848,6 +3849,70 @@ test('a number from 2^53 on goes from a replica to the server as every digit, ra
   }
 });
 
+// A replica's too, whichever way its line goes out, and a row it made under
+// a BigInt is the one the server answers: by the BigInt itself its write
+// back was no JSON, thrown once the row stood in the replica, and its key
+// matched no row the server sent.
+test('a BigInt goes from a replica to the server as its digits, a row made by one found again', opts, async (t) => {
+  const s = await server();
+  await s.run('create collection w (ref int @unique, n int, m json)');
+  await s.run('create collection u (n int, m json)');
+  const db = await sync({
+    url: s.url,
+    local: await Fennec.open(wasm),
+    leader: false,
+    shapes: [{ collection: 'w', key: 'ref' }, { collection: 'u' }],
+  });
+  const odd = 2n ** 53n + 1n;
+  const text = async (query) => (await fetch(`${s.url}/query`, { method: 'POST', body: JSON.stringify({ query }) })).text();
+  const refs = async () => (await db.from('w').select('ref').order('ref').rows()).map((r) => r.ref);
+  try {
+    await db.ready();
+    const all = async () => {
+      await s.run('del w where true');
+      await s.run('del u where true');
+      await until(async () => (await db.from('w').count()) + (await db.from('u').count()) === 0, 'the replica emptied');
+      await db.from('w').insert({ ref: 7n, n: odd, m: { a: [odd, 5n] } });
+      await db.from('w').insert({ ref: 2n ** 60n, n: 5n });
+      await db.from('w').where('ref', 7n).update({ n: inc(odd) });
+      await db.from('w').upsert({ ref: 8n, n: 1n }, { n: 1n });
+      await db.from('w').upsert({ ref: 8n, n: 1n }, { n: odd });
+      // One the replica waits for the server on, its line walked.
+      await db.from('u').insert({ n: odd, m: [odd] });
+      // By an id of the caller's own, and taken back where the server refuses it.
+      await db.from('u').insert({ id: 40n, n: 1 });
+      await db.pushed();
+      const w = await text('get w select ref, n, m order ref');
+      assert.equal(w, '[{"ref":7,"n":18014398509481986,"m":{"a":[9007199254740993,5]}},{"ref":8,"n":9007199254740993,"m":null},{"ref":1152921504606846976,"n":5,"m":null}]');
+      assert.equal(await text('get u select n, m where id != 40'), '[{"n":9007199254740993,"m":[9007199254740993]}]');
+      // Each the server's row by now, none left beside it under an id of the replica's own.
+      await until(async () => (await db.from('w').where('id', '>=', 2 ** 52).count()) === 0, 'the server\'s rows in the place of the replica\'s');
+      assert.deepEqual(await refs(), [7, 8, 2 ** 60]);
+      await s.run('put w {ref: 9, n: 1}');
+      await s.run('put u {id: 41, n: 2}');
+      await until(async () => (await refs()).length === 4 && (await db.from('u').count()) === 3, 'the rows another client wrote');
+      await assert.rejects(db.from('u').insertNew({ id: 41n, n: 3 }), FennecError);
+      assert.deepEqual(await db.from('u').select('id', 'n').where('id', 'in', [40n, 41n]).order('id').rows(), [{ id: 40, n: 1 }, { id: 41, n: 2 }]);
+    };
+    await all();
+    // One no JavaScript number holds names no row a replica finds: refused
+    // before anything is applied or sent.
+    await assert.rejects(db.from('w').insert({ ref: odd }), { message: `ref is ${odd}, which no JavaScript number holds, and a replica finds its rows by numbers` });
+    await assert.rejects(db.from('w').upsert({ ref: odd }, { n: 1 }), /^Error: ref is 9007199254740993, which no JavaScript number holds/);
+    await assert.rejects(db.from('u').insert({ id: odd, n: 1 }), /^Error: id is 9007199254740993, which no JavaScript number holds/);
+    assert.equal((await db.from('u').count()) + (await refs()).length, 7);
+    assert.equal(db.status()[0].pending, 0);
+    t.after(() => delete BigInt.prototype.toJSON);
+    BigInt.prototype.toJSON = function () {
+      return this.toString();
+    };
+    await all();
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
 // The replica writes a seed's and a change's rows as `put <c> $1`, the rows
 // one parameter -- but a collection with a vector, which keeps the
 // builder's text -- and each lands as the server holds it: a vector's f32s,
@@ -4269,6 +4334,55 @@ test("a replica's tokenProvider is handed why a token is wanted", { skip, concur
   }
 });
 
+// A token read whole from a file, wherever a replica is handed one: the
+// white space around it is none of it, and one no request carries is
+// refused there: `fetch` threw it whole, which the status said.
+test('a replica takes a token without the white space around it, and refuses one no request carries, never shown', { skip, concurrency: false }, async () => {
+  const s = await listening(bin, ['--http', '127.0.0.1:0', '--http-token', 's3cr3t'], 'fennec-http');
+  const control = 'the token holds a line break or another control character, which no request can send';
+  const opened = [];
+  const start = async (opts) => {
+    const db = await sync({ url: s.url, local: await Fennec.open(wasm), leader: false, shapes: [{ collection: 'notes' }], ...opts });
+    opened.push(db);
+    return db;
+  };
+  const shown = (db, told) => assert.doesNotMatch(inspect([db.status(), told], { depth: null }), /s3c|r3t/, 'the token shown');
+  try {
+    const root = client.connect(s.url, { token: 's3cr3t' });
+    await root.run('create collection notes (title text)');
+    await root.run('put notes {title: "there"}');
+    await assert.rejects(start({ token: 's3c\nr3t' }), (e) => e instanceof FennecError && e.message === control);
+    const given = await start({ token: 's3cr3t\r\n' });
+    await given.ready();
+    assert.equal((await given.remote.run('get notes')).rows.length, 1);
+    // Handed over by the app: refused by a throw, the token held kept.
+    assert.throws(() => given.setToken('s3c\nr3t'), (e) => e instanceof FennecError && e.message === control);
+    await given.from('notes').insert({ title: 'under the one held' });
+    shown(given);
+
+    // The provider's: one no request carries is an ask that failed, told as
+    // one, and so is white space alone; asked again, the one read whole
+    // from a file goes on.
+    const told = [];
+    const hands = ['s3c\nr3t', ' \n', '\ts3cr3t\n'];
+    const asked = await start({ tokenProvider: () => hands.shift(), onError: (e) => told.push(e.message) });
+    const failed = () => asked.status()[0].token?.stage === 'failed';
+    await until(failed, 'the first ask failed');
+    assert.equal(asked.status()[0].error, `the token provider failed: ${control}`);
+    assert.deepEqual(told, [control]);
+    asked.setOnline(true);
+    await until(() => failed() && hands.length === 1, 'the second ask failed');
+    assert.equal(asked.status()[0].error, 'the token provider failed: it handed over no token');
+    shown(asked, told);
+    asked.setOnline(true);
+    await asked.ready();
+    assert.equal(asked.status()[0].error, null);
+  } finally {
+    for (const db of opened) db.close();
+    s.close();
+  }
+});
+
 // A replica is one account's (js-client.md#one-account): kept through a
 // sign-out for its unsent writes, it refuses another account's start -- the
 // store as it stands, nothing sent -- and another's token handed over, the
@@ -4471,6 +4585,54 @@ test('a batch over HTTP lands whole, once a key, and names the statement that st
     assert.equal(db.seq, keyed.seq);
     await assert.rejects(db.batch([]), /a list of statements/);
     await assert.rejects(db.batch([42]), /batch statement 0/);
+  } finally {
+    s.close();
+  }
+});
+
+// The server keeps 64 KB of an answer with its key: past them a retry is
+// answered by a note in its place. `batch` made empty results of it in
+// silence, so `results[1].rows` broke on the retry alone, and `run` handed
+// the note on, an answer of neither rows nor a count.
+test('a write sent again whose first answer was past the 64 KB kept says that it landed', { skip: bin ? false : 'no fennec-server binary (cargo build)', concurrency: false }, async () => {
+  const s = await server();
+  const db = client.connect(s.url);
+  const docs = Array.from({ length: 200 }, (_, i) => ({ n: i, body: 'x'.repeat(500) }));
+  const note = /^the first answer was \d{6} bytes, more than is kept$/;
+  try {
+    await db.run('create collection docs (n int, body text)');
+    const insert = db.from('docs').toInsert(docs, { returning: true });
+    const batch = () => db.batch([db.from('docs').toInsert({ n: -1 }), insert], { idempotencyKey: 'load' });
+    const first = await batch();
+    assert.deepEqual([first.results.length, first.results[1].rows.length, first.replayed, 'note' in first], [2, 200, false, false]);
+    // A bulk load that never reads its answer goes on, told all the same.
+    const again = await batch();
+    assert.deepEqual([again.results, again.replayed, again.seq], [[], true, first.seq]);
+    assert.match(again.note, note);
+    assert.equal(await db.from('docs').count(), 201);
+
+    // Asked for rows, a statement has none to give: an error, and its words
+    // and its status say that the write landed.
+    await db.run('create statement loaded($n int) public scans as begin set docs {n: 0} where n = $n; get docs select n, body end');
+    const writes = {
+      text: () => db.run('set docs {n: 7} where true returning *', [], { idempotencyKey: 'text' }),
+      builder: () => db.from('docs').where('n', 7).update({ n: 8 }, { returning: true, idempotencyKey: 'builder' }),
+      call: () => db.call('loaded', { n: 8 }, { idempotencyKey: 'call' }),
+    };
+    for (const [name, write] of Object.entries(writes)) {
+      const got = await write();
+      assert.equal((got.rows ?? got).length, 201, name);
+      const e = await write().catch((e) => e);
+      assert.ok(e instanceof client.FennecError, name);
+      assert.equal(e.status, 200, name);
+      const [, said] = /^the write landed the first time, and its rows are not kept: (.*)$/.exec(e.message);
+      assert.match(said, note, name);
+    }
+    assert.equal(await db.from('docs').where('n', 0).count(), 201, 'each landed, once');
+    // One whose answer was kept is answered as it was.
+    const small = () => db.run('set docs {n: 1} where id = 1 returning n', [], { idempotencyKey: 'small' });
+    assert.deepEqual((await small()).rows, [{ n: 1 }]);
+    assert.deepEqual((await small()).rows, [{ n: 1 }]);
   } finally {
     s.close();
   }

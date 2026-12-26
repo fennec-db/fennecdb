@@ -111,7 +111,10 @@ went 29 684 -> 30 124 bytes, 9 728 -> 9 891 brotli; `http.js` 26 412 ->
 KB, 51 brotli, and the studio's first load to 66 KB gzipped.
 `db.subscribe(collection, shape, onEvent, { onError, onState })`
 keeps a shape over a server -- a seed, then each change -- opened again with
-backoff and seeding again, stopped by a 401; `sseEvents` is exported with
+backoff and seeding again, stopped by a refusal that is the same however
+often it is asked, as `live` and its poll are (`stands`): a 401, and a 501,
+which a database in a Durable Object answers a stream with, asked again every
+15 s for good and told each time before. `sseEvents` is exported with
 it, the types beside (`ShapeFilter`, `ShapeEvent`, `SubscribeOptions`; a
 sync shape was `Shape` already), and an app bundling `connect`, rows and
 `live` went 7 905 -> 8 277 bytes brotli, `FennecHttp` one class a bundler
@@ -121,7 +124,20 @@ throws `FennecError` with `at`, `status` and `completed`; `run` takes a key,
 `withIdempotencyKey` makes a copy sharing `seq`, and every SDK has the same
 (Go's `Error.At`, .NET's `FennecException.At`, Python's `idempotency_key=`,
 the Swift, Kotlin and Dart remotes' `batch`). A replayed answer carries the
-database's change as its `Fennec-Seq`, which holds the write. `Rows<P, {}>`
+database's change as its `Fennec-Seq`, which holds the write. One whose
+first was past the 64 KB a server keeps is a note in its place
+(`{"idempotent": "the first answer was N bytes, more than is kept"}`,
+fennec-http's `idempotent.rs`), and each SDK told it as an answer:
+JavaScript's and Go's `batch` as no results, .NET's as a
+`KeyNotFoundException` for the `ok` it lacks, a `returning` as one row
+holding the note (Python, Go, .NET) or as no rows. So a caller reading
+`results[1].rows` broke on the retry alone, the one time nobody tests.
+Every SDK's batch hands the note over now, `note` beside its empty results,
+since a bulk load reads no answer and one that landed must not fail for one.
+A statement's is an error of status 200 whose words say that the write
+landed, as the rows it was sent for are not there. Read where the answer
+says it is a replay (`Idempotent-Replayed`), so no other answer is looked
+at. `Rows<P, {}>`
 carries `facets?: Facets`: a `let` keeps its declared type, so a facet
 asked after it was lost to the type. The client grew 6 -> 7.4 KB brotli in
 an app's bundle. `FennecHttp` calls `fetch` on its
@@ -251,7 +267,9 @@ that says how it is written, by a `toJSON` of its own, goes as that answers
 literal of functions, refused for one of them over HTTP and stored by the
 page. What answers `null` there, as a library's invalid day does, is
 refused. A stream's rows, which `JSON.parse` made, are walked by no one
-(`PARSED`).
+(`PARSED`). A BigInt, which `JSON.stringify` throws at, is a number where
+one holds it (`unsent`) and its digits past 2^53
+([indexes.md](indexes.md#sorted)).
 
 **What it costs.** An app that connects and reads a query's rows went 37 578
 -> 42 168 bytes minified through the client entry, 12 389 -> 13 827 brotli,

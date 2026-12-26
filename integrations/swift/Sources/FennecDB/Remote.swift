@@ -77,14 +77,33 @@ public final class FennecRemote: @unchecked Sendable {
 
     private final class Shared: @unchecked Sendable {
         let lock = NSLock()
-        var token: String?
+        /// The token requests carry, or why none goes: the one given is one
+        /// no request carries.
+        var token: Result<String?, Error>
         /// The furthest position an answer from home named, which a read
         /// near is sent after: an answer that arrives late is not the last.
         var at: Position?
         /// The tests' probe, called with each wait before a request goes
         /// again; nil, as it always is outside them.
         var pausing: (@Sendable (Double) -> Void)?
-        init(token: String?) { self.token = token }
+        init(token: String?) { self.token = Result { try FennecRemote.carried(token) } }
+    }
+
+    /// `token` as a request carries it, nil for none: the white space around
+    /// it is none of it, as a file read whole ends in a line break. One no
+    /// request carries is refused, the words naming the token and never
+    /// showing it: URLSession sent the request without its token, or without
+    /// a letter of it, and said nothing.
+    static func carried(_ token: String?) throws -> String? {
+        let t = (token ?? "").trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\u{c}\r"))
+        if t.unicodeScalars.contains(where: { $0.value < 0x20 && $0 != "\t" || $0.value == 0x7f }) {
+            throw FennecError(
+                code: .misuse, message: "the token holds a line break or another control character, which no request can send")
+        }
+        if t.unicodeScalars.contains(where: { !$0.isASCII }) {
+            throw FennecError(code: .misuse, message: "the token holds a letter outside ASCII, which URLSession cannot send")
+        }
+        return t.isEmpty ? nil : t
     }
 
     init(
@@ -131,17 +150,19 @@ public final class FennecRemote: @unchecked Sendable {
         }
     }
 
-    /// A fresh token for the requests from here on.
+    /// A fresh token for the requests from here on, read as
+    /// `Fennec.connect`'s is.
     public func setToken(_ token: String?) {
+        let given = Result { try FennecRemote.carried(token) }
         shared.lock.lock()
-        shared.token = token
+        shared.token = given
         shared.lock.unlock()
     }
 
-    private func currentToken() -> String? {
+    private func currentToken() throws -> String? {
         shared.lock.lock()
         defer { shared.lock.unlock() }
-        return shared.token
+        return try shared.token.get()
     }
 
     /// The furthest change an answer from home -- a write's, a read-only
@@ -156,6 +177,10 @@ public final class FennecRemote: @unchecked Sendable {
     /// `key` as their `Idempotency-Key`: sent again after a timeout, a write
     /// is answered as it was the first time and not made twice. One key a
     /// write: the same key with another request is refused (status 422).
+    /// The server keeps an answer of 64 KB. Past them a statement sent again
+    /// throws, its `status` 200: it landed, and the rows its `returning`
+    /// asked for, or a call's, are to be read again. A batch sent again has
+    /// no results then (`BatchAnswer.note`).
     ///
     ///     try await db.withIdempotencyKey(orderID).from("orders").insert(order)
     public func withIdempotencyKey(_ key: String) -> FennecRemote {
@@ -197,9 +222,15 @@ public final class FennecRemote: @unchecked Sendable {
     /// `run`, its parameters as values. With `idempotencyKey` a write runs
     /// once however often it is sent.
     public func run(_ text: String, params: [Value], idempotencyKey: String? = nil) async throws -> Answer {
-        let (v, _, _) = try await post(
+        let (v, _, replayed) = try await post(
             "/query", type: "application/json", body: Data(try FennecRemote.statement(text, params).utf8),
             key: idempotencyKey)
+        // Asked for rows, a replayed answer the server did not keep has none.
+        if replayed, let note = v["idempotent"]?.string {
+            throw FennecError(
+                code: .io, message: "the write landed the first time, and its rows are not kept: \(note)", status: 200,
+                at: nil, completed: nil)
+        }
         return FennecRemote.answer(v)
     }
 
@@ -210,12 +241,16 @@ public final class FennecRemote: @unchecked Sendable {
 
     /// What `batch` answers: each statement's answer in order, the change
     /// the batch left the database at, and whether the answer is the one
-    /// kept for its idempotency key (`replayed`) -- a replayed answer
-    /// carries no `seq`.
+    /// kept for its idempotency key (`replayed`).
     public struct BatchAnswer: Sendable, Equatable {
         public let results: [Answer]
         public let seq: Int?
         public let replayed: Bool
+        /// The server's words where a batch sent again under its key landed
+        /// the first time, and its answer was more than the 64 KB kept:
+        /// `results` is empty then, however many statements ran. nil
+        /// otherwise.
+        public let note: String?
     }
 
     /// `POST /batch`: the statements in order under one write lock, as one
@@ -236,7 +271,8 @@ public final class FennecRemote: @unchecked Sendable {
             "/batch", type: "application/x-ndjson", body: Data(lines.joined(separator: "\n").utf8),
             key: idempotencyKey)
         let results = (v["results"]?.array ?? []).map(FennecRemote.answer)
-        return BatchAnswer(results: results, seq: seq, replayed: replayed)
+        return BatchAnswer(
+            results: results, seq: seq, replayed: replayed, note: replayed ? v["idempotent"]?.string : nil)
     }
 
     /// A POST's JSON answer, its `Fennec-Seq` and whether it was replayed;
@@ -249,7 +285,7 @@ public final class FennecRemote: @unchecked Sendable {
         var req = URLRequest(url: u)
         req.httpMethod = "POST"
         req.setValue(type, forHTTPHeaderField: "content-type")
-        if let token = currentToken() { req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
+        if let token = try currentToken() { req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
         let key = key ?? idempotencyKey
         if let key { req.setValue(key, forHTTPHeaderField: "idempotency-key") }
         // URLSession's is a bound on each wait for a piece of the answer --
@@ -527,7 +563,11 @@ extension Fennec {
     /// writes (`FennecRemote.Reads`). `timeout` is seconds to an answer's
     /// head and between the pieces of its body; `retry` how a request goes
     /// again where it cannot have run or may run twice, nil for never
-    /// (`FennecRemote.Retry`).
+    /// (`FennecRemote.Retry`). The white space around `token` is none of it,
+    /// as a file read whole ends in a line break, and an empty one is none.
+    /// One no request carries, with a control character inside it or a
+    /// letter outside ASCII, is each request's error, `misuse`, nothing sent:
+    /// the error names the token and never shows it.
     public static func connect(
         url: String, token: String? = nil, reads: FennecRemote.Reads = .home, timeout: Double = 30,
         retry: FennecRemote.Retry? = FennecRemote.Retry()

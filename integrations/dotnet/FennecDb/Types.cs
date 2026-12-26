@@ -3,8 +3,9 @@ using System.Text.Json;
 namespace FennecDb;
 
 /// <summary>What a write answers: how many documents it touched, a create's message, the change it left the
-/// database at (<c>Fennec-Seq</c>, what <see cref="FennecClient.After"/> takes on a replica; 0 for an answer
-/// replayed for its key), and whether the answer is the one kept for its idempotency key. A write with
+/// database at (<c>Fennec-Seq</c>, what <see cref="FennecClient.After"/> takes on a replica; of an answer
+/// <c>Replayed</c>, where the database stood then, which holds the write), and whether the answer is the one kept
+/// for its idempotency key (<see cref="FennecClient.WithIdempotencyKey"/>). A write with
 /// <c>returning</c> hands back its rows too -- an update's as written, a delete's as they were -- and
 /// <c>Affected</c> is their number; null for any other write.</summary>
 public sealed record ExecResult(long Affected, string? Message, long Seq, bool Replayed,
@@ -101,7 +102,13 @@ public sealed record HeldSlot(DateTimeOffset Slot, int Status, DateTimeOffset Si
 /// <summary>What a batch answers: how many statements ran, each one's answer -- <c>{"affected": n}</c> or
 /// <c>{"rows": [...]}</c>, with <c>"facets"</c> beside the rows when it asked them (<see cref="Answer.Of"/> reads
 /// either) -- and the change the batch left the database at.</summary>
-public sealed record BatchResult(int Ok, IReadOnlyList<JsonElement> Results, long Seq, bool Replayed);
+public sealed record BatchResult(int Ok, IReadOnlyList<JsonElement> Results, long Seq, bool Replayed)
+{
+    /// <summary>The server's words where a batch sent again under its key landed the first time, and its answer was
+    /// more than the 64 KB kept: <see cref="Results"/> is empty then, however many statements ran. <c>null</c>
+    /// otherwise.</summary>
+    public string? Note { get; init; }
+}
 
 /// <summary>
 /// One event of a subscription. <see cref="Type"/> is <c>seed</c> -- <see cref="Rows"/> is the whole shape, which

@@ -73,16 +73,16 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 349681,
-        "budget": 352304
+        "measured": 353198,
+        "budget": 355847
       },
       "gzip": {
-        "measured": 109804,
-        "budget": 110828
+        "measured": 111070,
+        "budget": 112094
       },
       "brotli": {
-        "measured": 91072,
-        "budget": 92096
+        "measured": 93055,
+        "budget": 94079
       }
     },
     "app-client": {
@@ -110,8 +110,8 @@
     "studio": {
       "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, as fennec-server sends each to a browser -- the gzip crates/fennec-http/build.rs embeds (site/build.py's studio_sent)",
       "gzip": {
-        "measured": 83528,
-        "budget": 84552
+        "measured": 84590,
+        "budget": 85614
       }
     }
   },

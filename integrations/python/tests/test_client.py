@@ -1,12 +1,18 @@
 """The client alone: a statement, a batch, and a refusal with its status."""
 
+import array
+import asyncio
 import json
+import re
 import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from types import MappingProxyType
 
 import pytest
 
 from conftest import TOKEN, URL, fresh
-from fennecdb import Client, FennecError, expr, raw
+from fennecdb import AsyncClient, Client, FennecError, collection, expr, param, raw
 
 
 def test_a_statement_and_a_batch(client):
@@ -301,6 +307,112 @@ def test_an_idempotency_key_makes_a_write_once(client):
             assert client.query(f"get {name} count") == [{"count": 4}]
         assert client.query(put, ["d"], idempotency_key=None) == {"affected": 1}
     finally:
+        client.query(f"drop collection if exists {name}")
+
+
+def _awaited(db):
+    """`db`'s calls, or an `AsyncClient`'s each run to its end on one loop."""
+    if isinstance(db, Client):
+        return db, lambda: None
+    loop = asyncio.new_event_loop()
+
+    class Awaited:
+        def __getattr__(self, name):
+            value = getattr(db, name)
+            if not callable(value):
+                return value
+            return lambda *a, **k: loop.run_until_complete(value(*a, **k))
+
+    return Awaited(), lambda: (loop.run_until_complete(db.close()), loop.close())
+
+
+@pytest.mark.parametrize("make", [Client, AsyncClient])
+def test_a_write_sent_again_whose_answer_was_not_kept_says_that_it_landed(client, make):
+    """The server keeps 64 KB of an answer with its key, and past them a note
+    in its place, which was a retry's answer as it stood: a dict of no rows
+    for a `returning`, and for a batch no `results` to look into."""
+    name = fresh("kept")
+    client.query(f"create collection {name} (n int, body text)")
+    db, close = _awaited(make(URL, TOKEN))
+    note = r"the first answer was \d{6} bytes, more than is kept"
+    try:
+        docs = [{"n": i, "body": "x" * 500} for i in range(200)]
+        stmts = [(f"put {name} {{n: -1}}", []), (f"put {name} $1 returning *", [docs])]
+        first = db.batch(stmts, idempotency_key=f"{name}-load")
+        assert (first["ok"], len(first["results"][1]["rows"]), "note" in first) == (2, 200, False)
+        seq = db.seq
+        # A bulk load that never reads its answer goes on, told all the same.
+        again = db.batch(stmts, idempotency_key=f"{name}-load")
+        assert (again["ok"], again["results"], db.replayed, db.seq) == (2, [], True, seq)
+        assert re.fullmatch(note, again["note"])
+        assert client.query(f"get {name} count") == [{"count": 201}]
+        # Asked for rows, a statement has none to give: an error whose words
+        # and status say that the write landed.
+        text = f"set {name} {{n: 7}} where true returning *"
+        assert len(db.query(text, idempotency_key=f"{name}-text")) == 201
+        with pytest.raises(FennecError, match=f"^the write landed the first time, and its rows are not kept: {note}$") as e:
+            db.query(text, idempotency_key=f"{name}-text")
+        assert e.value.status == 200 and db.replayed
+        assert client.query(f"get {name} where n = 7 count") == [{"count": 201}]
+        # One whose answer was kept is answered as it was.
+        for _ in range(2):
+            assert db.query(f"set {name} {{n: 1}} where id = 1 returning n", idempotency_key=f"{name}-small") == [{"n": 1}]
+    finally:
+        close()
+        client.query(f"drop collection if exists {name}")
+
+
+@pytest.mark.parametrize("make", [Client, AsyncClient])
+def test_a_statement_takes_the_values_the_builder_takes(client, make):
+    """A datetime was `Object of type datetime is not JSON serializable` to
+    `query` and `batch` where a `collection(...)`'s insert took it, and a date
+    was refused by both: the same row by each way now."""
+    name = fresh("values")
+    client.query(f"create collection {name} (at timestamp @sorted, day timestamp, xs [float], v vector<3>, j json, t text)")
+    client.query(f"create statement add_{name}($d json) public as begin insert {name} {{t: 'call', j: $d}} end")
+    db, close = _awaited(make(URL, TOKEN))
+    at = datetime(2026, 9, 19, 14, 34, 56, 789012, tzinfo=timezone(timedelta(hours=2)))
+    naive = datetime(2026, 9, 19, 12, 34, 56, 789000)
+
+    class Vec:
+        def tolist(self):
+            return [0.5, -0.25, 1.0]
+
+    fields = "{at: $1, day: $2, xs: $3, v: $4, j: $5, t: $6}"
+    deep = {"at": [at, {"day": date(2026, 9, 20)}], "map": MappingProxyType({"n": (1, 2)}), "floats": array.array("d", [0.5])}
+    values = [at, date(2026, 9, 19), array.array("d", [0.1, 2]), Vec(), deep]
+    try:
+        db.query(f"put {name} {fields}", [*values, "query"])
+        db.batch([(f"put {name} {fields}", (*values, "batch"))])
+        db.query(*collection(name).to_insert(dict(zip(["at", "day", "xs", "v", "j", "t"], [*values, "insert"]))))
+        got = db.query(f"get {name} select at, day, xs, v, j, t order t")
+        want = {
+            "at": "2026-09-19T12:34:56.789Z",
+            "day": "2026-09-19T00:00:00Z",
+            "xs": [0.1, 2],
+            "v": [0.5, -0.25, 1],
+            "j": {"at": ["2026-09-19T12:34:56.789Z", {"day": "2026-09-20"}], "map": {"n": [1, 2]}, "floats": [0.5]},
+        }
+        assert got == [{**want, "t": t} for t in ("batch", "insert", "query")]
+        # And found by it: a naive datetime is UTC, a date its midnight.
+        assert db.query(f"get {name} where at = $1 count", [naive]) == [{"count": 3}]
+        assert db.query(f"get {name} where at >= $1 and at < $2 count", [date(2026, 9, 19), date(2026, 9, 20)]) == [{"count": 3}]
+        assert db.batch([(f"get {name} where day = $1 count", [date(2026, 9, 19)])])["results"] == [{"rows": [{"count": 3}]}]
+        db.call(f"add_{name}", {"d": deep})
+        assert db.query(f"get {name} where t = 'call' select j") == [{"j": want["j"]}]
+        # What stands for a part of the text is refused in the builder's
+        # words, and what neither takes in `json`'s, which name its type.
+        for given, what in ((param(5), r"a param\(\) inside a value"), (expr("now()"), r"an expr\(\) where a plain value goes")):
+            for send in (lambda v: db.query(f"put {name} {{at: $1}}", [v]), lambda v: db.batch([(f"put {name} {{j: $1}}", [[v]])])):
+                with pytest.raises(FennecError, match=what) as e:
+                    send(given)
+                assert e.value.status == 0
+        with pytest.raises(TypeError, match="^Object of type Decimal is not JSON serializable$"):
+            db.query(f"put {name} {{t: $1}}", [Decimal("1.5")])
+        assert client.query(f"get {name} count") == [{"count": 4}]
+    finally:
+        close()
+        client.query(f"drop statement add_{name}")
         client.query(f"drop collection if exists {name}")
 
 

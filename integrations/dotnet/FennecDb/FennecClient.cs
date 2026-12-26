@@ -8,7 +8,11 @@ namespace FennecDb;
 /// <summary>How a <see cref="FennecClient"/> reaches its server.</summary>
 public sealed class FennecClientOptions
 {
-    /// <summary>Sent as <c>Authorization: Bearer</c>: the server's --http-token, or a JSON Web Token held to its policy.</summary>
+    /// <summary>Sent as <c>Authorization: Bearer</c>: the server's --http-token, or a JSON Web Token held to its
+    /// policy. The white space around it is none of it, as a file read whole ends in a line break, and an empty one is
+    /// none. One no request carries, with a control character inside it or a letter outside ASCII, which the client's
+    /// own HttpClient cannot send, is an <see cref="ArgumentException"/> of <see cref="FennecClient"/>'s constructor.
+    /// The error names the token and never shows it.</summary>
     public string? Token { get; init; }
 
     /// <summary>Sends every request under <c>/t/&lt;tenant&gt;/</c>: a tenant of a node started with --dir, or of a fennec-shard router.</summary>
@@ -131,7 +135,7 @@ public sealed partial class FennecClient : IDisposable
         options ??= new FennecClientOptions();
         _root = url.TrimEnd('/');
         _base = options.Tenant is null ? _root : $"{_root}/t/{Uri.EscapeDataString(options.Tenant)}";
-        _token = options.Token;
+        _token = TokenOf(options);
         _timeout = options.Timeout;
         if (options.Retry is { } r && (r.Attempts < 1 || r.MaxWait < TimeSpan.Zero))
             throw new ArgumentOutOfRangeException(nameof(options), $"bad retry: {r}");
@@ -142,6 +146,22 @@ public sealed partial class FennecClient : IDisposable
         _http = options.HttpClient ?? new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         _seq = new Position();
         _near = options.ReadsNearest;
+    }
+
+    // The token as requests carry it, null for none, refused here where none does: HttpClient refused it at every
+    // request. A caller's HttpClient may send a letter outside ASCII (RequestHeaderEncodingSelector).
+    static string? TokenOf(FennecClientOptions options)
+    {
+        var token = options.Token?.Trim(' ', '\t', '\n', '\f', '\r');
+        if (string.IsNullOrEmpty(token)) return null;
+        foreach (var c in token)
+            if (c is < ' ' and not '\t' or '\u007f')
+                throw new ArgumentException(
+                    "the token holds a line break or another control character, which no request can send", nameof(options));
+        if (options.HttpClient is null && token.Any(c => c > '\u007f'))
+            throw new ArgumentException(
+                "the token holds a letter outside ASCII, which HttpClient cannot send", nameof(options));
+        return token;
     }
 
     FennecClient(FennecClient from, long after, string? key, TimeSpan wait, bool read)
@@ -168,7 +188,10 @@ public sealed partial class FennecClient : IDisposable
 
     /// <summary>A copy whose writes carry the key: sent again after a timeout, a write is answered as the first
     /// time and not made twice (<see cref="ExecResult.Replayed"/>). One key per write; the same key with another
-    /// request is a 422, and an empty one a 400.</summary>
+    /// request is a 422, and an empty one a 400. The server keeps an answer of 64 KB. Past them a statement sent
+    /// again is a <see cref="FennecException"/> whose <see cref="FennecException.Status"/> is 200: it landed, and
+    /// the rows its <c>returning</c> asked for, or a call's, are to be read again. A batch sent again has no results
+    /// then (<see cref="BatchResult.Note"/>).</summary>
     public FennecClient WithIdempotencyKey(string key) => new(this, _after, key, _wait, _read);
 
     /// <summary>A copy whose <c>set</c> and <c>del</c> statements -- <see cref="ExecAsync"/>, a batch's, the
@@ -310,21 +333,38 @@ public sealed partial class FennecClient : IDisposable
         IEnumerable<Statement> statements, CancellationToken cancellationToken = default)
     {
         using var buf = new MemoryStream();
-        var first = true;
+        var sent = 0;
         foreach (var s in statements)
         {
-            if (!first) buf.WriteByte((byte)'\n');
-            first = false;
+            if (sent++ > 0) buf.WriteByte((byte)'\n');
             Params.WriteBody(buf, s.Query, s.Parameters);
         }
         var (body, head) = await SendAsync(HttpMethod.Post, "/batch", "application/x-ndjson", buf.ToArray(),
             TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(body);
         var r = doc.RootElement;
+        // No `ok` beside the note, and none needed: every statement ran.
+        if (head.Replayed && Note(r) is { } note)
+            return new BatchResult(sent, [], head.Seq, true) { Note = note };
         var results = r.TryGetProperty("results", out var rs)
             ? rs.EnumerateArray().Select(e => e.Clone()).ToList()
             : new List<JsonElement>();
         return new BatchResult(r.GetProperty("ok").GetInt32(), results, head.Seq, head.Replayed);
+    }
+
+    // What the server kept in the place of an answer past its 64 KB, `{"idempotent": "the first answer was ..."}`:
+    // its words, or null for an answer.
+    static string? Note(JsonElement body) =>
+        body.ValueKind == JsonValueKind.Object && body.TryGetProperty("idempotent"u8, out var n)
+        && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
+
+    // A statement's: asked for rows, there are none to give. A list is the rows.
+    static void HaveRows(byte[] raw)
+    {
+        if (raw is not [(byte)'{', ..]) return;
+        using var doc = JsonDocument.Parse(raw);
+        if (Note(doc.RootElement) is { } note)
+            throw new FennecException(200, "the write landed the first time, and its rows are not kept: " + note);
     }
 
     /// <summary>
@@ -588,7 +628,9 @@ public sealed partial class FennecClient : IDisposable
             if (!near) _seq.Note(n, Header(res, "Fennec-History"));
         }
         long? next = Header(res, "Fennec-Next") is { } x && long.TryParse(x, out var m) ? m : null;
-        return (raw, new Head(seq, Header(res, "Idempotent-Replayed") == "true", next));
+        var replayed = Header(res, "Idempotent-Replayed") == "true";
+        if (replayed && path == "/query") HaveRows(raw);
+        return (raw, new Head(seq, replayed, next));
     }
 
     // Whether an answer is a 504 to a request near sent after the client's position: no copy the router reached

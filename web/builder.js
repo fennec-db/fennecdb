@@ -359,8 +359,18 @@ export function whole(n, what) {
  * meant.
  */
 export function sent(v, what = 'value', at) {
-  if (typeof v === 'number' ? v - v === 0 : v !== undefined && typeof v !== 'function' && typeof v !== 'symbol') return v;
+  if (typeof v === 'number' ? v - v === 0 : typeof v === 'string' || typeof v === 'boolean' || v === null) return v;
+  return unsent(v, what, at);
+}
+
+/** What JSON has no text for: a BigInt, a number where one holds it, else for `jsonOf`; the rest refused. */
+function unsent(v, what, at) {
   const place = at === undefined ? '' : `[${at}]`;
+  if (typeof v === 'bigint') {
+    if (Number.isSafeInteger(Number(v))) return Number(v);
+    if (BigInt.asIntN(64, v) === v) return v;
+    throw new FennecError(`${what}${place} is ${v}, past a 64-bit int, the widest integer fennecdb holds`);
+  }
   throw new FennecError(
     `${what}${place} is ${
       typeof v === 'function' ? 'a function -- did you mean to call it?'
@@ -396,7 +406,7 @@ export function normalize(v, what = 'value') {
   if (v instanceof Date) return v.toISOString();
   if (ArrayBuffer.isView(v) && !(v instanceof DataView)) {
     const list = Array.from(v);
-    for (let i = 0; i < list.length; i++) if (list[i] - list[i] !== 0) sent(list[i], what, i);
+    for (let i = 0; i < list.length; i++) if (list[i] - list[i] !== 0) list[i] = sent(list[i], what, i);
     return list;
   }
   if (Array.isArray(v)) {
@@ -462,7 +472,12 @@ function counted(v, seen, what, at) {
     }
     return v;
   }
-  if (v === null || typeof v !== 'object') return sent(v, what, at);
+  if (typeof v === 'string') return v;
+  if (v === null || typeof v !== 'object') {
+    const x = sent(v, what, at);
+    if (typeof x === 'bigint') seen.wide = true;
+    return x;
+  }
   if (Array.isArray(v)) {
     const out = new Array(v.length);
     for (let i = 0; i < v.length; i++) {
@@ -488,20 +503,20 @@ function counted(v, seen, what, at) {
 const wide = (x) => (x = Math.abs(x)) >= 2 ** 53 && x < 2 ** 63;
 
 /**
- * Whether `v`, an array or an object, holds a `wide` number: a loop each,
- * as `some` cost a sync line 12%.
+ * Whether `v`, an array or an object, holds a `wide` number or a BigInt: a
+ * loop each, as `some` cost a sync line 12%.
  */
 function holdsWide(v) {
   if (Array.isArray(v)) {
     for (let i = 0; i < v.length; i++) {
       const x = v[i];
-      if (typeof x === 'number' ? wide(x) : x !== null && typeof x === 'object' && holdsWide(x)) return true;
+      if (typeof x === 'number' ? wide(x) : typeof x === 'object' ? x !== null && holdsWide(x) : typeof x === 'bigint') return true;
     }
     return false;
   }
   for (const k in v) {
     const x = v[k];
-    if (typeof x === 'number' ? wide(x) : x !== null && typeof x === 'object' && holdsWide(x)) return true;
+    if (typeof x === 'number' ? wide(x) : typeof x === 'object' ? x !== null && holdsWide(x) : typeof x === 'bigint') return true;
   }
   return false;
 }
@@ -510,20 +525,26 @@ const MARK = '\u0000fennec-int:';
 const MARKED = /"\\u0000fennec-int:(-?\d+)"/g;
 
 /**
- * `v` as `JSON.stringify` writes it, but a `wide` number as every digit of
- * its int: what a server is sent. `holds` says whether `v` has one; else it
- * is walked, once `JSON.stringify` has refused a cycle. A replacer cannot
- * write a number's text, so it writes a mark the text then loses; a text or
- * a key starting with the mark keeps `JSON.stringify`'s text.
+ * `v` as `JSON.stringify` writes it, but a `wide` number or a BigInt as every
+ * digit of its int: what a server is sent. `holds` says whether `v` has one;
+ * else it is walked, once `JSON.stringify` has refused a cycle. A replacer
+ * cannot write a number's text, so it writes a mark the text then loses; a
+ * text or a key starting with the mark keeps `JSON.stringify`'s text.
  */
 export function jsonOf(v, holds) {
   if (!holds) {
-    const text = JSON.stringify(v);
-    if (holds === false || !holdsWide([v])) return text;
+    try {
+      const text = JSON.stringify(v);
+      if (holds === false || !holdsWide([v])) return text;
+    } catch {
+      // A BigInt; a cycle throws again.
+    }
   }
   let clash = false;
-  const marked = JSON.stringify(v, (k, x) => {
+  const marked = JSON.stringify(v, function (k, x) {
     if (k.startsWith(MARK) || (typeof x === 'string' && x.startsWith(MARK))) clash = true;
+    // Not `x`, a text where the app gave BigInt a `toJSON`.
+    if (typeof this[k] === 'bigint') return MARK + this[k];
     return typeof x === 'number' && wide(x) ? MARK + BigInt(x) : x;
   });
   return clash ? JSON.stringify(v) : marked.replace(MARKED, '$1');
@@ -662,7 +683,7 @@ class Computed {
  * write lock, so increments from many clients all land.
  */
 export function inc(by = 1) {
-  if (typeof by !== 'number' || !Number.isFinite(by)) {
+  if (typeof by !== 'bigint' && !Number.isFinite(by)) {
     throw new FennecError(`inc() takes a number: ${JSON.stringify(by)}`);
   }
   return { [TEXT]: 'an inc()', by };

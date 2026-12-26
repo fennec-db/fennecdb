@@ -692,7 +692,11 @@ fn run(handle: u32, sql: &str, params_src: &str, vectors: &[u8]) -> String {
     let res = with_db(handle, |db| {
         fennec_abi::exact(db, &mut p, sql, params_src, vectors)?;
         // Natively, where nothing is counted, every parameter is looked at.
-        if json::wide::count() != wide || cfg!(not(target_arch = "wasm32")) {
+        // A space ahead of them: the page met a BigInt, and wrote each
+        // number as every digit of its int.
+        if (json::wide::count() != wide || cfg!(not(target_arch = "wasm32")))
+            && !params_src.starts_with(' ')
+        {
             p.params.iter_mut().for_each(as_double);
         }
         fennec_abi::execute(db, &p)
@@ -1215,7 +1219,9 @@ pub extern "C" fn fennec_stats(handle: u32) -> *mut u8 {
 /// and past as digits past an `i64`, read as the float, and the double
 /// below it, 2^63 - 1024, as `9223372036854775000`, which rounds back to
 /// it; changing the value's kind there cost the module 126 bytes of drop
-/// glue for none of the page's values. Looked for in the page
+/// glue for none of the page's values. A BigInt is one, though, and beside
+/// one the page writes every number as every digit of its int, which is not
+/// looked through (`run`). Looked for in the page
 /// instead, before its `JSON.stringify` -- a walk of its values -- a `run`
 /// putting 1 000 documents took 2.3% longer, and after it, a match for 16
 /// digits in a row, 30%, every long fraction a match; here only a text
@@ -1315,6 +1321,31 @@ mod tests {
             Value::Int(9_223_372_036_854_774_784),
         ]);
         assert_eq!(v, want);
+    }
+
+    /// A space ahead of the parameters is the page's word that each int in
+    /// them is every digit of it, a BigInt's; with none, 2^53 + 1 is the
+    /// double it rounds to.
+    #[test]
+    fn a_space_ahead_keeps_every_digit_of_a_parameter() {
+        let h = fennec_open();
+        run(h, "create collection t (n int, l [int], j json)", "[]", &[]);
+        run(
+            h,
+            "put t {n: $1, l: $2, j: $3}",
+            " [9007199254740993,[9007199254740993],{\"a\":9007199254740993}]",
+            &[],
+        );
+        let found = |text: &str, params: &str| run(h, text, params, &[]).contains("\"count\":1");
+        assert!(found(
+            "get t where n = 9007199254740993 and l has 9007199254740993 and j.a = 9007199254740993 count",
+            "[]"
+        ));
+        assert!(found("get t where n = $1 count", " [9007199254740993]"));
+        assert!(!found("get t where n = $1 count", "[9007199254740993]"));
+        run(h, "set t {n: $1} where true", "[9007199254740993]", &[]);
+        assert!(found("get t where n = 9007199254740992 count", "[]"));
+        fennec_close(h);
     }
 
     #[test]

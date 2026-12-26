@@ -20,7 +20,11 @@ are given or refuse it, never pass it over
 a `raw` beside another condition stands in parentheses; an `or` of nothing,
 an option a step does not read, an expression or a condition where a plain
 value goes, and a NaN or an infinity are refused, nothing written; bytes go
-as the list of their numbers, never base64. An SDK's public type grows in
+as the list of their numbers, never base64; Python's statements take what its
+builder's insert takes (`_plain`). A token, one given or a provider's, goes
+without the white space around it, and one no request carries is refused
+where it is given, in words that never show it: every client's test searches
+its errors for the token. An SDK's public type grows in
 1.x so that what was built on 1.0 goes on, its own tests blind to a break
 ([how an SDK's types grow](../docs/design/integrations.md#how-an-sdks-types-grow)):
 in .NET a record by an `init` property, never a positional member
