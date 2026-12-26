@@ -1685,7 +1685,8 @@ and the keys it is looked up by, a key's ids and the lists of the body itself
 asked for three copies of them before it runs (`Asked::copies`): a value takes 24
 bytes, twelve times a body of `1,1,1`, and a call copies an argument whole, for its
 kind, its name and its field. Of 23 bodies of just under 1 MB sent to each of eight
-modules filled to their end, 54 of 184 had stopped one, and none does. One refusal may
+modules filled to their end, 54 of 184 had stopped one, and none does; the asking
+is 1 to 3% of a long write, and of `in $1` over 90 000 ids 0.7 ms of 8.4. One refusal may
 leave the module *short*, no 4 MiB of it in one piece to hold aside again: the
 next read then had nothing to be refused from, and stopped at its first text.
 Short, it is asked for 64 KiB in one piece before each row, a delete too
