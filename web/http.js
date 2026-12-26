@@ -162,7 +162,8 @@ export class FennecHttp {
     if (typeof body?.affected === 'number' && !Array.isArray(body.rows)) {
       return { kind: 'affected', count: body.affected, seq, history, replayed };
     }
-    return body;
+    // Rows with facets, a call's after its writes.
+    return seq !== null && Array.isArray(body?.rows) ? { ...body, seq, history, replayed } : body;
   }
 
   /**
