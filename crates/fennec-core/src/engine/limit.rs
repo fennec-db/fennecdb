@@ -132,10 +132,11 @@ impl Database {
     /// The bytes a load lists the rows' ids in beside what is held of the lists,
     /// the server's own collections' among them: 16 a row of the longest array,
     /// doubled with everything stored there and laid out again beside itself;
-    /// and of ids far apart, kept in maps, the rows' and each graph's nodes',
-    /// near every map's own size again (`store::map_again`). Counted as an
-    /// array's, 837 634 such rows filled 64 MiB, each write answered 200, and
-    /// their map stopped the module that opened them, at every opening again.
+    /// and of ids far apart, kept in maps, every map's own size again, a graph's
+    /// map of its nodes less what a `del` left free there (`store::map_again`).
+    /// Counted as an array's, 837 634 such rows filled 64 MiB, each write
+    /// answered 200, and their map stopped the module that opened them, at every
+    /// opening again.
     #[cfg(all(target_arch = "wasm32", feature = "statements"))]
     pub fn lists_again(&self) -> usize {
         let (mut rows, mut maps) = (0, 0usize);

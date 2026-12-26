@@ -1912,8 +1912,8 @@ test('rows whose ids lie far apart end in a refusal, and open again', { skip }, 
   }
 });
 
-// The map keeps its size when a row leaves it, so counted by its size alone, a
-// delete made no room for a write in a memory these had filled.
+// A graph's map of its nodes keeps its size when a row leaves it: counted by that
+// alone, a delete made no room for a write in a memory full of vectors.
 test('rows whose ids lie far apart make room for others as they are deleted', { skip }, async () => {
   for (const [memory, schema, doc] of FAR.filter(([, schema]) => !schema.includes('@text'))) {
     const row = (i) => ({ id: apart(i), ...doc(i) });
@@ -1923,6 +1923,38 @@ test('rows whose ids lie far apart make room for others as they are deleted', { 
     assert.equal(status('del t where id in $1', some(0, 10_000)), 200, said);
     assert.equal(status('insert t $1', some(9_000_000, 100, row)), 200, said);
   }
+});
+
+// The rows' own map is counted whole: without the places no row is in, 64 MiB took
+// 1 064 000 rows whose ids are handed out beside 58 000 of these, each write
+// answered 200, and their journal did not open again in it.
+test('rows whose ids lie far apart open again beside a million others, from their journal', { skip }, async () => {
+  const memory = 64 << 20;
+  const db = await Fennec.open(wasm, { memory });
+  for (const c of ['t', 'u']) db.run(`create collection ${c} (n int)`);
+  const stored = [db.snapshot()];
+  db.journal();
+  db.drain();
+  const write = (query, params) => {
+    const { status } = db.request('query', line(query, params));
+    if (status === 200) stored.push(db.drain().bytes);
+    return status;
+  };
+  for (let i = 0; i < 58; i++) assert.equal(write('insert t $1', some(5_000_000 + 1000 * i, 1000, (i) => ({ id: apart(i), n: 1 }))), 200);
+  let rows = 0;
+  for (let n = 1000; n >= 1; ) {
+    const status = write('insert u $1', some(rows, n, (n) => ({ n })));
+    if (status === 200) rows += n;
+    else {
+      assert.equal(status, 507);
+      n = Math.floor(n / 2);
+    }
+  }
+  assert.ok(rows > 1_000_000, `${rows} rows`);
+  const again = await Fennec.open(wasm, { memory });
+  const length = stored.reduce((n, b) => n + b.length, 0);
+  await again.loadParts(length, () => stored).catch((e) => assert.fail(`${rows} rows beside 58 000: ${e.message}`));
+  for (const [c, n] of [['t', 58_000], ['u', rows]]) assert.equal(text(again.request('query', line(`get ${c} count`)).body), `[{"count":${n}}]`);
 });
 
 // An index of words keeps its texts' lengths by id, in a map of its own, which a

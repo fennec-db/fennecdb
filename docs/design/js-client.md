@@ -1438,9 +1438,9 @@ opening they go through (`Symbol.for('fennecdb.module')`, and `Fennec.open`
 taking an instance already made), 372 bytes of 346 768, 89 under brotli. In the
 crates it is `cfg(all(target_arch = "wasm32", feature = "statements"))`,
 which no other build is, and the page's module holds none of it: built from
-one path before and after, the two are one file but for the line numbers of the
-panics below what the shared sources gained, 375 of them in 927 001 bytes: the
-code and every other section are the same to the byte.
+one path before and after, the two are one file but for where the panics below what
+the shared sources gained lie, 442 lines and a column in 927 001 bytes: the code and
+every other section are the same to the byte.
 
 *Why the body goes in and the answer comes out.* An object that parsed a
 body in JavaScript and ran its text with `run` lost what JavaScript cannot
@@ -1526,9 +1526,9 @@ them). Each of these took its length squared:
 | 82 500 members of an argument, in the other order | 2.2 s | 9 ms |
 | as many names in a body that no request has | 4.9 s | 12 ms |
 | 50 000 words of a `prefix` search, which a call's budget lets through | 2.5 s | 31 ms |
-| `insert t {f0: 1, ..}`, 130 982 fields | 41 s | 68 ms |
-| `get t select a as f0, ..`, 95 259 columns | 91 s | 128 ms |
-| `call s {f0: 1, ..}`, 130 982 arguments, on a server as well | 61 s | 111 ms |
+| `insert t {f0: 1, ..}`, 130 982 fields | 41 s | 35 ms |
+| `get t select a as f0, ..`, 95 259 columns | 91 s | 59 ms |
+| `call s {f0: 1, ..}`, 130 982 arguments, on a server as well | 61 s | 52 ms |
 
 The last three were read so before a caller's 403, and an event has 30 s of CPU. All
 of it is some 15 KB of the module. The tables of the fields, of a call's arguments
@@ -1661,17 +1661,27 @@ are handed out are refused. Asked for alone, 64 MiB took 837 634 rows, each answ
 200, and their map stopped the module that opened them: the smaller ones it had
 doubled through lay in pieces behind it, its own size again. So the map is asked for
 before the first row of a statement is written (`Store::room_for`), with what an
-opening takes to double it so (`apart_holds`), and as a block lands its size is
-counted again, a graph's nodes' map's with it (`lists_again`), less 16 bytes for each
-place no row is in: by its size alone, which a `del` leaves as it was, 60 000 of
-225 500 rows deleted made room for no write. 24 and 32 MiB take 225 847 such rows of
-an integer now, 48 and 64 take 451 694, a 507 past them, and each opens again; by
-script eight schemas of them did at 24, 32, 48 and 64 MiB, and so did as many beside
-rows of five other kinds. An index of words keeps its texts' lengths by
-id in another, which an opening does not make, asked for as the words are
-(`TextIndex::insert`). And a read that walks such ids puts them in order first, in
-pieces where the memory has no list of them all beside its own
-(`IdIndex::in_pieces`): full, `get t count` stopped a module of 451 000 rows.
+opening takes to double it so (`apart_holds`), and as a block lands its whole size is
+counted again (`lists_again`). 24 and 32 MiB take 225 847 such rows of an integer
+now, 48 and 64 take 451 694, a 507 past them, and each opens again; by script eight
+schemas of them did at 24, 32, 48 and 64 MiB, and so did 90 loads of 15 000 to
+230 000 of them beside rows of five other kinds, from their journal and from an
+image. An index of words keeps its texts' lengths by id in another map, which an
+opening does not make, asked for as the words are (`TextIndex::insert`). And a read
+that walks such ids puts them in order first, in pieces where the memory has no list
+of them all beside its own (`IdIndex::in_pieces`): full, `get t count` stopped a
+module of 451 000 rows.
+
+A map keeps its size when a row leaves it, and is counted whole all the same. Without
+the places no row is in, 64 MiB took 1 064 000 rows whose ids are handed out beside
+58 000 of these, and their journal did not open again in it. What that costs is the
+room a delete would make. Three tables that filled 32 MiB had 60 000 of their rows
+deleted by ten thousands. One of 225 847 rows with a `@hash` field took a hundred
+more after the first ten thousand and none after the rest; one of 202 000 with a
+`@text` field and one of 114 000 with vectors took none; and each refused a `compact`.
+Opened again, each takes rows, and the one with vectors a `compact`. A graph's map of
+its nodes alone is counted without those places (`store::map_again`): with them,
+60 000 of 71 000 rows with vectors deleted made room for no write in 24 MiB.
 
 *And there is a way back.* A database refused is given room by a `del` and a
 `compact`, so a compact is made in the room there is (`room::room_in_place`): the
@@ -1804,21 +1814,24 @@ near 1 MB or a memory filled to its last row, most both, and none of them loses
 what was answered:
 
 - *A text whose lists are written out in it.* The parser doubles a list as it reads
-  it, asked of nothing: `insert t {j: [1, 1, ..]}`, `get t where k in ('a', ..)`,
-  `select f, ..`, `order f, ..`, `facet f, ..` and `get t; get t; ..` of 985 KB, a
-  caller's before its 403 too, in modules of 48 and 64 MiB part full, and lists of
-  names in most memories from 31 to 51 over 30 000 rows. As a parameter a list is
-  asked for.
-- *A plain `match` of very many words*, whose cursors are: 985 KB of them in a full
-  module of any size, and 60 000, a caller's `call` too, at 24 MiB. A `prefix` or a
-  `fuzzy` one is refused.
-- *A record near 2 MB*, made three times on its way into the log: a list of 985 KB of
-  `1.5` in an `insert .. if absent else set` or a call's `set`, at 37.5 to 39.5 MiB
-  over 60 000 rows. And such a list read back by `returning`, or written by the first
-  statement after an opening, before the index of its `where` was built.
+  it, asked of nothing. 985 KB of `get t where k in ('a', ..)`, `where n in (1.5, ..)`,
+  `where id in ($1, $2, ..)`, `select f0, ..`, `order f0, ..`, `facet f0, ..` or
+  `get t; get t; ..` stopped a module of 48 MiB with 10 MB of rows, the last one of 64
+  as well, a caller's before its 403 too; and over 30 000 rows lists of names stopped
+  memories from 30 MiB (`highlight(f0), ..`) to 61 (`facet f0, ..`). As a parameter a
+  list is asked for.
+- *A plain `match` of very many words*, whose cursors are made unasked: 985 KB of them
+  in a module of 24, 32, 48 or 64 MiB filled to its last row, and 60 000, in a caller's
+  `call` too, at 24. A `prefix` or a `fuzzy` one is refused.
+- *A record near 2 MB*, made three times on its way into the log, over 60 000 rows: a
+  list of 985 KB of `1.5` in an `insert .. if absent else set` or a call's `set`, in
+  memories from 37.5 to 39.5 MiB, and from 30.75 to 36.75 by the first statement after
+  an opening, before the index of its `where` was built. And a call's list read back
+  by `returning`, were it for the `id` alone: 985 KB of `""`, `[]` or `{}` at 50 to
+  57 MiB, and of `1` in a `set` at 57 to 64.
 - *Many rows put back at once* where a table or a graph is full to its last place: a
-  `del .. require n` whose count was not met, over a graph's rows, or 229 376 of a
-  `@unique` field in 64 MiB. A `del` that holds is not put back.
+  `del .. require n` whose count was not met, over 41 250 rows of a graph in 24 MiB, or
+  229 376 of a `@unique` field in 64. A `del` that holds is not put back.
 - *A `compact` of rows whose ids lie far apart*, some of them deleted: 392 000 left of
   451 694 stopped 60 MiB and 64. Its copy's map doubles between the records copied,
   and found no piece as long.
@@ -1829,8 +1842,8 @@ A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 348 147 bytes, 589 387 as gzip and 488 099 as brotli,
-against 927 001, 386 412 and 319 339 of the page's: named statements, a
+*What it weighs.* 1 360 089 bytes, 594 672 as gzip and 492 390 as brotli,
+against 927 001, 386 417 and 319 259 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its
 host makes, the page's at 1.2. Compiled in 1.7 ms and opened in 1.2, the page's

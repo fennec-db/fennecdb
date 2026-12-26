@@ -692,11 +692,12 @@ fn map_bytes<V>(capacity: usize) -> usize {
     buckets * (std::mem::size_of::<(DocId, V)>() + 1) + 16
 }
 
-/// What a load takes to make `map` again, beside the map itself: its own size,
-/// the smaller ones it doubles through left in pieces behind it. Less 16 bytes
-/// for each place no id is in, what a row of the array's counts for: else a
-/// delete, which gives none of a map back, made room for no write in a full
-/// memory (`Database::lists_again`).
+/// What a load takes to make a graph's `map` of nodes again, beside the map
+/// itself: its own size, the smaller ones it doubles through left in pieces
+/// behind it. Less 16 bytes for each place no id is in: else a delete, which
+/// gives none of a map back, made room for no write in a memory full of vectors
+/// (`Database::lists_again`). The rows' own maps are counted whole
+/// ([`Store::listed`]).
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 fn map_again<V>(map: &ById<V>) -> usize {
     let bytes = map_bytes::<V>(map.capacity());
@@ -2639,16 +2640,18 @@ impl Store {
     }
 
     /// The rows the index holds in its array, and what a load takes to make the
-    /// maps again that it holds the others in, whose ids lie far apart
-    /// ([`map_again`]).
+    /// maps again that it holds the others in, whose ids lie far apart: each
+    /// map's own size, its free places with it. With those counted out, 64 MiB
+    /// took 1 064 000 rows beside 58 000 of these, each write answered 200, and
+    /// their journal no longer opened in it.
     #[cfg(all(target_arch = "wasm32", feature = "statements"))]
     pub fn listed(&self) -> (usize, usize) {
         let ix = &self.index;
-        let (under, below) =
-            (ix.under.as_ref()).map_or((0, 0), |u| (u.map.len(), map_again(&u.map)));
+        let whole = |map: &ById<Loc>| map_bytes::<Loc>(map.capacity());
+        let (under, below) = (ix.under.as_ref()).map_or((0, 0), |u| (u.map.len(), whole(&u.map)));
         (
             ix.count - ix.sparse.len() - under,
-            map_again(&ix.sparse) + below,
+            whole(&ix.sparse) + below,
         )
     }
 
