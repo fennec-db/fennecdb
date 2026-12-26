@@ -120,6 +120,12 @@ export interface Maintained {
    * back. Asked once a database.
    */
   reload: boolean;
+  /**
+   * Whether an image was due and the module's memory had no room for it: the
+   * writes are stored, and what is dead stays until one is written, by a
+   * module that has more, or once rows are deleted.
+   */
+  refused: boolean;
   /** The alarm set for what comes due next, or null when nothing will, or it could not be set. */
   next: number | null;
   /**

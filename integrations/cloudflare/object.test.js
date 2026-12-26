@@ -657,7 +657,7 @@ test('a module that stops as an image is made keeps nothing of the write that as
 
 test('a poll may begin with a comment', { skip }, async () => {
   await over(Tenant, async ({ begun, query }) => {
-    await begun(NOTES, 'create statement every() as get notes');
+    await begun(NOTES, 'create statement every() as get notes select id');
     const polled = (text, params) => query(text, params, { 'if-none-match': '"0"' });
     for (const text of ['-- the rows\nget notes count', '# the rows\n  get notes count', '-- its name\ncall every']) assert.equal((await polled(text)).status, 200, text);
     for (const text of ['-- get notes\nput notes {n: 1}', '-- all\ncreate collection t (n int)']) assert.equal((await polled(text)).status, 400, text);
@@ -958,6 +958,184 @@ test('a module holding more dead records than it is worth is opened again by the
   } finally {
     clock.restore();
   }
+});
+
+// ------------------------------------------- a memory its database outgrew
+
+/**
+ * What `make(db)` leaves of a database of a larger memory, stored on `disk`,
+ * every version of a record with it: no image is made after the first, of what
+ * `texts`, statements or functions of it, make. Its bytes.
+ */
+async function outgrown(disk, texts, make) {
+  const { open } = await import('./module.js');
+  const { persist } = await import('./index.js');
+  const db = await open(wasm, { memory: 128 << 20 });
+  for (const text of texts) typeof text === 'string' ? db.run(text) : text(db);
+  await persist(db, disk);
+  const { snapshotChunks } = db;
+  db.snapshotChunks = function* () {
+    throw new Error('no image');
+  };
+  await make(db, () => persist(db, disk));
+  db.snapshotChunks = snapshotChunks;
+  db.close();
+  return stored(disk);
+}
+
+/** The bytes of the database `disk` holds. */
+const stored = (disk) => disk.db.prepare(`SELECT sum(length(data)) AS n FROM "${disk.tables().find((t) => /:[0-9]+$/.test(t))}"`).get().n;
+
+class Small extends Tenant {
+  static limits = { memory: 24 << 20, data: undefined };
+}
+
+test('a database that no longer opens in its memory is compacted in a larger one, and opens again', { skip }, async () => {
+  await over(Small, async ({ actor, disk, query, rows }) => {
+    const before = await outgrown(disk, ['create collection t (n int @hash, s text)'], async (db, keep) => {
+      db.run('put t $1', [Array.from({ length: 4000 }, (_, n) => ({ n, s: 'a'.repeat(1000) }))]);
+      await keep();
+      for (const s of 'bcdef') {
+        db.run('set t {s: $1}', [s.repeat(1000)]);
+        await keep();
+      }
+    });
+    assert.ok(before > 20_000_000, `${before} bytes`);
+    const at = opened.length;
+    const said = await quietly(async () => {
+      assert.deepEqual(await rows('get t count'), [{ count: 4000 }]);
+    });
+    assert.equal(opened.length - at, 3, 'its own refused, the larger one, and its own');
+    assert.equal(said.length, 1);
+    assert.match(said[0], /^fennecdb: acme: the database had no room to open in the 24 MiB it is held to, and was opened in 112: compacted to 4\.\d MB, it opens in its own again$/);
+    assert.ok(stored(disk) < 5_000_000);
+    // As any other from here on: it takes writes, and the next opens it.
+    assert.equal((await query('put t {n: 4000, s: $1}', ['g'])).status, 200);
+    actor.reset(new Error('evicted'));
+    assert.deepEqual(await quietly(async () => assert.deepEqual(await rows('get t where n >= 3999 select n, s order n'), [{ n: 3999, s: 'f'.repeat(1000) }, { n: 4000, s: 'g' }])), []);
+    assert.equal(opened.length - at, 4);
+  });
+});
+
+test('a database whose live rows its memory cannot hold goes on in a larger one, read and deleted from', { skip }, async () => {
+  await over(Small, async ({ actor, disk, query, rows }) => {
+    await outgrown(disk, ['create collection t (n int @hash, s text)', 'create collection u (n int)'], async (db, keep) => {
+      for (let i = 0; i < 20; i++) db.run('put t $1', [Array.from({ length: 1000 }, (_, n) => ({ n: 1000 * i + n, s: 'a'.repeat(1000) }))]);
+      await keep();
+    });
+    const again = async (fn) => {
+      const at = opened.length;
+      const said = await quietly(fn);
+      return [opened.length - at, said.length, said.join()];
+    };
+    const [made, lines, said] = await again(async () => assert.deepEqual(await rows('get t count'), [{ count: 20_000 }]));
+    assert.deepEqual([made, lines], [4, 1], said);
+    assert.match(said, /compacted to 2\d\.\d MB, it goes on there$/);
+    // What adds is refused as a memory's end is, and nothing else is.
+    const add = await query('put u {n: 1}');
+    assert.deepEqual([add.status, /memory/.test(add.json.error)], [507, true], add.text);
+    assert.equal((await query('del t where n < 1000')).status, 200);
+    assert.deepEqual(await rows('get t where n = 1000 select n'), [{ n: 1000 }]);
+    // Opened again with what it was, it is not compacted once more.
+    actor.reset(new Error('evicted'));
+    await quietly(async () => assert.deepEqual(await rows('get t count'), [{ count: 19_000 }]));
+    actor.reset(new Error('evicted'));
+    const rowsWritten = disk.rows;
+    const next = await again(async () => assert.deepEqual(await rows('get t count'), [{ count: 19_000 }]));
+    assert.deepEqual(next.slice(0, 2), [1, 1], next[2]);
+    assert.equal(disk.rows, rowsWritten, 'nothing stored to read it');
+    // Its way back: deleted from, it opens in its own memory and takes writes.
+    assert.equal((await query('del t where n >= 3000')).status, 200);
+    actor.reset(new Error('evicted'));
+    await quietly(async () => assert.deepEqual(await rows('get t count'), [{ count: 2000 }]));
+    assert.equal((await query('put u {n: 1}')).status, 200);
+  });
+});
+
+test('a compact that stops the module, or ends its event, is not begun again on the same bytes', { skip }, async () => {
+  await over(Small, async ({ actor, disk, query, rows }) => {
+    await outgrown(disk, ['create collection t (n int @hash, s text)'], async (db, keep) => {
+      for (let i = 0; i < 6; i++) {
+        db.run('put t $1', [Array.from({ length: 4000 }, (_, n) => ({ id: n + 1, n, s: 'abcdef'[i].repeat(1000) }))]);
+        await keep();
+      }
+    });
+    const count = async () => assert.deepEqual(await rows('get t count'), [{ count: 4000 }]);
+    await quietly(async (lines) => {
+      Object.assign(trap, { next: 'fennec_snapshot_chunks', before: true });
+      await count();
+      assert.equal(trap.next, null);
+      assert.match(lines.at(-1), /: not compacted, it goes on there$/);
+      actor.reset(new Error('evicted'));
+      const at = opened.length;
+      await count();
+      assert.match(lines.at(-1), /: it goes on there$/);
+      assert.equal(opened.length - at, 1);
+      // Another write brings an image, all of it alive, and it opens as ever.
+      assert.equal((await query('del t where n = 1')).status, 200);
+      actor.reset(new Error('evicted'));
+      const said = lines.length;
+      assert.deepEqual(await rows('get t count'), [{ count: 3999 }]);
+      assert.equal(lines.length, said, lines.at(-1));
+    });
+  });
+});
+
+test('a database whose image its memory has no room for is compacted in a larger one by its alarm', { skip }, async () => {
+  await over(Small, async ({ actor, disk, query, rows, begun }) => {
+    await begun('create collection t (n int @hash, s text)');
+    assert.equal((await query('put t $1', [Array.from({ length: 900 }, (_, n) => ({ n, s: 'a'.repeat(1000) }))])).status, 200);
+    // Written over to more than half the image, which the alarm then owes.
+    assert.equal((await query('set t {s: $1} where n < 600', ['b'.repeat(1000)])).status, 200);
+    const [before, at] = [stored(disk), opened.length];
+    const said = await quietly(async () => {
+      trap.refuse = 1;
+      disk.alarm = Date.now();
+      await actor.ring(Date.now());
+    });
+    assert.equal(trap.refuse, 0);
+    assert.match(said.join(), /compacted to \d\.\d MB, it opens in its own again$/);
+    assert.ok(stored(disk) < before);
+    // In the alarm's own event, not in the next request's.
+    assert.equal(opened.length - at, 2);
+    assert.deepEqual(await rows('get t where s = $1 count', ['b'.repeat(1000)]), [{ count: 600 }]);
+    assert.equal(opened.length - at, 2);
+  });
+});
+
+test('a compact that would take the rest of an event is left to the alarm', { skip }, async () => {
+  class Middling extends Tenant {
+    static limits = { memory: 40 << 20, data: undefined };
+  }
+  await over(Middling, async ({ actor, disk, query, rows }) => {
+    // 13 000 vectors in a graph with as many retired, its rows written over
+    // since: linked by the opening refused, by the larger and by the compact,
+    // some 21 s on Cloudflare by the object's reckoning.
+    const n = 13_000;
+    const fill = (at) => (db) => {
+      for (let i = 0; i < n; i += 1000) db.run('put t $1', [Array.from({ length: 1000 }, (_, j) => ({ id: i + j + 1, n: i + j, s: 'a'.repeat(400), e: [at, i, j, (i * j) % 7] }))]);
+    };
+    await outgrown(disk, ['create collection t (n int @hash, s text, e vector<4> @hnsw(cosine))', fill(1), fill(2)], async (db, keep) => {
+      for (const s of 'bcdef') {
+        db.run('set t {s: $1}', [s.repeat(400)]);
+        await keep();
+      }
+    });
+    const near = 'get t select n near e [1, 5000, 3, 1] limit 3';
+    await quietly(async (lines) => {
+      assert.equal((await rows(near)).length, 3);
+      assert.match(lines.at(-1), /: its alarm compacts it$/);
+      assert.ok(disk.alarm !== null && disk.alarm <= Date.now());
+      const at = opened.length;
+      await actor.ring(Date.now());
+      assert.match(lines.at(-1), /compacted to \d+\.\d MB, to be opened in its own memory again$/);
+      assert.deepEqual(await rows('get t count'), [{ count: n }]);
+      assert.equal(opened.length - at, 1);
+      assert.equal(lines.length, 2, lines.join('\n'));
+      assert.equal((await query('put t {n: -1, s: "d", e: [1, 1, 1, 1]}')).status, 200);
+      assert.equal((await rows(near)).length, 3);
+    });
+  });
 });
 
 test("a class's own method uses the database as a request does, and what it wrote is stored", { skip }, async () => {

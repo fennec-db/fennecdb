@@ -491,10 +491,11 @@ export async function schedule(fennec, storage, options = {}) {
  * the object answers nothing; 0 for never); and sets the alarm again for what
  * comes due next.
  * Stores what it did, then resolves to `{swept, more, image, reload,
- * next, error}`: the rows deleted, whether more are past their time, the
- * image's bytes (0 when none was written), whether the module holds enough
- * dead records to be worth opening again, the alarm set (null when none
- * is), and what kept it from being set. That is no failure of the
+ * refused, next, error}`: the rows deleted, whether more are past their
+ * time, the image's bytes (0 when none was written), whether the module
+ * holds enough dead records to be worth opening again, whether it had no
+ * room for the image due, the alarm set (null when none is), and what kept
+ * it from being set. That is no failure of the
  * database: what was done is stored, and an alarm's handler can throw it
  * for Cloudflare to try the alarm again, keeping the database.
  *
@@ -531,10 +532,11 @@ export async function maintain(fennec, storage, options = {}) {
   // Nothing is given back by an opening from the rows it was opened from: an
   // image the module had no room for asks for none, or every request to come
   // opened the database again, seconds each, for the reload still owed.
-  const again = (reload && !(image && wrote === 0)) || compacted > 0;
+  const unmade = image && wrote === 0;
+  const again = (reload && !unmade) || compacted > 0;
   if (again) s.reloadAsked = true;
   const next = swept.more ? now : sooner(image ? null : at, sweepAt(fennec, s, now, options));
-  const done = { swept: swept.rows, more: swept.more, image: compacted || (image ? wrote : 0), reload: again, next: null, error: null };
+  const done = { swept: swept.rows, more: swept.more, image: compacted || (image ? wrote : 0), reload: again, refused: unmade, next: null, error: null };
   // Asked even with nothing next: the alarm that rang is forgotten, or
   // `schedule` took it for one still set, and set none again. Its failure
   // -- `getAlarm`, read on every alarm that wakes an evicted object, or
@@ -591,12 +593,9 @@ function held(fennec, log = 0) {
   return mem;
 }
 
-/**
- * A collection with a worn graph (`WEAR`), and what building it again links,
- * in vectors of 128 dimensions; null when there is none. Asked as an image is
- * taken, which holds the graph so.
- */
-function worn(fennec) {
+/** Each graph's collection, its live vectors and its retired ones, and what building it again links, in vectors of 128 dimensions. */
+function graphs(fennec) {
+  const out = [];
   const schemas = fennec.schemas();
   for (const { name, vector_indexes } of fennec.stats?.() ?? []) {
     for (const { field, count, dim, arena_bytes, precision } of vector_indexes ?? []) {
@@ -604,12 +603,18 @@ function worn(fennec) {
       // The bytes the graph keeps of a vector, live or retired. By `quant=bit`
       // they are not a number of its own: such a graph is left as it is.
       const each = /quant=bit/.test(index) ? Infinity : /quant=int8/.test(index) ? dim + 4 : dim * (precision === 'f16' ? 2 : 4);
-      const retired = arena_bytes / each - count;
-      if (retired >= WORN && retired > count * WEAR && NAME.test(name)) return { name, links: (count * (512 + dim)) / 640 };
+      out.push({ name, count, retired: arena_bytes / each - count, links: (count * (512 + dim)) / 640 });
     }
   }
-  return null;
+  return out;
 }
+
+/**
+ * A collection with a worn graph (`WEAR`), and what building it again links;
+ * null when there is none. Asked as an image is taken, which holds the graph
+ * so.
+ */
+const worn = (fennec) => graphs(fennec).find(({ name, count, retired }) => retired >= WORN && retired > count * WEAR && NAME.test(name)) ?? null;
 
 /** Builds the graph the last image was found to hold worn, and stores the database with it: resolves to the bytes, 0 where the module refused it. */
 async function rebuilt(s) {
@@ -816,6 +821,83 @@ function arm(storage, at, slack, ringing, now) {
   });
   a.turn = run.catch(() => {});
   return run;
+}
+
+// ------------------------------------------- a database its memory is short of
+//
+// For object.js alone (`#restored`), and in no .d.ts. A module takes a write
+// only where what it holds leaves room to open it again, but a load may need
+// more than that rule foresees: 3 000 vectors of 768 dimensions, written over
+// 7 100 times in a memory of 64 MiB, were 31.5 MB stored, 9.5 of them alive,
+// and opened in no less than 68. Opened in a larger one and compacted, they
+// open again as they did.
+
+/**
+ * What the database just opened holds that is not alive: null for nothing, or
+ * `links`, what linking its graphs without their retired vectors takes, in
+ * vectors of 128 dimensions, 0 where they hold none and an image alone leaves
+ * the rest out; and `linked`, at most what the opening linked.
+ */
+export function loose(fennec) {
+  const { log } = kept.get(fennec);
+  const all = graphs(fennec);
+  const worn = all.some(({ retired }) => retired >= 1);
+  if (log === 0 && held(fennec).dead === 0 && !worn) return null;
+  const links = all.reduce((n, g) => n + g.links, 0);
+  return { links: worn ? links : 0, linked: log ? links : 0 };
+}
+
+/** An image of the database as it stands, stored whatever is owed: resolves to its bytes, 0 where the module had no room for it. */
+export async function imageNow(fennec) {
+  const s = kept.get(fennec);
+  // As `stateOf` sets it, which nothing called yet.
+  s.piece ||= s.sql ? ROW : PIECE;
+  const b = batch(s);
+  whole(b);
+  kick(s);
+  return b.done.then((n) => (b.image ? n : 0));
+}
+
+/**
+ * Every collection compacted and the database stored so: resolves to its
+ * bytes. Its journal is off meanwhile, what it held taken first: the compact's
+ * own image was handed over whole, in the module and in the isolate at once,
+ * where one asked for after comes a mebibyte at a time.
+ */
+export async function compacted(fennec) {
+  take(fennec, kept.get(fennec));
+  fennec.journal(false);
+  try {
+    fennec.run('compact');
+  } finally {
+    fennec.journal();
+  }
+  return imageNow(fennec);
+}
+
+/**
+ * Whether the bytes stored now were refused the memory their database is held
+ * to, as `setShort` said: null, or `tried`, whether a compact of them was
+ * begun. Kept in storage, since the event that finds out may be ended for its
+ * processor time before it is done: the next goes on from there. By their
+ * number, so that whatever is stored after is tried afresh.
+ */
+export function shortOf({ sql }, key = 'fennec') {
+  const t = `${key}:short`;
+  if (![...sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", t).raw()].length) return null;
+  const [[stored, tried]] = [...sql.exec(`SELECT stored, tried FROM ${table(key, 'short')}`).raw()];
+  return stored === (keptRows(sql, key)?.length ?? 0) ? { tried: tried !== 0 } : null;
+}
+
+/** Says so of the bytes stored now, or, `tried` null, no more of any; durable once it resolves. */
+export async function setShort(storage, tried, key = 'fennec') {
+  const { sql } = storage;
+  const t = table(key, 'short');
+  storage.transactionSync(() => {
+    sql.exec(`CREATE TABLE IF NOT EXISTS ${t} (id INTEGER PRIMARY KEY, stored INTEGER NOT NULL, tried INTEGER NOT NULL)`);
+    sql.exec(`INSERT OR REPLACE INTO ${t} (id, stored, tried) VALUES (1, ?, ?)`, tried === null ? -1 : (keptRows(sql, key)?.length ?? 0), tried ? 1 : 0);
+  });
+  await storage.sync();
 }
 
 // ------------------------------------------------------------------ copies

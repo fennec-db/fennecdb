@@ -20,7 +20,7 @@ import { FennecError } from '@fennecdb/web';
 import wasm from './fennec.wasm';
 import { BEFORE, READS, Refused, answer, bodyOf, idOf, later, pathOf, refusal, said, textsOf, unknown } from './answers.js';
 import { CLAIMS } from './front.js';
-import { maintain, persist, release, restore, schedule } from './index.js';
+import { compacted, imageNow, loose, maintain, persist, release, restore, schedule, setShort, shortOf } from './index.js';
 import { Checked, open, stopped } from './module.js';
 
 export { front } from './front.js';
@@ -41,6 +41,30 @@ const LIMITS = {
   /** The rows the statements of one request may examine (400). */
   rows: 1_000_000,
 };
+
+/**
+ * The memory a database is opened in once its own was refused it (`#restored`):
+ * the most that leaves an isolate's 128 MB some 10 for the code, the glue and
+ * the rows on their way, 2 MB each. 3 000 vectors of 768 dimensions that
+ * opened in no 64 MiB took 82 to be compacted, 18 000 of 128 took 86.
+ */
+const ROOM = 112 << 20;
+
+/**
+ * What linking a vector of 128 dimensions takes on Cloudflare, in ms, and the
+ * time one event may spend on it, of the 30 s it has: past that the compact is
+ * left to the alarm, an event of its own.
+ */
+const LINK = 0.7;
+const SPEND = 20_000;
+
+/** Null for what the module refused for its memory, or was stopped by it; anything else -- a file it cannot read, the storage -- thrown on. */
+function ifNoRoom(e) {
+  if (e instanceof FennecError && /^quota: |has no room|no room for an image|the module stopped/.test(e.message)) return null;
+  throw e;
+}
+
+const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
 
 /** The limits of `object`, its class's `static limits` and its own over the defaults; `undefined` is none. */
 function limitsOf(object) {
@@ -150,9 +174,25 @@ export class FennecObject extends DurableObject {
    * go of. Thrown, Cloudflare tries it again, over the database opened again
    * where it was the storage that failed.
    */
-  alarm() {
+  async alarm() {
+    // Opened again in this event, which has no one waiting, rather than in the next request's.
+    if (await this.#maintained()) await this.#with(() => {});
+  }
+
+  /** The alarm's work; whether the database is to be opened again for it. */
+  #maintained() {
     return this.#with(async (kept) => {
-      if (empty(kept)) return;
+      if (empty(kept)) return false;
+      if (kept.loose) {
+        // Left to it by the opening (`#restored`).
+        kept.loose = false;
+        const bytes = await this.#compacted(kept.db, true);
+        this.#log(bytes ? `compacted to ${mb(bytes)}, to be opened in its own memory again` : 'not compacted: it goes on in the larger memory');
+        if (bytes || stopped(kept.db)) {
+          this.#retire(kept);
+          return true;
+        }
+      }
       // `maintain` sets the next one itself.
       kept.scheduled = true;
       let done;
@@ -162,9 +202,14 @@ export class FennecObject extends DurableObject {
         this.#retire(kept);
         throw e;
       }
-      if (done.reload) this.#retire(kept);
+      // No room for the image that would leave out what is dead: opened in a
+      // larger memory, as one that no longer opens in its own is.
+      const short = done.refused && !kept.larger && this.#limits.memory < ROOM;
+      if (short) await setShort(this.ctx.storage, false);
+      if (done.reload || short) this.#retire(kept);
       // What it did is stored, and no alarm was set for what comes next.
       if (done.error) throw done.error;
+      return short;
     });
   }
 
@@ -292,15 +337,7 @@ export class FennecObject extends DurableObject {
     this.#opening = null;
     this.#leaving = (async () => {
       if (kept.holders) await new Promise((idle) => (kept.idle = idle));
-      try {
-        await release(kept.db);
-        kept.db.close();
-      } catch (e) {
-        this.#log(`closed: ${e?.stack ?? e}`);
-      }
-      // Its module's memory goes before the next one's comes: both stand in
-      // the isolate's 128 MB.
-      kept.db = null;
+      await this.#closed(kept);
       this.#leaving = null;
     })();
   }
@@ -319,17 +356,93 @@ export class FennecObject extends DurableObject {
     return opening;
   }
 
+  /**
+   * The database in the memory it is held to; or, where it was refused that, in
+   * a larger one (`ROOM`), compacted, stored so and opened again as ever. Where
+   * it still does not open it goes on in the larger: what reads, deletes and
+   * drops is answered, and what adds is refused, the module having been told
+   * of no more memory than the database is held to.
+   *
+   * The event may be ended for its processor time at any step, and the next
+   * goes on from there: what was refused is in storage (`shortOf`), and an
+   * image with its vectors linked before the compact links them again.
+   */
   async #restored() {
-    const { memory = 128 << 20, answer, rows, data } = (this.#limits ??= limitsOf(this));
-    const db = await open(wasm, { memory });
+    const { storage } = this.ctx;
+    const { memory = 128 << 20 } = (this.#limits ??= limitsOf(this));
+    if (memory >= ROOM) return this.#opened(memory);
+    const was = shortOf(storage);
+    if (!was) {
+      const kept = await this.#opened(memory).catch(ifNoRoom);
+      if (kept) return kept;
+      await setShort(storage, false);
+    }
+    let kept = await this.#opened(memory, ROOM);
+    let said = 'it goes on there';
+    try {
+      const more = was?.tried || kept.fresh ? null : loose(kept.db);
+      // Its vectors linked are stored first, for the event after this one.
+      if (more?.links && more.linked) await imageNow(kept.db);
+      if (more?.links && (more.linked * (was ? 1 : 2) + more.links) * LINK > SPEND) {
+        kept.loose = true;
+        await storage.setAlarm(Date.now());
+        said = 'its alarm compacts it';
+      } else if (more) {
+        const bytes = await this.#compacted(kept.db, more.links > 0);
+        said = bytes ? `compacted to ${mb(bytes)}, it goes on there` : 'not compacted, it goes on there';
+        if (bytes || stopped(kept.db)) {
+          await this.#closed(kept);
+          const own = bytes ? await this.#opened(memory).catch(ifNoRoom) : null;
+          if (own) said = `compacted to ${mb(bytes)}, it opens in its own again`;
+          else if (bytes) await setShort(storage, true);
+          kept = own ?? (await this.#opened(memory, ROOM));
+        }
+      }
+    } catch (e) {
+      if (kept.db) await this.#closed(kept);
+      throw e;
+    }
+    this.#log(`the database had no room to open in the ${memory >> 20} MiB it is held to, and was opened in ${ROOM >> 20}: ${said}`);
+    return kept;
+  }
+
+  /** The database in a memory of `room` bytes, told of `memory`. */
+  async #opened(memory, room) {
+    const { answer, rows, data } = this.#limits;
+    const db = await open(wasm, { memory, room });
     try {
       db.hold({ answer, rows, data });
       const stored = await restore(db, this.ctx.storage);
-      return { db, version: db.version, fresh: !stored, scheduled: false, holders: 0, gone: false, idle: null };
+      return { db, version: db.version, fresh: !stored, scheduled: false, holders: 0, gone: false, idle: null, larger: room > memory, loose: false };
     } catch (e) {
       db.close();
       throw e;
     }
+  }
+
+  /**
+   * The database stored with nothing in it but what is alive, its graphs
+   * linked again where they are `worn`: resolves to its bytes, 0 where the
+   * module refused it or stopped. Said first to have been tried: ended half
+   * way, it is not begun again on the same bytes.
+   */
+  async #compacted(db, worn) {
+    await setShort(this.ctx.storage, true);
+    const bytes = (await (worn ? compacted(db) : imageNow(db)).catch(ifNoRoom)) ?? 0;
+    // As many bytes may be other ones.
+    if (bytes) await setShort(this.ctx.storage, null);
+    return bytes;
+  }
+
+  /** `kept` closed, nothing of it stored after, and its module's memory let go before the next one's comes: both stand in the isolate's 128 MB. */
+  async #closed(kept) {
+    try {
+      await release(kept.db);
+      kept.db.close();
+    } catch (e) {
+      this.#log(`closed: ${e?.stack ?? e}`);
+    }
+    kept.db = null;
   }
 
   /**
