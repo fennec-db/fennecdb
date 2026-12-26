@@ -303,6 +303,15 @@ as a break:</p>
     total, where it counted one row. <code>run</code> and
     <code>batch</code> take <code>RunOptions</code>, and no more a builder's
     <code>require</code>, in TypeScript too.</li>
+  <li><b>The JavaScript types say what an answer holds.</b> They promised
+    what none did: <code>schemas()</code> over HTTP answers
+    <code>{ rows }</code>, a raw <code>run()</code> there names no
+    <code>columns</code>, a batch's <code>collections</code> line answers
+    <code>{ collections }</code>, a <code>@geo</code> field's index is
+    <code>{ kind: 'geo' }</code> and a field with none has
+    <code>index: null</code>. A quota, an outcome and a schema refusal's kind
+    take a word a later server says, so a switch over one takes a
+    <code>default</code>. Nothing changes as the code runs.</li>
   <li><b>The other SDKs do what they are given, or refuse it.</b> A
     <code>raw</code> beside another condition stands in parentheses in all
     seven builders: joined bare, <code>where("owner", me).where(raw("x = ? or

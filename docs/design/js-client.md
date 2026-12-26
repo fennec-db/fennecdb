@@ -279,6 +279,36 @@ under a key +4% (900) (instructions retired under Node 26's `--predictable`,
 the difference of 3n runs and n, the median of three; the machine was busy, so
 counted and never timed).
 
+## What the types say of an answer
+
+**An answer is typed as it comes, and a word a server says is open.**
+`web/fennec.d.ts` is written by hand beside the module, and `make types-check`
+held it to the module's names and to what a caller writes, never to an answer.
+So five of its types said what no answer holds. `FennecHttp.schemas()` was
+`{ collections? }` or a list, where a server answers `{ rows }`: read as typed,
+a database of two collections had none. A builder's raw `run()` promised
+`columns`, which the page's own database alone names, and `columns.length`
+threw over HTTP. A batch's `collections` or `describe` line answers
+`{ collections }`, no case of `BatchItem`, and its reader took it for a
+`message`. `describe()` of a `@geo` field is `{ kind: 'geo' }`, which
+`IndexDescription` left out, and a field with no index is `index: null` from a
+server, where the type left the member out. Each is typed as it comes, and
+`web/types/usage.ts` reads each; from 1.0 on a declaration is held to its text
+([conventions.md](conventions.md#api-baselines)), a false one with it.
+
+*Open where a server says it.* `FennecError.quota` and `outcome`,
+`LastRun.outcome`, `SchemaRefusal.kind` and a listed field's `collate` are
+the words this release knows `| (string & {})`, as `errorCode` was: an editor
+offers them, a comparison compiles, and a word of a later server, which the
+client hands on as it came, is within its type. *Closed where this client says
+it*: `TokenWait.stage` and a subscription's `onState` ship with these types and
+never say another, so opening them would tell a caller nothing; what is new
+there comes beside them, an `onEnd` and no third state, which would refuse a
+`useState<'open' | 'retry'>` handed over as it is. *What is told apart by a
+member or a `type`* -- `BatchItem`, `ShapeEvent`, `IndexDescription` -- cannot be
+opened without costing every caller the narrowing, so a 1.x may add a case to
+one, and the head of `fennec.d.ts` tells a caller to give a switch a `default`.
+
 ## Persistence in the page
 
 Not an invariant: the part of CLAUDE.md's *Architecture* on how the browser client keeps a database, moved here word for word, measurements included; CLAUDE.md keeps the journal's and the two-copy image's rules and says that the image and chunks can be sealed.
