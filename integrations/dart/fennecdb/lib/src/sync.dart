@@ -362,8 +362,10 @@ class Replica {
     _streams.clear();
     _requests.clear();
     _client.close(force: true);
-    await _statuses.close();
-    await _refusals.close();
+    // Not waited for: done once every listener has had its end, which an app
+    // closing from its own `await for`, or one that paused, never has.
+    _statuses.close();
+    _refusals.close();
   }
 
   void _signalJson(Map<String, Object?> fields) {

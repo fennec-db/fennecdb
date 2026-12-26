@@ -467,11 +467,14 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         lock.lock()
         // Under the lock: a watcher asked for off the queue finds it set or is finished here.
         stopped = true
-        watchers.values.forEach { $0.finish() }
-        refusalWatchers.values.forEach { $0.finish() }
+        let (statuses, refusals) = (Array(watchers.values), Array(refusalWatchers.values))
         watchers.removeAll()
         refusalWatchers.removeAll()
         lock.unlock()
+        // Past the lock, which each one's `onTermination` takes on this thread as it ends: finished
+        // under it, one still listened to held the close, and the sync's queue, for good.
+        statuses.forEach { $0.finish() }
+        refusals.forEach { $0.finish() }
     }
 
     private func signal(_ fields: Row) {
