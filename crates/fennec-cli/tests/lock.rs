@@ -751,7 +751,6 @@ fn a_restore_or_a_backup_never_writes_over_a_database_unasked() {
 }
 
 /// Every name under `dir`, a subdirectory's as `sub/name`, sorted.
-#[cfg(any(feature = "backup", feature = "import"))]
 fn listed(dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
     let mut todo = vec![PathBuf::new()];
@@ -962,13 +961,15 @@ fn a_write_its_source_refuses_leaves_no_lock_file() {
     assert!(left.is_empty(), "left beside no file:\n{}", left.join("\n"));
 }
 
-/// A database at the name a copy is written at -- `<file>.copying`, a
-/// restore's `<file>.restoring`, a lock file beside it since it was opened to
-/// be written -- refuses the copy (`Swept::said`'s words), stays as it was,
-/// and leaves nothing beside it: refused under the lock, as the copy began, a
-/// backup into a name with nothing at it, given `--force` or not, a restore
-/// from an archive and from a sealed backup, and a tenant's in `restore
-/// --tenants` left `<file>.lock` beside no file.
+/// A database at a name a copy goes through -- `<file>.copying`, a restore's
+/// `<file>.restoring` and the `<file>.saving` it is renamed to once done, a
+/// lock file beside it since it was opened to be written -- refuses the copy
+/// (`Swept::said`'s words), stays as it was, and leaves nothing beside it:
+/// refused under the lock, as the copy began, a backup into a name with
+/// nothing at it, given `--force` or not, a restore from an archive and from
+/// a sealed backup, and a tenant's in `restore --tenants` left `<file>.lock`
+/// beside no file; and at `.saving` each restore took the database's place,
+/// which went with all it held.
 #[cfg(feature = "backup")]
 #[test]
 fn a_copy_refused_for_a_database_at_its_side_name_leaves_no_lock_file() {
@@ -999,23 +1000,25 @@ fn a_copy_refused_for_a_database_at_its_side_name_leaves_no_lock_file() {
         cases.push((what, side, args.iter().map(|a| a.to_string()).collect()))
     };
     let r = d.file("r.fennec");
-    let restoring = format!("{r}.restoring");
-    case(
-        "a restore from an archive",
-        restoring.clone(),
-        &["restore", &archive, &r],
-    );
-    case(
-        "a restore from an archive, given --force",
-        restoring.clone(),
-        &["restore", &archive, &r, "--force"],
-    );
-    let of_acme = Path::new(&tenants).join("acme.fennec.restoring");
-    case(
-        "a tenant's restore",
-        of_acme.to_str().unwrap().to_string(),
-        &["restore", "--tenants", &root, &tenants],
-    );
+    let acme = Path::new(&tenants).join("acme.fennec");
+    for name in ["restoring", "saving"] {
+        let restored = format!("{r}.{name}");
+        case(
+            "a restore from an archive",
+            restored.clone(),
+            &["restore", &archive, &r],
+        );
+        case(
+            "a restore from an archive, given --force",
+            restored,
+            &["restore", &archive, &r, "--force"],
+        );
+        case(
+            "a tenant's restore",
+            format!("{}.{name}", acme.display()),
+            &["restore", "--tenants", &root, &tenants],
+        );
+    }
     // A backup, and a sealed one to restore, are a server's to give, its
     // file in a directory of its own.
     let of_primary = Dir::new("side-taken-primary");
@@ -1042,11 +1045,13 @@ fn a_copy_refused_for_a_database_at_its_side_name_leaves_no_lock_file() {
         let backup = ["backup", &url, &b, "--token", "repl", "--force"];
         case("a backup", copying.clone(), &backup[..5]);
         case("a backup given --force", copying, &backup);
-        case(
-            "a restore from a sealed backup",
-            restoring,
-            &["restore", &sealed, &r, "--key-file", &key],
-        );
+        for name in ["restoring", "saving"] {
+            case(
+                "a restore from a sealed backup",
+                format!("{r}.{name}"),
+                &["restore", &sealed, &r, "--key-file", &key],
+            );
+        }
     } else {
         eprintln!("the backup passed over: no fennec-server built beside the shell");
     }
@@ -1513,6 +1518,49 @@ fn a_save_meets_a_name_a_cut_left_half_swapped() {
     assert_eq!(open.status.code(), Some(0), "{}", text(&open.stderr));
     assert!(text(&open.stdout).contains("saved"), "the save there");
     assert_eq!(text(&open.stderr), "", "the open after");
+}
+
+/// A database a user named `<file>.saving`, its lock file beside it, refuses
+/// a `.save` into `<file>` in the words it refuses a backup or a restore in,
+/// exit 1: into a name with nothing at it, which leaves no lock file either,
+/// over a file there, which stays as it was, and from the session that has
+/// that database open. Up to 1.0.0-rc.1 each save removed it as its own, exit
+/// 0. With no lock file beside it what is at the name is a cut save's, and
+/// the save goes over it.
+#[test]
+fn a_save_refused_for_a_database_at_its_side_name_leaves_it() {
+    let d = Dir::new("save-taken");
+    let (x, side) = (d.file("x.fennec"), d.file("x.fennec.saving"));
+    let made = fennec(&[&side, "-c", "create collection mine (n int)"]);
+    assert_eq!(made.status.code(), Some(0), "{}", text(&made.stderr));
+    let bytes = std::fs::read(&side).unwrap();
+    let kept = format!("could not write it: {side}: kept: a lock file beside it");
+    let save = format!("create collection saved (n int)\n.save {x}\n");
+    let refused = |what: &str, args: &[&str], input: &str| {
+        let before = listed(&d.0);
+        let out = piped(args, input);
+        let why = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{what}: {why}");
+        assert!(why.contains(&kept), "{what}: {why}");
+        assert_eq!(listed(&d.0), before, "{what}: something left");
+        assert_eq!(std::fs::read(&side).unwrap(), bytes, "{what}");
+    };
+    refused("a new name", &[], &save);
+    refused("its own session", &[&side], &format!(".save {x}\n"));
+    std::fs::write(&x, b"a file there").unwrap();
+    refused("a file there", &[], &save);
+    assert_eq!(std::fs::read(&x).unwrap(), b"a file there");
+
+    std::fs::remove_file(format!("{side}.lock")).unwrap();
+    let out = piped(&[], &save);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!Path::new(&side).exists());
+    let open = fennec(&[&x, "-c", "collections"]);
+    assert!(
+        text(&open.stdout).contains("saved"),
+        "{}",
+        text(&open.stderr)
+    );
 }
 
 /// What the program makes -- a database the shell opens, its lock, a

@@ -140,7 +140,9 @@ as a break:</p>
     and gave the whole of one backup whatever <code>--to</code> said;
     <code>verify --tenants</code> of an empty directory passed
     (<a href="replication.html">Replication</a>); <code>fennec types -o</code>
-    wrote over a database, or over the schema it read. Each is refused now, in
+    wrote over a database, or over the schema it read, and the shell's
+    <code>.save app.fennec</code> removed a database named
+    <code>app.fennec.saving</code>. Each is refused now, in
     words that say what to
     write instead. A script piped to the shell runs to its end as before, and
     exits <code>1</code>, not <code>0</code>, where a statement or a command

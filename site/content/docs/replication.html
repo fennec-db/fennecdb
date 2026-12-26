@@ -692,9 +692,9 @@ fennec restore /backups/archive before.fennec --to-change 41873
     restore's file, cut before it was done (… bytes): written anew</code>),
     with no <code>--force</code> where nothing else is beside the name. A
     backup's file is written as <code>&lt;file&gt;.copying</code> and renamed:
-    cut there, run the backup again, or rename it yourself. A file at either
-    name with a lock file beside it is a database of its own: it stays, and
-    the backup or the restore is refused, naming it.</li>
+    cut there, run the backup again, or rename it yourself. A file at any of
+    these names with a lock file beside it is a database of its own: it stays,
+    and the backup or the restore is refused, naming it.</li>
   <li>On Linux and macOS a <b>backup, a restore and an archive</b> are their
     owner's alone: each file mode <code>0600</code>, an archive's directory
     <code>0700</code>, whatever the umask. A file replaced with

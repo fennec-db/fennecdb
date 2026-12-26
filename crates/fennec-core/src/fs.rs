@@ -481,10 +481,10 @@ fn is_a_database(side: &Path, meta: &std::fs::Metadata) -> bool {
     of_its_own && std::fs::symlink_metadata(beside(side, "lock")).is_ok()
 }
 
-/// What [`remove_left`] would keep at `side`, asked with no lock held and
-/// nothing removed: `None` where nothing is there, or what a removal under
-/// the lock would take -- a crash's leftover, or the file of a writer at
-/// work under it now.
+/// What [`remove_left`] would keep at `side`, nothing removed, so that no
+/// lock need be held to ask: `None` where nothing is there, or what a
+/// removal under the lock would take -- a crash's leftover, or the file of a
+/// writer at work under it now.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn would_keep(side: &Path) -> Option<Swept> {
     let meta = std::fs::symlink_metadata(side).ok()?;

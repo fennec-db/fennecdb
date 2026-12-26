@@ -2856,6 +2856,7 @@ impl Archive {
         // share -- leaves `.saving` whole and done, which the open finishes
         // as a swap's image; at `<stem>.restoring`, which no open looked at,
         // the next open made an empty database beside it.
+        sides_free(&out, &[SAVING])?;
         let tmp = side_of(&out, RESTORING)?;
         let (r, file) = self.assemble_into(&tmp, plan, let_go)?;
         Ok(Restoring {
@@ -2970,6 +2971,10 @@ impl Restoring {
             .and_then(|_| db.checkpoint())
             .map_err(|e| io::Error::other(e.to_string()))?;
         drop(db);
+        // Asked again, as a restore takes a while and the rename below goes
+        // over what is there: a database made at `.saving` meanwhile went
+        // with it. Before anything of the file at `out` is let go of.
+        sides_free(out, &[SAVING])?;
         // A log left beside `out` by a database there before would be
         // another file's (`fennec_core::fs`): gone before the rename. So is
         // a node's identity of a tenant file there (`fennec_http::instance`).
@@ -2986,7 +2991,7 @@ impl Restoring {
         // said replace. A rename to a name beside the same file, durable by
         // the directory's sync after the rename over `out`: lost to a cut
         // before it, the restore is `.restoring`, never answered.
-        let saving = fennec_core::fs::beside(out, "saving");
+        let saving = fennec_core::fs::beside(out, SAVING);
         #[cfg(test)]
         cut_at("before it was done")?;
         fennec_core::fs::rename_over(&tmp, &saving)?;
@@ -3933,16 +3938,17 @@ fn side_taken(left: &fennec_core::fs::Swept, out: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::AlreadyExists, left.said(&out.display()))
 }
 
-/// Refuses a copy into `out` whose side file's name -- `<out>.<suffix>`, a
-/// backup's [`COPYING`], a restore's [`RESTORING`] -- is a database's, in
-/// [`side_of`]'s words, which refuses it as the copy begins: asked with no
-/// lock held and nothing removed, as whatever else can refuse a copy is
-/// asked, before the lock of a file with nothing at its name is taken.
-/// Refused after, it left `<out>.lock` beside no file, and a lock file is
-/// never removed (docs/design/engine.md#single-writer).
-pub fn side_free(out: &Path, suffix: &str) -> io::Result<()> {
+/// Refuses a copy into `out` where a database has one of the names it goes
+/// through, `<out>.<side>` for each of `sides` -- [`BACKUP_SIDES`],
+/// [`RESTORE_SIDES`] -- in [`side_of`]'s words, which refuses the first as
+/// the copy begins: asked with no lock held and nothing removed, as whatever
+/// else can refuse a copy is asked, before the lock of a file with nothing
+/// at its name is taken. Refused after, it left `<out>.lock` beside no file,
+/// and a lock file is never removed (docs/design/engine.md#single-writer).
+pub fn sides_free(out: &Path, sides: &[&str]) -> io::Result<()> {
     let out = fennec_core::fs::resolved(out);
-    match fennec_core::fs::would_keep(&fennec_core::fs::beside(&out, suffix)) {
+    let kept = |side: &&str| fennec_core::fs::would_keep(&fennec_core::fs::beside(&out, side));
+    match sides.iter().find_map(kept) {
         Some(left) => Err(side_taken(&left, &out)),
         None => Ok(()),
     }
@@ -3950,8 +3956,16 @@ pub fn side_free(out: &Path, suffix: &str) -> io::Result<()> {
 
 /// The names a copy is written at beside its file ([`side_of`]): a
 /// restore's, and a backup's.
-pub const RESTORING: &str = "restoring";
-pub const COPYING: &str = "copying";
+const RESTORING: &str = "restoring";
+const COPYING: &str = "copying";
+
+/// The name a restore's file is renamed to once it is done, and from there
+/// over its own.
+const SAVING: &str = "saving";
+
+/// Every name a backup's file goes through, and a restore's ([`sides_free`]).
+pub const BACKUP_SIDES: &[&str] = &[COPYING];
+pub const RESTORE_SIDES: &[&str] = &[RESTORING, SAVING];
 
 /// The first file of one database's archive in `dir`, by name, if any: what
 /// a node's root is not begun beside.
@@ -4147,6 +4161,7 @@ pub fn unseal_into_by(
     // refuses -- a backup's image and its records read whole cut between
     // two records -- then `.saving`, done, which it finishes where a cut in
     // the rename left the name gone.
+    sides_free(out, &[SAVING])?;
     let tmp = side_of(out, RESTORING)?;
     let mut f = fennec_core::fs::create_like(&tmp, out)?;
     write(&mut f)?;
@@ -4168,13 +4183,15 @@ pub fn unseal_into_by(
     // read-only handle's `FlushFileBuffers` is refused (5, access denied),
     // which failed every `fennec unseal` there until it opened one to write.
     f.sync_all()?;
+    // Asked again, as a restore from an archive asks.
+    sides_free(out, &[SAVING])?;
     fennec_core::fs::forget_sync_log(out)?;
     fennec_http::instance::put_away_beside(given)?;
     fennec_http::tenant_hooks::put_away_beside(given)?;
     #[cfg(unix)]
     fennec_core::fs::still_named(&f, &tmp)?;
     // Done, and only now at `.saving`, as a restore from an archive.
-    let saving = fennec_core::fs::beside(out, "saving");
+    let saving = fennec_core::fs::beside(out, SAVING);
     #[cfg(test)]
     cut_at("before it was done")?;
     fennec_core::fs::rename_over(&tmp, &saving)?;

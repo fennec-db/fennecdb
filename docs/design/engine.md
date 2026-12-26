@@ -279,10 +279,11 @@ backup's role (`archive::open_sealed`), the import's source opened and its
 plan made, a follower's server reached, signed in to and asked for its
 `wal_level`, the table, its plan and whether the publication and the slot
 are there and fit, nothing made on it (`follow::ask`). A copy looks before
-any of it at the name it is written at, a backup's `.copying` or a
-restore's `.restoring`, and is refused where that is a database a user named
-so (`archive::side_free`, in the words `side_of` refuses it in under the
-lock). The second halves (`backup_into`, `restore_planned`, `unseal_into`,
+any of it at the names it goes through, a backup's `.copying`, a restore's
+`.restoring` and `.saving`, and is refused where one is a database a user
+named so (`archive::sides_free`, in the words `side_of` refuses it in under
+the lock), as `.save` is at its `.saving`, looked at before its lock. The
+second halves (`backup_into`, `restore_planned`, `unseal_into`,
 the load, `follow::run_asked`, which makes the publication and the slot)
 write under the lock as before. Each took the lock first before, and a primary
 unreached, a token refused, an archive with no image or without the change
@@ -294,7 +295,8 @@ naming its lock file on the code before; the gap, which needs an archiver
 stopped past a primary's buffer, in fennec-http's
 `an_archiver_stopped_goes_on_and_one_behind_takes_an_image`, the plan's
 refusal and no `.restoring` begun; a copy refused at its side file's name,
-`a_copy_refused_for_a_database_at_its_side_name_leaves_no_lock_file`). Where
+`a_copy_refused_for_a_database_at_its_side_name_leaves_no_lock_file`, a
+`.save`, `a_save_refused_for_a_database_at_its_side_name_leaves_it`). Where
 something is at the name, the lock comes first as before: a file held is
 refused naming its holder, and one there unasked (exit 2) before a primary
 or an archive is asked. In the

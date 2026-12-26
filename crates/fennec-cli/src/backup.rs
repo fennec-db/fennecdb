@@ -870,14 +870,14 @@ pub fn main(command: &str, args: &[String]) -> Code {
         Bucket(bucket::From),
     }
     let source = || -> std::io::Result<Source> {
-        // The name the copy is written at first, a database's: refused
-        // whatever the source says, so before it is asked.
+        // A name the copy goes through, a database's: refused whatever the
+        // source says, so before it is asked.
         if writes && !early {
-            let side = match command {
-                "backup" => archive::COPYING,
-                _ => archive::RESTORING,
+            let sides = match command {
+                "backup" => archive::BACKUP_SIDES,
+                _ => archive::RESTORE_SIDES,
             };
-            archive::side_free(Path::new(b), side)?;
+            archive::sides_free(Path::new(b), sides)?;
         }
         Ok(match command {
             "backup" => Source::Image(archive::backup_from(primary())?),
