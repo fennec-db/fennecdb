@@ -22,6 +22,8 @@ export class Tenant extends FennecObject {
     // `&n=`: the object reset as its answer is to go, or as its write is
     // handed over, before anything can be said of it.
     const at = url.searchParams.get('reset');
+    // The test's own word: an object refuses a query string it does not read.
+    if (at) request = new Request(new URL(url.pathname, url), request);
     if (at && !done.has(url.search)) {
       done.add(url.search);
       const answering = super.fetch(request);
