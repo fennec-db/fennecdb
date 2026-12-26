@@ -810,9 +810,10 @@ def the_sites_build_takes_a_candidate():
         # (workspace, GitHub's Latest, the release whose app the page links),
         # stood in whatever the constants are: a candidate whose own app is not
         # attached yet, the app the release's or the candidate's before it; a
-        # candidate with its own; a release.
+        # candidate with its own; a release, its app not attached yet and there.
         for v, latest, app in (("12.34.56-rc.10", "12.34.55", "12.34.55"), ("1.0.0-rc.3", "0.2.0", "1.0.0-rc.2"),
-                               ("1.0.0-rc.2", "0.2.0", "1.0.0-rc.2"), ("9.8.7", "9.8.7", "9.8.7")):
+                               ("1.0.0-rc.2", "0.2.0", "1.0.0-rc.2"), ("1.0.0", "1.0.0", "1.0.0-rc.2"),
+                               ("9.8.7", "9.8.7", "9.8.7")):
             stand(v, latest, app)
             at = f"at {v}, Latest {latest}, the app of {app}"
             said = build.filled("fennec-server:{{version}}")
@@ -861,7 +862,9 @@ def the_sites_build_takes_a_candidate():
                 assert re.findall(r"/v([^/]+)/SHA256SUMS</code>", where) == ([of] if of != v else []), f"{at}: the app's sums"
             note = re.findall(r'<p class="dl-note">(fennec studio.*?)</p>', page)
             if v == latest:
-                assert not note and "GitHub's Latest" not in page + ways, at
+                assert note == ([f"fennec studio here is release {app}'s; the tarballs, the .deb and .rpm packages and the image tag below"
+                                 f" are release {v}'s."] if app != v else []), (at, note)
+                assert "GitHub's Latest" not in page + ways, at
                 assert f"The commands here install release <b>{v}</b>" in ways and "The studio app's files are listed there too." in ways, at
                 continue
             assert note == [(f"fennec studio here is release {app}'s; the" if app != v else "fennec studio, the")
@@ -869,10 +872,9 @@ def the_sites_build_takes_a_candidate():
                               f" install command that names no version, give release {latest}, GitHub's Latest."], (at, note)
             assert f"install release <b>{latest}</b>" in ways and f"<b>{v}</b>'s, a release candidate" in ways, at
             assert f"| FENNEC_VERSION={v} sh</code>" in ways and (", its studio app with <code>sh -s -- --app</code>." in ways) == (app == v), at
-        # Neither constant is left behind, nor put ahead; a patch that is
-        # Latest moves the workspace, whose files the pages give.
+        # Neither constant is put ahead, nor Latest left behind; a patch that
+        # is Latest moves the workspace, whose files the pages give.
         for v, latest, app, why in (("1.0.0", "0.2.0", "1.0.0", r"move LATEST \(0\.2\.0\) to it"),
-                                    ("1.0.0", "1.0.0", "1.0.0-rc.2", r"move APP_RELEASE \(1\.0\.0-rc\.2\) to it"),
                                     ("1.0.0", "1.0.1", "1.0.1", r"LATEST 1\.0\.1 is past the workspace's release 1\.0\.0, .* main takes a patch's version"),
                                     ("1.0.0", "1.0.0", "1.0.1", r"APP_RELEASE 1\.0\.1 is past the workspace's release 1\.0\.0, .* main takes a patch's version"),
                                     ("1.0.0-rc.2", "1.0.0-rc.1", "1.0.0-rc.1", "LATEST 1.0.0-rc.1 is no full release"),

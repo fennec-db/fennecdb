@@ -119,9 +119,9 @@ every `fennec-*` crate `[workspace.dependencies]` versions too, read from
 whatever reads a version back takes both, the claims of the site's build
 too, whose pages name the tree's version, a candidate's as a release's,
 but for what the install scripts give and print (`LATEST`, never a
-candidate) and the app the download page links (`APP_RELEASE`): a release's
-version PR moves both, a candidate's neither, whose app is attached after it
-is published and linked by a PR of its own then, never before)
+candidate, moved by a release's version PR) and the app the download page
+links (`APP_RELEASE`): attached after the publish, a release's as a
+candidate's, and linked by a PR of its own then, never before)
 -- and `packages.yml`'s
 `github-latest` puts Latest back on the newest published X.Y.Z whatever
 was published, a patch to an older minor or a candidate; npm's `latest`

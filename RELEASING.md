@@ -6,10 +6,11 @@ nothing reaches a registry before the notes have had a read.
 
 ## A release
 
-1. `make version V=X.Y.Z` (it does not move `LATEST` and `APP_RELEASE` in
-   `site/build.py`: at a release move both to X.Y.Z by hand, or the site's
-   build refuses; at a candidate leave both, the second moved once its app is
-   attached, step 5) refuses while the release it moves on from has
+1. `make version V=X.Y.Z` (it moves neither of the two releases
+   `site/build.py` names: at a release move `LATEST` to X.Y.Z by hand, or the
+   site's build refuses, and at a candidate leave it; leave `APP_RELEASE` at
+   both, step 5 moving it once the app is attached) refuses while the release
+   it moves on from has
    no whole fixture set in the working tree: the workspace's version, from
    v0.2.0 on, needs `crates/fennec-core/tests/compat/v<that version>/`
    (step 7 writes it), every file the bytes its `SHA256SUMS` names and the
@@ -694,21 +695,15 @@ nothing reaches a registry before the notes have had a read.
    click through. `attach` and `attach-unsigned` attest each download before
    they attach it, as `publish` does.
 
-   **A candidate's download page, last.** Until now the page's app was an
-   earlier release's, and said so, since a link to a file not attached yet is
-   a 404. Once step 6 has found the five, a pull request of its own moves the
-   page to the candidate's: `APP_RELEASE = "X.Y.Z-rc.N"` in `site/build.py`,
-   and the five `"measured"` under `desktop` in `tools/size-budgets.json`, the
-   files' own bytes, which the build then holds the sizes on the page to. Step
-   6's script prints both while the page links another release's app; nothing
-   else says that this was forgotten.
-
-   A release's page needs none: its version's pull request moved it (step 1).
-   So the page's five links to the app are 404s from that pull request until
-   this step has attached the files, and `--app` and `-App` are refused from
-   step 4 on, Latest having no app yet. 0.2.0's DMG came 17 hours after its
-   version's pull request, 8 of them after its publish: run this step as soon
-   as it can be, and send nobody to the page before it is done.
+   **The download page, last.** Until now the page's app was an earlier
+   release's, and said so, at a release as at a candidate: the page's first
+   button would have been a 404. Once step 6 has found the five, a pull
+   request of its own moves the page to this one's: `APP_RELEASE = "X.Y.Z"`
+   (a candidate's `"X.Y.Z-rc.N"`) in `site/build.py`, and the five
+   `"measured"` under `desktop` in `tools/size-budgets.json`, the files' own
+   bytes, which the build then holds the sizes on the page to. Step 6's script
+   prints both while the page links another release's app; nothing else says
+   that this was forgotten.
 6. Verify the release, once `packages.yml`'s run is done and again once
    step 5 has attached the app's downloads:
    `tools/release-verify.sh vX.Y.Z`, with `gh` logged
@@ -1234,18 +1229,18 @@ a page is the candidate's, and a visitor reads:
   tag, which are there once the candidate is published (step 4);
 - the same page's app, an earlier release's until the candidate's own is
   attached and the candidate's from then on: `APP_RELEASE` in
-  `site/build.py`, which a pull request of its own moves (step 5). The
-  card's label, its links, the install lines on it and the app's
-  `SHA256SUMS` are that one release's, and while it is not the candidate a
-  line under the heading says so. Its sizes are held to `"measured"` in
-  `tools/size-budgets.json`, which that pull request writes from the files.
-  The pull request that writes a release's version moves `APP_RELEASE` and
-  `LATEST` to it by hand (`make version` does not), or the build refuses;
+  `site/build.py`, which a pull request of its own moves (step 5), a
+  release's too. The card's label, its links, the install lines on it and the
+  app's `SHA256SUMS` are that one release's, and while it is not the candidate
+  a line under the heading says so. Its sizes are held to `"measured"` in
+  `tools/size-budgets.json`, which that pull request writes from the files;
 - on the install page, which of its commands give which: the scripts,
   Homebrew and the package managers GitHub's Latest, the release before the
-  candidate (step 4; `LATEST` in `site/build.py`, which a patch released
-  meanwhile moves by hand: [A security release](#a-security-release), step
-  5), and the `.deb`, `.rpm`, tarball and image lines
+  candidate (step 4; `LATEST` in `site/build.py`, moved by a patch released
+  meanwhile, [A security release](#a-security-release), step 5, and by the
+  pull request that writes a release's version, or the build refuses: from it
+  to step 4 the page says of the commands what is true once the release is
+  published, as its links are), and the `.deb`, `.rpm`, tarball and image lines
   `1.0.0-rc.N`, which `FENNEC_VERSION=1.0.0-rc.N`, named on both pages, has
   a script install (`{{install_note}}` in `site/build.py`). What the
   scripts take and what the programs they install print, in the Quickstart,
@@ -1464,12 +1459,11 @@ tag, a setting or a secret.
 
    The site is deployed from `main`, and its pages link the files of `main`'s
    version: a patch to the newest minor goes into `main` too, or they go on
-   giving the release it mends. Once the patch is published and its app
-   attached, `main` takes the branch's version and `Package.swift` with it,
-   `LATEST` and `APP_RELEASE` in `site/build.py` moved (the build refuses
-   either past `main`'s version). Where `main` is at a candidate of the next
-   minor already it keeps its version: `LATEST` moves, and `APP_RELEASE` with
-   it unless that names a candidate of the minor.
+   giving the release it mends. Once the patch is published, `main` takes the
+   branch's version and `Package.swift` with it, `LATEST` in `site/build.py`
+   moved (the build refuses a `LATEST` past `main`'s version), and
+   `APP_RELEASE` once the app is attached (step 5 there). Where `main` is at a
+   candidate of the next minor already, those two alone move.
 
    **A patch to a minor that is not the newest** moves none of the
    pointers that mean "the newest"; each is kept there by the pipeline,

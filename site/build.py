@@ -660,9 +660,11 @@ def filled(raw, page=None):
     candidate, (last, app) = is_candidate(v), named_releases()
     # Which release a file or a command is of, and no more: that another has
     # none, or lists none, is false from the moment its app is attached.
-    note = ('<p class="dl-note">' + (f"fennec studio here is release {app}'s; the" if app != v else "fennec studio, the")
-            + f" tarballs, the .deb and .rpm packages and the image tag below are the {v} candidate's. Homebrew, and an "
-              f"install command that names no version, give release {last}, GitHub's Latest.</p>") if candidate else ""
+    note = "" if app == last == v else (
+        '<p class="dl-note">' + (f"fennec studio here is release {app}'s; the" if app != v else "fennec studio, the")
+        + " tarballs, the .deb and .rpm packages and the image tag below are "
+        + (f"the {v} candidate's. Homebrew, and an install command that names no version, give release {last}, "
+           f"GitHub's Latest." if candidate else f"release {v}'s.") + "</p>")
 
     def first_line(release):
         return ("the first line takes "
@@ -1596,19 +1598,19 @@ def workspace_version():
 
 # The two releases a page names beside the workspace's own. Constants, not git
 # tags: the site job checks out no tags, and the network is no input of a
-# build. `named_releases` holds them: at a full release each must be that
-# release, so the pull request writing its version moves both, and a
-# candidate's moves neither.
+# build. `named_releases` holds them to the workspace's version.
 #
 # GitHub's Latest, which the install scripts and Homebrew give: never a
-# candidate, so at one the release before it.
+# candidate, so at one the release before it. A release's version pull request
+# moves it.
 LATEST = "0.2.0"
 # The release whose app the download page links. A candidate's carries one too
-# (1.0.0-rc.1's alone does not), but only once desktop.yml has attached it,
-# after the candidate is published: a pull request of its own moves this then
-# (RELEASING.md, step 5), and until then the page links the app of a release
-# before it and says so. No build can tell that it was forgotten:
-# tools/release-verify.sh says it.
+# (1.0.0-rc.1's alone does not), but desktop.yml attaches it, a release's as a
+# candidate's, once the release is published: moved with the version, the
+# page's first button would be a 404 until then. So no version's pull request
+# moves this; one of its own does once the files are there (RELEASING.md, step
+# 5), and until then the page links the app of a release before it and says so.
+# No build can tell that it was forgotten: tools/release-verify.sh says it.
 APP_RELEASE = "0.2.0"
 
 
@@ -1624,9 +1626,9 @@ def release_order(version):
 
 
 def named_releases():
-    """`(LATEST, APP_RELEASE)`, held to the workspace's version: both are it
-    at a full release; at a candidate Latest is a full release before it, and
-    the app's a release from Latest to the candidate itself."""
+    """`(LATEST, APP_RELEASE)`, held to the workspace's version: Latest is it
+    at a full release and a full release before it at a candidate; the app's is
+    it or a release before it, at a candidate none before Latest."""
     v = workspace_version()
     if not is_candidate(v):
         for name, release in (("LATEST", LATEST), ("APP_RELEASE", APP_RELEASE)):
@@ -1634,7 +1636,7 @@ def named_releases():
                 # A patch's, from release/X.Y: a page links the workspace's files, so main's version moves with these.
                 raise SystemExit(f"site/build.py: {name} {release} is past the workspace's release {v}, whose files the pages "
                                  "would go on giving: main takes a patch's version (RELEASING.md, \"A security release\")")
-            if release != v:
+            if release != v and name == "LATEST":
                 raise SystemExit(f"site/build.py: the workspace is at release {v}: move {name} ({release}) to it")
     elif is_candidate(LATEST) or release_order(LATEST) >= release_order(v):
         raise SystemExit(f"site/build.py: LATEST {LATEST} is no full release before the candidate {v}")
