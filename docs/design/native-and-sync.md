@@ -409,7 +409,8 @@ replica (`local`) tells it in the core's words (`Fennec#run`), a scenario
 holding both. What
 `FennecSync` holds in memory is in the file, written in the blocks it
 describes: `_sync_shapes` (cursors), `_sync_queue` (unanswered writes, their
-keys and undo), `_sync_temps` (rows under temporary ids). Writes go one at
+keys and undo), `_sync_temps` (rows under temporary ids), `_sync_schema` (what
+each collection was made of). Writes go one at
 a time in order; 0/408/429/5xx retry with backoff (250 ms doubling to 15 s,
 30% jitter) or the `retry_after` a quota names where longer, 401 asks for
 a token -- `{"do":"token","code":..,"had_token":B,"attempt":N}`, the code
@@ -455,7 +456,17 @@ true`, or rows naming a
 field the replica has not got, has the collection made again from `GET
 /collections`, its rows kept in the fields left (`remake`), and the shape
 seeded whole (`Shape::fresh`): applied as they came, the rows of an alter
-failed the put and the stream retried the same change for good.
+failed the put and the stream retried the same change for good. Kept is what
+the collection made again takes: a field of another type now, and a row with
+no value for one now `required`, come with the seed. Put back as they were
+the core's were refused, the block with them, and tried again at every
+backoff, so a `required` field renamed on the server stopped every shape and
+every write of a native replica for good. The schema is asked for at once,
+since the rows are of a change it was read before; again before a seed of the
+shape landed, rows and listing disagree whatever is asked, and it waits the
+stream's backoff, the status saying which name the server did not list
+(`Sync::refresh`, `#refresh`): a stand-in server whose rows held a member its
+listing did not was asked 207 times in 1.8 s, and nothing said so.
 
 An insert `if absent` goes a line a document (`Sync::if_absent`). A
 document whose id, or the shape's key, a row of the replica holds is passed
@@ -621,6 +632,196 @@ stream again kept their waits. An error event naming `retry_after` -- past
 a bucket home's lease -- is waited that long, as the 503 its open would
 meet is. The browser's side, and the transports' bounds, are in
 [js-client.md](js-client.md#retries).
+
+### Beside a later server
+
+**A listing that names what this release does not read stops no shape.** An
+app's replica is upgraded with the app, after its server, and `GET
+/collections` is where the server's growth meets it: a column type, an index
+kind, a setting of one, a collation, an index over several fields of a form
+there was none of. One such word refused the listing whole, and every
+collection was made of it in one go: no shape's stream opened, a write to
+another collection stayed in the queue, and an app installed that day had no
+collection at all. The page dropped a collection before it made it again, so
+it was left with none, and its stored image with it.
+
+So a collection is made alone, in a block of its own (`Sync::make`, the
+page's `#create`): one that cannot be made at all -- the server lists it no
+more, or a field of it twice -- keeps its rows and is asked for again after
+the backoff, the status saying why, the other shapes and every write going on
+(`kick`). And its schema is read as it is listed, whole; only where that is
+refused, a piece at a time (`shape::read`, `schemaDDL`), each kept where its
+line reads with it:
+
+| listed, and not read | made |
+| --- | --- |
+| a type, `decimal(12, 2)` | `json`, which holds a value as it came |
+| a collation, `de` | `und`; none in a module built without collations |
+| a setting of an index, or its value: `stem=en`, `quant=int4` | the index with those that read, so `match` and `near` go on |
+| an index's kind, `trigram` | no index: its rows are found by a scan |
+| a vector index's metric, `hamming` | no index: by another metric `near` ranks wrong |
+| a setting of an expiry, `ttl(1h, grace=5m)`, or a second one in the collection | `@sorted`: read without it, it may hide a row the server still has, and the server's deletes come all the same |
+| an index over several fields, its kind, a part or a second one over the same | no index |
+| a `required` field listed with a `default` | asked for by no write here, the server filling it: an app written before the field had its own insert refused by its own replica |
+
+The core asks its parser (`fennec_ql::parse_listed`, which holds a create to
+every rule the engine does); the page makes the line in a block put back,
+since a module built without a feature refuses its words only as they run. A
+field's line is asked alone, so a wide collection is read in one pass. What
+was left out is told once, as the collection is made: each piece as the
+server lists it, and that a release of the app with a later client reads it
+(`onError`, and the status's error until the next). A server of the replica's
+own release or an earlier one lists nothing it does not read, and its
+collection is made of the one text it always was, asked once.
+
+It is 6 752 bytes of the native library for armv7 Android, 12 304 for x86_64
+macOS and 16 for aarch64 macOS (3 514 848 -> 3 514 864), whose 16 KiB pages
+had room for its 9.5 KB of code; and 0.8 KB brotli of a page's bundle that
+syncs (33 153 -> 34 011 bytes, minified by esbuild). No event but a schema's
+pays: a change of one row was 80 649 instructions of the library's before and
+80 613 after, a write and its answer 562 758 and 563 249, a seed of 10 000
+rows 215.8 and 215.4 million, and in node 20 000 changes 6.46 and 6.45
+billion.
+
+Rejected: that collection alone refused -- it is the app's main one, dead
+from the server's next `create index` on; an unknown field left out -- its
+rows name it, and the schema is asked for again at every seed; a text in
+json's place, which refuses the number, the list or the object a type to come
+may go out as; an index left out for one setting of it, since `match` on the
+device answered an error from the day the server's gained `stem=en`.
+
+**What 1.x owes a replica of an earlier 1.x.**
+
+- A release that learns a word makes a collection kept without it again at
+  its first start: that release reads `GET /collections` once over a file an
+  earlier one wrote, telling it by a mark of its own beside the sync's
+  collections, and makes again each collection the listing now reads
+  otherwise than the text `_sync_schema` keeps of it
+  ([below](#unsure-of-its-schema)). Until then, or until a seed has the
+  listing looked at, the field stays `json` and the index is not there, though
+  its library knows both: a collection held is not asked for at a start.
+- A server goes on listing what an earlier one listed in the same words. An
+  index's settings in another order, or a default it left out written out, is
+  another text to every replica, and each makes the collection again and is
+  sent it whole once more.
+- A field the server fills when a write leaves it out is listed with a
+  `default`, whatever fills it: that member, and not `required`, is what an
+  older replica reads.
+- A type's values go out as JSON an older replica holds as they are: a
+  decimal as a text, `"12.50"`, since a JSON number is a double where it is
+  read, and 12345678901234567.89 came as 12345678901234568.
+- A field held as `json` compares and orders as the JSON it came as,
+  `"12.50"` before `"9.50"`: a page of the docs that gives a new type an
+  order says so of an app not yet released with it.
+
+### Unsure of its schema
+
+**A seed says nothing of the schema, so once one landed the listing is looked
+at once more.** A replica makes its collection of `GET /collections` and opens
+its stream after it; from there a change of the schema is told by the stream
+(`"schema": true`), and the collection is made again (`Sync::refresh`, the
+page's `#refresh`). A change that comes between the listing and the stream is
+told by nothing. A migration makes several in a row: its first has every
+replica ask for the listing, and its second lands before the streams opened.
+The replica went without the second's index until the next change of the
+schema, its `match` refused on the device, or, where the second gave a field
+another type, had its seed refused at every backoff for good. And a stream
+that goes on from its cursor is not always told either: past the server's
+change ring, after the server's restart and, for a scoped token, at every
+resume, it is answered by a seed, so a device that was away while an index
+was made went without it as well. An app in a store cannot be mended after.
+
+A shape is **unsure** once a seed landed, but the first of a collection just
+made, whose listing is milliseconds old where its stream opened with it and
+has not dropped since: every app's first start would ask twice. It is unsure,
+too, once the replica refused rows of its stream for anything but its storage
+or the module's memory. `Sync::look` (`#unsure`) then asks for the listing
+once for all the shapes unsure, when none is being seeded that would be next.
+No stream, no other shape and no write waits for the answer, but the stream of
+the shape refused, which opens again after it, whatever it is; an ask that
+fails, or lists what the replica cannot make, is made again as the first is,
+after its backoff, its `retry_after` or the next token.
+
+What is compared is what the two listings make: the text the collection was
+made of beside the text this one makes (`shape::Read`, `schemaDDL`), never
+the listing's bytes, which may hold more than this release reads. Alike,
+nothing is made: a row no listing makes room for is refused at each backoff,
+and its 50 000 neighbours are not sent again each time. Otherwise the
+collection is made again of the listing in hand, no second request, and its
+shape sent whole, a seed that is looked at in turn. A change that says
+`schema` where the listing makes the same text makes nothing again either;
+its shape is sent whole, as it always was. An answer serves the shapes that
+wanted it as it was asked for (`asked`): one asked for before a change said
+the schema changed, or before another seed landed, may be from before it, and
+the listing is asked for again.
+
+- *Two answers by turns.* Two nodes of a rolling upgrade behind one address
+  may list one schema in two ways, and each comparison would have the shape
+  sent whole again. So every second one in a row that differs is asked again
+  after the backoff (250 ms, 500 ms, ... 15 s), `onError` and the status
+  saying that `tasks` is asked for again after a wait, since the server lists
+  its schema otherwise from one answer to the next. The stream stays open
+  meanwhile and its changes land; one that agrees ends the row.
+- *Until its next seed lands, a collection made again is kept at change 0.*
+  Its rows were put back without the fields whose type changed, and the
+  cursor held may be past the change that did it: an app opened again before
+  the seed resumed from there and was sent none of them. From 0 the server
+  sends all of them. `seeded` stays as it was, so the app reads what it reads
+  while it runs.
+- *What it was made of is kept beside it*, in `_sync_schema` (`collection`,
+  `made`, `sure`), in the block that made it, and `sure` goes to false in the
+  block a seed lands in and back once a listing agreed: an app that ended in
+  between asks as it opens. A replica an older client wrote holds no text, so
+  its collections are made again once, at its next seed.
+- *In the page a tab that follows compares nothing*: its rows are its
+  leader's, which asks, and hands it the schema (`{t: 'schema'}`) where the
+  collection was made again.
+
+What is asked: at a first start the one listing it always was; at a start that
+resumes, a change and a write nothing; after the seeds a refresh or a resume
+brought, one for all of them -- a second where a seed took longer than the
+answer to the others'. The scenario file counts them.
+
+Measured beside a server, twelve at a time, twenty times over: beside a
+migration of two fields and two indexes, a statement after the other, 44 of
+240 devices ended without its schema with the native library, and 80 of 240
+pages; beside one that gives a field another type 26 of 240 devices and 2 of
+240 pages never landed a seed again. Of three devices each, closed as an index
+was made and opened again past the ring, after the server's restart and under
+a scoped token, none had it, nor had a page offline meanwhile. The simulator's
+app, an index coming and going beside its faults, ended 41 of 404 seeds so
+([S-end-5](simulation.md#the-sync-subject)). With the look no device, no page
+and no seed did. A device asked for the listing 3.6 and 3.1 times beside those
+migrations and a page 3.2 and 3.3, where they had asked twice; a replica of
+twenty shapes under a scoped token asks once to three times as its streams
+come back.
+
+A change, a write and its answer, and a seed cost what they did: a change of
+one row 80 427 and 80 542 instructions of the library's, where two runs of one
+library are 300 apart, a seed of 10 000 rows 215 and 216 million, and in node
+20 000 changes 6.46 and 6.47 billion. A start reads and makes one collection
+more: 3.69 -> 3.79 million instructions for a first start of two shapes and
+2.13 -> 2.25 for one that goes on, 51.8 -> 52.4 for a page's; a stream seeded
+again with 100 rows 2.87 -> 3.15, the listing it asks for read. The look is
+3.4 KB of the native library for armv7 Android, a page of memory of it for
+macOS, 4 KB on x86_64 and 16 KB on aarch64 (3 514 864 -> 3 531 376 bytes), and
+0.5 KB brotli of a page's bundle that syncs (33 998 -> 34 504 bytes).
+
+Rejected. *The listing asked for again after the seed came and before it
+lands*: exact, and no window is left, but every start would hold its rows back
+for one more answer. *At every start*: a request a start of every app, for a
+change almost none had. *A number of the schema in the seed*: exact, and
+nothing is asked; a later server may write one, and a later client pass its
+look over by it, but beside a server that writes none, or behind an address
+of two, a replica needs the look all the same. *`Fennec-Seq` on the listing*:
+it tells that a change came between the listing and the seed, not that one was
+of the schema, and a server that is written to always has one. *The stream
+dropped while the listing differs by turns*: up to 15 s of rows each time, and
+where the two answered strictly by turns it never ended. *The schemas compared
+rather than the texts*: the page's `schemas()` names no collation and no
+`required`, and an index the app made in its replica (`db.local`) would be a
+difference for good. *A look of a tab's own that follows*: its rows would lack
+what the collection made again left out, and no seed comes to it.
 
 ### Answers held to a figure
 
@@ -791,7 +992,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 142 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 168 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the
@@ -801,7 +1002,7 @@ back until the script releases it (a stream's open or
 `GET /collections` answered after a token was handed over; given to no one
 once its stream was cancelled, as a fetch aborted rejects -- a stand-in that
 opened it kept a stream no shape held, which the next event went to) --
-with what the replica,
+with what the replica, reads run on it,
 the queue, the requests sent (method, path, body, the idempotency key
 reused or new), the timers, the refusals, the status's error and its token
 are after every step, each runner failing a scenario whose sync asks for a
@@ -834,8 +1035,8 @@ never saw, an insert the shape did not hold kept its row until the next
 seed, a seed cleared the collection and every pending row with it, a
 write made offline was gone with the page, and each tab sent its own
 writes. Its state is now the core's, in the replica: `_sync_shapes`,
-`_sync_queue` and `_sync_temps` (and natively `_sync_seed`, a seed's parts:
-[Seeds in parts](#seeds-in-parts)), stored the moment a write is made
+`_sync_queue`, `_sync_temps` and `_sync_schema` (and natively `_sync_seed`, a
+seed's parts: [Seeds in parts](#seeds-in-parts)), stored the moment a write is made
 (`persist`'s journal, or the file of an `openFile`d `local`); a follower
 tab applies its write and hands it to the leader, which keeps it in its
 own queue and tells every tab the answer, and a tab taking the lead reads

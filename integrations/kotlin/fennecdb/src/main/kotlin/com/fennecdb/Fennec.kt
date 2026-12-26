@@ -32,7 +32,8 @@ class FennecException internal constructor(
     /**
      * The tenant's quota a server refused with ([FennecRemote] to a tenant node): "bytes" and "rows"
      * answer 507, and room is made by deleting; "streams", "held", "requests", "writes" and
-     * "write_bytes" answer 429 with [retryAfter]. Null for any other refusal.
+     * "write_bytes" answer 429 with [retryAfter]. A string later releases may add to; null for any
+     * other refusal.
      */
     val quota: String? = null,
     /**

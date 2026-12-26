@@ -781,6 +781,49 @@ test('a 401 for a token past its exp names its code, token_expired; any other no
   }
 });
 
+// A new member arrives without notice, and a client in someone's hands is
+// not mended: read as a count alone, one that came with rows lost them.
+test('an answer is its rows, whatever a later server says beside them', async () => {
+  const rows = [{ n: 1 }, { n: 2 }];
+  const facets = { brand: [{ value: 'acme', count: 2 }] };
+  for (const body of [{ rows, next: 'opaque' }, { rows, facets, total: 2 }, { affected: 9, rows }]) {
+    const server = planned(...Array.from({ length: 4 }, () => answer(200, body)), answer(200, { ok: 1, results: [body], ms: 3 }));
+    const db = client.connect('http://db.test', { fetch: server.fetch });
+    assert.deepEqual((await db.run('get t')).rows, rows);
+    assert.deepEqual((await db.call('page')).rows, rows);
+    for (const got of [await db.rows('get t'), await db.from('t').rows()]) {
+      assert.deepEqual([...got], rows);
+      assert.deepEqual(got.facets, body.facets);
+    }
+    assert.deepEqual((await db.batch(['get t'])).results, [body]);
+  }
+  const count = planned(answer(200, { affected: 3, ms: 3 }));
+  assert.equal((await client.connect('http://db.test', { fetch: count.fetch }).run('put t {n: 1}')).count, 3);
+});
+
+// An apply over rows the code's schema cannot hold answers 409 in a
+// statement's words, which `connect` read as a plan: a TypeError. A plan
+// that says them too, as every other refusal does, is the plan still.
+test("an apply's 409 is the plan where it names a difference, and a refusal as any other's where it names none", async () => {
+  const schema = 'create collection users (email text @unique)';
+  const error = '`users.email` cannot be unique: documents 1 and 2 both hold "a@b.c"';
+  const refusals = [{ kind: 'type_changed', collection: 'users', field: 'email', message: 'text there, int here', fix: 'a migration' }];
+  const plan = { applied: false, ran: false, migrations: [], statements: [], refusals };
+  const asked = (body, opts) => client.connect('http://db.test', { fetch: planned(answer(409, body)).fetch, ...opts });
+  const apply = (body) => asked(body).checkSchema({ format: 1, fennecql: schema, migrations: [] }, 'apply');
+  for (const body of [{ error }, { error, refusals: [] }]) {
+    for (const said of [asked(body, { schema, migrate: true }), apply(body)]) {
+      const e = await said.then(() => null, (e) => e);
+      assert.ok(e instanceof client.FennecError, String(e));
+      assert.deepEqual([e.status, e.message, e.refusals], [409, error, undefined]);
+    }
+  }
+  for (const body of [plan, { ...plan, error, code: 'schema_refused' }]) {
+    await assert.rejects(asked(body, { schema, migrate: true }), (e) => (assert.deepEqual(e.refusals, refusals), /nothing was applied/.test(e.message)));
+    assert.deepEqual(await apply(body), body);
+  }
+});
+
 test('a write is sent again after a dropped connection only under a key; a read where the builder made it or it went near', async () => {
   const bare = planned('reset', answer(200, { affected: 1 }));
   const err = await client.connect('http://db.test', { fetch: bare.fetch }).run('put notes {n: 1}').catch((e) => e);

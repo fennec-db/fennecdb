@@ -184,7 +184,7 @@ public struct Refusal: Sendable, Equatable {
     public let query: String
     /// The tenant's quota that refused it -- "bytes" or "rows", a 507 --
     /// nil for any other refusal: room is made by deleting, and the writes
-    /// behind it went on.
+    /// behind it went on. A string later releases may add to.
     public let quota: String?
     /// What the write's `require n else '<reason>'` said, where one refused
     /// it (a 412): the app says "the seat was taken" rather than

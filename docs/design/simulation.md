@@ -552,6 +552,17 @@ At the end, settled:
   other's value while its own write waited, is the scenario file's.
 - **S-end-4, no refusal.** The app's writes are valid by construction, so a
   `refused` action fails the run, but inside a documented window.
+- **S-end-5, the schema.** The replica's collection is made as the server's
+  is, statement for statement (`declared::create`), whichever index was made
+  or dropped, or taken back by the server's power loss, while no stream stood
+  to say so ([unsure of its
+  schema](native-and-sync.md#unsure-of-its-schema)). One changed while the app
+  held no seed yet is the documented window of a first start, whose listing
+  is not asked for twice. Over the core before it looked, 41 of 404 seeds
+  failed this, each an index that came or went as the stream was down and its
+  resume was answered by a seed; the same 41 over one that looked only after
+  a change of the schema and after rows it refused, and none over one that
+  looks after every seed. Seed 7 is pinned.
 - **Determinism**, the two runs' hashes, made by the runner.
 
 ### H1: an order of a std set reached the replica's file

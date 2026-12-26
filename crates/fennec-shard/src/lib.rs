@@ -3689,9 +3689,19 @@ impl Router {
             return written.is_ok() && req.keep_alive;
         }
 
-        // No length: a stream. It is copied as it arrives until either side
-        // closes, and the client connection ends with it; it is counted,
-        // and timed to its head.
+        // Asked here alone: an answer with a length goes out by it, so none
+        // of those pays for the look.
+        if let Some(coding) = (answer.coding()).filter(|c| !c.eq_ignore_ascii_case("chunked")) {
+            forwarding.error("transfer-encoding");
+            drop(forwarding);
+            metrics::unreachable(node);
+            return reply(out, region::homed(in_a_coding(node, &coding), home));
+        }
+
+        // No length: a stream, or an answer a proxy in front of the node
+        // put into chunks, which goes on without them. It is copied as it
+        // arrives until either side ends it, and the client connection ends
+        // with it; it is counted, and timed to its head.
         drop(forwarding);
         metrics::upstream(sent.elapsed());
         head.push_str("Connection: close\r\n\r\n");
@@ -3699,7 +3709,10 @@ impl Router {
         let written = out.write_all(head.as_bytes());
         metrics::timed(tenant_route(req), arrived.elapsed());
         fennec_http::trace::end(status);
-        if written.is_err() {
+        // A `HEAD`'s answer, a 204's and a 304's end with their head,
+        // whatever it says of a body (RFC 9112 §6.3): a proxy keeps the
+        // connection it came on open behind it.
+        if written.is_err() || head_only || matches!(status, 204 | 304) {
             return false;
         }
         let _ = out.set_read_timeout(None);
@@ -6801,7 +6814,7 @@ impl Router {
         let _claim = self.claim(tenant)?;
         // A name at home in a region keeping its own directory is taken too.
         if self.read_dir().exists(tenant) {
-            return Err(Fail(409, format!("tenant `{tenant}` already exists")));
+            return Err(Fail(409, format!("tenant `{tenant}` {}", region::EXISTS)));
         }
         // And so is one a deleted tenant's read replicas still answer to.
         self.no_reader_traces(tenant)?;
@@ -8719,6 +8732,23 @@ fn unreached(
         }
     };
     region::homed(resp, home)
+}
+
+/// The 502 of an answer from `node` in a transfer coding the router does
+/// not take off -- chunks it does (`upstream::Answer::relay`). No node
+/// names one: a proxy in front of it wrote its answer again. Passed on, its
+/// client got the coded bytes under a head that named no coding. The node
+/// took the request whole, so it may have run, as with every 502.
+#[cold]
+#[inline(never)]
+fn in_a_coding(node: &str, coding: &str) -> Response {
+    let why = format!(
+        "node `{node}` answered in the transfer coding {}, where this router reads chunked alone: a \
+         proxy in front of it wrote its answer again. It may have run the request. Have the proxy \
+         pass its answers on as they come",
+        fennec_http::replication::peer_words_within(coding.as_bytes(), 64)
+    );
+    Response::error(502, &why)
 }
 
 /// The 404 of a path under `/_shard/` no route takes.

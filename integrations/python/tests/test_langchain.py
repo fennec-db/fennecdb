@@ -11,6 +11,7 @@ from langchain_tests.integration_tests import VectorStoreIntegrationTests
 from conftest import TOKEN, URL, fresh
 from fennecdb import FennecError
 from fennecdb.langchain import FennecVectorStore
+from test_later import ANOTHER_404, NOT_THERE, Refusing
 
 
 class TestFennecVectorStore(VectorStoreIntegrationTests):
@@ -297,3 +298,17 @@ def test_modes_and_codes_are_checked(store):
         FennecVectorStore(embeddings, "ok", metric="l2", quant="bit")
     with pytest.raises(ValueError):
         FennecVectorStore(embeddings, "ok", quant="pq")
+
+
+def test_a_store_nothing_was_written_to_is_empty_and_any_other_refusal_is_raised():
+    """Another collection's 404, a rule's, read as an empty store."""
+    embeddings = VectorStoreIntegrationTests.get_embeddings()
+    for words in NOT_THERE:
+        store = FennecVectorStore(embeddings, "docs", client=Refusing(words))
+        assert store.similarity_search("x", k=2) == [] and store.get_by_ids(["a"]) == []
+        assert store.delete()
+    for words in ANOTHER_404:
+        store = FennecVectorStore(embeddings, "docs", client=Refusing(words))
+        for asked in (lambda: store.similarity_search("x", k=2), store.delete):
+            with pytest.raises(FennecError, match=f"^{re.escape(words)}$"):
+                asked()

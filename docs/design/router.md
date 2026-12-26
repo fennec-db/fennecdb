@@ -21,7 +21,9 @@ node's (`cors::is_cors_header`: `Access-Control-*`, a `Vary: Origin`
 alone) for its own: kept both, a node allowing `*` behind a router
 allowing one origin answered two `Access-Control-Allow-Origin`s, which
 Chrome refuses whole (`studio/test/router-cors.test.mjs` holds it in the
-browser), and the answer has to say what the router's preflight said.
+browser), and the answer has to say what the router's preflight said. Its
+two lists of headers end in `*`, so a page behind it sends and reads one that
+only a later node knows ([http.md](http.md#what-a-route-takes)).
 Without the flag nothing changes: a node's headers pass through and a
 preflight goes to the node. The preflight is answered without
 `audit::http`, which clears an address's refusal count for any answer to
@@ -495,6 +497,43 @@ petabyte and three bytes (`tests/upstream.rs`) -- is such an answer: under
 the default ceiling its head goes on and its three bytes, then the end;
 nothing of the length is allocated. Over `--http-max-answer-bytes 0` the
 router reads every answer whole, as before the ceiling.
+
+**In chunks, read.** An answer with no length is a stream, copied to its
+connection's end -- and so was one that names `Transfer-Encoding`, which
+no node writes. A proxy between the router and a node does: one that
+speaks HTTP/1.1 to the router puts every body of no length into chunks,
+so behind Envoy, and with it any service mesh, or behind nginx, every
+subscription came framed, and behind an nginx that compresses a JSON
+answer did too. Its client got a head that named no framing (it is a
+hop's, and dropped) and the framing as the body (`13`, the rows, `0`),
+and then nothing, the proxy keeping its connection open. A reader of
+events passes over a line that is no field, so small ones were read
+through it by luck, and the first one cut across two chunks was a JSON
+syntax error (`web/http.js` behind a stand-in with a 4 KiB buffer). The
+chunks are taken off as the answer is copied (`Answer::relay`), by the
+reader a bucket's answers and `fennec mcp`'s are read with
+(`fennec_http::http::answer`, fuzzed by `bucket_answer`): each piece
+goes on as it comes, the last chunk is the end, a `HEAD`'s answer and a
+304 end with their head, and one that breaks off before its last chunk
+ends its client's connection as a stream cut short does. Tried with a
+real nginx and a real Caddy between the router and a node, each answer
+ends and reads as the node wrote it, where 1.0.0-rc.1's router left its
+client waiting behind a 304, a preflight's 204 and a `HEAD` too, which
+Caddy passes on with no length. Refused at the head in a 502 instead, as
+it first was before 1.0, live queries stopped for whoever runs a mesh:
+the build's own example moves a room to a node behind a Node relay
+(`examples/collab`, *a room moved between nodes*) and failed on it. A
+coding but `chunked` alone is that 502, naming it (`in_a_coding`),
+counted as the node's in `fennec_router_upstream_errors_total`. The look
+is on the path of an answer with no length alone, which no request with
+one takes, and a stream of a node's own is copied as it was. The
+router's own calls to a node still take no answer without a length
+([pooled connections](#pooled-connections)). A node of a later 1.x puts
+none of its own into chunks for that: a router of a release before 1.0.0
+passes the framing on, and a replica of one takes it for a message ([the
+follower's
+steps](replication.md#the-followers-steps-and-the-streams-turn)). Held
+by `an_answer_a_proxy_put_into_chunks_goes_on_without_them`.
 
 **Cost.** Under the ceiling nothing changed: the comparison of the length
 `answer_out` reads anyway, on a path it takes for every forward. The copy

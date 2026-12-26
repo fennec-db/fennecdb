@@ -19,7 +19,7 @@
   "BatchItem": {
    "kind": "type",
    "declarations": [
-    "type BatchItem = | {rows: Record<string, unknown>[]; facets?: Facets} | {affected: number} | {message: string}"
+    "type BatchItem = | {rows: Record<string, unknown>[]; facets?: Facets} | {affected: number} | {collections: SchemaInfo[]} | {message: string}"
    ]
   },
   "BatchResult": {
@@ -369,13 +369,13 @@
      "history?: string"
     ],
     "outcome": [
-     "outcome?: 'unknown'"
+     "outcome?: 'unknown' | (string & {})"
     ],
     "query": [
      "query?: string"
     ],
     "quota": [
-     "quota?: 'bytes' | 'rows' | 'streams' | 'held' | 'requests' | 'writes' | 'write_bytes'"
+     "quota?: 'bytes' | 'rows' | 'streams' | 'held' | 'requests' | 'writes' | 'write_bytes' | (string & {})"
     ],
     "ran": [
      "ran?: number"
@@ -449,7 +449,7 @@
      "run(sql: string, params?: unknown[], opts?: RunOptions): Promise<any>"
     ],
     "schemas": [
-     "schemas(): Promise<{collections?: SchemaInfo[]} | SchemaInfo[]>"
+     "schemas(): Promise<{rows: SchemaInfo[]}>"
     ],
     "seq": [
      "readonly seq: number | null"
@@ -587,7 +587,7 @@
   "IndexDescription": {
    "kind": "type",
    "declarations": [
-    "type IndexDescription = | {kind: 'hash' | 'unique' | 'sorted' | 'inverted'} | {kind: 'ttl'; ms: number} | {kind: 'text'; k1?: number; b?: number; prefix?: number; prefix_min?: number; chars?: boolean; accents?: boolean} | {kind: 'hnsw'; metric?: 'cosine' | 'l2' | 'dot'; m?: number; ef_construction?: number; ef_search?: number; quant?: 'none' | 'int8' | 'bit'}"
+    "type IndexDescription = | {kind: 'hash' | 'unique' | 'sorted' | 'inverted' | 'geo'} | {kind: 'ttl'; ms: number} | {kind: 'text'; k1?: number; b?: number; prefix?: number; prefix_min?: number; chars?: boolean; accents?: boolean} | {kind: 'hnsw'; metric?: 'cosine' | 'l2' | 'dot'; m?: number; ef_construction?: number; ef_search?: number; quant?: 'none' | 'int8' | 'bit'}"
    ]
   },
   "Insert": {
@@ -634,7 +634,7 @@
    "head": "interface LastRun",
    "members": {
     "outcome": [
-     "outcome: 'ran' | 'refused'"
+     "outcome: 'ran' | 'refused' | (string & {})"
     ],
     "reason": [
      "reason: string | null"
@@ -908,7 +908,7 @@
      "rows(): Promise<Rows<P, Fa>>"
     ],
     "run": [
-     "run(): Promise<{columns: string[]; rows: P[]; facets?: Fa}>"
+     "run(): Promise<{columns?: string[]; rows: P[]; facets?: Fa}>"
     ],
     "select": [
      "select<K extends keyof Row<F> & string>(...cols: (K | K[])[]): Query<F, Pick<Row<F>, K>, L, Rel, At, Fa>",
@@ -1053,7 +1053,10 @@
    "head": "interface SchemaInfo",
    "members": {
     "fields": [
-     "fields: {name: string; type: string; index?: string; also?: string}[]"
+     "fields: {name: string; type: string; index?: string | null; also?: string; required?: boolean; collate?: Collation | (string & {}); nocase?: boolean}[]"
+    ],
+    "indexes": [
+     "indexes?: string[]"
     ],
     "name": [
      "name: string"
@@ -1119,7 +1122,7 @@
      "fix: string"
     ],
     "kind": [
-     "kind: | 'field_not_declared' | 'type_changed' | 'required_changed' | 'required_added' | 'collate_changed' | 'nocase_changed' | 'index_changed' | 'index_removed' | 'collection_missing' | 'field_missing' | 'index_missing'"
+     "kind: | 'field_not_declared' | 'type_changed' | 'required_changed' | 'required_added' | 'collate_changed' | 'nocase_changed' | 'index_changed' | 'index_removed' | 'collection_missing' | 'field_missing' | 'index_missing' | (string & {})"
     ],
     "message": [
      "message: string"
@@ -1407,7 +1410,7 @@
      "local?: Fennec<S>"
     ],
     "locks": [
-     "locks?: {request(name: string, opts: unknown, fn: () => unknown): Promise<unknown>}"
+     "locks?: {request(name: string, opts: unknown, fn: (lock?: unknown) => unknown): Promise<unknown>}"
     ],
     "onError": [
      "onError?: (e: unknown) => void"

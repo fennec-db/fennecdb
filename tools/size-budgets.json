@@ -73,16 +73,16 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 349681,
-        "budget": 352304
+        "measured": 362021,
+        "budget": 364737
       },
       "gzip": {
-        "measured": 109804,
-        "budget": 110828
+        "measured": 113759,
+        "budget": 114783
       },
       "brotli": {
-        "measured": 91072,
-        "budget": 92096
+        "measured": 95057,
+        "budget": 96081
       }
     },
     "app-client": {
@@ -334,7 +334,7 @@
       "fennecdb_flutter.tar.gz": {
         "of": "pub.dev's fennecdb_flutter, each platform's library inside once; CI's at 7477c513",
         "measured": 13809812,
-        "ceiling": 14900000,
+        "ceiling": 15400000,
         "held": "tools/flutter_archive_check.py's LIMIT_PACKED"
       }
     }

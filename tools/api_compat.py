@@ -2,8 +2,9 @@
 """The C header, the JS types, the CLI and the metrics only grow
 (docs/design/compatibility.md).
 
-`crates/fennec-ffi/include/fennec.h`, `web/fennec.d.ts` and
-`web/client.d.ts` are read into dumps here; the flags and exit codes of
+`crates/fennec-ffi/include/fennec.h`, `web/fennec.d.ts`, `web/client.d.ts`,
+`web/schema.d.ts` (`@fennecdb/web/schema`) and `integrations/react/index.d.ts`
+(`@fennecdb/react`) are read into dumps here; the flags and exit codes of
 `fennec`, `fennec-server` and `fennec-shard`, and the metrics the server and
 the router serve, are dumped by those binaries' own crates' tests
 (`tests/api_golden.rs`, under `cargo test`), from the binaries themselves.
@@ -16,7 +17,8 @@ names it:
     (`FENNEC_*`) removed or given another value. A parameter's name counts
     because two parameters of one type are told apart by it alone, so a
     rename is read as a reorder.
-  * fennec.d.ts: an export removed or of another kind (a class made a type,
+  * fennec.d.ts, schema.d.ts, react.d.ts: an export removed or of another
+    kind (a class made a type,
     a function a constant); a function's, constant's or type alias's
     declaration changed; an overload dropped; a class's or interface's
     heading (its type parameters, `extends`, `implements`) changed; a
@@ -24,10 +26,11 @@ names it:
     is compared as written, whitespace and comments aside, so a narrowed
     parameter, a widened return, an optional member made required and a
     new required parameter all change it -- and so does a parameter
-    widened or a return narrowed, which is no break: that, and a type's
-    own words moved with the same meaning, are named in BREAKS too, as a
-    pattern loosened is in tools/openapi_compat.py (a type checker alone
-    tells which). What it cannot see: a non-exported helper type's body, a
+    widened, a union a case more or a return narrowed, which is no break:
+    that, and a type's own words moved with the same meaning, are named in
+    BREAKS too, as a pattern loosened is in tools/openapi_compat.py (a type
+    checker alone tells which; a minor takes such an entry, below). What it
+    cannot see: a non-exported helper type's body, a
     new required member of an interface a caller implements, an overload
     added in front of another, a type alias's meaning through the names it
     uses, and whether a declaration compiles at all (`make types-check`
@@ -43,9 +46,11 @@ names it:
     (`<s>` become milliseconds) is not seen. An exit code's meaning is the
     text its binary's `src/exit.rs` gives it, held as written.
   * metrics (metrics-<binary>.json): a metric removed (a rename is one
-    removed and one added), its type changed, or a label of it removed. A
-    label added passes, as a metric does: a selector naming the labels it
-    had still matches.
+    removed and one added), its type changed, or a label of it removed or
+    added. A metric added passes. A label added to one that was there does
+    not: a selector naming the labels it had still matches, but a rule that
+    divides it by another metric, or compares it with a bound, goes by
+    every label and falls silent. A new dimension is a new metric.
 
   * order: a declaration's overloads, and a member's, are held in the order
     written, since the first that fits is the one a caller resolves; one
@@ -58,15 +63,20 @@ what changed, the declaration before and after as digests (printed ready to
 paste), the release it goes out in and why. An entry names one change, not
 a kind of change: another change to the same symbol is a break of its own.
 The baselines are dumps of the sources, always: a dump that is not what the
-sources dump to fails, naming `make api-golden` -- here for the three
-files, in the binaries' crates' tests for the CLI and the metrics, which
+sources dump to fails, naming `make api-golden` -- here for the header and
+the types, in the binaries' crates' tests for the CLI and the metrics, which
 this checker reads and never makes -- and a pull request's dumps are held
 to main's, every entry of main's in the pull request's unless a BREAKS
 entry names that difference. What 1.0 changes is the rule
 for BREAKS: until `--freeze 1.0` (integrations/api-golden/frozen.json) an
 entry's release is "1.0", the changes made on the way there; after it, a
-major version above the frozen one, and `make version` refuses 1.0.0 or
-later while the baselines are not frozen (RELEASING.md).
+major version above the frozen one -- or a later minor, "1.1", where a
+declaration, its heading or a member changed so that every caller goes on
+compiling, its reason starting with `grows: ` and saying what was compiled:
+the scanner cannot tell that from a break, so the word is read in review.
+What was removed, reordered or made of another kind takes no such entry.
+`make version` refuses 1.0.0 or later while the baselines are not frozen
+(RELEASING.md).
 
 What the scanner does not know, it refuses (exit 2), never skips: in the
 .d.ts files `export { a as b }`, `export * from`, `export default`, and a
@@ -107,7 +117,11 @@ SOURCES = {
     "fennec.h": os.path.join("crates", "fennec-ffi", "include", "fennec.h"),
     "fennec.d.ts": os.path.join("web", "fennec.d.ts"),
     "client.d.ts": os.path.join("web", "client.d.ts"),
+    "schema.d.ts": os.path.join("web", "schema.d.ts"),
+    "react.d.ts": os.path.join("integrations", "react", "index.d.ts"),
 }
+# Those read as declarations: client.d.ts holds re-exports alone.
+DECLARED = ("fennec.d.ts", "schema.d.ts", "react.d.ts")
 # The surfaces the binaries' crates' tests dump, a file a binary
 # (`<surface>-<binary>.json`): this checker holds them to main's, and
 # `make api-golden` copies them in from where the tests wrote them (`--built`).
@@ -172,6 +186,36 @@ BREAKS = [
     {"surface": "cli", "symbol": "fennec-server exit 1", "change": "exit code meaning changed",
      "before": "c45050a54e1e", "after": "9212dadcbac6", "release": "1.0",
      "reason": "freeze-nodes: a file's server, or a node, whose final sync fails as it stops exits 1, where both exited 0 under their own `sync error` and a supervisor read a clean stop over writes no disk holds. What exited 1 still does"},
+    {"surface": "fennec.d.ts", "symbol": "FennecHttp.schemas", "change": "member changed",
+     "before": "0425475f8bc1", "after": "bf58749f8520", "release": "1.0",
+     "reason": "#1024 (answers-typed-false): over HTTP the listing is { rows }, as every list is, and was typed as two shapes it never has: read by either, a server that holds collections had none. A caller reads (await db.schemas()).rows"},
+    {"surface": "fennec.d.ts", "symbol": "BatchItem", "change": "declaration changed",
+     "before": "81b7f2186023", "after": "e568319e837d", "release": "1.0",
+     "reason": "#1024 (answers-typed-false): a batch's `collections` or `describe` line answers { collections }, which no case said, and a reader taking what is left for a `message` read undefined. Such a reader tests 'collections' in item first; the others change nothing"},
+    {"surface": "fennec.d.ts", "symbol": "IndexDescription", "change": "declaration changed",
+     "before": "5ce3eac3f76a", "after": "d82bcd6c4640", "release": "1.0",
+     "reason": "#1024 (answers-typed-false): describe() of a @geo field answers { kind: 'geo' }, which the type left out. A switch over every kind gains a case; a comparison changes nothing"},
+    {"surface": "fennec.d.ts", "symbol": "Query.run", "change": "member changed",
+     "before": "1adf97f373da", "after": "9db40c9f1405", "release": "1.0",
+     "reason": "#1024 (answers-typed-false): a server names no columns in a raw answer, so columns.length compiled and threw over HTTP; the page's own database names them as it did. A caller of the page's writes columns ?? [], and rows() and first() are as they were"},
+    {"surface": "fennec.d.ts", "symbol": "SchemaInfo.fields", "change": "member changed",
+     "before": "91ac81eeb87c", "after": "d498b99e512c", "release": "1.0",
+     "reason": "#1024 (answers-typed-false): a field with no index is index: null from a server, where the type said the member was left out, and a server says required, collate and nocase beside it. A caller that puts index into a string | undefined takes null too"},
+    {"surface": "fennec.d.ts", "symbol": "FennecError.quota", "change": "member changed",
+     "before": "94cfea0b04b1", "after": "47bd7783d63f", "release": "1.0",
+     "reason": "#1024 (closed-answer-unions): a 1.x server may name another quota, and the client hands it on as it came: the type is open, as errorCode's is. A comparison and a Record read by it compile as they did; a caller that puts it into a closed type of its own gives the rest a name there"},
+    {"surface": "fennec.d.ts", "symbol": "FennecError.outcome", "change": "member changed",
+     "before": "e1cc1a3f85bd", "after": "b1e23fe02b92", "release": "1.0",
+     "reason": "#1024 (closed-answer-unions): a 1.x server may name another outcome of a write, as its quota (above). A comparison compiles as it did: a caller changes nothing"},
+    {"surface": "fennec.d.ts", "symbol": "LastRun.outcome", "change": "member changed",
+     "before": "575bd5d99319", "after": "a56d36a3b11a", "release": "1.0",
+     "reason": "#1024 (closed-answer-unions): a 1.x server may name another outcome of a scheduled run, as its quota (above). A switch that returned from both cases gains a default"},
+    {"surface": "fennec.d.ts", "symbol": "SchemaRefusal.kind", "change": "member changed",
+     "before": "1d53d34f60b2", "after": "fd52eeddc9c7", "release": "1.0",
+     "reason": "#1024 (closed-answer-unions): a 1.x server's plan may refuse for a difference this release does not name, as its quota (above). A switch over every kind gains a default; the message and the fix say it whatever the kind"},
+    {"surface": "fennec.d.ts", "symbol": "SyncOptions.locks", "change": "member changed",
+     "before": "8488036f4e23", "after": "f02427c2972d", "release": "1.0",
+     "reason": "#1024 (answers-typed-false): a lock manager written to the option's own words, whose request calls fn(null) where the lock is held, did not compile: fn was typed to take nothing. One that calls fn() and navigator.locks compile as they did"},
 ]
 
 
@@ -516,7 +560,7 @@ def dump_client(text):
 def dump(surface, text):
     if surface == "fennec.h":
         return dump_header(text)
-    if surface == "fennec.d.ts":
+    if surface in DECLARED:
         return dump_declarations(text)
     return dump_client(text)
 
@@ -655,7 +699,7 @@ def metric_text(m):
 
 def metric_breaks(old, new):
     """The metrics dumps, {binary: {name: {"type", "labels"}}}: a label each
-    removed is a break of its own."""
+    removed or added is a break of its own."""
     out = []
     for binary, o in old.items():
         n = new.get(binary)
@@ -673,6 +717,9 @@ def metric_breaks(old, new):
             for label in m["labels"]:
                 if label not in g["labels"]:
                     out.append((at, "label removed", label, ""))
+            for label in g["labels"]:
+                if label not in m["labels"]:
+                    out.append((at, "label added", "", label))
     return out
 
 
@@ -680,7 +727,7 @@ def breaks(surface, old, new):
     """(symbol, change, before, after) for each way `new` breaks `old`."""
     if surface == "fennec.h":
         return header_breaks(old, new)
-    if surface == "fennec.d.ts":
+    if surface in DECLARED:
         return declaration_breaks(old, new)
     if surface == "cli":
         return cli_breaks(old, new)
@@ -754,11 +801,27 @@ def major(release):
     return int(release.split(".")[0])
 
 
+# What a declaration that only grew is told as, and how its entry says so.
+GROWN = ("declaration changed", "head changed", "member changed")
+GROWS = "grows: "
+
+
+def grows(entry):
+    """Whether an entry says a declaration grew, every caller compiling."""
+    return entry["change"] in GROWN and entry["reason"].startswith(GROWS)
+
+
+def later_minor(release, frozen):
+    """Whether `release` is a minor of the frozen major after the frozen one."""
+    return major(release) == major(frozen) and int(release.split(".")[1]) > int(frozen.split(".")[1])
+
+
 def well_formed(entries, frozen=None):
     """What is wrong with BREAKS. `frozen` is the release the baselines were
     frozen at, or None: until then every entry is for "1.0"; after, an entry
     for a release up to the frozen one is history (it approves nothing, see
-    `approves`) and any other is a major version above it."""
+    `approves`), one for a later minor says what grew (`grows`) and any
+    other is a major version above it."""
     wrong = []
     keys = {"surface", "symbol", "change", "before", "after", "release", "reason"}
     for i, e in enumerate(entries):
@@ -776,13 +839,22 @@ def well_formed(entries, frozen=None):
             wrong.append(f"BREAKS[{i}]: release {e['release']!r} is not a MAJOR.MINOR version")
         elif frozen is None and e["release"] != "1.0":
             wrong.append(f"BREAKS[{i}]: release {e['release']!r}: until the baselines are frozen at 1.0 every break goes out in \"1.0\"")
+        elif frozen is not None and later_minor(e["release"], frozen) and not grows(e):
+            wrong.append(
+                f"BREAKS[{i}]: release {e['release']!r}: a minor takes a {', '.join(GROWN)} alone, every caller still "
+                f"compiling and its reason starting with {GROWS!r}; anything else is a major version's"
+            )
     return wrong
 
 
 def approves(entry, frozen):
     """Whether an entry may let a break through: before the freeze one for
-    "1.0", after it one for a major version above the frozen one."""
-    return entry["release"] == "1.0" if frozen is None else major(entry["release"]) > major(frozen)
+    "1.0", after it one for a major version above the frozen one, or for a
+    later minor where a declaration grew (`grows`)."""
+    release = entry["release"]
+    if frozen is None:
+        return release == "1.0"
+    return major(release) > major(frozen) or (later_minor(release, frozen) and grows(entry))
 
 
 def judge(surface, old, new, allowed, frozen=None):
@@ -790,7 +862,7 @@ def judge(surface, old, new, allowed, frozen=None):
     reason) those BREAKS names, and (symbol, change, detail, why) the rest."""
     passed, failed = [], []
     for symbol, change, before, after in breaks(surface, old, new):
-        detail = f"{before} -> {after}" if after else before
+        detail = " -> ".join(t for t in (before, after) if t)
         d_before, d_after = digest(before), digest(after)
         named = [
             e
@@ -812,7 +884,13 @@ def judge(surface, old, new, allowed, frozen=None):
                 "release": "<the release it goes out in>",
                 "reason": "<why, and what a caller does instead>",
             }
-            failed.append((symbol, change, detail, f"if on purpose, name it in BREAKS (tools/api_compat.py):\n      {json.dumps(entry)}"))
+            when = ""
+            if frozen is not None:
+                when = " for the next major version"
+                if change in GROWN:
+                    when += f", or for the next minor where every caller still compiles, its reason starting with {GROWS!r}"
+            why = f"if on purpose, name it in BREAKS (tools/api_compat.py){when}:\n      {json.dumps(entry)}"
+            failed.append((symbol, change, detail, why))
     return passed, failed
 
 
@@ -968,7 +1046,7 @@ def freeze(version, built, baseline, allowed, baseline_dir, frozen, out=print):
         return 1
     with open(os.path.join(baseline_dir, FROZEN), "w", encoding="utf-8") as f:
         f.write(written({"frozen": version}))
-    out(f"froze the baselines at {version}: from here a break is a major version above it")
+    out(f"froze the baselines at {version}: from here a break is a major version above it, and a declaration that grew a later minor's")
     return 0
 
 

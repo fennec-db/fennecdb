@@ -55,6 +55,7 @@
 //! it after a record it could not apply.
 
 use crate::crypto::ct_eq;
+use crate::http::answer::Body;
 use crate::http::{Request, Response};
 use fennec_core::engine::PinnedImage;
 use fennec_core::prelude::*;
@@ -3615,30 +3616,50 @@ impl Upstream {
         s.write_all(request.as_bytes())?;
         s.flush()?;
         let conn = s.socket();
-        let mut r = BufReader::with_capacity(MESSAGE + 64, Watched { s, stop });
-        let (status, length) = read_head(&mut r)?;
-        answered(&mut r, status, length, "primary")?;
+        let r = BufReader::with_capacity(MESSAGE + 64, Watched { s, stop });
+        let r = past_head(r, "the primary")?;
         Ok(Receiver { r, conn })
     }
 }
 
-/// Past an answer's head: nothing where it is the stream's 200, the
-/// refusal in its own words otherwise -- `who`'s, 64 KiB of them read at
-/// most, shown as a peer's words are ([`peer_words`]).
+/// What follows `who`'s answer's head on `r`: the stream, where it is the
+/// stream's 200, and the refusal in its own words otherwise, 64 KiB of them
+/// read at most, shown as a peer's words are ([`peer_words`]). Out of the
+/// chunks a proxy put it into: no primary names any, and one that speaks
+/// HTTP/1.1 between the two -- a platform's front, a service mesh, Caddy --
+/// puts a body of no length into them, so behind it a replica and an
+/// archive never came up, and `fennec backup https://..` was refused, the
+/// first chunk's size read as a message of a kind none is sent of.
 #[deny(clippy::arithmetic_side_effects)]
-pub fn answered(
-    r: &mut impl Read,
-    status: u16,
-    length: Option<usize>,
-    who: &str,
-) -> io::Result<()> {
-    if status == 200 {
-        return Ok(());
+pub fn past_head<R: BufRead>(mut r: R, who: &'static str) -> io::Result<Body<R>> {
+    let head = read_head(&mut r)?;
+    let mut r = Body::of(r, head.chunked, who);
+    if head.status == 200 {
+        return Ok(r);
     }
-    let mut body = vec![0u8; length.unwrap_or(0).min(64 << 10)];
-    r.read_exact(&mut body)?;
+    let most = match (head.length, head.chunked) {
+        (Some(n), _) => n.min(64 << 10),
+        (None, true) => 64 << 10,
+        (None, false) => 0,
+    };
+    let mut body = Vec::new();
+    while body.len() < most {
+        let got = r.fill_buf()?;
+        if got.is_empty() {
+            if head.length.is_some() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            break;
+        }
+        // Less than `most`, the loop's.
+        #[allow(clippy::arithmetic_side_effects)]
+        let n = got.len().min(most - body.len());
+        body.extend_from_slice(&got[..n]);
+        r.consume(n);
+    }
     Err(io::Error::other(format!(
-        "the {who} answered {status}: {}",
+        "{who} answered {}: {}",
+        head.status,
         peer_words(&body)
     )))
 }
@@ -3788,7 +3809,7 @@ impl Write for Link {
 
 /// An open stream, and its socket, which a halt shuts down.
 pub struct Receiver {
-    r: BufReader<Watched>,
+    r: Body<BufReader<Watched>>,
     conn: Arc<TcpStream>,
 }
 
@@ -3801,9 +3822,8 @@ impl Receiver {
         s.tcp().set_read_timeout(Some(SILENCE))?;
         s.tcp().set_write_timeout(Some(SILENCE))?;
         let conn = s.socket();
-        let mut r = BufReader::with_capacity(MESSAGE + 64, Watched { s, stop: None });
-        let (status, length) = read_head(&mut r)?;
-        answered(&mut r, status, length, "server's own stream")?;
+        let r = BufReader::with_capacity(MESSAGE + 64, Watched { s, stop: None });
+        let r = past_head(r, "the server's own stream")?;
         Ok(Receiver { r, conn })
     }
 
@@ -4037,7 +4057,7 @@ fn decode(tag: u8, body: Vec<u8>) -> io::Result<Message> {
     })
 }
 
-/// A primary's answer read off `r` as a replica reads it -- [`read_head`],
+/// A primary's answer read off `r` as a replica reads it -- [`past_head`],
 /// then each message held to its kind's bound ([`kind_head`]) and
 /// decoded as [`Receiver::receive`] decodes it -- until one is refused or
 /// the bytes end: how many messages it read, and what ended it. Given a
@@ -4064,8 +4084,7 @@ fn read_each(
     n: &mut usize,
     mut copy: Option<&mut Database>,
 ) -> io::Result<std::convert::Infallible> {
-    let (status, length) = read_head(r)?;
-    answered(r, status, length, "primary")?;
+    let r = &mut past_head(r, "the primary")?;
     let mut promised: Option<(u64, Vec<(u64, u64)>)> = None;
     loop {
         let (tag, len) = kind_head(r, primary_sends)?;
@@ -5350,7 +5369,19 @@ pub fn connect(addr: &str) -> io::Result<crate::dial::Stream> {
     crate::dial::connect(addr, CONNECT)
 }
 
-/// The status line and the length of the body, when it has one. The head
+/// What a peer's answer says in its head ([`read_head`]).
+pub(crate) struct Head {
+    pub(crate) status: u16,
+    /// Its body's length, where it has one.
+    pub(crate) length: Option<usize>,
+    /// Its body is in chunks: a proxy's, for no primary names any.
+    pub(crate) chunked: bool,
+    /// Its `Fennec-Seq`: the change a primary's digest is of, named before
+    /// its walk ([`crate::digest::kept_answer`]).
+    pub(crate) seq: Option<u64>,
+}
+
+/// An answer's status line and what its body's reader asks of the rest. The head
 /// is held to the bound the server holds a request's to
 /// ([`crate::http::MAX_HEADER_BYTES`], 64 KiB), its lines read by the
 /// server's own reader with what is left of it ([`crate::http::read_line`]):
@@ -5361,17 +5392,8 @@ pub fn connect(addr: &str) -> io::Result<crate::dial::Stream> {
 /// its newline came: a stand-in sending a line with no end grew a
 /// replica's memory with every byte, for as long as it sent one in each
 /// `SILENCE`.
-pub fn read_head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>)> {
-    read_head_seq(r, &mut None)
-}
-
-/// [`read_head`], the answer's `Fennec-Seq` put in `seq`: the change a
-/// primary's digest is of, named before its walk ([`crate::digest::kept_answer`]).
 #[deny(clippy::arithmetic_side_effects)]
-pub(crate) fn read_head_seq(
-    r: &mut impl BufRead,
-    seq: &mut Option<u64>,
-) -> io::Result<(u16, Option<usize>)> {
+pub(crate) fn read_head(r: &mut impl BufRead) -> io::Result<Head> {
     use crate::http::{Line, MAX_HEADER_BYTES};
     let mut left = MAX_HEADER_BYTES;
     let long = || {
@@ -5396,7 +5418,12 @@ pub(crate) fn read_head_seq(
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| io::Error::other(format!("not an HTTP answer: {}", peer_words(&line))))?;
-    let mut length = None;
+    let mut head = Head {
+        status,
+        length: None,
+        chunked: false,
+        seq: None,
+    };
     loop {
         if next(&mut line)? == 0 {
             return Err(io::Error::other("the answer's head did not end"));
@@ -5404,13 +5431,16 @@ pub(crate) fn read_head_seq(
         let l = String::from_utf8_lossy(&line);
         let l = l.trim_end();
         if l.is_empty() {
-            return Ok((status, length));
+            return Ok(head);
         }
         if let Some((k, v)) = l.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                length = v.trim().parse().ok();
-            } else if k.trim().eq_ignore_ascii_case("fennec-seq") {
-                *seq = v.trim().parse().ok();
+            let (k, v) = (k.trim(), v.trim());
+            if k.eq_ignore_ascii_case("content-length") {
+                head.length = v.parse().ok();
+            } else if k.eq_ignore_ascii_case("fennec-seq") {
+                head.seq = v.parse().ok();
+            } else if k.eq_ignore_ascii_case("transfer-encoding") {
+                head.chunked = v.eq_ignore_ascii_case("chunked");
             }
         }
     }
@@ -6989,7 +7019,18 @@ mod tests {
             why.contains(&(1usize << 20).to_string()),
             "the length: {why}"
         );
-        let e = answered(&mut &text[..], 403, Some(text.len()), "primary").unwrap_err();
+        let refusal = [
+            format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n",
+                text.len()
+            )
+            .as_bytes(),
+            &text,
+        ]
+        .concat();
+        let e = past_head(&refusal[..], "the primary")
+            .map(|_| ())
+            .unwrap_err();
         plain(&e.to_string());
         assert!(
             e.to_string().starts_with("the primary answered 403: "),
@@ -6999,7 +7040,10 @@ mod tests {
         let mut head = b"\x1b[2J HTTP/1.1 ".to_vec();
         head.resize(60 << 10, b'x');
         head.extend_from_slice(b"\r\n\r\n");
-        let e = read_head(&mut &head[..]).unwrap_err().to_string();
+        let e = read_head(&mut &head[..])
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
         assert!(
             !e.contains('\n')
                 && !e.contains('\x1b')

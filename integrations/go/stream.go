@@ -23,7 +23,8 @@ type Event struct {
 	// the server ended the stream at its token's exp. A seed past a
 	// mebibyte of rows comes in parts of one Seq: Part 0 replaces what the
 	// subscriber held, each after it adds its Rows, and the last has More
-	// false; a Part 0 coming again is the seed begun again.
+	// false; a Part 0 coming again is the seed begun again. A string later
+	// releases may add to: pass over a type you do not know.
 	Type   string
 	Seq    uint64 // the change the event brings the shape up to
 	Rows   []Row
@@ -180,7 +181,8 @@ func eventOf(name string, data []byte) Event {
 	return Event{Type: name, Seq: body.Seq, Rows: body.Rows, Part: body.Part, More: body.More, Puts: body.Puts, Dels: body.Dels, Schema: body.Schema, History: body.History}
 }
 
-// Change is one write on the server's disk.
+// Change is one write on the server's disk. Op is a string later releases may
+// add to: pass over one you do not know.
 type Change struct {
 	Seq        uint64 `json:"seq"`
 	At         int64  `json:"at"` // when the primary wrote it, ms since the epoch

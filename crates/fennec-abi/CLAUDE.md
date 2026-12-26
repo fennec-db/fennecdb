@@ -52,7 +52,20 @@ past it is no answer (`ANSWER_PAST`), as each binding's transport reads it
 **[Both sync runners are held to one scenario
 file.](../../docs/design/native-and-sync.md#sync-scenarios)** A behaviour of
 either changes in `integrations/sync-scenarios.json` first;
-`make sync-scenarios-check` fails unless both ran every scenario.
+`make sync-scenarios-check` fails unless both ran every scenario. A server
+may be a release ahead of both, and no word of its `GET /collections` stops a
+shape ([beside a later
+server](../../docs/design/native-and-sync.md#beside-a-later-server)): each
+collection is made alone, in a block put back where it is refused, of the
+pieces its client reads (`shape::read`, the page's `schemaDDL` and `#create`),
+the rest told once. A type, an index kind, a setting or a collation the server
+gains owes what that section lists: the release that learns it makes such a
+collection again at its first start, and a field the server fills is listed
+with a `default`. A seed says nothing of the schema: after one, but the first
+of a collection just made, and after rows the replica refused, the listing is
+looked at once more, one request for every shape, and the collection made
+again only where it makes another text ([unsure of its
+schema](../../docs/design/native-and-sync.md#unsure-of-its-schema)).
 
 **[A sync's event or action kind is drawn in the
 simulator.](../../docs/design/simulation.md#the-sync-subject)**

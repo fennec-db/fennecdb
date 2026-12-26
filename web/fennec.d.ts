@@ -21,6 +21,10 @@
 //
 //     import type { FennecSchema } from './fennec-schema.js';
 //     const db = await Fennec.open<FennecSchema>('./fennec.wasm');
+//
+// These only grow in 1.x. A union an answer holds (`ShapeEvent`, `BatchItem`,
+// `IndexDescription`) may gain a case, and an answer a member: test an
+// event's `type`, and give a switch a `default`.
 
 /** A `timestamp` field. ISO-8601 text when read; Date/number on write. */
 export type Timestamp = string & { readonly __fennec: 'timestamp' };
@@ -119,7 +123,7 @@ export interface FieldDescription {
   paths?: { path: string; index: IndexDescription }[];
 }
 export type IndexDescription =
-  | { kind: 'hash' | 'unique' | 'sorted' | 'inverted' }
+  | { kind: 'hash' | 'unique' | 'sorted' | 'inverted' | 'geo' }
   | { kind: 'ttl'; ms: number }
   | { kind: 'text'; k1?: number; b?: number; prefix?: number; prefix_min?: number; chars?: boolean; accents?: boolean }
   | {
@@ -133,6 +137,7 @@ export type IndexDescription =
 
 /** A difference the check did not apply, and how to resolve it. */
 export interface SchemaRefusal {
+  /** Which difference. A server's plan may name one a later release added. */
   kind:
     | 'field_not_declared'
     | 'type_changed'
@@ -144,7 +149,8 @@ export interface SchemaRefusal {
     | 'index_removed'
     | 'collection_missing'
     | 'field_missing'
-    | 'index_missing';
+    | 'index_missing'
+    | (string & {});
   collection: string;
   /** The field, or the path into a json field; `null` for the collection. */
   field: string | null;
@@ -595,9 +601,10 @@ export declare class FennecError extends Error {
    * The tenant's quota that refused the request (`connect` to a tenant
    * node): `bytes` and `rows` answer 507 -- delete rows to make room --
    * `streams`, `held`, `requests`, `writes` and `write_bytes` answer 429
-   * with `retryAfter`.
+   * with `retryAfter`. A later server may name another: the status says
+   * which kind it is.
    */
-  quota?: 'bytes' | 'rows' | 'streams' | 'held' | 'requests' | 'writes' | 'write_bytes';
+  quota?: 'bytes' | 'rows' | 'streams' | 'held' | 'requests' | 'writes' | 'write_bytes' | (string & {});
   /**
    * Seconds to wait before sending again, where the server said: a quota's
    * 429 to the millisecond (`retry_after_ms`, so 0.002 where a bucket
@@ -610,9 +617,10 @@ export declare class FennecError extends Error {
    * `'unknown'` on a 500 of a write a tenant's node landed and answered
    * after its lease from the router lapsed: its tenant may have been
    * failed over without it. Send it again with the same idempotency key,
-   * or read it back a lease and a tenth later.
+   * or read it back a lease and a tenth later. A later server may name
+   * another.
    */
-  outcome?: 'unknown';
+  outcome?: 'unknown' | (string & {});
   /**
    * Where a write whose `outcome` is unknown left its node's database, and
    * of which history: a read sent after them once its tenant has settled
@@ -639,6 +647,7 @@ export type BatchStatement =
 export type BatchItem =
   | { rows: Record<string, unknown>[]; facets?: Facets }
   | { affected: number }
+  | { collections: SchemaInfo[] }
   | { message: string };
 
 /**
@@ -1027,10 +1036,19 @@ export declare class Query<
   /** The same body as a plain `Query`: bypasses subclass behaviour. */
   plain(): Query<F, P, L, Rel, At, Fa>;
 
-  /** The raw response; `facets` holds what `facet` counted. */
-  run(): Promise<{ columns: string[]; rows: P[]; facets?: Fa }>;
+  /**
+   * The raw response; `facets` holds what `facet` counted. `columns` is the
+   * page's own database's: a server names none.
+   */
+  run(): Promise<{ columns?: string[]; rows: P[]; facets?: Fa }>;
   /** The rows -- with what `facet` counted as `facets`, when it was asked. */
   rows(): Promise<Rows<P, Fa>>;
+  /**
+   * The first row, or `null`: `limit 1`, but over an ungrouped aggregate,
+   * which answers one row as it is. An aggregate this builder does not know,
+   * written through `expr()`, is read with `rows()`: a limit over one picks
+   * the rows it folds.
+   */
   first(): Promise<P | null>;
   /** Number of matching rows (`get ... count`); rows are not decoded. */
   count(): Promise<number>;
@@ -1270,8 +1288,23 @@ export type TypedCall<T extends Statements> = <K extends keyof T & string>(
 /** Schema information from the `collections` output. */
 export interface SchemaInfo {
   name: string;
-  /** `also`: the `text(...)` index a field keeps beside its own `index`. */
-  fields: { name: string; type: string; index?: string; also?: string }[];
+  /**
+   * `index` as `create collection` writes one, `hnsw(cosine, m=16)`: where a
+   * field has none, `null` from a server and `'none'` from the page's own
+   * database. `also`: the `text(...)` index it keeps beside it. The rest a
+   * server says alone.
+   */
+  fields: {
+    name: string;
+    type: string;
+    index?: string | null;
+    also?: string;
+    required?: boolean;
+    collate?: Collation | (string & {});
+    nocase?: boolean;
+  }[];
+  /** The indexes over several fields, `sorted(city, n)`; left out where there is none. */
+  indexes?: string[];
 }
 
 /**
@@ -1319,8 +1352,11 @@ export interface NamedStatement {
 export interface LastRun {
   /** The slot it ran for: what `slot()` read. */
   slot: Timestamp;
-  /** `refused`: the statement's own refusal -- a `require` not met, a broken statement -- which marks the slot as run. */
-  outcome: 'ran' | 'refused';
+  /**
+   * `refused`: the statement's own refusal -- a `require` not met, a broken
+   * statement -- which marks the slot as run. A later server may name another.
+   */
+  outcome: 'ran' | 'refused' | (string & {});
   /** A refusal's status: 412 a `require` not met, 409 broken or a value taken, ... */
   status: number | null;
   /** The words a refusing `require ... else '...'` gave. */
@@ -1472,7 +1508,8 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
   withIdempotencyKey(key: string): FennecHttp<S, Rel>;
   /** The change the last write through this client, or a copy of it, left the database at. */
   readonly seq: number | null;
-  schemas(): Promise<{ collections?: SchemaInfo[] } | SchemaInfo[]>;
+  /** Every collection's schema, as `collections` lists them to this token. */
+  schemas(): Promise<{ rows: SchemaInfo[] }>;
   /**
    * The server's database against a schema declared in code, in the
    * server (`/_schema`): `'follow'` says what the code declares and the
@@ -2035,7 +2072,7 @@ export interface SyncOptions<S extends AnySchema<S> = Schema> {
    * lock is held, and with a `signal` that ends a wait: one that waits
    * instead holds a second replica's start until the first lets go.
    */
-  locks?: { request(name: string, opts: unknown, fn: () => unknown): Promise<unknown> };
+  locks?: { request(name: string, opts: unknown, fn: (lock?: unknown) => unknown): Promise<unknown> };
   onError?: (e: unknown) => void;
   /**
    * Told of each write the server refused -- any 4xx but 401, 408 and 429,

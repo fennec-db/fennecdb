@@ -74,7 +74,8 @@ data class NamedStatement(
  * ran for (what `slot()` read), in milliseconds since the epoch; `ran`, or
  * `refused` -- the statement's own refusal, a `require` not met or a broken
  * statement, which marks the slot as run -- its status and the `reason` its
- * `require` gave; and the slots passed over before it.
+ * `require` gave; and the slots passed over before it. [outcome] is a string
+ * later releases may add to.
  */
 data class LastRun(val slot: Long, val outcome: String, val status: Int?, val reason: String?, val skipped: Int)
 

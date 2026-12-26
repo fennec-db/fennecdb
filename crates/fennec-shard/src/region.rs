@@ -106,6 +106,16 @@ pub const FOLLOWS_HEADER: &str = "Fennec-Follows";
 /// sent nothing (`Router::answer_out`).
 pub const UNSENT_HEADER: &str = "Fennec-Unsent";
 
+/// What a region's router says of a tenant its directory places, in the 409
+/// it answers a create with, and what the global router reads there
+/// ([`Router::create_homed`]): the tenant is that region's, its name kept.
+/// The two are of two releases while one is upgraded, so 1.x keeps these
+/// words: said in others, a tenant whose create was made and whose answer
+/// was lost had its name given back, and lived on in its region where no
+/// router but its own reached it. What a later release would add is a mark
+/// beside them.
+pub(crate) const EXISTS: &str = "already exists";
+
 /// The router's own answer to a request it never got whole to where it
 /// was going (`why`, [`UNSENT_HEADER`]): 503, back in a second.
 #[cold]
@@ -606,7 +616,10 @@ impl Router {
         body: &[u8],
     ) -> Outcome<Whole> {
         self.call_region(region, method, target, extra, body)?
-            .map_err(|(e, _)| unreachable_region(region, &e))
+            .map_err(|(why, unrun)| match unrun || method == "GET" {
+                true => unreachable_region(region, &why),
+                false => unanswered_region(region, &why),
+            })
     }
 
     /// [`Self::ask_region`], a call its routers did not answer given as
@@ -735,17 +748,19 @@ impl Router {
         if global {
             headers.push((GLOBAL_HEADER, "1"));
         }
-        match self.call_routers(
-            region,
-            routers,
+        let call = (
             req.method.name(),
-            &req.target,
-            &headers,
-            &req.body,
-        ) {
+            req.target.as_str(),
+            headers.as_slice(),
+            req.body.as_slice(),
+        );
+        match self.call_routers_tried(region, routers, call) {
             Ok((status, hs, body)) => response_of(status, &hs, body),
-            Err(e) => {
-                let Fail(status, why) = unreachable_region(region, &e);
+            Err((why, unrun)) => {
+                let Fail(status, why) = match unrun || req.method == Method::Get {
+                    true => unreachable_region(region, &why),
+                    false => unanswered_change(req, region, &why),
+                };
                 Response::retry_after(status, &why, 1)
             }
         }
@@ -993,7 +1008,7 @@ impl Router {
         fennec_http::tenants::check_name(tenant).map_err(|r| Fail(r.0, r.1))?;
         let _claim = self.claim(tenant)?;
         if self.read_dir().exists(tenant) {
-            return Err(Fail(409, format!("tenant `{tenant}` already exists")));
+            return Err(Fail(409, format!("tenant `{tenant}` {EXISTS}")));
         }
         self.no_reader_traces(tenant)?;
         self.write_dir()
@@ -1006,7 +1021,7 @@ impl Router {
             .unwrap_or_default();
         let resp = self.relay_admin(region, &routers, req, true);
         let kept =
-            resp.status == 201 || (resp.status == 409 && contains(&resp.body, b"already exists"));
+            resp.status == 201 || (resp.status == 409 && contains(&resp.body, EXISTS.as_bytes()));
         if !kept {
             if let Err(e) = self.write_dir().remove_tenant(tenant) {
                 fennec_http::log!(
@@ -1464,7 +1479,7 @@ impl Router {
         hooks: Option<&[u8]>,
     ) -> Outcome<(String, Option<std::result::Result<String, String>>)> {
         if self.read_dir().exists(tenant) {
-            return Err(Fail(409, format!("tenant `{tenant}` already exists here")));
+            return Err(Fail(409, format!("tenant `{tenant}` {EXISTS} here")));
         }
         let to = match to {
             Some(n) => n.to_string(),
@@ -2440,13 +2455,18 @@ fn answered((status, hs, body): Whole, want: u16, region: &str) -> Outcome<Whole
     ))
 }
 
+/// `region`'s router as a client is told of it, `""` the global one.
+fn whose(region: &str) -> String {
+    match region {
+        "" => "the global router".to_string(),
+        r => format!("{}'s router", region_name(r)),
+    }
+}
+
 /// The failure a client is told of a region's routers not reached: 503,
 /// asked again once the region is.
 fn unreachable_region(region: &str, why: &str) -> Fail {
-    let whose = match region {
-        "" => "the global router".to_string(),
-        r => format!("{}'s router", region_name(r)),
-    };
+    let whose = whose(region);
     Fail(
         503,
         format!(
@@ -2456,15 +2476,41 @@ fn unreachable_region(region: &str, why: &str) -> Fail {
     )
 }
 
-/// The failure a step of a move across regions is told of `region`'s
-/// routers not answering a call that went out ([`Unmet::MayHaveRun`]):
-/// 503, never saying nothing was changed.
+/// The failure a call this router made of `region`'s routers on its own is
+/// told by where they did not answer one that went out -- a step of a move
+/// across regions ([`Unmet::MayHaveRun`]) among them: 503, never saying
+/// nothing was changed.
 fn unanswered_region(region: &str, why: &str) -> Fail {
+    let whose = whose(region);
+    Fail(
+        503,
+        format!("{whose} did not answer ({why}): what it was asked may have run there"),
+    )
+}
+
+/// The failure a client is told of a change `region`'s routers took and did
+/// not answer ([`Router::relay_admin`]): 503, that it may have been made,
+/// and which read of that router tells. Told as one never sent, a tenant
+/// its region had made was one that was not. This router cannot say itself:
+/// it gave the name back ([`Router::create_homed`]), and answers 404 for
+/// the tenant until its create, sent again, finds it there.
+fn unanswered_change(req: &Request, region: &str, why: &str) -> Fail {
+    let segs = req.segments();
+    let (read, again) = match (req.method, &segs[1..]) {
+        (Method::Put, ["tenants", t]) => (
+            format!("tenants/{t}"),
+            "; sent again, a create that was made is answered 409, already exists, and its \
+             tenant is reached from here",
+        ),
+        (_, ["tenants", t, ..]) => (format!("tenants/{t}"), ""),
+        (_, rest) => (rest.first().copied().unwrap_or("").to_string(), ""),
+    };
+    let whose = whose(region);
     Fail(
         503,
         format!(
-            "{}'s router did not answer ({why}): what it was asked may have run there",
-            region_name(region)
+            "{whose} did not answer ({why}): the change may have been made there, which GET \
+             /_shard/{read} of that router tells{again}"
         ),
     )
 }

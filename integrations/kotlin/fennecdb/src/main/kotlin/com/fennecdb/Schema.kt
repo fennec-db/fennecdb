@@ -5,8 +5,9 @@ import kotlinx.coroutines.withContext
 
 /**
  * A difference no open applies -- one that would lose data or could mean
- * two things -- and how to resolve it, as the engine writes them. [field]
- * is the field, or the path into a json field; null for the collection.
+ * two things -- and how to resolve it, as the engine writes them. [kind]
+ * names which, a string later releases may add to; [field] is the field, or
+ * the path into a json field; null for the collection.
  */
 data class SchemaRefusal(val kind: String, val collection: String, val field: String?, val message: String, val fix: String)
 

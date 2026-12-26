@@ -84,7 +84,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "stream",
-        about: "a primary's answer as a replica, an archiver and a backup read it (fennec_http::replication: read_head, read_message, Receiver::receive), an image it promised adopted by a copy mapped as a server's (loaded, Database::adopt: repoint, rebind), and a node's stream of every tenant as its archiver reads it (node_archive), read whole or a few bytes at a time",
+        about: "a primary's answer as a replica, an archiver and a backup read it, out of a proxy's chunks too (fennec_http::replication: past_head, read_message, Receiver::receive; http::answer::Body), an image it promised adopted by a copy mapped as a server's (loaded, Database::adopt: repoint, rebind), and a node's stream of every tenant as its archiver reads it (node_archive), read whole or a few bytes at a time",
         max_len: 64 << 10,
         smoke: 90_000,
         seeds: stream_seeds,
@@ -1869,6 +1869,9 @@ const STREAM_TOKENS: &[&[u8]] = &[
     b"HTTP/1.1 401 Unauthorized\r\n",
     b"Content-Length: ",
     b"Content-Type: application/x-fennec-replication\r\n",
+    b"Transfer-Encoding: chunked\r\n",
+    b"0\r\n\r\n",
+    b";ext=1",
     b"\r\n",
     b"\r\n\r\n",
     b"H",
@@ -1986,8 +1989,27 @@ Cache-Control: no-cache, no-transform\r\nConnection: close\r\n\r\n";
         framed(b'K', &u64s(&[1_700_000_000_005])),
         framed(b'E', b"the node is shutting down"),
     ])];
+    // As a proxy that puts a body of no length into chunks hands them on.
+    let in_chunks = |answer: &[u8], size: usize| {
+        let mut a = head[..head.len() - 2].to_vec();
+        a.extend_from_slice(b"Transfer-Encoding: chunked\r\n\r\n");
+        for c in answer[head.len()..].chunks(size) {
+            a.extend_from_slice(format!("{:x}\r\n", c.len()).as_bytes());
+            a.extend_from_slice(c);
+            a.extend_from_slice(b"\r\n");
+        }
+        a.extend_from_slice(b"0\r\n\r\n");
+        a
+    };
+    let proxied = [in_chunks(&replica[0], 7), in_chunks(&replica[2], 4096)];
+    let node_proxied = [in_chunks(&node[0], 100)];
     let mut s = Vec::new();
-    for (inputs, first) in [(&replica[..], 0u8), (&node[..], 1)] {
+    for (inputs, first) in [
+        (&replica[..], 0u8),
+        (&proxied[..], 0),
+        (&node[..], 1),
+        (&node_proxied[..], 1),
+    ] {
         for i in inputs {
             for way in [first, first + 2, first + 6] {
                 s.push([&[way][..], i].concat());
@@ -4075,6 +4097,11 @@ const SYNC_STREAM_PIECES: usize = 64;
 const SYNC_CONFIG: &str = r#"{"url":"http://server","token":"t0","seed":"0123456789abcdef0123456789abcdef","shapes":[{"collection":"tasks","where":{"status":"open"},"key":"key"}]}"#;
 const SYNC_COLLECTIONS: &str = r#"[{"name":"tasks","fields":[{"name":"key","type":"text","index":"unique","required":false},{"name":"title","type":"text","index":null,"required":false},{"name":"status","type":"text","index":"hash","required":false},{"name":"priority","type":"int","index":null,"required":false}]}]"#;
 
+/// A later server's listing, a word of each kind this release does not
+/// read, so that a replica makes its collection of the pieces it does
+/// (`sync::shape::read`).
+const SYNC_LATER: &str = r#"[{"name":"tasks","fields":[{"name":"key","type":"text","index":"unique","also":"text(k1=1.2, stem=en, whole)","required":true,"default":"x"},{"name":"due","type":"decimal(12, 2)","index":"sorted","required":false},{"name":"seen","type":"timestamp","index":"ttl(1h, grace=5m)","required":false},{"name":"title","type":"text","index":"trigram","collate":"de","required":false},{"name":"place","type":"vector<2>","index":"hnsw(hamming, m=16)","required":false}],"indexes":["sorted(key, due desc)","text(title, key)"]}]"#;
+
 const SYNC_STREAM_TOKENS: &[&[u8]] = &[
     b"event: ",
     b"data: ",
@@ -4151,10 +4178,12 @@ fn sync_stream_seeds() -> Vec<Vec<u8>> {
     ];
     let streams: Vec<Vec<u8>> = streams.iter().map(|s| s.as_bytes().to_vec()).collect();
     let mut seeds = each_way(&streams, 3);
-    // Answers rather than the stream (`synced`): the schemas', and a
-    // stream's refusals, a quota's naming its wait.
+    // Answers rather than the stream (`synced`): the schemas', a later
+    // server's among them, and a stream's refusals, a quota's naming its
+    // wait.
     for (how, body) in [
         (0xFC, SYNC_COLLECTIONS),
+        (0xFC, SYNC_LATER),
         (
             0xFD,
             r#"{"error":"the token has expired","code":"token_expired"}"#,

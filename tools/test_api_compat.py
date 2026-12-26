@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""tools/api_compat.py: a break seeded into each of the five surfaces
-(fennec.h, fennec.d.ts, client.d.ts, the CLI, the metrics) fails the
-checker, every kind of break it reads is found, what only grows and what
+"""tools/api_compat.py: a break seeded into each of the surfaces (fennec.h,
+fennec.d.ts, client.d.ts, schema.d.ts, react.d.ts, the CLI, the metrics) fails
+the checker, every kind of break it reads is found, what only grows and what
 only moves whitespace or comments passes, BREAKS lets one through, a
 baseline written again past a break is caught by the base branch's; then
 the committed baselines themselves.
@@ -71,6 +71,29 @@ export { Db, from } from './fennec.js';
 export type { Row, Opts } from './fennec.js';
 """
 
+SCHEMA = """
+export type ColumnType = 'text' | 'int';
+export declare const JSON_COLUMN: unique symbol;
+export function text(): ColumnType;
+"""
+
+REACT = """
+import type { Db } from './fennec.js';
+export interface LiveOptions {
+  poll?: number;
+}
+export function useLive(db: Db, sql: string, opts?: LiveOptions): unknown[];
+"""
+
+# Each source as a checkout of the tests' holds it.
+TEXTS = {
+    "fennec.h": HEADER,
+    "fennec.d.ts": TYPES,
+    "client.d.ts": CLIENT,
+    "schema.d.ts": SCHEMA,
+    "react.d.ts": REACT,
+}
+
 
 # The binaries' surfaces, as their crates' tests dump them.
 CLI = {
@@ -104,10 +127,9 @@ METRICS = {
 
 
 def dumps(header=HEADER, types=TYPES, client=CLIENT, cli=None, metrics=None):
+    texts = {**TEXTS, "fennec.h": header, "fennec.d.ts": types, "client.d.ts": client}
     return {
-        "fennec.h": compat.dump("fennec.h", header),
-        "fennec.d.ts": compat.dump("fennec.d.ts", types),
-        "client.d.ts": compat.dump("client.d.ts", client),
+        **{surface: compat.dump(surface, text) for surface, text in texts.items()},
         "cli": json.loads(json.dumps(CLI if cli is None else cli)),
         "metrics": json.loads(json.dumps(METRICS if metrics is None else metrics)),
     }
@@ -367,7 +389,7 @@ class Cli(unittest.TestCase):
 
 class Metrics(unittest.TestCase):
     """The metrics the server and the router serve: one removed or renamed,
-    its type changed or a label removed fail; a metric or a label added
+    its type changed or a label of it removed or added fail; a metric added
     passes."""
 
     def broken(self, edit):
@@ -396,19 +418,29 @@ class Metrics(unittest.TestCase):
         def renamed(d):
             d["fennec-shard"]["fennec_router_tenants"]["labels"] = ["node", "zone"]
 
-        for edit in (gone, renamed):
-            self.assertEqual(self.broken(edit), [("metrics", "fennec-shard fennec_router_tenants", "label removed")])
+        at = ("metrics", "fennec-shard fennec_router_tenants")
+        self.assertEqual(self.broken(gone), [(*at, "label removed")])
+        self.assertEqual(self.broken(renamed), [(*at, "label removed"), (*at, "label added")])
 
     def test_a_binary_gone(self):
         self.assertEqual(self.broken(lambda d: d.pop("fennec-shard")), [("metrics", "fennec-shard", "binary removed")])
 
-    def test_a_metric_or_a_label_added_passes(self):
+    def test_a_metric_added_passes(self):
         def grow(d):
-            d["fennec-server"]["fennec_new_total"] = {"type": "counter", "labels": []}
-            d["fennec-server"]["fennec_documents"]["labels"] = ["collection", "tenant"]
+            d["fennec-server"]["fennec_new_total"] = {"type": "counter", "labels": ["collection", "tenant"]}
 
         self.assertEqual(self.broken(grow), [])
         self.assertEqual(compat.additions("metrics", METRICS, changed(METRICS, grow)), ["fennec-server fennec_new_total"])
+
+    def test_a_label_added_to_a_metric_that_was_there(self):
+        # `a / b > 0.9` divides the series whose labels all match: with a
+        # label on `a` alone it has nothing to say, and its alert is silent.
+        for name, labels in (("fennec_documents", ["collection", "tenant"]), ("fennec_statements_total", ["kind", "scope"])):
+            edit = changed(METRICS, lambda d, n=name, x=labels: d["fennec-server"][n].update(labels=x))
+            old, new = dumps(), dumps(metrics=edit)
+            (_, change, detail, why), = compat.judge("metrics", old["metrics"], new["metrics"], [], "1.0")[1]
+            self.assertEqual((change, detail), ("label added", labels[-1]))
+            self.assertNotIn(compat.GROWS, why)  # a major's alone
 
     def test_a_dump_of_another_shape_is_refused(self):
         for doc in (
@@ -439,7 +471,7 @@ class Built(unittest.TestCase):
         for surface, rel in compat.SOURCES.items():
             os.makedirs(os.path.dirname(os.path.join(self.dir, rel)), exist_ok=True)
             with open(os.path.join(self.dir, rel), "w") as f:
-                f.write({"fennec.h": HEADER, "fennec.d.ts": TYPES, "client.d.ts": CLIENT}[surface])
+                f.write(TEXTS[surface])
         self.golden = os.path.join(self.dir, compat.BASELINE)
         self.staged = os.path.join(self.dir, "target", "api-golden")
         put_dumps(self.golden)
@@ -547,9 +579,8 @@ class Gate(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir)
         for surface, rel in compat.SOURCES.items():
             os.makedirs(os.path.dirname(os.path.join(self.dir, rel)), exist_ok=True)
-        self.put("fennec.h", HEADER)
-        self.put("fennec.d.ts", TYPES)
-        self.put("client.d.ts", CLIENT)
+        for surface, text in TEXTS.items():
+            self.put(surface, text)
         put_dumps(os.path.join(self.dir, compat.BASELINE))
         self.run_main("--write")
 
@@ -571,12 +602,14 @@ class Gate(unittest.TestCase):
             "fennec.h": HEADER.replace("void t_free(char *s);", ""),
             "fennec.d.ts": TYPES.replace("close(): void;", "close(): number;"),
             "client.d.ts": CLIENT.replace("Db, from", "from"),
+            "schema.d.ts": SCHEMA.replace("export function text(): ColumnType;", ""),
+            "react.d.ts": REACT.replace("opts?: LiveOptions", "opts: LiveOptions"),
         }
+        self.assertEqual(set(seeds), set(compat.SOURCES))
         for surface, text in seeds.items():
             with self.subTest(surface):
-                self.put("fennec.h", HEADER)
-                self.put("fennec.d.ts", TYPES)
-                self.put("client.d.ts", CLIENT)
+                for each, whole in TEXTS.items():
+                    self.put(each, whole)
                 self.put(surface, text)
                 code, out = self.run_main()
                 self.assertEqual(code, 1, out)
@@ -768,6 +801,61 @@ class Releases(unittest.TestCase):
             failed = compat.judge("fennec.d.ts", old["fennec.d.ts"], new["fennec.d.ts"], [e], "1.0")[1]
             self.assertEqual(not failed, passes, release)
 
+    def test_a_minor_takes_a_declaration_that_grew_and_nothing_else(self):
+        """A change every caller compiles through -- the scanner cannot tell
+        it from a break -- goes out in a minor by an entry that says so; what
+        is gone, reordered or of another kind, never."""
+        old = dumps()
+
+        def verdict(new, surface, release, reason):
+            e = entry_for(old, new, surface, release, reason)
+            told = compat.well_formed([e], "1.0")
+            return e["change"], told, not compat.judge(surface, old[surface], new[surface], [e], "1.0")[1]
+
+        by, wider = "inc(by?: number): number;", "inc(by?: number | bigint): number;"
+        grown = {
+            "declaration changed": TYPES.replace(by, wider),
+            "member changed": TYPES.replace("get(id: string): Row | null;", "get(id: string | bigint): Row | null;"),
+            "head changed": TYPES.replace("export interface Opts {", "export interface Opts<T = Row> {"),
+        }
+        for change, text in grown.items():
+            new = dumps(types=text)
+            for release, reason, passes in (
+                ("1.1", "grows: takes a bigint too", True),
+                ("1.12", "grows: takes a bigint too", True),
+                ("1.1", "takes a bigint too", False),
+                ("1.1", "it grows: takes a bigint too", False),
+                ("1.0", "grows: takes a bigint too", False),  # history
+                ("2.0", "takes a bigint alone", True),
+            ):
+                got, told, passed = verdict(new, "fennec.d.ts", release, reason)
+                self.assertEqual((got, passed), (change, passes), (release, reason))
+                self.assertEqual(bool(told), release == "1.1" and not passes, (release, reason))
+        members = "  get(id: number): Row | null;\n  get(id: string): Row | null;"
+        never = {
+            "export removed": TYPES.replace("export function " + by, ""),
+            "member removed": TYPES.replace("  close(): void;\n", ""),
+            "overload removed": TYPES.replace("  get(id: string): Row | null;\n", ""),
+            "overload order changed": TYPES.replace(members, "\n".join(reversed(members.split("\n")))),
+            "kind changed": TYPES.replace("export function " + by, "export const inc: (by?: number) => number;"),
+        }
+        for change, text in never.items():
+            got, told, passed = verdict(dumps(types=text), "fennec.d.ts", "1.1", "grows: nobody called it")
+            self.assertEqual((got, passed), (change, False))
+            self.assertTrue(told, change)
+        code = changed(CLI, lambda d: d["fennec"]["exit codes"].update({"1": "it failed, or was stopped"}))
+        for new, surface in (
+            (dumps(cli=code), "cli"),
+            (dumps(header=HEADER.replace("T_BAD 1", "T_BAD 2")), "fennec.h"),
+        ):
+            _, told, passed = verdict(new, surface, "1.1", "grows: it says more")
+            self.assertTrue(told and not passed, surface)
+        # The failure names both ways out where there are two.
+        why = compat.judge("fennec.d.ts", old["fennec.d.ts"], dumps(types=grown["member changed"])["fennec.d.ts"], [], "1.0")[1][0][3]
+        self.assertIn("starting with 'grows: '", why)
+        why = compat.judge("fennec.d.ts", old["fennec.d.ts"], dumps(types=never["member removed"])["fennec.d.ts"], [], "1.0")[1][0][3]
+        self.assertNotIn("grows", why)
+
     def test_an_entry_naming_no_difference_is_allowed(self):
         e = {**self.entry("1.0"), "symbol": "Db.nothing"}
         self.assertEqual(compat.well_formed([e]), [])
@@ -778,7 +866,7 @@ class Releases(unittest.TestCase):
         for surface, rel in compat.SOURCES.items():
             os.makedirs(os.path.dirname(os.path.join(self.dir, rel)), exist_ok=True)
             with open(os.path.join(self.dir, rel), "w") as f:
-                f.write({"fennec.h": HEADER, "fennec.d.ts": TYPES, "client.d.ts": CLIENT}[surface])
+                f.write(TEXTS[surface])
         shutil.copy(os.path.join(HERE, "api_compat.py"), os.path.join(self.dir, "api_compat.py"))
         put_dumps(os.path.join(self.dir, compat.BASELINE))
         self.run_main("--write")

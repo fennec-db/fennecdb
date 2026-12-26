@@ -5,6 +5,7 @@
 
 use fennec_core::error::{Error, Result};
 use fennec_core::json;
+use fennec_core::query::Statement;
 use fennec_core::value::Value;
 
 /// A member of a JSON object, by name.
@@ -294,68 +295,199 @@ pub fn encode(s: &str, out: &mut String) {
     }
 }
 
+/// What this library makes of a schema of `GET /collections` ([`read`]).
+pub struct Read {
+    /// The `create collection` it makes, and its text: two listings that
+    /// make one text say the same of the collection to this library.
+    pub create: Statement,
+    pub text: String,
+    /// What of the schema it does not read, a piece in words each: nothing
+    /// of what a server of its release or an earlier one lists.
+    pub unread: Vec<String>,
+}
+
+/// The collection this library makes of a schema of `GET /collections`.
+///
+/// An app's replica is upgraded with the app, after its server, and one word
+/// of a listing it did not read stopped every shape's stream and every write
+/// for good. So the listing is read as it is ([`schema_ddl`]), whole, and
+/// only where that is refused a piece at a time ([`ddl`]).
+pub fn read(schema: &Value) -> Result<Read> {
+    let text = schema_ddl(schema)?;
+    if let Ok(create) = fennec_ql::parse_listed(&text) {
+        let unread = Vec::new();
+        return Ok(Read {
+            create,
+            text,
+            unread,
+        });
+    }
+    let reads =
+        |lines: &str| fennec_ql::parse_listed(&format!("create collection t ({lines})")).is_ok();
+    let mut unread = Vec::new();
+    let text = ddl(schema, &reads, &mut unread)?;
+    Ok(Read {
+        create: fennec_ql::parse_listed(&text)?,
+        text,
+        unread,
+    })
+}
+
 /// `create collection if not exists` text from a schema of `GET
 /// /collections`, field order, types, collations and indexes as the server
 /// has them: a document is its values in field order, and a replica whose
 /// fields drifted would read rows wrong. `@unique` is a plain hash, as on a
 /// replica: a batch lands rows' last states one at a time, and a value
 /// moved between two collided -- and so is a unique index over several
-/// fields an ordered one.
+/// fields an ordered one. A `required` field listed with a `default` is
+/// asked for by no write here: its server fills it, and an app written
+/// before the field had its own insert refused by its own replica.
 pub fn schema_ddl(schema: &Value) -> Result<String> {
+    ddl(schema, &|_| true, &mut Vec::new())
+}
+
+/// [`schema_ddl`]'s text, each piece of it kept where `reads` says its line
+/// reads with it, what does not in `unread`: a type is `json` then, which
+/// holds a value as it came, a collation `und`, Unicode's order for every
+/// language, and an index goes by [`index`]. A field's line is asked alone,
+/// so a wide collection's are read in one pass; an index over several fields
+/// beside every line before it.
+fn ddl(schema: &Value, reads: &dyn Fn(&str) -> bool, unread: &mut Vec<String>) -> Result<String> {
     let name = match member(schema, "name") {
         Some(Value::Text(n)) => ident(n, "collection")?,
         _ => return Err(Error::Query("a schema with no name".into())),
     };
-    let mut fields = Vec::new();
-    if let Some(Value::List(list)) = member(schema, "fields") {
-        for f in list {
-            let (Some(Value::Text(n)), Some(Value::Text(ty))) =
-                (member(f, "name"), member(f, "type"))
-            else {
-                return Err(Error::Query(format!(
-                    "a field of `{name}` with no name or type"
-                )));
-            };
-            let mut text = format!("{} {ty}", ident(n, "field")?);
-            if let Some(Value::Text(c)) = member(f, "collate") {
-                text.push_str(&format!(" collate {c}"));
-            }
-            // The replica's `=` and its indexes compare as the server's.
-            if let Some(Value::Bool(true)) = member(f, "nocase") {
-                text.push_str(" nocase");
-            }
-            if let Some(Value::Bool(true)) = member(f, "required") {
-                text.push_str(" required");
-            }
-            if let Some(Value::Text(ix)) = member(f, "index") {
-                let ix = if ix == "unique" { "hash" } else { ix };
-                if ix != "none" {
-                    text.push_str(&format!(" @{ix}"));
-                }
-            }
-            // The `@text` beside its own index: a replica's `match` finds
-            // what the server's does.
-            if let Some(Value::Text(ix)) = member(f, "also") {
-                text.push_str(&format!(" @{ix}"));
-            }
-            fields.push(text);
+    let list = |of: &str| match member(schema, of) {
+        Some(Value::List(l)) => l.as_slice(),
+        _ => &[],
+    };
+    // Two expiries in one collection, as a later server may list: each an
+    // ordered index then, as one [`index`] does not read whole.
+    let ttl =
+        |f: &&Value| matches!(member(f, "index"), Some(Value::Text(ix)) if ix.starts_with("ttl"));
+    let two = list("fields").iter().filter(ttl).nth(1).is_some()
+        && !reads("a timestamp @ttl(1h), b timestamp @ttl(1h)");
+    let reads = &|l: &str| !(two && l.contains("@ttl")) && reads(l);
+    let mut lines: Vec<String> = Vec::new();
+    for f in list("fields") {
+        let (Some(Value::Text(n)), Some(Value::Text(ty))) = (member(f, "name"), member(f, "type"))
+        else {
+            return Err(Error::Query(format!(
+                "a field of `{name}` with no name or type"
+            )));
+        };
+        let n = ident(n, "field")?;
+        let mut line = format!("{n} {ty}");
+        if !reads(&line) {
+            unread.push(format!("the type `{ty}` of `{n}`, held as json"));
+            line = format!("{n} json");
         }
-    }
-    if let Some(Value::List(list)) = member(schema, "indexes") {
-        for ix in list {
-            let Some(Value::Text(ix)) = Some(ix) else {
-                continue;
-            };
-            match ix.strip_prefix("unique(") {
-                Some(keys) => fields.push(format!("@sorted({keys}")),
-                None => fields.push(format!("@{ix}")),
+        if let Some(Value::Text(c)) = member(f, "collate") {
+            if !add(&mut line, &format!("collate {c}"), reads) {
+                unread.push(format!("the collation `{c}` of `{n}`"));
+                add(&mut line, "collate und", reads);
             }
+        }
+        let is = |word: &str| matches!(member(f, word), Some(Value::Bool(true)));
+        // The replica's `=` and its indexes compare as the server's.
+        if is("nocase") && !add(&mut line, "nocase", reads) {
+            unread.push(format!("the `nocase` of `{n}`"));
+        }
+        if is("required") && matches!(member(f, "default"), None | Some(Value::Null)) {
+            add(&mut line, "required", reads);
+        }
+        // Its own, and the `@text` beside it: a replica's `match` finds
+        // what the server's does.
+        for ix in [member(f, "index"), member(f, "also")]
+            .into_iter()
+            .flatten()
+        {
+            let ix = index_text(ix);
+            if ix != "null" && ix != "none" {
+                index(&mut line, &n, &ix, reads, unread);
+            }
+        }
+        lines.push(line);
+    }
+    for ix in list("indexes") {
+        let ix = index_text(ix);
+        lines.push(match ix.strip_prefix("unique(") {
+            Some(keys) => format!("@sorted({keys}"),
+            None => format!("@{ix}"),
+        });
+        if !reads(&lines.join(", ")) {
+            lines.pop();
+            unread.push(format!("the index `{ix}`"));
         }
     }
     Ok(format!(
         "create collection if not exists {name} ({})",
-        fields.join(", ")
+        lines.join(", ")
     ))
+}
+
+/// An index as a server lists it: a text, or a form a later one gives it.
+fn index_text(ix: &Value) -> String {
+    match ix {
+        Value::Text(ix) => ix.clone(),
+        ix => json::to_string(ix),
+    }
+}
+
+/// ` more` added to a field's `line` where it reads with it, which it says.
+fn add(line: &mut String, more: &str, reads: &dyn Fn(&str) -> bool) -> bool {
+    let with = format!("{line} {more}");
+    let read = reads(&with);
+    if read {
+        *line = with;
+    }
+    read
+}
+
+/// The index `ix` a server lists of field `n`, added to its `line`: as it is
+/// listed, or without the settings that do not read, so `match` and `near`
+/// go on. Left out where its kind does not, or a vector's metric, its first
+/// word with no `=`: by another, `near` ranks wrong. An expiry with a
+/// setting that does not is an ordered index alone, its rows going as the
+/// server deletes them: without the setting it may hide a row the server
+/// still has.
+fn index(
+    line: &mut String,
+    n: &str,
+    ix: &str,
+    reads: &dyn Fn(&str) -> bool,
+    unread: &mut Vec<String>,
+) {
+    // `unique` a plain hash, as [`schema_ddl`] says.
+    let hashed = (ix.strip_prefix("unique")).map_or(ix.to_string(), |more| format!("hash{more}"));
+    if add(line, &format!("@{hashed}"), reads) {
+        return;
+    }
+    let (kind, given) = (hashed.strip_suffix(')'))
+        .and_then(|ix| ix.split_once('('))
+        .unwrap_or((&hashed, ""));
+    let (mut kept, mut lost) = (Vec::new(), Vec::new());
+    for s in given.split(", ").filter(|s| !s.is_empty()) {
+        kept.push(s);
+        if !reads(&format!("{line} @{kind}({})", kept.join(", "))) {
+            kept.pop();
+            lost.push(s);
+        }
+    }
+    let by = given.split(", ").find(|s| !s.contains('='));
+    let left = match kind {
+        "ttl" => "@sorted".to_string(),
+        "hnsw" if by.is_some_and(|by| lost.contains(&by)) => String::new(),
+        _ if kept.is_empty() => format!("@{kind}"),
+        _ => format!("@{kind}({})", kept.join(", ")),
+    };
+    if left.is_empty() || !add(line, &left, reads) || kind == "ttl" {
+        unread.push(format!("the index `{ix}` of `{n}`"));
+        return;
+    }
+    for s in lost {
+        unread.push(format!("the setting `{s}` of `{n}`'s index"));
+    }
 }
 
 #[cfg(test)]
@@ -536,7 +668,7 @@ mod tests {
             "create collection if not exists t (email text nocase @hash @text(k1=1.2, b=0.75))"
         );
         let made = fennec_ql::parse_one(&ddl).unwrap();
-        let fennec_core::query::Statement::CreateCollection { schema, .. } = made else {
+        let Statement::CreateCollection { schema, .. } = made else {
             panic!("{made:?}");
         };
         let email = schema.field("email").unwrap();
@@ -553,5 +685,139 @@ mod tests {
             "create collection if not exists t (k text, at timestamp, @sorted(k, at desc), @sorted(at, k))"
         );
         fennec_ql::parse(&ddl).unwrap();
+    }
+
+    /// What `read` makes of a schema of `fields` and `indexes`, and what it
+    /// leaves out, in words.
+    fn made(fields: &str, indexes: &str) -> (String, Vec<String>) {
+        let s = format!(r#"{{"name":"t","fields":[{fields}],"indexes":[{indexes}]}}"#);
+        let read = read(&json::parse_json(&s).unwrap()).unwrap();
+        let Statement::CreateCollection { schema, .. } = read.create else {
+            panic!("{:?}", read.create);
+        };
+        let text = fennec_core::declared::create(&schema).join("; ");
+        (text, read.unread)
+    }
+
+    /// A later server's listing is read a piece at a time, each kept that
+    /// this library reads: refused whole, it stopped every shape of the
+    /// replica for good.
+    #[test]
+    fn a_later_servers_schema_is_made_of_what_reads() {
+        for (ty, more, want, unread) in [
+            // Its own release's, and an older one's: nothing left out.
+            (
+                "text",
+                r#","index":"text(k1=0.9, b=4, prefix=2)""#,
+                "text @text(k1=0.9, b=1)",
+                "",
+            ),
+            (
+                "text",
+                r#","index":"unique","required":true"#,
+                "text required @hash",
+                "",
+            ),
+            // A type is json, its index kept where one is over json.
+            (
+                "decimal(12, 2)",
+                r#","index":"sorted","required":true"#,
+                "json required @sorted",
+                "the type `decimal(12, 2)` of `a`, held as json",
+            ),
+            (
+                "richtext",
+                r#","index":"text(k1=0.9, b=0.4)","nocase":true"#,
+                "json",
+                "the type `richtext` of `a`, held as json, the `nocase` of `a`, \
+                 the index `text(k1=0.9, b=0.4)` of `a`",
+            ),
+            // A setting, a flag and a value of one, the rest kept.
+            (
+                "text",
+                r#","index":"unique","also":"text(stem=en, k1=1.2, b=0.75, prefix=6, whole, accents)""#,
+                "text @hash @text(k1=1.2, b=0.75, prefix=6, accents)",
+                "the setting `stem=en` of `a`'s index, the setting `whole` of `a`'s index",
+            ),
+            (
+                "vector<2>",
+                r#","index":"hnsw(l2, m=16, ef_search=100, quant=int4)""#,
+                "vector<2> @hnsw(l2, m=16, ef_construction=200, ef_search=100)",
+                "the setting `quant=int4` of `a`'s index",
+            ),
+            // A kind, a metric, and an expiry read in part.
+            (
+                "text",
+                r#","index":"trigram(n=3)""#,
+                "text",
+                "the index `trigram(n=3)` of `a`",
+            ),
+            (
+                "text",
+                r#","index":{"kind":"trigram"}"#,
+                "text",
+                r#"the index `{"kind":"trigram"}` of `a`"#,
+            ),
+            (
+                "vector<2>",
+                r#","index":"hnsw(hamming, m=16)""#,
+                "vector<2>",
+                "the index `hnsw(hamming, m=16)` of `a`",
+            ),
+            (
+                "timestamp",
+                r#","index":"ttl(1h, grace=5m)""#,
+                "timestamp @sorted",
+                "the index `ttl(1h, grace=5m)` of `a`",
+            ),
+            (
+                "text",
+                r#","index":"sorted","collate":"de","nocase":true"#,
+                "text collate und nocase @sorted",
+                "the collation `de` of `a`",
+            ),
+            // Filled by the server where it names a default, null none.
+            (
+                "text",
+                r#","index":null,"required":true,"default":"open""#,
+                "text",
+                "",
+            ),
+            (
+                "text",
+                r#","index":null,"required":true,"default":null"#,
+                "text required",
+                "",
+            ),
+        ] {
+            let (text, left) = made(&format!(r#"{{"name":"a","type":"{ty}"{more}}}"#), "");
+            assert_eq!(text, format!("create collection t (a {want})"));
+            assert_eq!(left.join(", "), unread, "{ty}{more}");
+        }
+        // Two read each alone and not together: a second expiry, and an
+        // index over the fields of another.
+        let fields = r#"{"name":"a","type":"timestamp","index":"ttl(1h)"},{"name":"b","type":"timestamp","index":"ttl(1d)"},{"name":"c","type":"decimal","index":"hash"}"#;
+        let (text, unread) = made(
+            fields,
+            r#""sorted(a, c)","unique(b, a)","sorted(a, c desc)""#,
+        );
+        assert_eq!(
+            text,
+            "create collection t (a timestamp @sorted, b timestamp @sorted, c json @hash, \
+             @sorted(a, c), @sorted(b, a))"
+        );
+        assert_eq!(
+            unread,
+            [
+                "the index `ttl(1h)` of `a`",
+                "the index `ttl(1d)` of `b`",
+                "the type `decimal` of `c`, held as json",
+                "the index `sorted(a, c desc)`",
+            ]
+        );
+        // What no text makes of it is refused, in the parser's words.
+        let twice = r#"{"name":"t","fields":[{"name":"a","type":"text"},{"name":"a","type":"x"}]}"#;
+        let e = read(&json::parse_json(twice).unwrap()).err().unwrap();
+        assert!(e.to_string().contains("duplicate field `a`"), "{e}");
     }
 }

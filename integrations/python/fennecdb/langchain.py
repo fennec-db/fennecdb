@@ -37,7 +37,7 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStore
 
-from fennecdb import Client, FennecError, _kind, _listed, _only, _whole, placeholders
+from fennecdb import Client, FennecError, _kind, _listed, _only, _unmade, _whole, placeholders
 
 __all__ = ["FennecVectorStore"]
 
@@ -297,7 +297,7 @@ class FennecVectorStore(VectorStore):
         try:
             return self._client.query(statement, params)
         except FennecError as e:
-            if e.status == 404 and str(e).startswith("collection `"):
+            if _unmade(e, self.collection):
                 return []
             raise
 

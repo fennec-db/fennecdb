@@ -1132,6 +1132,37 @@ function streamOf(signal, pieces, more, ms) {
   return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
+// Rows of another schema than the replica's have it read the server's again:
+// at once the first time, and from the second on, no seed landed between,
+// after the backoff. At the network's speed, a page a release behind its
+// server asked 207 times in 1.8 s and told no one.
+test("rows naming what the server's listing does not are asked for after a wait, and onError is told why", opts, async () => {
+  const s = await server();
+  const asked = [];
+  const told = [];
+  const db = await open(s.url, {
+    onError: (e) => told.push(e.message),
+    fetch: async (u, init) => {
+      if (String(u).includes('/changes')) return streamOf(init.signal, ['event: seed\ndata: {"seq":1,"rows":[{"id":1,"key":"a","_at":7}]}\n\n']);
+      // The fourth is never answered: what was told until then is told.
+      if (String(u).endsWith('/collections') && asked.push(performance.now()) === 4) return never(init.signal);
+      return fetch(u, init);
+    },
+  });
+  try {
+    await until(() => asked.length === 4, 'asked after its second wait');
+    const waits = asked.slice(1).map((at, i) => at - asked[i]);
+    // A timer fires within a millisecond before its time.
+    assert.ok(waits[1] >= 249 && waits[2] >= 499, `waited ${waits} ms`);
+    const why = '`tasks` is asked for again after a wait: its rows name `_at`, which the server did not list';
+    assert.deepEqual(told, [why, why]);
+    assert.equal(db.status()[0].seeded, false);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
 test("a replica's stream that keeps coming stays open past its bound: its clock starts again at each piece", opts, async () => {
   const s = await server();
   let opens = 0;
@@ -1392,6 +1423,226 @@ test('a tab joining before the leader is seeded is not left hanging', opts, asyn
   } finally {
     a.close();
     b.close();
+    s.close();
+  }
+});
+
+// The leader's rows reach every tab, the one that opens too, before it has read
+// the server's collections, as they always do here: with no collection to land
+// in, they told `onError` "not found: collection `tasks`" in every second tab
+// of a page as it opened.
+test('a second tab is told nothing as it opens, and asks for its rows once it can hold them', opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  const Channel = globalThis.BroadcastChannel;
+  const wait = globalThis.setTimeout;
+  let name;
+  let handed;
+  const early = new Promise((r) => (handed = r));
+  globalThis.BroadcastChannel = class extends Channel {
+    constructor(n) {
+      super(n);
+      name = n;
+    }
+    set onmessage(f) {
+      super.onmessage = (e) => {
+        f(e);
+        if (e.data.t === 'seed') handed();
+      };
+    }
+  };
+  // The hello repeated every 400 ms, which brought the rows before, never comes.
+  globalThis.setTimeout = (f, ms, ...args) => (ms === 400 ? { unref() {} } : wait(f, ms, ...args));
+  const told = [];
+  let a;
+  let b;
+  let old;
+  try {
+    a = await open(s.url, { leader: 'auto', locks });
+    await a.ready();
+    b = await open(s.url, {
+      leader: 'auto',
+      locks,
+      onError: (e) => told.push(e.message),
+      // A tab of an earlier release asks for every shape's rows as it opens.
+      fetch: async (u, init) => {
+        if (String(u).endsWith('/collections')) {
+          old = new Channel(name);
+          old.postMessage({ t: 'hello' });
+          await early;
+        }
+        return fetch(u, init);
+      },
+    });
+    await until(() => b.status()[0].seeded, 'its rows, asked for once it can hold them', 30_000);
+    assert.deepEqual(told, []);
+    assert.deepEqual((await b.from('tasks').order('key').rows()).map((r) => r.title), ['one', 'two']);
+    assert.equal(b.status()[0].leader, false, 'fed by the first');
+  } finally {
+    globalThis.BroadcastChannel = Channel;
+    globalThis.setTimeout = wait;
+    old?.close();
+    a?.close();
+    b?.close();
+    s.close();
+  }
+});
+
+// The leader posts the rows a hello asks for to every tab. Said every 400 ms by
+// a tab with a collection it could not make, it was every shape's each time.
+test('a second tab asks the leader for the rows it has room for and none of, and for nothing while there are none', opts, async () => {
+  const s = await server();
+  await s.run('create collection notes (key text @unique, body text)');
+  await s.run('put notes {key: "n", body: "red fox"}');
+  const locks = fakeLocks();
+  const Channel = globalThis.BroadcastChannel;
+  const wait = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const said = [];
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage(m) {
+      if (m.t === 'hello' || m.t === 'seed') said.push(`${m.t} ${m.c}`);
+      super.postMessage(m);
+    }
+  };
+  // The hello said again every 400 ms runs as it is asked to (`due`), counted.
+  const waiting = new Set();
+  globalThis.setTimeout = (f, ms, ...args) => {
+    if (ms !== 400) return wait(f, ms, ...args);
+    const t = { f, unref() {} };
+    waiting.add(t);
+    return t;
+  };
+  globalThis.clearTimeout = (t) => waiting.delete(t) || clear(t);
+  const due = async () => {
+    for (const t of [...waiting]) if (waiting.delete(t)) t.f();
+    await new Promise((r) => wait(r, 20));
+  };
+  const shapes = [{ collection: 'tasks', where: { status: 'open' }, key: 'key' }, { collection: 'notes', key: 'key' }];
+  let listed = false;
+  let a;
+  let b;
+  try {
+    a = await open(s.url, { leader: 'auto', locks, shapes });
+    await until(() => said.length === 2, 'its own seeds, told to every tab');
+    said.length = 0;
+    b = await open(s.url, {
+      leader: 'auto',
+      locks,
+      shapes,
+      onError: () => {},
+      // `notes` is not listed yet for the second tab: a node behind the first's.
+      fetch: async (u, init) => {
+        const r = await fetch(u, init);
+        if (listed || !String(u).endsWith('/collections')) return r;
+        return Response.json((await r.json()).filter((c) => c.name !== 'notes'));
+      },
+    });
+    const seeded = () => b.status().filter((x) => x.seeded).map((x) => x.collection);
+    await until(() => seeded().includes('tasks'), 'the rows it has room for', 30_000);
+    assert.deepEqual(said, ['hello tasks', 'seed tasks']);
+    for (let i = 0; i < 5; i++) await due();
+    assert.deepEqual(said, ['hello tasks', 'seed tasks'], 'nothing for a collection it cannot make');
+    listed = true;
+    b.setOnline(true);
+    await until(() => seeded().length === 2, 'the rows of the one made since', 30_000);
+    assert.deepEqual(said.slice(2), ['hello notes', 'seed notes']);
+    for (let i = 0; i < 5; i++) await due();
+    assert.equal(said.length, 4, 'nothing once it holds them all');
+    assert.deepEqual((await b.from('notes').rows()).map((r) => r.body), ['red fox']);
+    assert.equal(b.status()[0].leader, false, 'fed by the first');
+  } finally {
+    globalThis.BroadcastChannel = Channel;
+    globalThis.setTimeout = wait;
+    globalThis.clearTimeout = clear;
+    a?.close();
+    b?.close();
+    s.close();
+  }
+});
+
+// An older client kept no word of what it made a collection of (`_sync_schema`),
+// so nothing tells a listing that says the same: it is made again, and once.
+// The native core's is crates/fennec-abi/tests/sync.rs's.
+test('a replica an older client wrote has its collections made again once, at its next seed', opts, async () => {
+  const s = await server();
+  const local = await Fennec.open(wasm);
+  const asked = [];
+  // A resume is answered by a seed, as one past the server's change ring is.
+  const seeded = (u, init) => {
+    asked.push(new URL(u).pathname + (String(u).includes('since=') ? '?since' : ''));
+    return fetch(String(u).replace(/&since=\d+/, ''), init);
+  };
+  const again = async (asks, priority) => {
+    asked.length = 0;
+    const db = await open(s.url, { local, fetch: seeded });
+    try {
+      await until(() => asked.length >= asks && local.run('get _sync_schema').rows?.[0]?.sure, 'the listing looked at', 30_000);
+      await s.run("set tasks {priority: $1} where key = 'b'", [priority]);
+      await until(async () => (await db.from('tasks').where({ key: 'b' }).first())?.priority === priority, 'a change after it', 30_000);
+      return [...asked];
+    } finally {
+      db.close();
+    }
+  };
+  try {
+    const db = await open(s.url, { local });
+    await db.ready();
+    db.close();
+    local.run('drop collection _sync_schema');
+    const resumed = ['/tasks/changes?since', '/collections'];
+    assert.deepEqual(await again(4, 7), [...resumed, '/tasks/changes', '/collections'], 'made again, its own seed looked at too');
+    assert.deepEqual(await again(2, 8), resumed, 'looked at, and left as it is');
+  } finally {
+    local.close();
+    s.close();
+  }
+});
+
+// The leader finds by the listing alone what no stream told it, so nothing told
+// the tabs it feeds either: their `match` was refused beside one whose ran.
+test('an index made between the listing and the stream reaches the tab that leads and the one that follows', opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  let next = null;
+  const asked = { a: 0, b: 0 };
+  // As a migration's second statement does, it lands once the first had the listing read again.
+  const by = (tab) => async (u, init) => {
+    const r = await fetch(u, init);
+    if (!String(u).endsWith('/collections')) return r;
+    asked[tab]++;
+    const body = await r.text();
+    if (next) {
+      const q = next;
+      next = null;
+      await s.run(q);
+    }
+    return new Response(body, { status: r.status });
+  };
+  const a = await open(s.url, { leader: 'auto', locks, fetch: by('a') });
+  let b;
+  try {
+    await a.ready();
+    b = await open(s.url, { leader: 'auto', locks, fetch: by('b') });
+    await b.ready();
+    assert.deepEqual(asked, { a: 1, b: 1 });
+    next = 'create index on tasks (title) @text';
+    await s.run('alter collection tasks add field due int');
+    const found = (db) => {
+      try {
+        return db.local.run(`get tasks match title 'two' select key`).rows?.length === 1;
+      } catch {
+        return false;
+      }
+    };
+    await until(() => found(a) && found(b), 'the index in both', 30_000);
+    await until(() => a.status()[0].seeded && a.status()[0].connected, 'the stream open again', 30_000);
+    await s.run("set tasks {title: 'second', due: 7} where key = 'b'");
+    await until(async () => (await b.from('tasks').where({ key: 'b' }).first())?.due === 7, 'a change after it', 30_000);
+    assert.deepEqual(asked, { a: 4, b: 1 }, 'the change, its seed and the seed of the collection made again; the tab that follows asks nothing');
+  } finally {
+    a.close();
+    b?.close();
     s.close();
   }
 });
@@ -2596,6 +2847,14 @@ test("tabs that move to their account's election are seeded again by its leader"
   const s = await server();
   const locks = fakeLocks();
   const token = fakeJwt({ sub: 'alice', exp: 1 });
+  const hellos = [];
+  const Channel = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage(msg) {
+      if (msg.t === 'hello') hellos.push(msg.c);
+      super.postMessage(msg);
+    }
+  };
   const m = await open(s.url, { leader: 'auto', locks, token });
   await m.ready();
   const l = await open(s.url, { leader: 'auto', locks, persist: 'tabs' });
@@ -2613,7 +2872,10 @@ test("tabs that move to their account's election are seeded again by its leader"
       await until(async () => (await t.from('tasks').where('key', 'z').first())?.title === 'missed', `${name} was seeded by alice's leader`);
     }
     assert.deepEqual([m, l, f].map((t) => t.status()[0].leader), [true, false, false]);
+    // The leader that moved asked who leads there, and had no tab posted rows for it.
+    assert.ok(hellos.some((c) => c?.length === 0) && hellos.every(Array.isArray), JSON.stringify(hellos));
   } finally {
+    globalThis.BroadcastChannel = Channel;
     m.close();
     l.close();
     f.close();
@@ -3757,6 +4019,13 @@ test('connect compares, and migrates only when asked', opts, async () => {
     assert.deepEqual(await s.run('get _migrations select n, text'), [{ n: 1, text: 'alter collection tasks rename field title to name' }]);
     await connect(s.url, { schema: { tasks: renamed }, migrations, migrate: true });
     assert.equal((await s.run('get _migrations count'))[0].count, 1);
+    // Rows the code's schema cannot hold: the server's words, no plan's.
+    await s.run('create collection users (email text)');
+    await s.run('put users [{email: "a@b.c"}, {email: "a@b.c"}]');
+    await assert.rejects(connect(s.url, { schema: { tasks: renamed, users: fennecTable('users', { email: text().unique() }) }, migrations, migrate: true }), {
+      status: 409,
+      message: /^`users.email` cannot be unique: /,
+    });
   } finally {
     s.close();
   }
@@ -4608,6 +4877,98 @@ test('a held claim over HTTP takes the job enqueued meanwhile, and a signal give
 // measures every vector as `exact` does.
 const liteWasm = await readFile(new URL('./fennec-lite.wasm', import.meta.url)).catch(() => null);
 needs(['web/fennec-lite.wasm', liteWasm, 'make wasm-lite']);
+
+// Each tab has an `onError` of its own: the one that leads reads the server's
+// schema, and hands it to the tabs that follow.
+test("a tab that follows is told what its collection is kept without, and one its onError closes nothing more", opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  // `due` as a later server lists it.
+  const later = async (u, init) => {
+    const r = await fetch(u, init);
+    if (!String(u).endsWith('/collections')) return r;
+    const as = (f) => (f.name === 'due' ? { ...f, type: 'decimal(12, 2)' } : f);
+    return Response.json((await r.json()).map((c) => ({ ...c, fields: c.fields.map(as) })));
+  };
+  const told = [[], [], []];
+  const tabs = [];
+  let opened;
+  const isOpen = new Promise((r) => (opened = r));
+  try {
+    for (const heard of told.slice(0, 2)) {
+      tabs.push(await open(s.url, { leader: 'auto', locks, fetch: later, onError: (e) => heard.push(e.message) }));
+      await tabs.at(-1).ready();
+    }
+    await s.run('alter collection tasks add due json');
+    await until(() => told[0].length && told[1].length, 'told in both tabs', 30_000);
+    tabs.push(
+      await open(s.url, {
+        leader: 'auto',
+        locks,
+        fetch: async (u, init) => {
+          if (!String(u).endsWith('/collections')) return fetch(u, init);
+          await isOpen;
+          return Response.json([]);
+        },
+        onError: (e) => {
+          told[2].push(e.message);
+          tabs[2].close();
+        },
+      }),
+    );
+    opened();
+    await until(() => told[2].length, 'told of a collection not listed', 30_000);
+    await new Promise((r) => setImmediate(r));
+    const said =
+      "`tasks` is kept without what this client does not read of its server's schema: " +
+      'the type `decimal(12, 2)` of `due`, held as json; a release of the app with a later client reads it';
+    assert.deepEqual(told, [[said], [said], ['the server has no `tasks` collection']]);
+  } finally {
+    for (const t of tabs) t.close();
+    s.close();
+  }
+});
+
+const minWasm = await readFile(new URL('./fennec-min.wasm', import.meta.url)).catch(() => null);
+needs(['web/fennec-min.wasm', minWasm, 'make wasm-min']);
+
+// A module made without a feature reads its words and refuses them as they
+// run: a page of one synced nothing from a server with one collated field.
+test('a module made without collations keeps a collection of what it reads, and is told once what it does not', { ...opts, skip: skip || (minWasm ? false : 'no web/fennec-min.wasm (make wasm-min)') }, async () => {
+  const s = await server();
+  await s.run('create collection names (key text @unique, name text collate tr nocase @sorted, at timestamp)');
+  const told = [];
+  let db;
+  try {
+    db = await sync({
+      url: s.url,
+      local: await Fennec.open(minWasm),
+      leader: false,
+      shapes: [{ collection: 'names', key: 'key' }],
+      onError: (e) => told.push(e.message),
+      fetch: async (u, init) => {
+        if (!String(u).includes('/changes')) return fetch(u, init);
+        // In parts, which a collated field's data is fetched for: there is none for this module.
+        return streamOf(init.signal, [
+          'event: seed\ndata: {"seq":1,"rows":[{"id":1,"key":"a","name":"Ali"}],"more":true}\n\n',
+          'event: seed\ndata: {"seq":1,"part":1,"rows":[{"id":2,"key":"b","name":"Çiğdem"}]}\n\n',
+        ]);
+      },
+    });
+    await until(() => db.status()[0].seeded, 'its rows', 30_000);
+    const said =
+      "`names` is kept without what this client does not read of its server's schema: " +
+      'the collation `tr` of `name`, the `nocase` of `name`; a release of the app with a later client reads it';
+    assert.deepEqual(told, [said]);
+    assert.equal(db.status()[0].error, said, 'the status says it until the next');
+    await db.from('names').insert({ key: 'c', name: 'Zeynep' });
+    assert.deepEqual((await db.from('names').order('key').rows()).map((r) => r.name), ['Ali', 'Çiğdem', 'Zeynep']);
+    assert.equal(db.local.schemas().find((x) => x.name === 'names').fields[1].index, 'sorted');
+  } finally {
+    db?.close();
+    s.close();
+  }
+});
 
 test('sync opens the full module by default, and the module it is given', { ...opts, skip: skip || (liteWasm ? false : 'no web/fennec-lite.wasm (make wasm-lite)') }, async () => {
   const s = await server();

@@ -82,7 +82,11 @@ makes changes at a time. Failover is never guessed.</p>
 it byte for byte — the original target, not a re-encoding of it. An answer with
 a length is read and passed back on a kept-alive connection; one without is a
 subscription, copied as it arrives until either side closes, so the stream
-format lives in one place, the node.</p>
+format lives in one place, the node. A proxy between the router and a node, a
+service mesh's among them, puts such an answer into chunks
+(<code>Transfer-Encoding: chunked</code>): the router takes them off and passes
+each piece on as it comes. An answer in any other transfer coding is a
+<code>502</code> that names it.</p>
 
 <p>Connections to a node are kept and reused, and each is looked at before a
 request goes out on it: one the node closed for its silence
