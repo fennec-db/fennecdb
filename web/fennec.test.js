@@ -1575,6 +1575,53 @@ test('a batch is refused a value no line of it names, and none of it is made', {
   assert.deepEqual(db.rows('get docs select name, n'), [{ name: 'a', n: 7 }]);
 });
 
+test('a batch is one block over a module of before, and one an older client begins may share its list', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const instantiate = WebAssembly.instantiate;
+  const ops = [];
+  /** `fennec.js` over a module whose `fennec_block` is `block(real, handle, op)`. */
+  const over = async (block) => {
+    WebAssembly.instantiate = async (src, imports) => {
+      const { exports } = await instantiate(src, imports).then((made) => made.instance ?? made);
+      const real = (handle, op) => ops.push(op) && exports.fennec_block(handle, op);
+      return { instance: { exports: { ...exports, fennec_block: (handle, op) => block(real, handle, op) } } };
+    };
+    try {
+      return await Fennec.open(wasm);
+    } finally {
+      WebAssembly.instantiate = instantiate;
+    }
+  };
+  const list = ['a', 'b', 30];
+  const transfer = [
+    ['set accounts {balance: balance - $3} where name = $1 require 1', list],
+    ['set accounts {balance: balance + $3} where name = $2 require 1', list],
+  ];
+  const nobody = ['set accounts {balance: 0} where name = $1 require 1', ['nobody']];
+  // As 1.0.0-rc.1's module takes a number past 2, which puts back and says
+  // nothing: the batch is begun with 0 then, as that release's client begins
+  // one, and its lines may be handed what they do not name.
+  const db = await over((real, handle, op) => real(handle, op > 2 ? 2 : op));
+  db.run('create collection accounts (name text @unique, balance int)');
+  db.run('put accounts [{name: "a", balance: 100}, {name: "b", balance: 0}]');
+  ops.length = 0;
+  const { results } = await db.batch(transfer);
+  assert.deepEqual([ops.splice(0), results], [[2, 0, 1], [{ affected: 1 }, { affected: 1 }]]);
+  // Whole or not at all.
+  const e = await db.batch([...transfer, nobody]).catch((x) => x);
+  assert.match(e.message, /wrote 0 rows, and requires 1/);
+  assert.deepEqual([e.at, e.completed], [2, 0]);
+  assert.deepEqual(db.rows('get accounts order name').map((r) => r.balance), [70, 30]);
+  db.close();
+  // Over its own, one number begins it.
+  const own = await over((real, handle, op) => real(handle, op));
+  own.run('create collection accounts (name text @unique, balance int)');
+  ops.length = 0;
+  await own.batch([['insert accounts {name: $1}', ['a']]]);
+  assert.deepEqual(ops, [5, 1]);
+  own.close();
+});
+
 test('a require that says why is refused with its reason, in the module and over HTTP', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const db = await Fennec.open(wasm);

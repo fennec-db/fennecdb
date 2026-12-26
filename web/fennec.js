@@ -127,10 +127,10 @@ let emptied;
 /** The ints past 2^53 a database's module read (`Fennec`'s static block). */
 let met;
 /**
- * A block of a database's statements begun (0), landed (1) or put back (2);
- * a batch's read and not run (3), or run with values to spare (4), ended by 2
- * (`Fennec`'s static block, `fennec_block`): `batch`'s, and what lands a
- * sync's seed in parts as one.
+ * A block of a database's statements begun (0; 5, each held to its own list),
+ * landed (1) or put back (2); a batch's read and not run (3), or run with
+ * values to spare (4), ended by 2 (`fennec_block`): `batch`'s, and what lands
+ * a sync's seed in parts as one.
  */
 let block;
 /** Whether a database's module stopped (`Fennec`'s static block). */
@@ -734,7 +734,8 @@ export class Fennec {
   /** The statements in this task -- nothing comes between them -- in a block (`fennec_block`) unless `whole` is false, `shared` where their lists were looked at. */
   #batch(list, whole, shared) {
     let results;
-    if (whole) block(this, 0);
+    // A module from before this puts back under 5, and says nothing.
+    if (whole && !block(this, 5).asks) block(this, 0);
     try {
       if (shared) block(this, 4);
       results = inOrder(list, !whole, (sql, params) => {
