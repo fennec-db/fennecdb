@@ -1250,6 +1250,24 @@ test('rows whose keys were written to fall together cost what any others do', { 
   assert.equal(new Set(drawn.calls.map((c) => c.result.join())).size, 4);
 });
 
+// One user's rows are one key's. In one list, each deleted moved all after it:
+// 250 000 took a module 6 s, and 50 ms without the index.
+test('the rows of one key are deleted in the time their number says', { skip }, async () => {
+  const took = async (index) => {
+    const db = await Fennec.open(wasm, { memory: 64 << 20 });
+    db.run(`create collection t (owner text${index})`);
+    const rows = Array.from({ length: 10_000 }, () => ({ owner: 'ann' }));
+    for (let i = 0; i < 25; i++) db.run('insert t $1', [rows]);
+    assert.equal(text(db.request('query', line('get t where owner = "ann" count')).body), '[{"count":250000}]');
+    const from = performance.now();
+    assert.equal(text(db.request('query', line('del t where owner = "ann"')).body), '{"affected":250000}');
+    return performance.now() - from;
+  };
+  const long = 10 * (await took('')) + 2_000;
+  const ms = await took(' @hash');
+  assert.ok(ms < long, `${Math.round(ms)} ms, where ten times those under no index and two seconds are ${Math.round(long)}`);
+});
+
 describe('what a database is held to', { skip }, () => {
   test('the bytes of a read\'s answer: as --http-max-answer-bytes, each side of it', async () => {
     const most = 2000;

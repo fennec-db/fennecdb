@@ -179,7 +179,9 @@ children no longer sort them, and the maps a group's or a facet value's
 number is kept in are of the index's own type (`Bucket::one`): through
 `flatten` and a second map type the change was 1.3 KB brotli of the
 browser module. Its buckets stay one sorted list (the runs `cfg`'d out,
-a removal a `memmove` of the rest): 390 bytes, 0.4 KB brotli.
+a removal a `memmove` of the rest): 390 bytes, 0.4 KB brotli. A Durable
+Object's module has the runs, any user's rows sharing a key there
+([js-client.md](js-client.md#an-objects-own-module)).
 
 ## Sharded tables
 

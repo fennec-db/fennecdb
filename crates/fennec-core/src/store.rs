@@ -1065,9 +1065,9 @@ impl IdIndex {
     #[inline(never)]
     fn order(&self) -> &Order {
         let o = self.order.get_or_init(|| {
-            // In the browser module, room for the ids that come after:
+            // In a page's module, room for the ids that come after:
             // [`Self::ordered`] never grows the list there.
-            let more = match cfg!(target_arch = "wasm32") {
+            let more = match cfg!(all(target_arch = "wasm32", not(feature = "statements"))) {
                 true => self.sparse.len() / 16 + 16,
                 false => 0,
             };
@@ -1096,12 +1096,12 @@ impl IdIndex {
         let last = added && o.ids.last().is_none_or(|l| l < id);
         let idle = o.idle.get_mut();
         *idle += !last as usize;
-        // The browser module's is one list, all of it after `id` moved: a
-        // few moves are its sort. And past its room, grown by doubling, the
+        // A page's module has one list, all of it after `id` moved: a few
+        // moves are its sort. And past its room, grown by doubling, the
         // module would trap where it has none.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
         let keep = *idle <= (o.ids.len() / 16).min(16) && !(added && o.ids.full());
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         let keep = *idle <= o.ids.len() / 16;
         match (keep, added) {
             (false, _) => drop(self.order.take()),

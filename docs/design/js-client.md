@@ -1517,10 +1517,11 @@ names of a body (`query::Met`) and the words of a search read by `prefix` or
 900 KB, took 2.2 s, as many names no request has 4.9 s, and 50 000 words, which a
 call's budget lets through, 2.5 s; 9, 12 and 31 ms now, for 7 046 bytes.
 
-What stays a page's is speed alone: a `@hash` value's ids are one list here
-(`Bucket`), where a server cuts them into runs, so 45 000 of the 50 000 rows of one
-key are deleted in 0.2 s, 16 ms without the index, and twice the rows take four
-times as long.
+*A key's rows are in runs here too* (`Bucket`,
+[indexes.md](indexes.md#hash-buckets)), since a user's rows share a key: in one
+list, as a page keeps them, each row deleted moved all after it: 90 000 of 100 000
+took 0.7 s, and 360 000 of 400 000 11. In runs they take 42 and 170 ms, for 3 894
+bytes; written, counted and read they cost what they did.
 
 *Claims.* With `claims` -- of a token its host has verified -- a body is one
 `call <name> $1`, or `call <name>`, and runs with them; anything else is a 403,
