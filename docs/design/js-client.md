@@ -1439,7 +1439,7 @@ taking an instance already made), 372 bytes of 346 768, 89 under brotli. In the
 crates it is `cfg(all(target_arch = "wasm32", feature = "statements"))`,
 which no other build is, and the page's module holds none of it: built from
 one path before and after, the two are one file but for the line numbers of the
-panics below what the shared sources gained, 359 of them in 927 001 bytes: the
+panics below what the shared sources gained, 365 of them in 927 001 bytes: the
 code and every other section are the same to the byte.
 
 *Why the body goes in and the answer comes out.* An object that parsed a
@@ -1455,7 +1455,7 @@ order is asked of (`Database::kinds_held`), each called where a server calls it;
 buffers under a server's locks, with its headers, spans and counts, on paths
 held to instructions an op. So `object.rs` writes the envelope again, and
 `parity.test.js` sends one list of requests to a real `fennec-server` and to
-the module and compares every status and every byte: 1 098 requests by hand, and
+the module and compares every status and every byte: 1 111 requests by hand, and
 statements written by a seed (`SEED`, `ROUNDS`; 24 seeds of 600 before it was
 committed). An answer, a refusal or a limit either side gains is a case there.
 
@@ -1493,6 +1493,20 @@ drew a value of another field's kind now and then, and reading for its like the
 others. After them 48 000 filters over every kind of index, and 24 000 beside
 `match`, `near` and `lookup`, were answered as a server answers them. A path the
 engine comes to keep natively alone owes the question.
+
+*Its maps hash by a number its host draws* (`maps::keyed`). wasm32 has no
+randomness, so a page's module hashes by a turn and a multiply that anyone can
+work out: its rows are its own user's. An object's rows and searches are its
+callers', and keys that share that hash are found by the thousand a second.
+50 000 rows of them under a `@hash` field, 1.4 MB, were each told from every
+other: 1.7 s for the last thousand written, and 14 s for the first read after
+every opening, whoever asked it, where as many others take 24 ms; four times the
+rows would take sixteen times as long, past what an object may run. So the host
+hands sixteen random bytes over before anything is opened (`fennec_bound`), and
+each index, group, `lookup` and list of words hashes by std's SipHash begun with
+them, as a server's do by keys of their own: 19 ms. It is 1 240 bytes; a row by its
+key takes 5.2 us where it took 5.0, one written 10.8 where 10.5, 1 000 groups of
+20 000 rows 9% more, and the index of as many keys is built in 5.8 ms, not 5.4.
 
 *Claims.* With `claims` -- of a token its host has verified -- a body is one
 `call <name> $1`, or `call <name>`, and runs with them; anything else is a 403,
@@ -1709,8 +1723,8 @@ A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 333 912 bytes, 582 701 as gzip and 483 752 as brotli,
-against 927 001, 386 412 and 319 187 of the page's: named statements, a
+*What it weighs.* 1 336 993 bytes, 584 131 as gzip and 484 451 as brotli,
+against 927 001, 386 412 and 319 176 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its
 host makes, the page's at 1.2. Compiled in 1.7 ms and opened in 1.1, the page's

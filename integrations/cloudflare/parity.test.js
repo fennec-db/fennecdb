@@ -1151,6 +1151,41 @@ describe('a caller with claims', { skip }, () => {
   });
 });
 
+// A user who may write rows writes their keys. Under a hash everybody knows
+// (`Fx`, maps.rs) these are one, and each is told from every other in turn:
+// 50 000 took the first read after an opening 14 s, where others take 24 ms.
+// A module hashes by a number its host draws, another each time.
+test('rows whose keys were written to fall together cost what any others do', { skip }, async (t) => {
+  const drawn = t.mock.method(crypto, 'getRandomValues').mock;
+  const M = 2n ** 64n - 1n;
+  const turned = (h) => ((h << 5n) | (h >> 59n)) & M;
+  const mixed = (h, word) => ((turned(h) ^ word) * 0x517cc1b727220a95n) & M;
+  // A key of 24 bytes: the tag of bytes, their length, six of `i`'s, eight of
+  // none, and the eight that bring every key's hash to one.
+  const written = (i) => {
+    const words = [5n | 22n << 8n | BigInt(i) << 16n, 0n];
+    words.push(turned(words.reduce(mixed, mixed(0n, 24n))) ^ 1n);
+    return words.flatMap((w) => Array.from({ length: 8 }, (_, at) => Number(w >> BigInt(8 * at) & 255n))).slice(2);
+  };
+  const others = (i) => written(i).map((b, at) => (at < 14 ? b : (b * 31 + i * 7 + at) % 256));
+  const took = async (key) => {
+    const db = await Fennec.open(wasm, { memory: 64 << 20 });
+    db.run('create collection t (k bytes @hash)');
+    const rows = Array.from({ length: 40_000 }, (_, i) => ({ k: key(i) }));
+    for (let at = 0; at < rows.length; at += 1000) db.run('insert t $1', [rows.slice(at, at + 1000)]);
+    const again = await Fennec.open(wasm, { memory: 64 << 20 });
+    again.load(db.snapshot());
+    const from = performance.now();
+    assert.equal(text(again.request('query', line('get t where k = $1 count', JSON.stringify([key(39_999)]))).body), '[{"count":1}]');
+    return performance.now() - from;
+  };
+  const long = 10 * (await took(others)) + 2_000;
+  const ms = await took(written);
+  assert.ok(ms < long, `${Math.round(ms)} ms, where ten times any others' and two seconds are ${Math.round(long)}`);
+  assert.deepEqual(drawn.calls.map((c) => c.result.byteLength), [16, 16, 16, 16]);
+  assert.equal(new Set(drawn.calls.map((c) => c.result.join())).size, 4);
+});
+
 describe('what a database is held to', { skip }, () => {
   test('the bytes of a read\'s answer: as --http-max-answer-bytes, each side of it', async () => {
     const most = 2000;

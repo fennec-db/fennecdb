@@ -24,11 +24,58 @@ use std::hash::BuildHasher;
 use std::hash::{Hash, Hasher};
 
 /// What builds an index map's hashers: `Fx` in the browser and in a
-/// simulation's build, std's random keys everywhere else.
-#[cfg(any(target_arch = "wasm32", fennec_sim))]
+/// simulation's build, std's random keys everywhere else, which a Durable
+/// Object's module has of its host ([`keyed`]).
+#[cfg(any(all(target_arch = "wasm32", not(feature = "statements")), fennec_sim))]
 pub type Keys = std::hash::BuildHasherDefault<Fx>;
 #[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
 pub type Keys = std::collections::hash_map::RandomState;
+#[cfg(all(target_arch = "wasm32", feature = "statements", not(fennec_sim)))]
+pub use keyed::Keys;
+
+/// A Durable Object's hashers: std's, begun with a number its host drew, where
+/// wasm32 has none to draw and std's own keys there are the same in every
+/// module. A page's rows are its own user's; an object's callers write its rows
+/// and its searches, and keys that share a known hash are found by the thousand
+/// a second: 50 000 rows of one `@hash` key's, 1.4 MB, held the first read after
+/// every opening 14 s, where as many others hold it 24 ms.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "statements")))]
+pub mod keyed {
+    use std::hash::{BuildHasher, DefaultHasher, Hasher};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    static DRAWN: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+
+    /// Takes the number each map made from now on hashes by. Its host says it
+    /// before it opens a database: a map keeps the one it was made with.
+    pub fn draw(number: [u32; 4]) {
+        for (held, n) in DRAWN.iter().zip(number) {
+            held.store(n, Relaxed);
+        }
+    }
+
+    /// The hasher every key begins with, the number already in it.
+    #[derive(Clone)]
+    pub struct Keys(DefaultHasher);
+
+    impl Default for Keys {
+        fn default() -> Self {
+            let mut h = DefaultHasher::new();
+            for held in &DRAWN {
+                h.write_u32(held.load(Relaxed));
+            }
+            Keys(h)
+        }
+    }
+
+    impl BuildHasher for Keys {
+        type Hasher = DefaultHasher;
+        #[inline]
+        fn build_hasher(&self) -> DefaultHasher {
+            self.0.clone()
+        }
+    }
+}
 
 /// A map a derived index is built into.
 pub type Map<K, V> = HashMap<K, V, Keys>;
@@ -665,6 +712,38 @@ mod tests {
         }
         assert!(tags.iter().all(|&n| n > 30), "{tags:?}");
         assert!(buckets.iter().all(|&n| n > 80), "{buckets:?}");
+    }
+
+    /// Keys written to share one hash of `Fx`'s, which take a multiply each to
+    /// find, share none by a number a host drew: every map made under it
+    /// hashes alike, and one under another number apart.
+    #[test]
+    fn a_host_s_number_parts_the_keys_written_to_collide() {
+        let written = |i: u64| {
+            // A length and two words, then the one that brings the hash to 1.
+            let mut h = Fx::default();
+            h.write_usize(24);
+            h.write_u64(i);
+            h.write_u64(!i);
+            let last = h.0.rotate_left(5) ^ 1;
+            [i, !i, last].map(u64::to_le_bytes).concat()
+        };
+        fn all(keys: &impl BuildHasher, of: impl Fn(u64) -> Vec<u8>) -> Vec<u64> {
+            (0..1000).map(|i| keys.hash_one(of(i))).collect()
+        }
+        let few = |mut hashes: Vec<u64>| {
+            hashes.sort_unstable();
+            hashes.dedup();
+            hashes.len()
+        };
+        assert_eq!(few(all(&BuildHasherDefault::<Fx>::default(), written)), 1);
+        keyed::draw([1, 2, 3, 4]);
+        let one = all(&keyed::Keys::default(), written);
+        assert_eq!(few(one.clone()), 1000);
+        assert_eq!(all(&keyed::Keys::default(), written), one);
+        keyed::draw([1, 2, 3, 5]);
+        let another = all(&keyed::Keys::default(), written);
+        assert!(one.iter().zip(&another).all(|(a, b)| a != b));
     }
 
     /// Ids as writers give them -- one after another, a stride apart, a

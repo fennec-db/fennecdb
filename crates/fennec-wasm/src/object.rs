@@ -225,11 +225,18 @@ pub extern "C" fn fennec_hold(handle: u32, answer: f64, rows: f64, data: f64) {
 /// truly grow to, which its host makes and the module cannot ask. A write is
 /// held to the first ([`opens_again`]), a read and a compact to the second: a
 /// database that no longer opens in its own memory is compacted in a larger one,
-/// and asked by its own that compact was refused, the database left there.
+/// and asked by its own that compact was refused, the database left there. And
+/// `a` to `d`, a number drawn at random, which the module cannot draw: what its
+/// maps hash by, so that no caller can write keys that share a hash
+/// (`maps::keyed`). Said before a database is opened.
 #[no_mangle]
-pub extern "C" fn fennec_bound(bytes: f64, room: f64) {
+pub extern "C" fn fennec_bound(bytes: f64, room: f64, a: u32, b: u32, c: u32, d: u32) {
     RESERVE.bound.store(bytes as usize, Relaxed);
     RESERVE.beyond.store((room - bytes) as usize, Relaxed);
+    #[cfg(target_arch = "wasm32")]
+    fennec_core::maps::keyed::draw([a, b, c, d]);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (a, b, c, d);
 }
 
 /// What a database opened in this module begins with: held to nothing, the

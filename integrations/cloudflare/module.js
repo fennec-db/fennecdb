@@ -49,7 +49,9 @@ export async function open(wasm, { memory, room = memory, ...opts } = {}) {
   }
   // The 32 pages it begins at are the Makefile's `--initial-memory`.
   const instance = await WebAssembly.instantiate(module, { env: { memory: new WebAssembly.Memory({ initial: 32, maximum: Math.floor(room / 65536) }) } });
-  instance.exports.fennec_bound(memory, room);
+  // And a number of its own to hash by, which it cannot draw: no caller may
+  // know which keys fall together (`maps::keyed`).
+  instance.exports.fennec_bound(memory, room, ...crypto.getRandomValues(new Uint32Array(4)));
   const db = await Fennec.open(instance, opts);
   const plan = db.checkSchema.bind(db);
   return Object.assign(db, {
