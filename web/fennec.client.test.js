@@ -545,9 +545,9 @@ test('a whole number from 2^53 to 2^63 goes out as every digit of it, anything e
 });
 
 // `JSON.stringify` throws at a BigInt, "Do not know how to serialize a
-// BigInt", wherever it stood -- and where the app gave the type a `toJSON`,
-// as the snippet everyone copies does, it went out as a text, which no int
-// field takes.
+// BigInt", wherever it stood. Where the app gave the type a `toJSON`, as the
+// snippet everyone copies does, it went out as a text, which no int field
+// takes.
 test('a BigInt goes out as its digits, and one past 64 bits is refused before anything is sent', async (t) => {
   const { from, inc, raw, param, call } = await import('./builder.js');
   const { db, sent } = noted();

@@ -60,7 +60,7 @@ void main() {
       ('s3cr3t\x7f', control),
       ('s3cr3t-é', letter),
       ('s3cr3t-ş', letter),
-      ('s3cr3t ', letter),
+      ('s3cr3t\u00a0', letter),
     ]) {
       expect(() => Fennec.connect(s.url, token: token), refused(words));
       expect(() => held.token = token, refused(words));

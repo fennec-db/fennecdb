@@ -487,10 +487,10 @@ type Result struct {
 	// After takes on a replica. For an answer Replayed it is where the
 	// database stood then, which holds the write.
 	Seq uint64 `json:"-"`
-	// Replayed says the answer is the one kept for the IdempotencyKey. One
-	// of more than the 64 KB the server keeps -- the rows of a returning, or
-	// a Call's -- is an *Error of Status 200 instead: the write landed, and
-	// its rows are to be read again.
+	// Replayed says the answer is the one kept for the IdempotencyKey. Where
+	// the rows of a returning, or a Call's, were more than the 64 KB the
+	// server keeps, an *Error of Status 200 is answered instead: the write
+	// landed, and its rows are to be read again.
 	Replayed bool `json:"-"`
 }
 

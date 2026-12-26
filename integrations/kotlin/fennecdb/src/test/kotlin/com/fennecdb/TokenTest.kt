@@ -65,7 +65,7 @@ class TokenTest {
             val held = Fennec.connect(s.url, "held")
             for ((token, words) in listOf(
                 "s3cr3t\nof two lines" to control, "s3c\rr3t" to control, "s3c\u0000r3t" to control, "s3c\u001br3t" to control,
-                "s3cr3t\u007f" to control, "s3cr3t-é" to letter, "s3cr3t-ş" to letter, "s3cr3t " to letter,
+                "s3cr3t\u007f" to control, "s3cr3t-é" to letter, "s3cr3t-ş" to letter, "s3cr3t\u00a0" to letter,
             )) {
                 refused(words) { Fennec.connect(s.url, token) }
                 refused(words) { held.setToken(token) }

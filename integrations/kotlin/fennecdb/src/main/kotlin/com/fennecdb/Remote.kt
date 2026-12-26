@@ -164,10 +164,10 @@ class FennecRemote private constructor(
      * as their `Idempotency-Key`: sent again after a timeout, a write is
      * answered as it was the first time and not made twice. One key a write:
      * the same key with another request is refused (status 422). The server
-     * keeps an answer of 64 KB: past them a statement sent again throws, its
-     * [FennecException.status] 200 -- it landed, and the rows its `returning`
-     * asked for, or a call's, are to be read again -- and a batch has no
-     * results ([BatchAnswer.note]).
+     * keeps an answer of 64 KB. Past them a statement sent again throws, its
+     * [FennecException.status] 200: it landed, and the rows its `returning`
+     * asked for, or a call's, are to be read again. A batch sent again has no
+     * results then ([BatchAnswer.note]).
      *
      * ```kotlin
      * db.withIdempotencyKey(orderId).from("orders").insert(order)
@@ -319,10 +319,10 @@ class FennecRemote private constructor(
     /**
      * What [batch] answers: each statement's answer in order, the change the
      * batch left the database at, whether the answer is the one kept for its
-     * idempotency key ([replayed]), and [note]: the server's words where a
-     * batch sent again under its key landed the first time, and its answer
-     * was more than the 64 KB kept -- [results] is empty then, however many
-     * statements ran -- null otherwise.
+     * idempotency key ([replayed]), and [note], null but where a batch sent
+     * again under its key landed the first time and its answer was more than
+     * the 64 KB kept: the server's words then, [results] empty however many
+     * statements ran.
      */
     data class BatchAnswer(
         val results: List<Answer>,

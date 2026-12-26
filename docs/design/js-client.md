@@ -132,10 +132,10 @@ JavaScript's and Go's `batch` as no results, .NET's as a
 `KeyNotFoundException` for the `ok` it lacks, a `returning` as one row
 holding the note (Python, Go, .NET) or as no rows. So a caller reading
 `results[1].rows` broke on the retry alone, the one time nobody tests.
-Every SDK's batch hands the note over now, `note` beside its empty results
--- a bulk load reads no answer, and one that landed must not fail for one --
-and a statement's is an error of status 200 whose words say that the write
-landed, since the rows it was sent for are not there. Read where the answer
+Every SDK's batch hands the note over now, `note` beside its empty results,
+since a bulk load reads no answer and one that landed must not fail for one.
+A statement's is an error of status 200 whose words say that the write
+landed, as the rows it was sent for are not there. Read where the answer
 says it is a replay (`Idempotent-Replayed`), so no other answer is looked
 at. `Rows<P, {}>`
 carries `facets?: Facets`: a `let` keeps its declared type, so a facet

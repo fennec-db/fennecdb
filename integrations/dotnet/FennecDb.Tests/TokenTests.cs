@@ -91,7 +91,7 @@ public sealed class TokenTests
     [InlineData("s3cr3t\u007f", Control)]
     [InlineData("s3cr3t-é", Letter)]
     [InlineData("s3cr3t-ş", Letter)]
-    [InlineData("s3cr3t ", Letter)]
+    [InlineData("s3cr3t\u00a0", Letter)]
     public void ATokenNoRequestCarriesIsRefusedWhereItIsGivenAndNeverShown(string token, string words)
     {
         var e = Assert.Throws<ArgumentException>(() => new FennecClient("http://127.0.0.1:1", new() { Token = token }));

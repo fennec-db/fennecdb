@@ -246,11 +246,11 @@ class FennecRemote {
   /// as their `Idempotency-Key`: sent again after a timeout, a write is
   /// answered as it was the first time and not made twice. One key a write:
   /// the same key with another request is refused (status 422). The server
-  /// keeps an answer of 64 KB: past them a statement sent again throws, its
-  /// [FennecException.status] 200 -- it landed, and the rows its `returning`
-  /// asked for, or a call's, are to be read again -- and a batch has no
-  /// results ([BatchAnswer.note]). It shares this connection's token, `seq`
-  /// and connections.
+  /// keeps an answer of 64 KB. Past them a statement sent again throws, its
+  /// [FennecException.status] 200: it landed, and the rows its `returning`
+  /// asked for, or a call's, are to be read again. A batch sent again has no
+  /// results then ([BatchAnswer.note]). It shares this connection's token,
+  /// `seq` and connections.
   ///
   /// ```dart
   /// await db.withIdempotencyKey(orderId).from('orders').insert(order);

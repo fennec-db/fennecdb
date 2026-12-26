@@ -188,10 +188,10 @@ public sealed partial class FennecClient : IDisposable
 
     /// <summary>A copy whose writes carry the key: sent again after a timeout, a write is answered as the first
     /// time and not made twice (<see cref="ExecResult.Replayed"/>). One key per write; the same key with another
-    /// request is a 422, and an empty one a 400. The server keeps an answer of 64 KB: past them a statement sent
-    /// again is a <see cref="FennecException"/> whose <see cref="FennecException.Status"/> is 200 -- it landed, and
-    /// the rows its <c>returning</c> asked for, or a call's, are to be read again -- and a batch has no results
-    /// (<see cref="BatchResult.Note"/>).</summary>
+    /// request is a 422, and an empty one a 400. The server keeps an answer of 64 KB. Past them a statement sent
+    /// again is a <see cref="FennecException"/> whose <see cref="FennecException.Status"/> is 200: it landed, and
+    /// the rows its <c>returning</c> asked for, or a call's, are to be read again. A batch sent again has no results
+    /// then (<see cref="BatchResult.Note"/>).</summary>
     public FennecClient WithIdempotencyKey(string key) => new(this, _after, key, _wait, _read);
 
     /// <summary>A copy whose <c>set</c> and <c>del</c> statements -- <see cref="ExecAsync"/>, a batch's, the
