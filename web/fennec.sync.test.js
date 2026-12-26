@@ -1561,6 +1561,44 @@ test('a second tab asks the leader for the rows it has room for and none of, and
   }
 });
 
+// An older client kept no word of what it made a collection of (`_sync_schema`),
+// so nothing tells a listing that says the same: it is made again, and once.
+// The native core's is crates/fennec-abi/tests/sync.rs's.
+test('a replica an older client wrote has its collections made again once, at its next seed', opts, async () => {
+  const s = await server();
+  const local = await Fennec.open(wasm);
+  const asked = [];
+  // A resume is answered by a seed, as one past the server's change ring is.
+  const seeded = (u, init) => {
+    asked.push(new URL(u).pathname + (String(u).includes('since=') ? '?since' : ''));
+    return fetch(String(u).replace(/&since=\d+/, ''), init);
+  };
+  const again = async (asks, priority) => {
+    asked.length = 0;
+    const db = await open(s.url, { local, fetch: seeded });
+    try {
+      await until(() => asked.length >= asks && local.run('get _sync_schema').rows?.[0]?.sure, 'the listing looked at', 30_000);
+      await s.run("set tasks {priority: $1} where key = 'b'", [priority]);
+      await until(async () => (await db.from('tasks').where({ key: 'b' }).first())?.priority === priority, 'a change after it', 30_000);
+      return [...asked];
+    } finally {
+      db.close();
+    }
+  };
+  try {
+    const db = await open(s.url, { local });
+    await db.ready();
+    db.close();
+    local.run('drop collection _sync_schema');
+    const resumed = ['/tasks/changes?since', '/collections'];
+    assert.deepEqual(await again(4, 7), [...resumed, '/tasks/changes', '/collections'], 'made again, its own seed looked at too');
+    assert.deepEqual(await again(2, 8), resumed, 'looked at, and left as it is');
+  } finally {
+    local.close();
+    s.close();
+  }
+});
+
 // The leader finds by the listing alone what no stream told it, so nothing told
 // the tabs it feeds either: their `match` was refused beside one whose ran.
 test('an index made between the listing and the stream reaches the tab that leads and the one that follows', opts, async () => {
