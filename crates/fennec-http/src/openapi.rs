@@ -816,6 +816,7 @@ const OPS: &[Op] = &[
         flag: "--mcp",
         body: Body::Json(r##"{"$ref":"#/components/schemas/JsonRpc"}"##),
         answer: Answer::Json(200, r##"{"$ref":"#/components/schemas/JsonRpc"}"##, "The JSON-RPC answer"),
+        also: &[(202, "Taken")],
         ..DEFAULT
     },
     Op {
@@ -1395,7 +1396,7 @@ fn build_of(kind: Kind, table: &'static [Op]) -> String {
 /// `info.version`: the document's, not the binary's (see [`build`]). A
 /// break made on purpose moves it, its `BREAKS` entry in
 /// `tools/openapi_compat.py` naming the version it went out in.
-const DOCUMENT_VERSION: &str = "4";
+const DOCUMENT_VERSION: &str = "5";
 
 const ABOUT: &str = " A request takes `Authorization: Bearer` with the server's token \
 (--http-token) or a scoped JSON Web Token (--jwt-secret, --jwt-keys), held to the --policy \
@@ -1615,8 +1616,8 @@ fn answer_into(o: &mut String, answer: Answer, deprecated: Option<&Deprecated>, 
         Answer::Stream => (
             200,
             "A body with no end, the stream a replica reads",
-            "application/octet-stream",
-            r#"{"type":"string","contentMediaType":"application/octet-stream"}"#,
+            "application/x-fennec-replication",
+            r#"{"type":"string","contentMediaType":"application/x-fennec-replication"}"#,
             false,
         ),
         Answer::Image => (
@@ -1842,6 +1843,7 @@ const COMPONENTS: &str = r##"{
 "RowNotModified":{"description":"The row is the one the If-None-Match tag names: no body.","headers":{"ETag":{"$ref":"#/components/headers/ETag"},"Cache-Control":{"$ref":"#/components/headers/NoTransform"}}},
 "RowMade":{"description":"The row was made: there was none of that id. Its ETag where the PUT was sent with a precondition.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"},"Fennec-Seq":{"$ref":"#/components/headers/FennecSeq"},"Fennec-History":{"$ref":"#/components/headers/FennecHistory"},"ETag":{"$ref":"#/components/headers/ETag"},"Cache-Control":{"$ref":"#/components/headers/NoTransform"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Outcome"}}}},
 "SchemaRefused":{"description":"Nothing applied: the plan, its refusals naming each difference and how to resolve it, or a refusal as any other's.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"oneOf":[{"$ref":"#/components/schemas/Plan"},{"$ref":"#/components/schemas/Error"}]}}}},
+"Taken":{"description":"A message that asks for no answer, a notification: taken, and answered with no body.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}}},
 "ConsumerThere":{"description":"There already, and left where it stands.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"},"Fennec-Seq":{"$ref":"#/components/headers/FennecSeq"},"Fennec-History":{"$ref":"#/components/headers/FennecHistory"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Consumer"}}}},
 "PreconditionFailed":{"description":"If-Match or If-None-Match did not hold for the row as the write lock found it: nothing written.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}}}"##;
 
