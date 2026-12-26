@@ -5542,7 +5542,10 @@ missed the row SQLite spells `2022-03-04 10:00:00`, a cast `bigint` of
 milliseconds matched no ISO time, `price / 2` divided an integer where SQLite
 stores a `real`'s whole numbers as integers, and a column compared without
 case kept its case. Only what a condition reads is worked out, a time once a
-row, the `put` taking it as it is. A text its field cannot hold, one naming no
+row, the `put` taking it as it is: over 200 000 rows of a SQLite table on an M1,
+instructions a row of the whole import, `created > '2023-01-01'` over times
+kept as text 12 078 -> 13 623, the text it names read beside each row's, and
+`n > 499` 11 271 -> 11 461. A text its field cannot hold, one naming no
 time, is read as it came: PostgreSQL's `infinity` can be left out (`at !=
 'infinity'`), and a row kept with one stops the import as before. What the importer
 refuses names `fennec import`'s flags; the server's lines say its own
