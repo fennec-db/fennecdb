@@ -337,8 +337,11 @@ run against a server that says more, and these read it as something else.
   object was one row in Go and .NET, `RowsAs[T]` and `RowsAsync<T>()` answering
   one of defaults with no error, and a dict where `rows()` is a list in Python;
   JavaScript's `run` read `affected` before the rows, a write's count for an
-  answer holding both. No answer holds a list under `rows` that is not its
-  rows; an object holding none is the one row it was.
+  answer holding both. Grafana's data source, installed apart from the server
+  as an SDK is, took `rows` and `facets` with nothing beside them, and a panel
+  over anything more said "the statement answered no rows". No answer holds a
+  list under `rows` that is not its rows; an object holding none is the one row
+  it was.
 - **A schema's 409 is its plan where it names a difference.**
   `/_schema/apply` answers 409 with the plan it refused, or with a refusal as
   any other's where the rows refuse what the schema asks:
