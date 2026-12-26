@@ -262,6 +262,11 @@ struct Shape {
     differed: u32,
     /// Why the listing did not make its collection, until one does.
     unmade: Option<String>,
+    /// It sits out the wait of its own a listing that did not make it began
+    /// ([`Timer::Make`]), `tries` of them in a row: no other shape's
+    /// listing is asked for it, and none waits for it.
+    held: bool,
+    tries: u32,
     /// What its collection was made without, as the app is told it, until it
     /// is made whole ([`Sync::make`]).
     lacks: Option<String>,
@@ -316,7 +321,10 @@ enum Timer {
     /// Stream `.1` of shape `.0` has stayed open [`PROVED_MS`].
     Proved(usize, u64),
     Send,
+    /// `GET /collections` again, which was not answered with a listing.
     Schema,
+    /// The listing again for the shapes `held` alone.
+    Make,
     /// The wait before a token is asked for again ([`TOKEN_BACKOFF_MS`]).
     Token,
 }
@@ -1101,6 +1109,8 @@ impl Sync {
                     asked: false,
                     differed: 0,
                     unmade: None,
+                    held: false,
+                    tries: 0,
                     lacks: None,
                     staged: None,
                     loose: false,
@@ -1528,7 +1538,7 @@ impl Sync {
         }
         let failing = self.paused
             || self.schema_waiting
-            || self.shapes.iter().any(|s| s.waiting && !s.connected);
+            || (self.shapes.iter()).any(|s| (s.waiting || s.held) && !s.connected);
         match failing {
             true => "offline",
             false => "catching_up",
@@ -1636,13 +1646,17 @@ impl Sync {
     /// streams. A collection to be made holds the rest back while it is asked
     /// for, never while its shape or the schemas wait to ask again: one the
     /// server lists no more, or whose rows its listing does not cover, stopped
-    /// every other shape's stream and every write with its own.
+    /// every other shape's stream and every write with its own. Nor does the
+    /// wait of one keep another from asking (`Shape::held`): a change of the
+    /// schema of any reached the device up to 15 s late beside one collection
+    /// the server never had.
     fn kick(&mut self, db: &Database) {
         if self.stopped || self.offline {
             return;
         }
-        let due =
-            |s: &Shape| (s.rebuild && !s.waiting) || db.collection(&s.spec.collection).is_err();
+        let due = |s: &Shape| {
+            !s.held && ((s.rebuild && !s.waiting) || db.collection(&s.spec.collection).is_err())
+        };
         if !self.schema_waiting && self.shapes.iter().any(due) {
             return self.list(db);
         }
@@ -1664,7 +1678,8 @@ impl Sync {
             return;
         }
         for s in &mut self.shapes {
-            s.asked = s.rebuild || s.unsure || db.collection(&s.spec.collection).is_err();
+            let wants = s.rebuild || s.unsure || db.collection(&s.spec.collection).is_err();
+            s.asked = wants && !s.held;
         }
         let carried = self.carried();
         self.schema_req = Some((self.request("GET", "/collections", &[], None), carried));
@@ -1685,10 +1700,10 @@ impl Sync {
     /// one, for good.
     fn look(&mut self, db: &Database) {
         let coming = |s: &Shape| s.stream.is_some() && (s.fresh || !s.seeded);
-        let refused = |s: &Shape| s.refused && !s.waiting;
+        let refused = |s: &Shape| s.refused && !s.waiting && !s.held;
         let of = &self.shapes;
         if !self.schema_waiting
-            && of.iter().any(|s| s.unsure)
+            && of.iter().any(|s| s.unsure && !s.held)
             && (of.iter().any(refused) || !of.iter().any(coming))
         {
             self.list(db);
@@ -1886,24 +1901,21 @@ impl Sync {
             quota: said.quota,
         });
         self.once("{\"do\":\"status\"}");
-        self.list_again(said.retry_ms);
-    }
-
-    /// The listing asked for again after the backoff, or the server's
-    /// `retry_ms`.
-    fn list_again(&mut self, retry_ms: u64) {
         self.schema_waiting = true;
         let a = self.schema_attempt;
         self.schema_attempt += 1;
-        self.wait(Timer::Schema, a, retry_ms);
+        self.wait(Timer::Schema, a, said.retry_ms);
     }
 
     /// Every shape that wanted `all`, the server's schemas, as it was asked
     /// for held to it ([`Self::make`]), each in a block of its own: one refused
-    /// leaves the others made.
+    /// leaves the others made, and is asked for again after its backoff. The
+    /// shapes that stand still share one wait and one request at its end, the
+    /// one that failed last beginning it.
     fn make_all(&mut self, db: &mut Database, all: &[Value]) {
+        self.schema_attempt = 0;
         let mut told = self.listing.take().is_some();
-        let (mut failed, mut newer) = (false, false);
+        let (mut failed, mut newer) = (None, false);
         for i in 0..self.shapes.len() {
             if !std::mem::take(&mut self.shapes[i].asked) {
                 continue;
@@ -1913,20 +1925,24 @@ impl Sync {
                 Err(e) => (false, Some(e.to_string())),
             };
             let s = &mut self.shapes[i];
-            failed |= why.is_some();
             newer |= says && s.lacks.is_some();
             told |= says || why != s.unmade;
             s.unmade = why;
+            s.held = s.unmade.is_some();
+            if s.held {
+                failed = Some(s.tries.min(failed.unwrap_or(s.tries)));
+            }
+            s.tries = if s.held { s.tries + 1 } else { 0 };
         }
-        if failed || newer {
+        if failed.is_some() || newer {
             self.fault = None;
         }
-        if failed || told {
+        if failed.is_some() || told {
             self.once("{\"do\":\"status\"}");
         }
-        match failed {
-            true => self.list_again(0),
-            false => self.schema_attempt = 0,
+        if let Some(tries) = failed {
+            self.timers.retain(|t| t.1 != Timer::Make);
+            self.wait(Timer::Make, tries, 0);
         }
     }
 
@@ -1973,7 +1989,7 @@ impl Sync {
         }
         let compared = held && !s.rebuild;
         if compared && s.differed % 2 == 1 {
-            self.schema_attempt = s.differed / 2;
+            s.tries = s.differed / 2;
             s.differed += 1;
             return Err(Error::Query(format!(
                 "`{c}` is asked for again after a wait: the server lists its schema \
@@ -2604,6 +2620,7 @@ impl Sync {
             }
             Timer::Send => self.send_waiting = false,
             Timer::Schema => self.schema_waiting = false,
+            Timer::Make => self.shapes.iter_mut().for_each(|s| s.held = false),
             Timer::Token => self.ask(),
         }
         self.kick(db);
@@ -2732,6 +2749,7 @@ impl Sync {
                 for (i, s) in self.shapes.iter_mut().enumerate() {
                     s.waiting = held(Timer::Stream(i), &self.timers);
                     s.attempt = 0;
+                    (s.held, s.tries) = (false, 0);
                 }
                 // A write the server said to hold back lets the streams
                 // open, as its 429 did.
@@ -3025,8 +3043,9 @@ impl Sync {
         self.drop_stream(i, true);
         let s = &mut self.shapes[i];
         s.rebuild = true;
-        // A listing under way was asked for before this change.
-        (s.asked, s.unsure, s.refused) = (false, false, false);
+        // A listing under way was asked for before this change, and so was
+        // the one it waits after.
+        (s.asked, s.unsure, s.refused, s.held) = (false, false, false, false);
         if !std::mem::replace(&mut s.fresh, true) {
             return;
         }

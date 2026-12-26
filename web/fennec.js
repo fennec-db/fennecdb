@@ -3024,11 +3024,7 @@ export class FennecSync {
       // out: it is what the ask would have brought.
       this.#want = null;
       this.#stage = null;
-      for (const w of this.#waits) {
-        if (w.what !== 'token') continue;
-        clearTimeout(w.t);
-        this.#waits.delete(w);
-      }
+      this.#unwait('token');
     }
     this.#kick();
   }
@@ -3057,8 +3053,9 @@ export class FennecSync {
     }
     const held = (what) => [...this.#waits].some((w) => w.what === what);
     for (const s of this.#shapes.values()) {
-      s.attempt = 0;
+      s.attempt = s.tries = 0;
       s.waiting = held(s);
+      s.held = false;
     }
     this.#sendWaiting = held('send');
     this.#schemaWaiting = held('schema');
@@ -3502,10 +3499,11 @@ export class FennecSync {
    * streams. A collection to be made holds the rest back while it is asked
    * for, never while its shape or the schemas wait to ask again: one that
    * cannot be made stopped every other shape and every write with its own.
+   * Nor does the wait of one (`held`) keep another from asking.
    */
   #kick() {
     if (this.#closed || this.#offline) return;
-    if (!this.#schemaWaiting && [...this.#shapes.values()].some((s) => !s.made || (s.rebuild && !s.waiting))) {
+    if (!this.#schemaWaiting && [...this.#shapes.values()].some((s) => !s.held && (!s.made || (s.rebuild && !s.waiting)))) {
       this.#schemas().catch((e) => this.#told(e));
       return;
     }
@@ -3537,6 +3535,15 @@ export class FennecSync {
     };
     w.t.unref?.();
     this.#waits.add(w);
+  }
+
+  /** Ends the wait of `what`, unheard. */
+  #unwait(what) {
+    for (const w of this.#waits) {
+      if (w.what !== what) continue;
+      clearTimeout(w.t);
+      this.#waits.delete(w);
+    }
   }
 
   /** `onError` told `e`: one that throws is the page's error (`heard`), never the sync's. */
@@ -3686,11 +3693,7 @@ export class FennecSync {
     if (this.#paused && this.#want) {
       this.#stage = 'failed';
       this.#tokenWhy = FOREIGN;
-      for (const w of this.#waits) {
-        if (w.what !== 'token') continue;
-        clearTimeout(w.t);
-        this.#waits.delete(w);
-      }
+      this.#unwait('token');
     } else this.#setFault(FOREIGN, 0, false);
   }
 
@@ -3725,8 +3728,8 @@ export class FennecSync {
    */
   get #unsure() {
     const shapes = [...this.#shapes.values()];
-    if (!shapes.some((s) => s.unsure)) return false;
-    return shapes.some((s) => s.refused && !s.waiting) || !shapes.some((s) => s.stream && (s.fresh || !s.seeded));
+    if (!shapes.some((s) => s.unsure && !s.held)) return false;
+    return shapes.some((s) => s.refused && !s.waiting && !s.held) || !shapes.some((s) => s.stream && (s.fresh || !s.seeded));
   }
 
   /**
@@ -3739,7 +3742,7 @@ export class FennecSync {
     if (this.#schemaBusy || this.#schemaWaiting || this.#paused) return;
     this.#schemaBusy = true;
     // Its leader compares for a tab that follows.
-    for (const s of this.#shapes.values()) s.asked = !s.made || s.rebuild || (s.unsure && this.#leader);
+    for (const s of this.#shapes.values()) s.asked = !s.held && (!s.made || s.rebuild || (s.unsure && this.#leader));
     const carried = this.#carried();
     const [status, , body] = await this.#call('GET', '/collections', null, {});
     if (this.#closed) return;
@@ -3750,27 +3753,24 @@ export class FennecSync {
       return this.#tokenRefused(said(body).code, carried) || this.#kick();
     }
     const news = [];
-    let failed;
     try {
       if (status < 200 || status > 299) throw new FennecError(`could not read the server's collections: ${why(status, body)}`);
       const all = JSON.parse(body);
       if (!Array.isArray(all)) throw new FennecError("the server's collections are not a list");
       this.#listing = null;
-      failed = await this.#make(all, news);
+      this.#schemaAttempt = 0;
+      await this.#make(all, news);
     } catch (e) {
-      failed = e;
-      this.#listing = { message: String(e.message ?? e), quota: said(body).quota };
-    }
-    if (failed) {
-      // What the listing could not say or make shows over what failed before.
+      const { quota, retryMs } = said(body);
       this.#fault = null;
-      this.#told(failed);
+      this.#listing = { message: String(e.message ?? e), quota };
+      this.#told(e);
       this.#schemaWaiting = true;
-      this.#wait('schema', this.#schemaAttempt++, said(body).retryMs, () => {
+      this.#wait('schema', this.#schemaAttempt++, retryMs, () => {
         this.#schemaWaiting = false;
         this.#kick();
       });
-    } else this.#schemaAttempt = 0;
+    }
     this.#schemaBusy = false;
     if (this.#closed) return;
     this.#news(news);
@@ -3781,9 +3781,16 @@ export class FennecSync {
     if (this.#leader) for (const s of this.#shapes.values()) s.first &&= !!s.stream;
   }
 
-  /** Every shape that wanted the listing held to it, each alone: one that cannot be made says why until it is (`unmade`), the first refusal answered. */
+  /**
+   * Every shape that wanted the listing held to it, each alone: one that
+   * cannot be made says why until it is (`unmade`), shown over what failed
+   * before, and is asked for again after its backoff, the others made. The
+   * shapes that stand still share one wait and one request at its end, the
+   * one that failed last beginning it (the core's `Sync::make_all`).
+   */
   async #make(all, news) {
     let failed = null;
+    let tries = Infinity;
     for (const s of this.#shapes.values()) {
       if (!s.asked) continue;
       try {
@@ -3791,12 +3798,22 @@ export class FennecSync {
         if (!schema) throw new FennecError(`the server has no \`${s.collection}\` collection`);
         if (await this.#remake(s, schema, news)) this.#relay({ t: 'schema', c: s.collection, s: schema });
         s.unmade = null;
+        s.tries = 0;
       } catch (e) {
         s.unmade = String(e.message ?? e);
+        s.held = true;
+        tries = Math.min(tries, s.tries++);
         failed ??= e;
       }
     }
-    return failed;
+    if (!failed) return;
+    this.#fault = null;
+    this.#told(failed);
+    this.#unwait('make');
+    this.#wait('make', tries, 0, () => {
+      for (const s of this.#shapes.values()) s.held = false;
+      this.#kick();
+    });
   }
 
   /** What each collection was made without (`#create`), told once, and the status's error until it is made whole. */
@@ -3829,7 +3846,7 @@ export class FennecSync {
     const same = !!had && !!s.text && (s.text === schemaDDL(schema) || s.text === schemaDDL(schema, this.#reads, left));
     const compared = had && !same && !told;
     if (compared && s.differed % 2) {
-      this.#schemaAttempt = s.differed++ >> 1;
+      s.tries = s.differed++ >> 1;
       throw new FennecError(`\`${c}\` is asked for again after a wait: the server lists its schema otherwise from one answer to the next`);
     }
     // The code's schema checked again: the server's changed under it.
@@ -3939,8 +3956,8 @@ export class FennecSync {
   #refresh(s, name) {
     this.#cancel(s);
     s.rebuild = true;
-    // A listing under way was asked for before this change.
-    s.asked = s.unsure = s.refused = false;
+    // A listing under way was asked for before this change, and so was the one it waits after.
+    s.asked = s.unsure = s.refused = s.held = false;
     if (s.fresh) {
       const why = name != null ? `its rows name \`${name}\`, which the server did not list` : 'its schema changed again before its rows came';
       const e = new FennecError(`\`${s.collection}\` is asked for again after a wait: ${why}`);
@@ -5401,8 +5418,11 @@ function normalizeShape(spec, url) {
     asked: false,
     // The comparisons in a row that differed, each second one a wait (`#remake`).
     differed: 0,
-    // Why the listing did not make its collection, until one does.
+    // Why the listing did not make its collection, until one does; the wait
+    // of its own it sits out after it, and how many in a row (`#make`).
     unmade: null,
+    held: false,
+    tries: 0,
     // What its collection was made without, as the app is told it, until it is made whole.
     lacks: null,
     // A seed in parts under way: its change and its parts' texts (`#seedPart`).

@@ -123,7 +123,7 @@ as the server does:</p>
 the type `decimal(12, 2)` of `price`, held as json; a release of the app with a later client reads it</code></pre>
 
 <p>A collection the replica cannot make at all -- the server lists it no
-more -- keeps its rows and is asked for again with backoff,
+more -- keeps its rows and is asked for again with a backoff of its own,
 <code>onError</code> told why at each try and the status's error saying it
 until the collection is made, while the others sync.</p>
 

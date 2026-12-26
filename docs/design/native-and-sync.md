@@ -663,7 +663,10 @@ So a collection is made alone, in a block of its own (`Sync::make`, the
 page's `#create`): one that cannot be made at all -- the server lists it no
 more, or a field of it twice -- keeps its rows and is asked for again after
 the backoff, the status saying why, the other shapes and every write going on
-(`kick`). What the listing says is kept apart from a connection's fault
+(`kick`). The wait is its own, the shapes that stand still sharing one
+(`Shape::held`): with one wait for every listing, a collection the server never
+had kept a change of any other's schema off the device for up to 15 s. What the
+listing says is kept apart from a connection's fault
 (`Shape::unmade`, `Sync::listing`): in one slot with it, the next stream that
 opened and the next write answered took it back, and an app whose server never
 had one of its collections read `offline` with no error 18 seconds of 24. Only

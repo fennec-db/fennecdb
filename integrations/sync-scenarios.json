@@ -3155,13 +3155,12 @@
             {"name": "key", "type": "text", "index": "unique", "required": false},
             {"name": "body", "type": "text", "index": null, "required": false},
             {"name": "stars", "type": "int", "index": null, "required": false}]}]},
-        {"do": "change", "shape": 1, "seq": 6, "puts": [], "dels": [], "schema": true, "expect": {"requests": [], "streams": [], "waits": []}},
-        {"do": "fire", "expect": {
-          "requests": [{"path": "/collections"}], "streams": [{"path": "/notes/changes"}], "waits": [[1000, 1300]]}},
+        {"do": "change", "shape": 1, "seq": 6, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/notes/changes"}], "waits": []}},
         {"do": "seed", "shape": 1, "seq": 6, "rows": [{"body": "red fox", "id": 1, "key": "n", "stars": 3}, {"body": "grey wolf", "id": 2, "key": "<k1>"}], "expect": {
           "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1, "stars": 3}, {"id": 2, "stars": null}]}}},
         {"do": "fire", "expect": {
-          "requests": [{"path": "/collections"}], "streams": [], "waits": [[2000, 2600]], "status_error": "duplicate field `key`"}},
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [[1000, 1300]], "status_error": "duplicate field `key`"}},
         {"do": "restart", "expect": {
           "requests": [], "streams": [{"path": "/tasks/changes?since=3"}, {"path": "/notes/changes?since=6"}], "ready": true,
           "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1}, {"id": 2}]}}},
@@ -3207,6 +3206,41 @@
           "pending": 0, "status_error": "could not read the server's collections: the tenant is moving"}},
         {"do": "fire", "expect": {
           "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "status_error": null}}
+      ]
+    },
+    {
+      "name": "a collection the server never had waits alone: another's change of schema is asked for at once, and the next to fail begins a wait of its own",
+      "covers": "compatibility.html, sync.html#schema-changed: the wait of one app's collection its server has not made yet, up to 15 s, held back every other's; a wait goes on where another shape asks and is made, the shapes that stand still ask together, and the server that has them both ends it",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@notes"]},
+        {"do": "start", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/notes/changes"}], "waits": [[250, 325]]}},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}], "expect": {"requests": [], "waits": []}},
+        {"do": "fire", "expect": {"requests": [{"path": "/collections"}], "streams": [], "waits": [[500, 650]]}},
+        {"do": "fire", "expect": {"requests": [{"path": "/collections"}], "streams": [], "waits": [[1000, 1300]]}},
+        {"do": "schema", "collections": [
+          {"name": "notes", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "body", "type": "text", "index": null, "required": false},
+            {"name": "stars", "type": "int", "index": null, "required": false}]}]},
+        {"do": "change", "shape": 1, "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/notes/changes"}], "waits": [],
+          "status_error": "the server has no `tasks` collection"}},
+        {"do": "seed", "shape": 1, "seq": 4, "rows": [{"body": "red fox", "id": 1, "key": "n", "stars": 3}], "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [], "rows": {"notes": [{"id": 1, "stars": 3}]},
+          "status_error": "the server has no `tasks` collection"}},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [[2000, 2600]], "status_error": "the server has no `tasks` collection"}},
+        {"do": "schema", "collections": []},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [[250, 325]], "status_error": "the server has no `", "rows": {"notes": [{"id": 1, "stars": 3}]}}},
+        {"do": "fire", "expect": {"requests": [{"path": "/collections"}], "streams": [], "waits": [[500, 650]]}},
+        {"do": "online", "online": false},
+        {"do": "online", "online": true, "expect": {"requests": [{"path": "/collections"}], "streams": [], "waits": [[250, 325]]}},
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}, {"path": "/notes/changes"}], "waits": [], "status_error": null}}
       ]
     },
     {
