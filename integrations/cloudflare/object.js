@@ -18,7 +18,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { FennecError } from '@fennecdb/web';
 import wasm from './fennec.wasm';
-import { READS, Refused, answer, bodyOf, idOf, later, refusal, said, textsOf, unknown } from './answers.js';
+import { BEFORE, READS, Refused, answer, bodyOf, idOf, later, pathOf, refusal, said, textsOf, unknown } from './answers.js';
 import { CLAIMS } from './front.js';
 import { maintain, persist, release, restore, schedule } from './index.js';
 import { Checked, open, stopped } from './module.js';
@@ -81,29 +81,6 @@ const ID_NOTE = '-- every row also has an `id`, an int the database makes: `wher
 /** An engine error's status by the kind its words start with, as fennec-http's `api::status_of` has it. */
 const STATUS = { 'not found': 404, 'already exists': 409, duplicate: 409, unmet: 412, 'type error': 400, 'query error': 400, 'read only': 403, denied: 403 };
 
-/**
- * Storage that failed after the writes were committed to it: they may be
- * there or not. Every other failure of `persist` comes before the commit, or
- * takes it back, and leaves nothing of the writes the call brought.
- */
-class Unsure extends Error {}
-
-/** The object's storage as the library takes it, with a failed `sync` told from the rest (`Unsure`). */
-function told(storage) {
-  return {
-    get sql() {
-      return storage.sql;
-    },
-    transactionSync: (fn) => storage.transactionSync(fn),
-    sync: () =>
-      storage.sync().catch((e) => {
-        throw new Unsure(said(e), { cause: e });
-      }),
-    getAlarm: () => storage.getAlarm(),
-    setAlarm: (at) => storage.setAlarm(at),
-  };
-}
-
 /** The database that could not be opened, `cause` why: whoever asked for it did nothing yet. */
 class Unopened extends Error {}
 
@@ -114,12 +91,6 @@ export class FennecObject extends DurableObject {
   #leaving = null;
   /** What it is held to, read at the first call: a subclass's own `limits` are set after this constructor. */
   #limits = null;
-  #storage;
-
-  constructor(ctx, env) {
-    super(ctx, env);
-    this.#storage = told(ctx.storage);
-  }
 
   /**
    * One request to the database, answered as fennec-server answers it. Once
@@ -142,7 +113,9 @@ export class FennecObject extends DurableObject {
 
   /**
    * `fn(db)`, for a method of the class's own: the database held as a request
-   * holds it, and what `fn` wrote stored before this resolves. `fn` may
+   * holds it, and what `fn` wrote stored before this resolves. Where it
+   * rejects with an `outcome` of `'unknown'` the storage failed past its
+   * commit, and what `fn` wrote may be kept or not. `fn` may
    * await, but not on this object's `use` or `fetch`: were the database let
    * go of meanwhile, each would wait for the other.
    */
@@ -159,11 +132,13 @@ export class FennecObject extends DurableObject {
       try {
         if (stopped(kept.db)) throw failed?.e ?? new FennecError('the module stopped: nothing since the last write stored is kept');
         await this.#persist(kept);
-        await this.#schedule(kept);
       } catch (e) {
         this.#retire(kept);
         throw e;
       }
+      // What it wrote is stored, whatever becomes of the alarm: the next
+      // request sets one that was not.
+      await this.#schedule(kept).catch((e) => this.#log(`no alarm set: ${e?.stack ?? e}`));
       if (failed) throw failed.e;
       return out;
     });
@@ -182,7 +157,7 @@ export class FennecObject extends DurableObject {
       kept.scheduled = true;
       let done;
       try {
-        done = await maintain(kept.db, this.#storage);
+        done = await maintain(kept.db, this.ctx.storage);
       } catch (e) {
         this.#retire(kept);
         throw e;
@@ -198,7 +173,7 @@ export class FennecObject extends DurableObject {
   async #answered(request) {
     const { method, headers } = request;
     const url = new URL(request.url);
-    const path = `/${url.pathname.split('/').filter(Boolean).join('/')}`;
+    const path = pathOf(url.pathname);
     routed(method, path);
     const polled = conditions(headers, method, path);
     const claims = claimsOf(headers);
@@ -305,7 +280,7 @@ export class FennecObject extends DurableObject {
   }
 
   /**
-   * Lets a database its caller holds go: one whose writes were not stored,
+   * Lets a database go: one whose writes were not stored,
    * whose module stopped, or whose memory holds more dead records than it is
    * worth. The calls holding it finish, a write on its way to storage among
    * them; then it is released, so that nothing of it is stored after, and
@@ -316,7 +291,7 @@ export class FennecObject extends DurableObject {
     kept.gone = true;
     this.#opening = null;
     this.#leaving = (async () => {
-      await new Promise((idle) => (kept.idle = idle));
+      if (kept.holders) await new Promise((idle) => (kept.idle = idle));
       try {
         await release(kept.db);
         kept.db.close();
@@ -349,7 +324,7 @@ export class FennecObject extends DurableObject {
     const db = await open(wasm, { memory });
     try {
       db.hold({ answer, rows, data });
-      const stored = await restore(db, this.#storage);
+      const stored = await restore(db, this.ctx.storage);
       return { db, version: db.version, fresh: !stored, scheduled: false, holders: 0, gone: false, idle: null };
     } catch (e) {
       db.close();
@@ -365,7 +340,7 @@ export class FennecObject extends DurableObject {
   async #persist(kept) {
     if (empty(kept)) return 0;
     kept.fresh = false;
-    return persist(kept.db, this.#storage);
+    return persist(kept.db, this.ctx.storage);
   }
 
   /**
@@ -379,9 +354,11 @@ export class FennecObject extends DurableObject {
     if (kept.gone || kept.fresh) return;
     kept.scheduled = true;
     try {
-      await schedule(kept.db, this.#storage);
+      await schedule(kept.db, this.ctx.storage);
     } catch (e) {
       kept.scheduled = false;
+      // Found here, or the next request would be told it was what stopped it.
+      if (stopped(kept.db)) this.#retire(kept);
       throw e;
     }
   }
@@ -482,6 +459,9 @@ function schema(db, path, query, body) {
   }
 }
 
+/** The statement a text calls, by name. */
+const CALLED = new RegExp(`${BEFORE}call\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)`, 'iu');
+
 /**
  * The refusal of a poll that is none, or null for one that is: a text that
  * reads, or the call of a statement the database lists as writing nothing.
@@ -494,7 +474,7 @@ function notPolled(db, path, body) {
   let writes = null;
   for (const text of texts) {
     if (READS.test(text)) continue;
-    const name = /^\s*call\s+([\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*)/iu.exec(text)?.[1];
+    const name = CALLED.exec(text)?.[1];
     writes ??= new Map(name && db.rows('statements').map((s) => [s.name, s.writes]));
     // One there is none of goes on, to be told so.
     if (!name || writes.get(name)) return refused(NONE_MATCH_WRITTEN);
@@ -522,14 +502,14 @@ function written({ status, body, seq, replayed }, path, version) {
  * case nothing of the request was kept, whatever it was, and any client may
  * send it again.
  *
- * The library throws what the storage did to the writes of the flush that
- * failed, and its own error, the storage's its `cause`, to the calls behind
- * it: a write there was never written. A replay behind it is of a write that
- * was in it.
+ * The library says which (`outcome: 'unknown'`) of the writes of the flush
+ * that failed, and throws its own error, that one its `cause`, to the calls
+ * behind it: a write there was never written. A replay behind it is of a
+ * write that was in it.
  */
 function unstored(e, did, key) {
   const why = said(e.cause ?? e);
-  const unsure = did.replayed ? e instanceof Unsure || e.cause instanceof Unsure : did.wrote && e instanceof Unsure;
+  const unsure = did.replayed ? (e.outcome ?? e.cause?.outcome) === 'unknown' : did.wrote && e.outcome === 'unknown';
   if (!unsure) {
     return later(`the database could not store what it holds (${why}), and nothing of this request was kept: it is opened again as it was stored`);
   }

@@ -55,7 +55,9 @@ export const PIECE: number;
  * Resolves once they are durable, to the bytes the flush carrying them
  * wrote, or to 0 when the call had none. Rejects when they were not
  * stored, and from then on: the database is then ahead of its storage, and
- * has to be opened again and restored.
+ * has to be opened again and restored. An error whose `outcome` is
+ * `'unknown'` came after the storage had taken the writes: they may be kept
+ * or not, and to make them again may make them twice.
  */
 export function persist(fennec: Fennec<any>, storage: Storage, options?: Options): Promise<number>;
 

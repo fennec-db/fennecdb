@@ -54,6 +54,9 @@ export function exactly(v) {
   return JSON.stringify(v, (_, x) => (wide(x) ? mark + BigInt(x) : x))?.replace(new RegExp(`"${mark}(-?\\d+)"`, 'g'), '$1');
 }
 
+/** A path in one form, `/query` for `//query` and `/query/`: the object answers each so, and the Worker decides by it. */
+export const pathOf = (path) => `/${path.split('/').filter(Boolean).join('/')}`;
+
 /** What an error says, whatever was thrown. */
 export const said = (e) => e?.message || String(e);
 
@@ -106,13 +109,16 @@ export function idOf(request) {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** What a statement's first word may come after, as the lexer skips it: blanks, and comments from `--` or `#` to the end of their line. */
+export const BEFORE = '^\\s*(?:(?:--|#)[^\\n]*\\n\\s*)*';
+
 /**
  * The words a statement that only reads begins with. The parser takes a
  * statement for what its first word says (fennec-ql's `Parser::statement`),
  * and `explain` takes a read alone, so nothing after one of these writes. A
  * `call` is not among them: what it names may.
  */
-export const READS = /^\s*(?:get|select|explain|collections|statements|describe)\b/i;
+export const READS = new RegExp(`${BEFORE}(?:get|select|explain|collections|statements|describe)\\b`, 'i');
 
 /**
  * The text of each statement a `/query` or `/batch` body holds, or null where

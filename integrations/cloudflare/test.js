@@ -30,6 +30,9 @@ async function open() {
   return Fennec.open(wasm);
 }
 
+/** A turn of the event loop. */
+const turn = () => new Promise(setImmediate);
+
 /** Every row of `t`, as the database answers them. */
 const rows = (db) => db.rows('get t select n, s, e order n');
 
@@ -244,6 +247,38 @@ test('a table of an earlier version opens, and one it wrote on after this', { sk
   assert.deepEqual([kept, read], [2, 5]);
 });
 
+// Its rows numbered 1, 2, 3, the last id was one past the row before, which
+// a last row of one byte ends as well: taken for where the bytes end, a
+// database of 4 rows of 2 MB and that one was read as 5 bytes, and never
+// opened again.
+test("a table of an earlier version whose last row is one byte opens", { skip: kinds.sql.skip }, async () => {
+  for (const [written, of] of [[0, 'an image'], [1, 'a write']]) {
+    const storage = kinds.sql.make();
+    const db = await open();
+    db.run('create collection t (n int, s text, e vector<8>)');
+    db.run(many(30, 0, 'a'));
+    await persist(db, storage);
+    for (let i = 0; i < written; i++) {
+      db.run(many(1, 100 + i, 'b'));
+      await persist(db, storage);
+    }
+    const [t] = storage.tables().map((n) => `"${n}"`);
+    const all = storage.db.prepare(`SELECT image, data FROM ${t} ORDER BY id`).all();
+    storage.db.exec(`DELETE FROM ${t}`);
+    const earlier = (image, data) => storage.db.prepare(`INSERT INTO ${t} (image, data) VALUES (?, ?)`).run(image, data);
+    for (const [i, { image, data }] of all.entries()) {
+      if (i < all.length - 1) earlier(image, data);
+      else for (const part of [data.subarray(0, -1), data.subarray(-1)]) earlier(image, part);
+    }
+    const again = await back(storage);
+    assert.deepEqual(rows(again), rows(db), of);
+    // And a write after it goes on from there.
+    again.run(many(1, 200, 'c'));
+    await persist(again, storage);
+    assert.deepEqual(rows(await back(storage)), rows(again), of);
+  }
+});
+
 each('writes that land while a flush is on its way share the next', async (make, kind) => {
   const storage = make();
   const db = await open();
@@ -366,6 +401,72 @@ each('a flush that fails fails every write it carried', async (make, kind) => {
   assert.notDeepEqual(kept, whole);
   assert.deepEqual(rows(await back(storage)), kept);
   await assert.rejects(persist(db, storage), /open it again and restore/);
+});
+
+// Past the commit the writes may be kept, and before it they are not: only
+// the library knows which side of it an error came from. Read off a `sync`
+// that failed, a module that stopped between the two, or a storage handed
+// over unwatched, had a write told as not kept, sent again and made twice.
+each('an error says where the writes may be kept all the same', async (make, kind) => {
+  const failed = async (db, storage) => {
+    const [one, behind] = [persist(db, storage), (db.run(many(1, 901, 'z')), persist(db, storage))];
+    const e = await one.then(() => assert.fail('stored'), (e) => e);
+    const later = [await behind.catch((e) => e), await persist(db, storage).catch((e) => e)];
+    const stored = await (await back(storage)).rows('get t where n = 900 count')[0].count;
+    return { e, later, stored };
+  };
+  const begun = async () => {
+    const storage = make();
+    const db = await open();
+    db.run('create collection t (n int, s text, e vector<8> @hnsw(cosine))');
+    db.run(many(200, 0, 'a'));
+    await persist(db, storage);
+    return [storage, db];
+  };
+  for (const image of [false, true]) {
+    // The sync fails, the writes committed.
+    let [storage, db] = await begun();
+    db.run(many(image ? 400 : 1, 900, 'b'));
+    const { sync } = storage;
+    storage.sync = async () => {
+      storage.sync = sync;
+      throw new Error('the disk went away');
+    };
+    let { e, later, stored } = await failed(db, storage);
+    assert.deepEqual([e.message, e.outcome, stored], ['the disk went away', 'unknown', 1]);
+    // Behind it nothing was handed over, and what came of the first is named.
+    for (const l of later) assert.deepEqual([l.outcome, l.cause.outcome], [undefined, 'unknown']);
+
+    // The commit does.
+    [storage, db] = await begun();
+    db.run(many(image ? 400 : 1, 900, 'b'));
+    if (kind === 'sql') {
+      storage.transactionSync = () => {
+        delete storage.transactionSync;
+        throw new Error('it took nothing');
+      };
+    } else storage.failAfter = storage.puts;
+    const before = failed(db, storage);
+    await turn();
+    storage.failAfter = Infinity;
+    ({ e, stored } = await before);
+    assert.deepEqual([e.outcome, stored], [undefined, 0]);
+  }
+
+  // The module stops as it makes the image, which reads as one it has no
+  // room for: found before the writes are stored, none of them is.
+  const [storage, db] = await begun();
+  db.run(many(400, 900, 'b'));
+  const { stats } = db;
+  db.snapshotChunks = function* () {
+    db.stats = () => {
+      throw new Error('the module stopped');
+    };
+    throw new Error('the module stopped');
+  };
+  const { e, stored } = await failed(db, storage);
+  assert.deepEqual([e.message, e.outcome, stored], ['the module stopped', undefined, 0]);
+  db.stats = stats;
 });
 
 each('a checkpoint writes the writes since into a new image', async (make, kind) => {
@@ -764,6 +865,29 @@ async function waking(storage, clock, fn, { alarms = true } = {}) {
 // sqrt(2 x 4000), 89: written at half the image alone, it waited for 2 000
 // writes here, each opening reading them all. As values an image costs a
 // delete of each piece before it too.
+// The image refused, storage holds what it held, dead records and all: an
+// opening gives nothing back. Asked for one all the same, an object opened
+// its database again at every request, 3.3 s of CPU each for 3 000 vectors.
+each('maintain asks for no reload where the image it rests on was refused', async (make) => {
+  const storage = make();
+  const clock = { now: T0 };
+  const db = await at(clock);
+  db.run('create collection t (n int, s text)');
+  db.run('put t $1', [Array.from({ length: 4000 }, (_, n) => ({ n, s: 'x'.repeat(1000) }))]);
+  await persist(db, storage);
+  for (let i = 0; i < 3; i++) db.run('set t {s: $1}', [String(i).repeat(1000)]);
+  db.snapshotChunks = function* () {
+    throw new Error("quota: the module's memory has no room for the image: the database stands");
+  };
+  const r = await maintain(db, storage);
+  assert.deepEqual([r.image, r.reload, r.error], [0, false, null]);
+  // Once it is written, the reload is worth it.
+  delete db.snapshotChunks;
+  db.run('put t {n: -1}');
+  const again = await maintain(db, storage);
+  assert.ok(again.image > 0 && again.reload);
+});
+
 each('an object that sleeps between its writes has an image once its openings paid for one', async (make, kind) => {
   for (const alarms of [true, false]) {
     const storage = make();
@@ -1348,6 +1472,57 @@ each('rows of a collection or field named past ASCII are swept and scheduled', a
   clock.now = T0 + HOUR + GRACE;
   assert.equal((await maintain(db, storage)).swept, 30);
   assert.deepEqual((await backAt(storage, clock)).rows('get müşteri where expired() count'), [{ count: 0 }]);
+});
+
+// Named by a word of the language, a statement of the sweep did not parse:
+// the rows were kept for good and no alarm was set after any write. Every
+// word the parser knows was tried as each name; these are those that failed.
+each('rows of a collection or field named by a word of the language are swept and scheduled', async (make) => {
+  const words = ['from', 'by', 'into', 'not', 'null', 'true', 'false', 'select', 'order', 'where', 'limit', 'get', 'expired', 'at'];
+  const names = words.flatMap((w) => [[w, 'at'], ['events', w]]);
+  for (const [name, field] of names) {
+    const storage = make();
+    const clock = { now: T0 };
+    const db = await at(clock);
+    db.run(`create collection ${name} (${field} timestamp @ttl(1h), n int)`);
+    db.run(`insert into ${name} $1`, [Array.from({ length: 30 }, (_, n) => ({ n, [field]: iso(T0 + Math.floor(n / 15) * HOUR) }))]);
+    await persist(db, storage);
+    const said = `${name}.${field}`;
+    assert.equal(await schedule(db, storage), T0 + HOUR + GRACE, said);
+    clock.now = T0 + HOUR + GRACE;
+    // Cut short, and gone on with at once.
+    const some = await maintain(db, storage, { sweep: 10 });
+    assert.deepEqual([some.swept, some.more, some.next], [10, true, clock.now], said);
+    const rest = await maintain(db, storage);
+    // Those an hour younger stay, and set the next.
+    assert.deepEqual([rest.swept, rest.more, rest.next], [5, false, T0 + 2 * HOUR + GRACE], said);
+    assert.deepEqual((await backAt(storage, clock)).rows(`get from ${name} count`), [{ count: 15 }], said);
+  }
+});
+
+// The one pair no statement can name: a collection `from`, its field a value.
+each('a collection that cannot be swept keeps no other from it', async (make) => {
+  const storage = make();
+  const clock = { now: T0 };
+  const db = await at(clock);
+  db.run('create collection from (true timestamp @ttl(1h))');
+  db.run('insert into from $1', [[{ true: iso(T0) }]]);
+  db.run('create collection s (at timestamp @ttl(1h))');
+  db.run('put s $1', [[{ at: iso(T0) }]]);
+  const was = console.error;
+  const said = [];
+  console.error = (m) => said.push(m);
+  try {
+    await persist(db, storage);
+    assert.equal(await schedule(db, storage), T0 + HOUR + GRACE);
+    clock.now = T0 + HOUR + GRACE;
+    const r = await maintain(db, storage);
+    assert.deepEqual([r.swept, r.next, r.error], [1, null, null]);
+  } finally {
+    console.error = was;
+  }
+  assert.equal(said.length, 1, 'said once');
+  assert.match(said[0], /^fennecdb: the rows of from past their time \(true\) are not swept: /);
 });
 
 each('a time past year 9999, or past any date, sets no alarm at NaN', async (make) => {

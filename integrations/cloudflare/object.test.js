@@ -32,8 +32,12 @@ let FennecObject;
 let Fennec;
 /** The databases opened, and whether each was closed. */
 const opened = [];
-/** The export whose next call traps once it ran: `fennec_request`, `fennec_drain`. */
-const trap = { next: null };
+/**
+ * The export whose next call traps, once it ran or `before` it does; how many
+ * images the module is to have no room for (`refuse`); and the exports called
+ * so far, in the order they first were.
+ */
+const trap = { next: null, before: false, refuse: 0, called: new Set() };
 if (!skip) {
   ({ Fennec } = await import('../../web/fennec.js'));
   ({ FennecObject } = await import('./object.js'));
@@ -43,14 +47,20 @@ if (!skip) {
     const out = await instantiate(...args);
     const x = (out instanceof WebAssembly.Instance ? out : out.instance).exports;
     const exports = { ...x };
-    for (const name of ['fennec_request', 'fennec_drain']) {
+    const stop = () => {
+      Object.assign(trap, { next: null, before: false });
+      throw new WebAssembly.RuntimeError('unreachable');
+    };
+    for (const [name, f] of Object.entries(x)) {
+      if (typeof f !== 'function') continue;
       const run = (...a) => {
-        const r = x[name](...a);
-        if (trap.next !== name) return r;
-        trap.next = null;
-        throw new WebAssembly.RuntimeError('unreachable');
+        trap.called.add(name);
+        if (trap.next === name && trap.before) stop();
+        // As the module says it has no room for one, its database standing.
+        const r = name === 'fennec_snapshot_chunks' && trap.refuse > 0 && trap.refuse-- ? -1 : f(...a);
+        return trap.next === name ? stop() : r;
       };
-      exports[name] = Object.defineProperty(run, 'length', { value: x[name].length });
+      exports[name] = Object.defineProperty(run, 'length', { value: f.length });
     }
     // `Fennec.open` takes an instance as its maker made it.
     return Object.create(WebAssembly.Instance.prototype, { exports: { value: exports } });
@@ -123,13 +133,25 @@ async function over(Class, fn) {
     const open = opened.slice(before).filter((o) => !o.closed).length;
     assert.ok(open <= actor.made, `${open} databases open`);
   } finally {
-    trap.next = null;
+    Object.assign(trap, { next: null, before: false, refuse: 0 });
     disk.db.close();
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 class Tenant extends (FennecObject ?? class {}) {}
+
+/** A bucket holding, as `copy`, the database `texts` make. */
+async function copied(...texts) {
+  const { Bucket } = await import('./fakes.js');
+  const { open } = await import('./module.js');
+  const db = await open(wasm, { memory: 64 << 20 });
+  for (const text of texts) db.run(text);
+  const bucket = new Bucket();
+  await bucket.put('copy', db.snapshot());
+  db.close();
+  return bucket;
+}
 
 const NOTES = 'create collection notes (owner text @hash, body text, n int)';
 const MINE = 'create statement my_notes($n int = 20) claims (sub text) as get notes select id, body where owner = $jwt.sub order by id limit $n';
@@ -587,6 +609,62 @@ test('a write the storage may have taken is unknown, and those behind it are not
   });
 });
 
+test('a write into a database taken in from a copy is unknown past its commit as any other', { skip }, async () => {
+  const { takeFrom } = await import('./index.js');
+  const bucket = await copied('create collection notes (n int)', 'put notes [{n: 1}, {n: 2}]');
+  class Taking extends Tenant {
+    // The storage a class of the app's has to hand over.
+    take = () => this.use((db) => takeFrom(db, this.ctx.storage, bucket, 'copy'));
+    add = (n) => this.use((db) => db.run('put notes {n: $1}', [n]));
+  }
+  await over(Taking, async ({ actor, query, rows }) => {
+    assert.equal(await actor.call((o) => o.take()), true);
+    await quietly(async () => {
+      actor.faults.sync = 1;
+      const r = await query('insert notes {n: 3}');
+      assert.deepEqual([r.status, r.json.outcome], [500, 'unknown'], r.text);
+      assert.deepEqual(await rows('get notes where n = 3 count'), [{ count: 1 }]);
+      // And to who calls `use`: past the commit, and before it.
+      actor.faults.sync = 1;
+      await assert.rejects(actor.call((o) => o.add(4)), (e) => e.outcome === 'unknown');
+      actor.faults.commit = 1;
+      await assert.rejects(actor.call((o) => o.add(5)), (e) => e.outcome === undefined);
+    });
+    assert.deepEqual((await rows('get notes select n order n')).map((r) => r.n), [1, 2, 3, 4]);
+  });
+});
+
+test('a module that stops as an image is made keeps nothing of the write that asked for it', { skip }, async () => {
+  for (const [next, before] of [['fennec_snapshot_chunks', true], ['fennec_snapshot_chunks', false], ['fennec_snapshot_chunk', true]]) {
+    await over(Tenant, async ({ begun, query, rows }) => {
+      await begun(NOTES);
+      await quietly(async () => {
+        let last;
+        let n = 0;
+        while (last?.status !== 503) {
+          assert.ok(++n < 40, 'no image');
+          Object.assign(trap, { next, before });
+          last = await query('put notes {n: $1, body: $2}', [n, 'x'.repeat(9000)]);
+        }
+        assert.match(last.json.error, /nothing of this request was kept/);
+        assert.deepEqual(await rows('get notes where n = $1 count', [n]), [{ count: 0 }], next);
+        assert.equal((await query('put notes {n: $1}', [n])).status, 200);
+        assert.deepEqual(await rows('get notes count'), [{ count: n }], next);
+      });
+    });
+  }
+});
+
+test('a poll may begin with a comment', { skip }, async () => {
+  await over(Tenant, async ({ begun, query }) => {
+    await begun(NOTES, 'create statement all() as get notes');
+    const polled = (text, params) => query(text, params, { 'if-none-match': '"0"' });
+    for (const text of ['-- the rows\nget notes count', '# the rows\n  get notes count', '-- its name\ncall all']) assert.equal((await polled(text)).status, 200, text);
+    for (const text of ['-- get notes\nput notes {n: 1}', '-- all\ncreate collection t (n int)']) assert.equal((await polled(text)).status, 400, text);
+    assert.equal((await query('get notes count')).text, '[{"count":0}]');
+  });
+});
+
 test('a key sent again while its first try is on its way waits for it, and hears what became of it', { skip }, async () => {
   await over(Tenant, async ({ actor, disk, query, rows, begun }) => {
     await begun(NOTES);
@@ -946,12 +1024,13 @@ const RESETS = [
 const UNSENT = 'Durable Object is overloaded. Requests queued for too long.';
 
 /**
- * One run: clients writing and reading through the Worker, unchanged, while
- * the storage fails, the module stops, the alarm rings, its sweep failing at
- * times with the storage sound, and the object is reset, what it had not
- * confirmed kept or lost. Then everything heals, the
- * database is read, and read again by an object that opens it, and each
- * client's word held to it:
+ * One run: clients writing and reading through the Worker, unchanged, over a
+ * database of their own or, at times, one taken in from a copy, while the
+ * storage fails, the module stops before or after any of its exports, or has
+ * no room for an image, the alarm rings, its sweep failing at times with the
+ * storage sound, and the object is reset, what it had not confirmed kept or
+ * lost. Then everything heals, the database is read, and read again by an
+ * object that opens it, and each client's word held to it:
  *
  * - an answer of 200 is a write made, once;
  * - a refusal without `outcome` is a write not made at all;
@@ -959,7 +1038,9 @@ const UNSENT = 'Durable Object is overloaded. Requests queued for too long.';
  *   again under its key until it is answered was made once;
  * - what a read showed is there, and every write answered before it was sent
  *   is in it;
- * - and nothing is left waiting.
+ * - nothing is left waiting;
+ * - and a database whose images are refused for good, more of it dead than
+ *   alive, is not opened again for each request.
  */
 async function run(seed, counts) {
   const { front } = await import('./front.js');
@@ -970,7 +1051,11 @@ async function run(seed, counts) {
   const dir = mkdtempSync(join(tmpdir(), 'fennecdb-sim-'));
   const disk = new Disk(sqlite.DatabaseSync, join(dir, 'acme.db'));
   disk.held = true;
-  const actor = new Actor(Tenant, disk);
+  const { takeFrom } = await import('./index.js');
+  class Taking extends Tenant {
+    take = (bucket) => this.use((db) => takeFrom(db, this.ctx.storage, bucket, 'copy'));
+  }
+  const actor = new Actor(Taking, disk);
   // The calls whose time is the machine's and not the clock's, waited out:
   // a seed's steps then fall where they fell.
   let real = 0;
@@ -1053,7 +1138,14 @@ async function run(seed, counts) {
           counts.resets++;
           actor.reset(Object.assign(new Error(d.pick(RESETS)), { remote: true }), { lost: d.chance(0.5) });
         } else if (!calm.on && f < 0.05) actor.faults[d.pick(['commit', 'commit', 'sync', 'read'])] = 1 + d.upTo(2);
-        else if (!calm.on && f < 0.065) trap.next = d.pick(['fennec_request', 'fennec_drain']);
+        else if (!calm.on && f < 0.065) {
+          // The two every write goes through as often as all the others.
+          Object.assign(trap, { next: d.pick(d.chance(0.5) ? ['fennec_request', 'fennec_drain'] : [...trap.called]), before: d.chance(0.5) });
+          counts.stops++;
+        } else if (!calm.on && f < 0.07) {
+          trap.refuse = 1 + d.upTo(3);
+          counts.refused++;
+        }
         else if (!calm.on && f < 0.08) unsent = 1 + d.upTo(3);
         else if (f < 0.14) {
           unswept = !calm.on && d.chance(0.5);
@@ -1070,7 +1162,16 @@ async function run(seed, counts) {
     // The schema first, tried until it is there: it may be made and unheard of.
     const home = client();
     const setUp = async () => {
-      for (const text of [NOTES, 'create collection counted (n int)', 'insert counted {n: 0}', 'create collection seen (at timestamp @ttl(1h), n int)', ADD]) {
+      if (d.chance(0.3)) {
+        const bucket = await copied('create collection of_the_copy (n int)');
+        for (let n = 0, there = false; !there; n++) {
+          assert.ok(n < 50);
+          // Told unknown, it may be there: into a database none is taken.
+          there = await actor.call((o) => o.take(bucket)).catch((e) => /is taken into an empty object/.test(e.message));
+        }
+        counts.taken++;
+      }
+      for (const text of [NOTES.replace('n int', 'n int, pad text'), 'create collection counted (n int)', 'insert counted {n: 0}', 'create collection seen (at timestamp @ttl(1h), n int)', ADD]) {
         await underKey(async () => {
           for (let n = 0; ; n++) {
             assert.ok(n < 50);
@@ -1096,7 +1197,8 @@ async function run(seed, counts) {
       async write(k) {
         const w = { k, told: 'maybe', ended: Infinity };
         writes.push(w);
-        w.told = await home.run('insert notes {owner: $1, n: $2}', ['plain', k]).then(() => 'made', verdict);
+        // Long at times: past 64 KiB of them an image is made.
+        w.told = await home.run('insert notes {owner: $1, n: $2, pad: $3}', ['plain', k, 'x'.repeat(d.chance(0.5) ? d.upTo(30_000) : 0)]).then(() => 'made', verdict);
         w.ended = w.told === 'made' ? ++tick : Infinity;
       },
       async keyed(k) {
@@ -1156,7 +1258,7 @@ async function run(seed, counts) {
     // Healed: read by the object as it stands, then by one that opens what is stored.
     Object.assign(calm, { on: true });
     Object.assign(actor.faults, { commit: 0, sync: 0, read: 0 });
-    trap.next = null;
+    Object.assign(trap, { next: null, before: false, refuse: 0 });
     unsent = 0;
     const all = () => home.rows('get notes select id, n, body order id limit 5000');
     const warm = track(all());
@@ -1190,6 +1292,27 @@ async function run(seed, counts) {
     }
     const [{ n }] = await total;
     assert.ok(n >= adds.made && n <= adds.made + adds.maybe, `seed ${seed}: counted ${n}, told ${adds.made} made and ${adds.maybe} maybe`);
+
+    if (d.chance(0.2)) {
+      const ask = async (...a) => {
+        const p = track(home.run(...a));
+        await drive(p);
+        return p;
+      };
+      trap.refuse = Infinity;
+      await ask('create collection heavy (s text)');
+      await ask('put heavy {s: $1}', ['x'.repeat(700_000)]);
+      for (let n = 0; n < 8; n++) await ask('set heavy {s: $1}', [String(n).repeat(700_000)]);
+      const had = opened.length;
+      for (let n = 0; n < 6; n++) {
+        if (disk.alarm !== null) clock.now = Math.max(clock.now, disk.alarm);
+        const rang = track(actor.ring(clock.now));
+        await drive(rang);
+        await ask('get heavy count');
+      }
+      assert.ok(opened.length - had <= 1, `seed ${seed}: opened ${opened.length - had} times for six reads`);
+      counts.heavy++;
+    }
     const left = opened.slice(at).filter((o) => !o.closed).length;
     assert.ok(left <= actor.made, `seed ${seed}: ${left} databases open of ${actor.made} instances`);
     assert.deepEqual(lost, [], `seed ${seed}: a rejection nobody took`);
@@ -1202,7 +1325,7 @@ async function run(seed, counts) {
     WebAssembly.instantiate = instantiate;
     crypto.subtle.digest = digest;
     Fennec.prototype.schemas = schemas;
-    trap.next = null;
+    Object.assign(trap, { next: null, before: false, refuse: 0 });
     disk.db.close();
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1211,7 +1334,7 @@ async function run(seed, counts) {
 test('by seed: no write is made twice, lost or made unsaid, whatever fails beside it', { skip, timeout: 3_600_000 }, async () => {
   const from = Number(process.env.SEED ?? 1);
   const seeds = Number(process.env.SEEDS ?? 60);
-  const counts = { made: 0, not: 0, maybe: 0, reads: 0, resets: 0, alarms: 0, again: 0, opened: 0 };
+  const counts = { made: 0, not: 0, maybe: 0, reads: 0, resets: 0, alarms: 0, again: 0, opened: 0, stops: 0, refused: 0, taken: 0, heavy: 0 };
   for (let seed = from; seed < from + seeds; seed++) await run(seed, counts);
   if (process.env.SEEDS) console.log(JSON.stringify({ seeds, ...counts }));
   // A run in which nothing went wrong says nothing.

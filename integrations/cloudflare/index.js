@@ -112,7 +112,12 @@ const FLOOR = 64 * 1024;
  *     n = sqrt(2 x 1000 x (its rows + 3)): 89, 110 and 134 at 1, 5 and 10 MB,
  *
  * where the two halves of the bill are equal and their sum the least it can
- * be: a tenth of what the writes cost. Waited for until one opening alone
+ * be for an opening a write: a tenth of what the writes cost. Only what the
+ * present opening read is counted, not what those before it did: a database
+ * opened far more often than it is written to reads its writes at every one
+ * and pays more, at 10 MB and 100 updates a day $0.025 a month for 100
+ * openings an update and 0.22 for 1 000, where the best moment would cost
+ * 0.009 and 0.03. Waited for until one opening alone
  * cost as much as an image, 4 000 to 9 000 rows, the writes had outgrown half
  * of it first (`FOLD`), and the openings were most of the bill.
  *
@@ -206,6 +211,10 @@ const released = new WeakSet();
  * A flush that fails leaves the storage as it was, and the database ahead
  * of it: every call after rejects, and the database has to be opened
  * again and restored, as the writes since the last flush were never kept.
+ * Where the storage had taken the writes before it failed, they may be kept
+ * or not, and the error says so, `outcome: 'unknown'` (`past`); any other
+ * comes before the commit, and nothing of the writes the call brought is
+ * kept, whatever storage it was handed.
  * An image the module has no room to make (a vector graph's record past
  * its memory) fails none: the writes go out after the generation stored,
  * as they would have without the image, and the next flush past `FOLD`
@@ -519,7 +528,10 @@ export async function maintain(fennec, storage, options = {}) {
   // links has nothing owed when it is opened again, so no alarm brings it
   // here in a loop.
   const compacted = s.worn?.links <= rebuild ? await rebuilt(s) : 0;
-  const again = reload || compacted > 0;
+  // Nothing is given back by an opening from the rows it was opened from: an
+  // image the module had no room for asks for none, or every request to come
+  // opened the database again, seconds each, for the reload still owed.
+  const again = (reload && !(image && wrote === 0)) || compacted > 0;
   if (again) s.reloadAsked = true;
   const next = swept.more ? now : sooner(image ? null : at, sweepAt(fennec, s, now, options));
   const done = { swept: swept.rows, more: swept.more, image: compacted || (image ? wrote : 0), reload: again, next: null, error: null };
@@ -668,29 +680,78 @@ function expiring(fennec) {
 }
 
 /**
+ * The words FennecQL reads as a value or an operator where a field stands:
+ * a schema takes each as a field's name, and a statement can only name it
+ * after its collection's alias, which no `del` takes.
+ */
+const VALUE = /^(?:not|null|true|false)$/i;
+
+/**
+ * How the sweep's statements name a collection and its field: with the
+ * words that may be left out, `from` and `by`, since either name may be a
+ * word of the language. `del from`, `order by` and the rest read them so:
+ * tried over every word the parser knows, as each name and as both. Without,
+ * a collection `from` or a field `by` was never swept, its rows kept for good.
+ */
+function naming({ name, field }) {
+  const apart = VALUE.test(field);
+  return {
+    at: apart ? `e.${field}` : field,
+    get: (what) => (apart ? `select e.${what} from ${name} e` : `get from ${name} select ${what}`),
+    apart,
+  };
+}
+
+/** The databases whose sweep was refused, said once each. */
+const refusedSweep = new WeakSet();
+
+/**
+ * `fn` over one collection: refused, the others are swept all the same, and
+ * the alarm set for them. The storage has no part in it, and a module that
+ * stopped says so at the next call.
+ */
+function apiece(fennec, { name, field }, fn) {
+  try {
+    fn();
+  } catch (e) {
+    if (!refusedSweep.has(fennec)) console.error(`fennecdb: the rows of ${name} past their time (${field}) are not swept: ${e?.message ?? e}`);
+    refusedSweep.add(fennec);
+  }
+}
+
+/**
  * Deletes the rows past their time by `grace`, `sweep` at most, a batch a
  * statement: `expired()` reads the rows a `del` otherwise leaves out, and
  * `order` on the field walks its index to the batch and stops, where the
  * range alone gathered every row past its time again for each batch. No
  * new export of the module: the server's `Database::expired` and `sweep`
  * are native, and FennecQL says the same in the module as it is.
+ *
+ * Where a `del` cannot name the field (`VALUE`) the rows are read first and
+ * deleted by id: 2.2 ms for 1 000 of 100 000 where the one statement took 1.0.
  */
 function sweep(fennec, now, { grace = GRACE, sweep: most = SWEEP } = {}) {
   const collections = expiring(fennec);
   let rows = 0;
   let more = false;
-  for (const { name, field, ttl } of collections) {
-    const cut = [iso(now - ttl - grace)];
-    for (;;) {
-      const n = Math.min(BATCH, most - rows);
-      if (n <= 0) {
-        more ||= fennec.rows(`get ${name} select id where expired() and ${field} <= $1 limit 1`, cut).length > 0;
-        break;
+  for (const c of collections) {
+    apiece(fennec, c, () => {
+      const { at, get, apart } = naming(c);
+      const cut = [iso(now - c.ttl - grace)];
+      const stale = `where expired() and ${at} <= $1`;
+      for (;;) {
+        const n = Math.min(BATCH, most - rows);
+        if (n <= 0) {
+          more ||= fennec.rows(`${get('id')} ${stale} limit 1`, cut).length > 0;
+          break;
+        }
+        const { count } = apart
+          ? fennec.run(`del from ${c.name} where expired() and id in $1`, [fennec.rows(`${get('id')} ${stale} order by ${at} limit $2`, [...cut, n]).map((r) => r.id)])
+          : fennec.run(`del from ${c.name} ${stale} order by ${at} limit $2`, [...cut, n]);
+        rows += count;
+        if (count < n) break;
       }
-      const { count } = fennec.run(`del ${name} where expired() and ${field} <= $1 order ${field} limit $2`, [...cut, n]);
-      rows += count;
-      if (count < n) break;
-    }
+    });
   }
   return { rows, more, expiring: collections.length > 0 };
 }
@@ -703,20 +764,23 @@ function sweep(fennec, now, { grace = GRACE, sweep: most = SWEEP } = {}) {
  */
 function sweepAt(fennec, s, now, { grace = GRACE, every = EVERY } = {}) {
   let next = null;
-  for (const { name, field, ttl } of expiring(fennec)) {
-    const [row] = fennec.rows(`get ${name} select ${field} where expired() order ${field} limit 1`);
-    const first = row ?? fennec.rows(`get ${name} select ${field} where ${field} > $1 order ${field} limit 1`, [iso(now - ttl)])[0];
-    if (!first) continue;
-    let at = time(first[field]) + ttl + grace;
-    // A time JavaScript has no date for: once `NaN`, every collection's
-    // next time after it compared false, and the alarm was set at `NaN`.
-    // Past its time, such a row is due now: passed over, the rows past
-    // their time after it were never swept. A living one is millennia off.
-    if (!Number.isFinite(at)) {
-      if (!row) continue;
-      at = now;
-    }
-    if (next === null || at < next) next = at;
+  for (const c of expiring(fennec)) {
+    apiece(fennec, c, () => {
+      const { at: field, get } = naming(c);
+      const [row] = fennec.rows(`${get(c.field)} where expired() order by ${field} limit 1`);
+      const first = row ?? fennec.rows(`${get(c.field)} where ${field} > $1 order by ${field} limit 1`, [iso(now - c.ttl)])[0];
+      if (!first) return;
+      let at = time(first[c.field]) + c.ttl + grace;
+      // A time JavaScript has no date for: once `NaN`, every collection's
+      // next time after it compared false, and the alarm was set at `NaN`.
+      // Past its time, such a row is due now: passed over, the rows past
+      // their time after it were never swept. A living one is millennia off.
+      if (!Number.isFinite(at)) {
+        if (!row) return;
+        at = now;
+      }
+      if (next === null || at < next) next = at;
+    });
   }
   if (next === null) return null;
   return Math.max(next, (s?.sweptAt ?? -Infinity) + every);
@@ -1107,10 +1171,19 @@ const refused = (s) =>
     throw failure(s);
   });
 
-/** The flush the writes drained now go out with, made when none waits. */
+/**
+ * What a flush that failed past its commit throws, `e` its cause: marked
+ * here, where that is known, or whoever calls has to infer it. An object
+ * that read it off a failed `sync` alone told a client to send again a write
+ * it had stored, twice: the module had stopped between the two, and a
+ * database taken in from a copy synced a storage it did not watch.
+ */
+const past = (e) => Object.assign(new Error(e?.message || String(e), { cause: e }), { outcome: 'unknown' });
+
+/** The flush the writes drained now go out with, made when none waits; `committed` once the storage was handed them. */
 function batch(s) {
   if (s.next) return s.next;
-  const b = { image: null, log: [], logBytes: 0 };
+  const b = { image: null, log: [], logBytes: 0, committed: false };
   b.done = new Promise((res, rej) => Object.assign(b, { res, rej }));
   // Rejected with no call left to wait for it, it is no unhandled error.
   b.done.catch(() => {});
@@ -1173,17 +1246,14 @@ function kick(s) {
     // none before its first image, and not one a crash cut, whose torn
     // write the next would be read back as the rest of.
     const appendable = s.gen !== null && !s.torn;
-    const asked = b.image !== null;
     const n = s.sql ? flushRows(s, b, appendable) : await flushValues(s, b, appendable);
-    // The module had no room for the image: its price does not ask for it
-    // again at every flush, but once an opening has paid it anew.
-    if (asked && b.image === null) Object.assign(s, { paid: 0, vectors: held(s.fennec).vectors });
     await s.storage.sync?.();
     return n;
   })();
   const done = run.then(b.res, (e) => {
-    s.failed ??= e;
-    b.rej(e);
+    const why = b.committed ? past(e) : e;
+    s.failed ??= why;
+    b.rej(why);
   });
   s.flushing = done;
   done.then(() => {
@@ -1207,6 +1277,17 @@ function folds(s, b) {
   if (!s.alarmed && s.paid >= worth(s)) return true;
   for (const bytes of b.log) if (indexes(bytes)) return held(s.fennec).vectors - s.vectors >= worth(s);
   return false;
+}
+
+/**
+ * No image in `b` after all, the module having had no room for it: its price
+ * does not ask for it again at every flush, but once an opening has paid it
+ * anew. Asked of the module before the writes are stored: one that stopped as
+ * it made the image says so here, with nothing of them kept, and not after.
+ */
+function imageless(s, b) {
+  b.image = null;
+  Object.assign(s, { paid: 0, vectors: held(s.fennec).vectors });
 }
 
 /**
@@ -1270,7 +1351,7 @@ function imageOf(s, b, appendable) {
     parts = snapshot(s.fennec, b);
   } catch (e) {
     if (!appendable) throw e;
-    b.image = null;
+    imageless(s, b);
     return null;
   }
   return [own(parts), [], 0, as];
@@ -1359,16 +1440,17 @@ function flushRows(s, b, appendable) {
   const taken = b.image && imageOf(s, b, appendable);
   if (taken) {
     try {
-      return imageRows(s, taken);
+      return imageRows(s, b, taken);
     } catch (e) {
       // A later chunk the module refused: the transaction rolled back,
       // and the writes the image held follow the generation stored.
       if (!appendable || !b.refused) throw e;
-      b.image = null;
+      imageless(s, b);
     }
   }
   if (b.logBytes === 0) return 0;
   const [rows] = storage.transactionSync(() => insert(sql, table(key, s.gen), 0, b.log, s.piece, s.image + s.log, b.logBytes));
+  b.committed = true;
   s.log += b.logBytes;
   s.pieces[1] += rows;
   return b.logBytes;
@@ -1378,7 +1460,7 @@ function flushRows(s, b, appendable) {
  * A new generation in one transaction: the table made and filled, the
  * ones before dropped. Storage that stops part way holds the one before.
  */
-function imageRows(s, [parts, after, afterBytes, as]) {
+function imageRows(s, b, [parts, after, afterBytes, as]) {
   const { storage, key } = s;
   const { sql } = storage;
   const at = storage.transactionSync(() => {
@@ -1391,6 +1473,7 @@ function imageRows(s, [parts, after, afterBytes, as]) {
     for (const g of before) sql.exec(`DROP TABLE ${table(key, g)}`);
     return { gen, image, log, pieces: [images, logs] };
   });
+  b.committed = true;
   imaged(s, at, as);
   return at.image + at.log;
 }
@@ -1428,9 +1511,10 @@ function keptRows(sql, key) {
   // The last id is the length where the row before it ends where the last
   // begins. A version before this one gave its rows the next number, 1, 2,
   // 3: its table, or one it wrote on after this one, is summed until two
-  // rows of this one's end it.
+  // rows of this one's end it. A last row of one byte is where both would
+  // have it, one past the row before: summed, which is right for either.
   const [end, size] = last;
-  const [[length]] = end - (before?.[0] ?? 0) === size ? [[end]] : [...sql.exec(`SELECT sum(length(data)) FROM ${t}`).raw()];
+  const [[length]] = size > 1 && end - (before?.[0] ?? 0) === size ? [[end]] : [...sql.exec(`SELECT sum(length(data)) FROM ${t}`).raw()];
   const at = { gen };
   // Read a row at a time, each copied into the module as it comes.
   const parts = function* () {
@@ -1486,32 +1570,35 @@ async function flushValues(s, b, appendable) {
   const taken = b.image && imageOf(s, b, appendable);
   if (taken) {
     try {
-      return await imageValues(s, taken);
+      return await imageValues(s, b, taken);
     } catch (e) {
       // A later chunk the module refused: no record names the pieces the
       // image put, let go of, and the writes it held follow the
       // generation stored.
       if (!appendable || !b.refused) throw e;
-      b.image = null;
+      imageless(s, b);
       await drop(storage, key, s.gen + 1);
     }
   }
   if (b.logBytes === 0) return 0;
   const log = await putAll(storage, key, s.gen, 'l', s.pieces[1], b.log, s.piece, b.logBytes);
   const record = { v: 1, gen: s.gen, image: [s.pieces[0], s.image, s.graphs], log: [log[0], s.log + log[1]] };
+  // The record is the commit, and a `put` that rejects may have made it.
+  b.committed = true;
   await storage.put(meta(key), record);
   Object.assign(s, { log: record.log[1], pieces: [s.pieces[0], log[0]] });
   return log[1];
 }
 
 /** The next generation, its image and the writes after it, then the record naming it. */
-async function imageValues(s, [parts, after, afterBytes, as]) {
+async function imageValues(s, b, [parts, after, afterBytes, as]) {
   const { storage, key } = s;
   const gen = s.gen + 1;
   const image = await putAll(storage, key, gen, 'i', 0, parts, s.piece);
   const log = await putAll(storage, key, gen, 'l', 0, after, s.piece, afterBytes);
   // The vectors in the image's graphs beside its pieces and bytes, as a row's
   // `image` says them (`insert`): a version before this one wrote the two.
+  b.committed = true;
   await storage.put(meta(key), { v: 1, gen, image: [...image, as.graphs], log });
   const before = s.gen;
   imaged(s, { gen, image: image[1], log: log[1], pieces: [image[0], log[0]] }, as);

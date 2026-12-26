@@ -205,6 +205,11 @@ test('a user the app checked is named to the object by claims no client can writ
     for (const [token, path] of [[alice, '/t/globex/query'], ['nobody'], ['throws']]) assert.equal((await as(token, path)).status, 401, token);
   });
   assert.match(warned.join(), /a token was refused: signature verification failed/);
+  // An int no number holds is named by its digits, a BigInt or not, and a
+  // text of digits stays one.
+  const big = worker((request) => new Response(request.headers.get('fennec-claims')), { claims: () => ({ sub: 9007199254740993n, of: [-(2n ** 63n), 2 ** 60], n: 1e21, s: '9007199254740993' }) });
+  const said = await big.fetch(`${HOST}/t/acme/query`, { method: 'POST', body: '{}', headers: { authorization: 'Bearer x' } });
+  assert.equal(await said.text(), '{"sub":9007199254740993,"of":[-9223372036854775808,1152921504606846976],"n":1e+21,"s":"9007199254740993"}');
   // Claims a client writes itself are refused, whoever it is.
   const reached = w.seen.length;
   for (const token of [alice, TOKEN]) {
@@ -338,6 +343,18 @@ test('a read or a keyed write goes again to a new stub, and its client is told n
   const got = await w.client().run('insert d {n: 1}', [], { idempotencyKey: 'k1' });
   assert.deepEqual([got.count, got.seq, got.replayed, runs], [1, 4, true, 2]);
   assert.deepEqual(w.seen.map((s) => s.request.headers.get('idempotency-key')), ['k1', 'k1']);
+});
+
+test('a path with a spare slash is the path without it, in what is sent again too', async () => {
+  for (const [path, kind] of [['/t/acme/query', '/query'], ['/t/acme//query', '/query'], ['/t/acme/query/', '/query'], ['/t/acme//batch//', '/batch']]) {
+    const w = worker((request, name, n) => {
+      if (n === 1) throw RESETS[0];
+      return json({ affected: 1 });
+    });
+    const init = { method: 'POST', body: '{"query":"insert d {n: 1}"}', headers: { authorization: `Bearer ${TOKEN}`, 'idempotency-key': 'k1' } };
+    assert.equal((await w.fetch(`${HOST}${path}`, init)).status, 200, path);
+    assert.deepEqual(w.seen.map((s) => new URL(s.request.url).pathname), [kind, kind], path);
+  }
 });
 
 test('a request that took all the CPU time there is runs once, and its client is not told to come back', async () => {
@@ -526,12 +543,16 @@ test('only what is plainly a read is taken for one', () => {
   assert.ok(reads('{"query":"get d"}\n\n{"query":"select n from d"}\n', '/batch'));
   assert.ok(reads({ params: [], query: 'get d' }));
   assert.ok(reads({ sql: 'get d' }));
+  for (const query of ['-- a note\nget d', '# a note\n\n  -- and one\r\n\tselect * from d']) assert.ok(reads({ query }), query);
   for (const query of ['collections', 'statements', 'describe d', 'explain get d']) assert.ok(reads({ query }), query);
   for (const [o, path] of [
     [{ query: 'put d {n: 1}' }],
     [{ query: 'getaway' }],
     [{ query: 'call read_only $1', params: [{}] }],
-    [{ query: '-- a note\nget d' }],
+    // A comment that names a read, and one the lexer knows none of.
+    [{ query: '-- get d\nput d {n: 1}' }],
+    [{ query: '# get d' }],
+    [{ query: '/* a note */ get d' }],
     [{ query: 'with x as (get d) insert d {n: 1}' }],
     [{ query: 7 }],
     [{ params: [] }],

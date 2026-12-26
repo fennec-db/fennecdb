@@ -8,7 +8,7 @@
 // No module here: a Worker in front of a class another script exports needs
 // this file alone (`@fennecdb/cloudflare/front`).
 
-import { Refused, answer, bodyOf, idOf, later, onlyReads, refusal, said, unknown } from './answers.js';
+import { Refused, answer, bodyOf, exactly, idOf, later, onlyReads, pathOf, refusal, said, unknown } from './answers.js';
 
 /** A database's name, as a tenant node takes one (fennec-http's `check_name`), so it can move there under it. */
 const NAME = /^[a-z0-9_-]{1,64}$/;
@@ -144,14 +144,15 @@ async function routed(site, request, env, id, allowed) {
   if (method === 'OPTIONS' && allowed) return new Response(null, { status: 204 });
   const at = /^\/t\/([^/]*)(\/.*)?$/.exec(url.pathname);
   if (!at) throw new Refused(refusal(404, 'a database is at /t/<name>: POST /t/<name>/query'));
-  const [, name, path = '/'] = at;
+  const name = at[1];
+  const path = pathOf(at[2] ?? '');
   if (!NAME.test(name)) throw new Refused(refusal(400, `invalid database name \`${name}\`: [a-z0-9_-], 1 to 64 characters`));
   const who = await caller(site, request, env, name);
   if (request.headers.has(CLAIMS)) throw new Refused(refusal(400, 'Fennec-Claims is the word of the Worker, which checked them, and of no client'));
   const headers = { 'x-request-id': id };
   for (const [k, v] of request.headers) if (PASSED.test(k)) headers[k] = v;
   // A header's value is Latin-1, and a name may not be.
-  if (who.claims) headers[CLAIMS] = JSON.stringify(who.claims).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  if (who.claims) headers[CLAIMS] = exactly(who.claims).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
   // Whole, not as a stream: the runtime sends a call it never delivered
   // again on its own only where it holds the body, and so does this file.
   const body = method === 'GET' || method === 'HEAD' ? undefined : await bodyOf(request, BODY_MOST);
