@@ -220,6 +220,10 @@ struct Shard {
     /// they change: summed over every list it would walk every term, and
     /// `--max-memory` asks before every write.
     heap: usize,
+    /// Whether a write left a word of its document out, or one of a document
+    /// taken away in, the memory having no room to double what holds it.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    missed: bool,
 }
 
 /// What a word's hash is read as.
@@ -391,6 +395,96 @@ impl<'a> Key<'a> {
             }
         }
         word_at(bytes, at).0 == self.w
+    }
+}
+
+/// Room in `v` for `more` elements more, grown here where it is full, or
+/// `false`, the module short (`engine/room.rs`), where a Durable Object's
+/// memory has none. By a quarter, not doubled: of the 47 MB the index of
+/// 27 000 rows of 60 words came to, a third was room no document had taken.
+/// A few words more doubled the table whole, 2.4 MB to 4.7,
+/// or the lists of the words every row holds, all at one row, past the
+/// reserve: at 262 000 rows of three words, 6.4 MB stored, each insert into
+/// the collection stopped the module, and after each opening again the next
+/// did.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+fn room<T>(v: &mut Vec<T>, more: usize) -> bool {
+    v.capacity() - v.len() >= more || grown(v, more)
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[cold]
+#[inline(never)]
+fn grown<T>(v: &mut Vec<T>, more: usize) -> bool {
+    let held = v.try_reserve_exact(more.max(v.len() / 4)).is_ok();
+    if !held {
+        crate::engine::set_short(true);
+    }
+    held
+}
+
+/// Whether the memory holds a list of `n` elements at once: made and let go
+/// of, for what is made next. Looked at, or the compiler makes none.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+fn holds<T>(n: usize) -> bool {
+    let mut v: Vec<T> = Vec::new();
+    let held = grown(&mut v, n);
+    std::hint::black_box(&v);
+    held
+}
+
+/// Asked before a word goes in or out, so that what follows makes nothing the
+/// memory has no room for.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+impl Shard {
+    /// Room for a word of `n` bytes more, not in the table yet; none once the
+    /// module is short: an array grown from the reserve left nothing for the
+    /// lists of the row's next words, two dozen bytes each, and the first search
+    /// of a table filled until it was refused stopped the module there, at every
+    /// opening again.
+    #[inline(always)]
+    fn takes(&mut self, n: usize) -> bool {
+        let more = (self.slots.len() * 2).max(GROUP);
+        let held = !crate::engine::short()
+            && (fits(self.len() + 1, self.slots.len()) || holds::<u8>(more * 9))
+            && room(&mut self.bytes, n + 5)
+            && (!self.free.is_empty() || room(&mut self.ones, 1));
+        self.missed |= !held;
+        held
+    }
+
+    /// Room for a document more of the term in slot `s`.
+    #[inline(always)]
+    fn takes_doc(&mut self, s: usize) -> bool {
+        let p = place_of(self.slots[s]);
+        let held = !crate::engine::short()
+            && match p.list {
+                true => {
+                    let l = &mut self.lists[p.i];
+                    let was = l.bytes();
+                    let held = room(&mut l.docs, 1) && room(&mut l.tfs, 1);
+                    self.heap = self.heap + l.bytes() - was;
+                    held
+                }
+                false => {
+                    (!self.spare.is_empty() || room(&mut self.lists, 1)) && room(&mut self.free, 1)
+                }
+            };
+        self.missed |= !held;
+        held
+    }
+
+    /// Room for what a document leaving the term in slot `s` moves: the
+    /// term's place free, or its last document's in `ones` and its list's.
+    #[inline(always)]
+    fn gives(&mut self, s: usize) -> bool {
+        let held = match place_of(self.slots[s]).list {
+            true => (!self.free.is_empty() || room(&mut self.ones, 1)) && room(&mut self.spare, 1),
+            false => room(&mut self.free, 1),
+        };
+        self.missed |= !held;
+        held
     }
 }
 
@@ -615,6 +709,11 @@ impl Shard {
             self.dead += end - self.ones[p.i].at as usize;
             self.release(p.i);
             if self.dead * 2 > self.bytes.len() {
+                // Later, where the memory has no room beside the old bytes.
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                if !holds::<u8>(self.bytes.len() - self.dead) {
+                    return true;
+                }
                 self.compact();
             }
             return true;
@@ -842,10 +941,18 @@ impl Terms {
         };
         match found {
             Ok(s) => {
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                if !shard.takes_doc(s) {
+                    return false;
+                }
                 shard.bump(s, doc);
                 false
             }
             Err(s) => {
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                if !shard.takes(w.len()) {
+                    return false;
+                }
                 shard.add(h, w, doc, s);
                 true
             }
@@ -863,9 +970,24 @@ impl Terms {
             return false;
         }
         match shard.find(h, w) {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            Ok(s) if !shard.gives(s) => false,
             Ok(s) => shard.drop_doc(s, doc),
             Err(_) => false,
         }
+    }
+
+    /// Whether a word was left out or in since this was asked last, or a
+    /// document's length was ([`Self::miss`]).
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn missed(&mut self) -> bool {
+        std::mem::take(&mut self.one.missed)
+    }
+
+    /// Says a document's length was left out, as a word of it is.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn miss(&mut self) {
+        self.one.missed = true;
     }
 
     /// How many words it holds.

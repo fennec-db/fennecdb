@@ -22,8 +22,12 @@
 //! as growing it would be refused at a full quota. Such a block does add its
 //! tombstones to the file; a compact gives them back.
 //!
-//! Native only, as the fence is: a page has no server holding it to a
-//! quota, and the module carries none of it.
+//! Not the browser module's, as the fence is not: a page has no server
+//! holding it to a quota, and the module carries none of it. A Durable
+//! Object's module (fennec-wasm's `object`) holds its database to the bytes of
+//! its live records so ([`Database::live_bytes`], [`Database::declared_bytes`]),
+//! which its host may count ahead, where the bytes of a file it does not keep
+//! are nothing to it.
 
 use super::*;
 
@@ -42,6 +46,10 @@ pub struct Landing {
     /// put or deleted, a schema changed -- the server's own rows left out:
     /// what a quota of rows written a second charges.
     pub writes: u64,
+    /// Whether the block changes a schema or a named statement, so that what
+    /// they take is counted again ([`Database::declared_bytes`]).
+    #[cfg(target_arch = "wasm32")]
+    pub declares: bool,
 }
 
 /// What a block of writes is held to as it lands: asked with the database
@@ -78,8 +86,104 @@ impl Database {
             .sum()
     }
 
+    /// The bytes of the documents as the stores hold them, every collection's,
+    /// the server's own among them: what a compact would write of them. A sum
+    /// over the collections, no document read.
+    pub fn live_bytes(&self) -> u64 {
+        self.collections
+            .values()
+            .map(|c| c.store.live_bytes() as u64)
+            .sum()
+    }
+
+    /// What the schemas and the named statements take of the memory, near
+    /// enough to hold a database to: a collection 1 KiB and a field 128 bytes
+    /// beside its name, a statement 1 KiB and its text five times, itself and
+    /// the tree it is read into. Counted by their records instead, 2 299
+    /// collections of 200 fields were 4 MB of a Durable Object's 10 and
+    /// filled its module's 64, and the database could not be opened again.
+    pub fn declared_bytes(&self) -> u64 {
+        let schemas = self.collections.values().map(|c| {
+            let fields = c.schema.fields.iter();
+            1024 + fields.map(|f| 128 + f.name.len()).sum::<usize>()
+        });
+        let statements = self.statements.iter().map(|s| 1024 + 5 * s.text.len());
+        (schemas.sum::<usize>() + statements.sum::<usize>()) as u64
+    }
+
+    /// What the host of a Durable Object's module holds stored, `adds` bytes of
+    /// a block's record with it, and what the module holds of the memory for
+    /// its records: what opening the database again takes is what is held with
+    /// the one in the place of the other (fennec-wasm's `opens_again`). The two
+    /// part as an image is taken -- the dead records left out of it, the graphs
+    /// put in, a retired vector in each -- and as a compact drops the dead from
+    /// the memory alone. Lengths alone, a sum over the collections.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn stored_and_held(&self, adds: u64) -> (usize, usize) {
+        let mut held = (0usize, 0usize);
+        for c in self.collections.values() {
+            let (own, base) = c.store.frames_held();
+            held = (held.0.saturating_add(own), held.1.max(base));
+        }
+        let stored = self.stored().saturating_add(adds) as usize;
+        (stored, held.0.saturating_add(held.1))
+    }
+
+    /// The bytes a load lists the rows' ids in beside what is held of the lists,
+    /// the server's own collections' among them: 16 a row of the longest array,
+    /// doubled with everything stored there and laid out again beside itself;
+    /// and of ids far apart, kept in maps, every map's own size again, a graph's
+    /// map of its nodes less what a `del` left free there (`store::map_again`).
+    /// Counted as an array's, 837 634 such rows filled 64 MiB, each write
+    /// answered 200, and their map stopped the module that opened them, at every
+    /// opening again.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn lists_again(&self) -> usize {
+        let (mut rows, mut maps) = (0, 0usize);
+        for c in self.collections.values() {
+            let (held, apart) = c.store.listed();
+            rows = held.max(rows);
+            let nodes = c.vectors.values().map(VectorIndex::apart);
+            maps = nodes.fold(maps.saturating_add(apart), usize::saturating_add);
+        }
+        maps.saturating_add(rows.saturating_mul(16))
+    }
+
+    /// The bytes the database's records came to since it was opened or an image
+    /// of it was made: what its host was handed to keep.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn stored(&self) -> u64 {
+        self.appended.load(Relaxed)
+    }
+
+    /// Says the host keeps `len` bytes: an image taken, and what was written
+    /// since it was begun.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn stored_as(&mut self, len: u64) {
+        *self.appended.get_mut() = len;
+    }
+
+    /// An object's block asked of its limit as it lands, its documents in the
+    /// stores: the one check a module makes, which spills nothing and charges
+    /// no rate.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn held_live(&self, b: &Block) -> Result<()> {
+        let Some(limit) = &self.limit else {
+            return Ok(());
+        };
+        let landing = Landing {
+            file: self.appended.load(Relaxed),
+            adds: b.frames.len() as u64,
+            grows: self.grows(b, 0),
+            writes: 0,
+            declares: b.heads.iter().any(|h| h.0 != REC_DATA),
+        };
+        limit(self, &landing).map_err(Error::Quota)
+    }
+
     /// The limit's answer to `adds` more bytes holding `writes` writes,
     /// where one is set.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn limited(&self, grows: bool, adds: u64, writes: u64) -> Result<()> {
         let Some(limit) = &self.limit else {
             return Ok(());
@@ -98,6 +202,7 @@ impl Database {
     /// The writes of `b` from its `from`th on to a collection of the app's,
     /// not the server's own (`declared::own`): a keyed write's key in
     /// `_idempotency` is not a row the tenant wrote.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn app_writes(&self, b: &Block, from: usize) -> u64 {
         let mut last: Option<(u32, bool)> = None;
         let mut n = 0;
@@ -128,6 +233,7 @@ impl Database {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Block {
     /// The length of the record [`Block::record`] makes, worked out without
     /// making it: a block across collections would be copied once more.

@@ -21,7 +21,7 @@ the server on each cloud is on <a href="/docs/cloud">Cloud platforms</a>.</p>
 <tr><td>where the data is</td><td>in the object's memory, kept in its storage</td><td>in <code>fennec-server</code>'s file</td></tr>
 <tr><td>a query</td><td>no network in the object: 2.5 ms for a request's <code>near</code> over 10 000 × 128</td><td>a round trip to the server</td></tr>
 <tr><td>writers</td><td>one an object; a tenant an object</td><td>one a file; a node holds many</td></tr>
-<tr><td>size</td><td>about 60 000 rows of 128 dimensions, 12 000 of 768 (<a href="#limits">Limits</a>)</td><td>the machine's disk, the file mapped</td></tr>
+<tr><td>size</td><td>about 10 MB: 10 000 rows of 128 dimensions, 3 000 of 768 (<a href="#limits">Limits</a>)</td><td>the machine's disk, the file mapped</td></tr>
 <tr><td>fits</td><td>a database a user, a team or a document; RAG over a tenant's own corpus</td><td>one large database, many writers, replicas</td></tr>
 </tbody>
 </table>
@@ -45,7 +45,235 @@ tenant's requests to its region: the <a href="sharding-entry.html#global-entry">
 entry</a>. The rest of this page is the first.</p>
 </details>
 
+<h2 id="http">A whole database behind HTTP</h2>
+
+<p>The shortest way to a database for each tenant with no server to run: an
+object that answers as a <code>fennec-server</code> does, and the Worker in
+front of it. Each name is a database of its own, in an object of its own, at
+<code>https://&lt;host&gt;/t/&lt;name&gt;</code>, and every
+<a href="/docs/languages">official client</a> takes that for a server's
+URL.</p>
+
+<ol class="steps-doc">
+  <li>
+    <p>Install the packages, both of one version.</p>
+<pre data-lang="bash">npm install @fennecdb/web @fennecdb/cloudflare
+npm install -D wrangler</pre>
+  </li>
+  <li>
+    <p>The Worker, whole.</p>
+<pre data-lang="ts" data-label="worker.ts">import { FennecObject, front } from '@fennecdb/cloudflare/object';
+
+interface Env {
+  TENANT: DurableObjectNamespace&lt;Tenant&gt;;
+  FENNEC_HTTP_TOKEN: string;
+}
+
+export class Tenant extends FennecObject&lt;Env&gt; {}
+
+export default front&lt;Env&gt;({
+  object: 'TENANT',   // the class's binding, below
+  // May do everything: a secret of 32 bytes at least.
+  token: (env) =&gt; env.FENNEC_HTTP_TOKEN,
+});</pre>
+  </li>
+  <li>
+    <p>Its configuration.</p>
+<pre data-lang="json" data-label="wrangler.jsonc">{
+  "name": "my-fennec",
+  "main": "worker.ts",
+  "compatibility_date": "2026-09-01",
+  "durable_objects": {
+    "bindings": [{ "name": "TENANT", "class_name": "Tenant" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }]
+}</pre>
+  </li>
+  <li>
+    <p>Run it here, with a token <code>wrangler dev</code> reads from a file
+    kept out of git.</p>
+<pre data-lang="bash">echo "FENNEC_HTTP_TOKEN=$(openssl rand -hex 32)" &gt; .dev.vars
+npx wrangler dev</pre>
+  </li>
+  <li>
+    <p>Use it as a server.</p>
+<pre data-lang="ts">import { connect } from '@fennecdb/web/client';
+
+const db = connect('http://localhost:8787/t/acme', { token });
+await db.run('create collection notes (title text @text, n int)');
+await db.from('notes').insert({ title: 'a first note', n: 1 });
+const found = await db.rows('get notes match title "note"');</pre>
+  </li>
+  <li>
+    <p>Deploy it, then give it its token: until it has one it lets nobody
+    in.</p>
+<pre data-lang="bash">npx wrangler deploy
+# Keep the token: wrangler never shows a secret again.
+TOKEN=$(openssl rand -hex 32)
+echo "$TOKEN" | npx wrangler secret put FENNEC_HTTP_TOKEN</pre>
+  </li>
+</ol>
+
+<p>What a request wrote is in the object's storage before its answer goes. The
+module it runs is made for it: it carries every collation and time zone, and
+fetches nothing.</p>
+
+<h3 id="http-users">Who may ask</h3>
+
+<p>The token does everything to a database. An app's users come with a token
+of their own, which <code>claims</code> checks: whoever it answers for may call
+the database's <a href="/docs/fennecql#named-statements">named statements</a>, with
+the claims it returned, and do nothing else.</p>
+
+<pre data-lang="ts" data-label="worker.ts">import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { FennecObject, front } from '@fennecdb/cloudflare/object';
+
+interface Env {
+  TENANT: DurableObjectNamespace&lt;Tenant&gt;;
+  FENNEC_HTTP_TOKEN: string;
+}
+
+export class Tenant extends FennecObject&lt;Env&gt; {}
+
+const keys = createRemoteJWKSet(
+  new URL('https://auth.example.com/.well-known/jwks.json'),
+);
+
+export default front&lt;Env&gt;({
+  object: 'TENANT',
+  token: (env) =&gt; env.FENNEC_HTTP_TOKEN,
+  claims: async (token, name) =&gt; {
+    const { payload } = await jwtVerify(token, keys, {
+      issuer: 'https://auth.example.com',
+      audience: 'my-app',
+      requiredClaims: ['sub', 'exp'],
+    });
+    // Of this tenant, or nobody here: the signature says who, not where.
+    return payload.org_id === name ? payload : null;
+  },
+  origins: ['https://app.example.com'],   // the pages that may call
+});</pre>
+
+<pre data-lang="ts">// Once, with the database's own token:
+await db.run(`create statement my_notes($n int = 20) claims (sub text)
+  as get notes select id, body where owner = $jwt.sub order by id limit $n`);
+
+// In the page, with the user's:
+const page = connect('https://my-fennec.example.workers.dev/t/acme', {
+  token: session.token,
+});
+const { rows } = await page.call('my_notes', { n: 10 });</pre>
+
+<p><b>A user may call every named statement the database holds.</b> An object
+has no policy that grants one by name, as a server's <code>--http-policy</code>
+does, so a statement says for itself whom it answers: <code>where owner =
+$jwt.sub</code>, <code>check $jwt.role = 'admin'</code>. One that reads no
+claim answers every user alike, and a question only the token's holder may ask
+is not given a name. Nor does an object count a user's requests, which a server
+holds to <a href="/docs/http-access#request-rate"><code>--request-rate</code></a>: where
+that matters, <code>claims</code> is the place to ask Cloudflare's rate limiting
+binding.</p>
+
+<h3 id="http-limits">What it is held to</h3>
+
+<div class="tbl">
+<table>
+<thead><tr><th><code>limits</code></th><th class="n">unless set</th><th>past it</th></tr></thead>
+<tbody>
+<tr><td><code>memory</code>, the module's, 24 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and is read by each of its indexes; reads and deletes go on. One that does not open in it all the same is compacted in a larger one</td></tr>
+<tr><td><code>data</code>, the live records; a collection counts 1 KiB and 128 bytes a field, a named statement 1 KiB and its text five times</td><td class="n">10 000 000 bytes</td><td>a write that adds is a 507; reads, deletes and drops go on</td></tr>
+<tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it, half the token's own and half its users', one user a tenth of theirs</td><td class="n">2 500 000 bytes: some 15 600 the token's, 9 300 its users', 1 000 one user's</td><td>a write under a key is a 507 for whoever is past their share; without a key it is made</td></tr>
+<tr><td><code>answer</code></td><td class="n">1 000 000 bytes</td><td>413</td></tr>
+<tr><td><code>body</code>, a request's</td><td class="n">1 000 000 bytes</td><td>413</td></tr>
+<tr><td><code>rows</code> examined by one request</td><td class="n">1 000 000</td><td>400</td></tr>
+</tbody>
+</table>
+</div>
+
+<pre data-lang="ts">export class Tenant extends FennecObject&lt;Env&gt; {
+  // One set to undefined is no limit.
+  static limits = { data: 40_000_000, memory: 100 &lt;&lt; 20 };
+}</pre>
+
+<p>What only a server does is refused in words (501), never passed over: the
+paths of the REST API, change streams and with them a <a
+href="/docs/sync">replica that syncs</a>, read replicas, a write held until it
+can be made. A live query over an object asks again, <code>live(query, cb, {
+poll: 1000 })</code>.</p>
+
+<details class="deep"><summary>When Cloudflare resets an object under a request</summary>
+<p>A deploy, a machine that goes, a memory or a CPU limit passed: each resets
+an object with requests in it, and Cloudflare tells the Worker in front only
+that no answer came. A write may have been stored by then. So
+<code>front</code> sends a read, and a write under an
+<code>Idempotency-Key</code>, again itself, three times in all, and the client
+sees nothing of it. Any other write is a 500 with <code>"outcome":
+"unknown"</code>, which no official client sends again by itself, so none is
+made twice. A 503 with its <code>Retry-After</code> is said only where nothing
+of the request was kept, and a client may send that again whatever it is.</p>
+
+<p>A write that has to be made goes under a key, <code>db.run(text, params, {
+idempotencyKey })</code>, and is made once however often it is sent within a
+day, which is how long a key is kept. A test
+runs clients through this by seed: the storage failing before a commit and
+after it, the module stopping, the alarm ringing, the object reset with what it
+had not confirmed kept or lost. Over 3 000 seeds, 112 955 writes answered as
+made were there once, and each of the 8 861 said to be unknown was there once
+or not at all.</p>
+</details>
+
+<details class="deep"><summary>Why a million rows, and what the limits protect</summary>
+<p>An object answers one request at a time, so what one examines is how long
+the others wait. A million rows took 0.27 s of CPU to count by a number and
+0.59 s by words inside a text, in Node on an M1, over 60 000 rows of 63 bytes. A
+database of 10 MB holds some 158 000 of those, so a request may read all of
+them six times over.</p>
+
+<p>Cloudflare puts objects of one class into one isolate as it sees fit. They
+share its 128 MB, and past it all of them are reset: <code>memory</code> is
+what keeps one tenant's writes from ending another's requests.</p>
+
+<p>A write is refused before what is stored outgrows <code>memory</code>. A
+database can still come to its object larger: a class whose
+<code>memory</code> was lowered, a shape the count is short of.
+The object then opens it in 112 MiB, compacts it, stores the image and opens that in its own memory again; past some
+20 s of linking it answers first and leaves the compact to its alarm, and one cut
+off half way is begun again an hour later, four times at most. Where
+what is alive is more than <code>memory</code> holds, it goes on in the larger
+one: reads, deletes and drops are answered, and a write that adds is a 507
+until enough is deleted. Each is one line in the Worker's log, with the
+sizes. A copy <code>takeFrom</code> has no room to load is refused, and
+nothing of it stored.</p>
+</details>
+
+<details class="deep"><summary>A method of its own, and the Worker by itself</summary>
+<p><code>use(fn)</code> hands a method of the class the database as a request
+holds it, and resolves once what <code>fn</code> wrote is stored.
+<code>memory</code> and <code>data</code> hold its writes; the other limits are
+a request's alone.</p>
+
+<pre data-lang="ts">export class Tenant extends FennecObject&lt;Env&gt; {
+  /** From a Worker: `env.TENANT.getByName('acme').signup(email)`. */
+  signup(email: string) {
+    return this.use((db) =&gt;
+      db.run('insert users {email: $1} returning id', [email]),
+    );
+  }
+}</pre>
+
+<p>A Durable Object's binding is asked for no token: <code>front</code> is the
+door. A Worker whose objects another script exports takes <code>front</code>
+from <code>@fennecdb/cloudflare/front</code>, which brings no module, and
+<code>object</code> may be a function there, <code>(env, name) =&gt; stub</code>,
+for a jurisdiction or a list of the names there are: <code>null</code> is a
+404. <code>integrations/cloudflare/example-object</code> is the Worker above in
+JavaScript, and its test runs it under <code>wrangler dev</code>.</p>
+</details>
+
 <h2 id="worker">A database a Durable Object</h2>
+
+<p>An object with an interface of its own keeps its database with the library
+the one above is made of.</p>
 
 <p>The object opens the engine on its first request, restores its database
 from storage, and saves after every write, before it answers. Its alarm
@@ -64,11 +292,14 @@ interface Env {
 export class Tenant extends DurableObject&lt;Env&gt; {
   #db: Promise&lt;Fennec&gt; | null = null;
 
-  #open(): Promise&lt;Fennec&gt; {
+  #open(ringing = false): Promise&lt;Fennec&gt; {
     // Once, with every other event held back while it restores.
     return (this.#db ??= this.ctx.blockConcurrencyWhile(async () =&gt; {
       const db = await Fennec.open(wasm);         // the module as the Worker imports it
-      await restore(db, this.ctx.storage);
+      const kept = await restore(db, this.ctx.storage);
+      // One that read more writes than an image is worth sets the alarm that
+      // writes it; the alarm itself sees to it below.
+      if (kept &amp;&amp; !ringing) await schedule(db, this.ctx.storage).catch((e) =&gt; console.error(e));
       return db;
     }));
   }
@@ -94,7 +325,7 @@ export class Tenant extends DurableObject&lt;Env&gt; {
   }
 
   async alarm() {
-    const opened = this.#open();
+    const opened = this.#open(true);
     const db = await opened;
     // Expired rows deleted, an image if one is worth it, the alarm set
     // again for what comes due next, or none.
@@ -151,7 +382,8 @@ a cold object 32 writes at once.</p>
 <p><code>persist</code> saves a full image once, then only the new writes:
 one row each in a SQLite-backed object's storage, which bills by the row
 written. If storage stops part way through, the last whole database is
-still there.</p>
+still there. The rows are the bytes of a <code>.fennec</code> file, so a
+<a href="#copies">copy</a> of the database is one object in R2.</p>
 
 <p>Every call takes one set of options, an object: <code>key</code>, where in
 the storage the database is kept, <code>piece</code>, the most bytes a row or
@@ -191,7 +423,11 @@ A new image is written, and the table before it dropped, in one
 written and a table dropped as none, where a <code>DELETE</code> of the
 rows before counts each, and storage that stops part way holds the
 generation before, whole. The rows are an <code>INTEGER PRIMARY KEY</code>
-table with no other index, since an index is a row written more.</p>
+table with no other index, since an index is a row written more. A row's id
+is where its bytes end, so an opening learns from the last how much there is
+to load and reads each row once: a database of 1 005 rows is opened with
+1 009 read, by workerd's count, where summing their lengths first took
+2 012.</p>
 
 <p>A write goes out at once, unless the one before it is still on its way
 to being durable (<code>storage.sync()</code>): then it waits for that, and
@@ -217,7 +453,7 @@ operations, an image's, an append's and a compact's, and restores the
 last whole database each time; and a write that fails fails every write
 that went out with it.</p>
 
-<p>A database kept by an earlier version on a SQLite-backed object is in
+<p>A database kept by 0.1.10 or earlier on a SQLite-backed object is in
 values, which <code>restore</code> no longer reads there. To move one,
 restore it through the key-value methods alone — an object holding
 <code>get</code>, <code>put</code>, <code>delete</code> and
@@ -228,18 +464,18 @@ and <code>persist</code> through <code>ctx.storage</code>.</p>
 <h2 id="cold-start">A cold start</h2>
 
 <p>After an eviction or a deploy, the first request has to load the database
-again: tens of milliseconds for 10 000 rows, under 200 for 50 000. The
-alarm's <code>maintain</code> folds the writes into a new image once they
-reach half of the last one, for fewer rows to read and no vectors to
-link.</p>
+again. On Cloudflare a database asleep for an hour answered it in 0.07 s at 1
+MB, 0.18 at 20 and 0.31 at 50, plain rows of a kilobyte, medians of twelve.
+Vectors take longer where they were written after the last image: each is
+linked into its graph again.</p>
 
 <div class="tbl">
 <table>
-<thead><tr><th class="n">rows</th><th class="n">first <code>near</code>, as written</th><th class="n">after a checkpoint</th><th class="n">every <code>near</code> after</th></tr></thead>
+<thead><tr><th class="n">rows × 128</th><th class="n">written after the image</th><th class="n">first <code>near</code></th><th class="n">with all of them in the image</th></tr></thead>
 <tbody>
-<tr><td class="n">1 000</td><td class="n">20 ms</td><td class="n">21 ms</td><td class="n">2.1 ms</td></tr>
-<tr><td class="n">10 000</td><td class="n">39 ms</td><td class="n">47 ms</td><td class="n">2.1 ms</td></tr>
-<tr><td class="n">50 000</td><td class="n">175 ms</td><td class="n">157 ms</td><td class="n">2.1 ms</td></tr>
+<tr><td class="n">5 000</td><td class="n">880</td><td class="n">0.62 s</td><td class="n">0.18 s</td></tr>
+<tr><td class="n">15 000</td><td class="n">5 500</td><td class="n">4.1 s</td><td class="n">0.15 s</td></tr>
+<tr><td class="n">30 000</td><td class="n">9 900</td><td class="n">7.4 s</td><td class="n">0.47 s</td></tr>
 </tbody>
 </table>
 </div>
@@ -250,28 +486,17 @@ database in memory: the module instantiated, the image and the writes
 after it read out of storage and loaded. The graphs the image holds are
 restored as they were; the writes after it are applied as the write path
 would, their vectors linked into the graph one after another — the browser
-module has one thread. The first <code>near</code> after a restart, against
-the ones after it, under <code>wrangler dev</code> on an M1 (<code>make
-cloudflare-bench</code>, median of five restarts; rows of a text, an int and
-a 128-dim vector, 1 000 a request, each kept before it was answered, no
-alarm) are in the table above; a second run was within 2 ms of each.</p>
+module has one thread — at 0.5 to 0.7 ms each of 128 dimensions. The table is
+one start a cell on Cloudflare, 24 December 2026, timed at the Worker that
+asks the object, after the object was ended.</p>
 
-<p>Linking the writes after the image is no longer what a start waits
-for: when this page was first written it took the first <code>near</code>
-over 10 000 rows to 792 ms and over 50 000 to 1 455, and the same
-measurement on today's module gives 39 and 175, so a checkpoint takes
-50 000 rows from 175 ms to 157, 10 000 none quicker, and is mostly worth
-the rows it folds. The
-rows are read into the module a row at a time rather than joined first:
-50 000 rows as written started in 175 ms against 186 to 196, after a
-checkpoint 157 against 168 to 171. A request's round trip through
-<code>wrangler dev</code> is in every figure. The rows went in at 5 200
-to 15 000 a second, a request of 1 000 at a time with its vectors linked
-and kept before the answer.</p>
-
-<p>The figures under &ldquo;after a checkpoint&rdquo; are a new image
-taken by hand (<code>checkpoint</code>); an object that keeps its
-database from its alarm takes one by the rule below.</p>
+<p>So many vectors after the image are what a load leaves, or an object that
+sets no alarm. One that calls <code>schedule</code> has a new image once an
+opening linked about a hundred (<a href="#maintenance">Maintenance</a>), and
+<code>checkpoint</code> writes one when you ask, after a load. The rows are
+read into the module a row at a time rather than joined first. <code>make
+cloudflare-bench</code> times the same starts under <code>wrangler
+dev</code>, a request's round trip through it in every figure.</p>
 </details>
 
 <h2 id="maintenance">Maintenance</h2>
@@ -279,9 +504,9 @@ database from its alarm takes one by the rule below.</p>
 <p>A server deletes rows past their <code>@ttl</code>, compacts its file
 and keeps its graphs on threads of its own. An object has one alarm, which
 is a row written each time it is set and wakes the object each time it
-rings: <code>schedule</code> sets it after a write only once something is
-due, and <code>maintain</code>, its work, sets it again only for what comes
-next. An idle object sets none.</p>
+rings: <code>schedule</code> sets it after a write, or once the database is
+restored, only when something is due, and <code>maintain</code>, its work,
+sets it again only for what comes next. An idle object sets none.</p>
 
 <div class="tbl">
 <table>
@@ -293,6 +518,51 @@ next. An idle object sets none.</p>
 </tbody>
 </table>
 </div>
+
+<p>An object that sleeps between its writes reads every write since the last
+image again at each opening. So the alarm writes a new image once an opening
+has read about a hundred of them, 89 for a database of 1 MB and 134 for one
+of 10: that is where the images and the reading cost the least together. In
+dollars a month, each update a kilobyte and a request of its own:</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>updates a day</th><th class="n">10</th><th class="n">100</th><th class="n">1 000</th><th class="n">10 000</th></tr></thead>
+<tbody>
+<tr><td>10 MB, asleep between them, an image at half its size</td><td class="n">0.0016</td><td class="n">0.016</td><td class="n">0.16</td><td class="n">1.64</td></tr>
+<tr><td>and once an opening has read what it is worth</td><td class="n"><b>0.0003</b></td><td class="n"><b>0.003</b></td><td class="n"><b>0.03</b></td><td class="n"><b>0.34</b></td></tr>
+<tr><td>1 to 10 MB, awake all day: the updates' own rows</td><td class="n">0.0003</td><td class="n">0.003</td><td class="n">0.03</td><td class="n">0.30</td></tr>
+</tbody>
+</table>
+</div>
+
+<details class="deep"><summary>When an image is written, and what it costs</summary>
+<p>A row written costs a thousand read: $1.00 a million against $0.001. An
+image is its own rows, two for its table and one for the alarm that writes
+it, 9 at 10 MB. An opening after <i>n</i> writes reads <i>n</i> rows, and all
+of them so far <i>n</i>²/2, so an image is worth its price at
+<i>n</i> = √(2 × 1 000 × 9) = 134: by then the openings have paid as much.
+Half the image, the rule before, was 5 000 writes away, each opening reading
+them all.</p>
+
+<p>Only what openings read counts. A database awake all day reads its rows
+once however many it writes, and an image stops it for about 25 ms a
+megabyte, so none is written for their price: only when they reach half the
+image and 64 KiB, or half of what storage holds is dead. One owed for its
+price waits a minute (<code>every</code>) after the last. A database only read
+writes nothing, so <code>schedule</code> is called once after
+<code>restore</code> too: otherwise it would read the writes before at every
+opening for good. The figures are <code>node rows.mjs prices</code>'s, in
+<code>integrations/cloudflare</code>, over a storage counting rows as workerd
+does.</p>
+
+<p>A vector written after the image counts as a row: it is linked into its
+graph again at each opening, 0.5 to 0.7 ms on Cloudflare at 128 dimensions,
+which costs about what a row read does. A vector index made over rows already
+there has its image in the same flush. Without one, each opening linked them
+all: 4.3 s for 10 000 rows and 16 for 20 000 on Cloudflare, 0.3 once an image
+was written.</p>
+</details>
 
 <details class="deep"><summary>How the alarm sweeps expired rows</summary>
 <p><code>maintain</code> deletes the rows a minute (<code>grace</code>)
@@ -313,9 +583,9 @@ the server's sweep does natively.</p>
 <p>It writes a new image when the writes since the last reach half of it
 and 64 KiB (<code>min</code>), where <code>persist</code> folds them in a
 request, or when half of what storage holds is dead and a mebibyte —
-what a sweep or deletes left, which the writes' size alone does not show.
-Woken to sweep and nothing more, it stores the deletes as one row and
-writes no image. Once <code>schedule</code> is called, a request folds the
+what a sweep or deletes left, which the writes' size alone does not show —
+or an opening paid its price, as above. Woken to sweep and nothing more, it
+stores the deletes as one row and writes no image. Once <code>schedule</code> is called, a request folds the
 writes only past the whole image: the alarm takes the image at half, and
 no request waits for it. A threshold of 64 KiB, as the alarm used, wrote a
 27.6 MB image as 16 rows for writes that were one or two; at a quarter of
@@ -332,19 +602,108 @@ its way to storage among them, then it is released and closed and another
 restored. Let go of at once, a database an alarm dropped while a request's
 write waited behind another's stored it after the next request had
 restored a second database and written, under the same id: an answered
-write lost. In Node, 50 000 rows of 128 dimensions with three
-in five past their time held 42.7 MB of module through two sweeps of
-10 000; the third left half of storage dead, its image took the module to
-51.6 MB, and the module restored from it held 19.2. A
-<code>compact</code> in the module would have rebuilt every graph holding
-tombstones and built its image whole, and given nothing back.</p>
+write lost. In Node, 25 000 rows of 128 dimensions with three
+in five past their time opened at 44.5 MB of module; a sweep of 10 000 and
+the image due after it left it at 66.3, the last 5 000 and theirs at 68.5,
+and the module restored from that held 14.9. A <code>compact</code> in the
+module alone builds every graph holding tombstones again and its image whole,
+and gives nothing back.</p>
+
+<p>A vector written over, or deleted with its row, stays in its index's graph
+and in every image, so a reload does not give it back: 10 000 vectors of 128
+dimensions, written over three times, were an image of 25 MB for 6, and a
+module of 54 MB as it opened for 15. Once a graph holds three quarters as many
+such vectors as live ones, a thousand at least, <code>maintain</code> builds it
+again and asks for a reload: 57 to 61 MB at the most, 15 after. The object
+answers nothing meanwhile, about 4 s for 10 000 vectors of 128 dimensions on
+Cloudflare. <code>rebuild</code> bounds it, 12 000 vectors of 128 dimensions
+unless you say otherwise and one of 768 counting for two; with
+<code>rebuild: 0</code> it is yours to run <code>compact</code> when it
+suits.</p>
+</details>
+
+<h2 id="copies">Copies in R2</h2>
+
+<p><code>copyTo</code> keeps the stored database as one object in an R2
+bucket, and <code>takeFrom</code> takes one into an empty object: a backup
+that outlives the class its storage goes with, a database handed to another
+object, or one moved to a server, as the copy is a <code>.fennec</code>
+file.</p>
+
+<pre data-lang="ts" data-label="Called by the class's methods with its db, this.ctx and this.env.COPIES">import { copyTo, takeFrom } from '@fennecdb/cloudflare';
+import type { Fennec } from '@fennecdb/web';
+
+export async function copy(db: Fennec, ctx: DurableObjectState, copies: R2Bucket, name: string): Promise&lt;number&gt; {
+  return (await copyTo(db, ctx.storage, copies, name)).size;
+}
+
+export async function take(db: Fennec, ctx: DurableObjectState, copies: R2Bucket, name: string): Promise&lt;boolean&gt; {
+  // Every other event held back. Caught in there: a rejection thrown out of
+  // the callback resets the object.
+  const took = await ctx.blockConcurrencyWhile(() =&gt;
+    takeFrom(db, ctx.storage, copies, name).catch((e: Error) =&gt; e));
+  if (took instanceof Error) throw took;
+  return took;                                    // false: the bucket holds no such object
+}</pre>
+
+<p>A copy holds every write made before the call, and requests run on while it
+goes. <code>fennec</code> opens it, and so does <code>fennec-server</code>:
+download it (<code>npx wrangler r2 object get copies/acme.fennec --file
+acme.fennec</code>) and start a server on it.</p>
+
+<details class="deep"><summary>What a copy is, and what taking one in does</summary>
+<p>The rows storage holds are, end to end, a file's bytes: an image, then the
+writes since. <code>copyTo</code> reads them one at a time as the bucket takes
+them, 9 MB in 0.3 s under <code>wrangler dev</code>; a new image written
+meanwhile drops the rows it replaces, and the copy begins again from the new
+ones. An object of that name in the bucket stands until the whole copy is in
+its place.</p>
+
+<p><code>takeFrom</code> takes any <code>.fennec</code> file, a server's or a
+replica's too, into an object with nothing written into it: it would replace
+what is there. One that is no database, or is cut short, is refused with
+nothing stored. The database has a history of its own from then on, as one
+<code>fennec restore</code> makes of a backup has: two objects that took the
+same copy in give their next writes the same change numbers, and only the
+history tells a replica or a cursor of the one from the other's.</p>
 </details>
 
 <h2 id="limits">Limits</h2>
 
-<p>An object holds about 60 000 rows of 128 dimensions, or 12 000 of 768. For
-more, use a <code>fennec-server</code> server or spread a tenant over more
+<p>Keep a database in an object to about 10 MB: 10 000 rows with a vector of
+128 dimensions, 3 000 of 768, or 60 000 rows of an application's table with
+four indexes. Objects of one class share an isolate, and its 128 MB with it.
+For more, use a <code>fennec-server</code> server or spread a tenant over more
 objects.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Filled until a write was refused, 64 MiB and 10 MB</th><th class="n">rows</th><th>what refused it</th></tr></thead>
+<tbody>
+<tr><td>two integers and a word, <code>@hash</code> and <code>@sorted</code></td><td class="n">314 000</td><td>the memory, at 6.5 MB</td></tr>
+<tr><td>an application's table, four indexes</td><td class="n">89 000</td><td><code>data</code></td></tr>
+<tr><td>texts of 60 words, <code>@text</code></td><td class="n">32 200</td><td><code>data</code></td></tr>
+<tr><td>vectors of 128 dimensions, <code>@hnsw</code></td><td class="n">19 200</td><td><code>data</code></td></tr>
+<tr><td>vectors of 768 dimensions, <code>@hnsw</code></td><td class="n">3 240</td><td><code>data</code></td></tr>
+<tr><td>an integer, its <code>id</code> handed out</td><td class="n">1 266 000</td><td>the memory</td></tr>
+<tr><td>an integer, under <code>id</code>s of your own that lie far apart, a clock's or a random number's</td><td class="n">451 000</td><td>the memory, the ids 25 bytes a place</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>Ask <code>near</code> for the exact answer.</b> At this size
+<code>near e $1 exact limit 10</code> reads every vector in about a millisecond:
+0.9 ms over 18 000 of 128 dimensions and 0.7 over 3 000 of 768, on a laptop,
+against 0.3 and 0.7 by the graph, which may miss some. <code>near</code> needs
+its field declared <code>@hnsw</code>; asked so, declare the smallest graph,
+which costs a write little:</p>
+
+<pre data-lang="fennecql">create collection notes (body text, embed vector&lt;768&gt; @hnsw(cosine, m=4, ef_construction=8));
+get notes near embed $1 exact limit 10</pre>
+
+<p>In the module 18 000 vectors of 128 dimensions were written in 1.0 s so,
+against 20 with the graph as it is by default, and opened from their writes in
+0.6 s against 16.</p>
 
 <ul>
   <li><b>One writer an object.</b> Writes to one tenant go one after another,
@@ -358,46 +717,81 @@ objects.</p>
 </ul>
 
 <details class="deep"><summary>Memory in a 128 MB isolate, measured</summary>
-<p>A Worker's isolate has 128 MB, the WebAssembly memory in it, and
-<code>wrangler dev</code> does not hold a Worker to it: the figures above
-reach past it. What the module holds, measured in Node on the same module
-(rows of a text, an int and a vector under HNSW):</p>
+<p>A Worker's isolate has 128 MB, the WebAssembly memory in it, and objects
+share one: of 1 000 awake on Cloudflare, 2.4 on average and nine at most.
+When it overflows, every database in it is opened again; no write that was
+answered is lost. So what counts is the most a database reaches as it is
+written, not what it holds at rest, and what the ones beside it reach.</p>
+
+<p>The module's memory on Cloudflare, one database each, its rows written over
+as fast as one client could for about four minutes, images its own (24
+December 2026, before worn graphs were built again):</p>
 
 <div class="tbl">
 <table>
-<thead><tr><th>rows</th><th class="n">restored</th><th class="n">written, 1 000 a request</th><th class="n">then a checkpoint</th><th class="n">the image</th></tr></thead>
+<thead><tr><th>rows</th><th class="n">stored</th><th class="n">opened</th><th class="n">the most</th></tr></thead>
 <tbody>
-<tr><td>10 000 × 128</td><td class="n">16 MB</td><td class="n">24 MB</td><td class="n">28 MB</td><td class="n">6 MB</td></tr>
-<tr><td>20 000 × 128</td><td class="n">29 MB</td><td class="n">37 MB</td><td class="n">42 MB</td><td class="n">12 MB</td></tr>
-<tr><td>30 000 × 128</td><td class="n">41 MB</td><td class="n">46 MB</td><td class="n">53 MB</td><td class="n">18 MB</td></tr>
-<tr><td>50 000 × 128</td><td class="n">67 MB</td><td class="n">73 MB</td><td class="n">83 MB</td><td class="n">30 MB</td></tr>
-<tr><td>60 000 × 128</td><td class="n">80 MB</td><td class="n">85 MB</td><td class="n">97 MB</td><td class="n">36 MB</td></tr>
-<tr><td>3 000 × 768</td><td class="n">21 MB</td><td class="n">40 MB</td><td class="n">40 MB</td><td class="n">9 MB</td></tr>
-<tr><td>5 000 × 768</td><td class="n">35 MB</td><td class="n">58 MB</td><td class="n">58 MB</td><td class="n">16 MB</td></tr>
-<tr><td>10 000 × 768</td><td class="n">66 MB</td><td class="n">84 MB</td><td class="n">84 MB</td><td class="n">32 MB</td></tr>
-<tr><td>12 000 × 768</td><td class="n">80 MB</td><td class="n">102 MB</td><td class="n">102 MB</td><td class="n">38 MB</td></tr>
+<tr><td>30 000 of a kilobyte</td><td class="n">31 MB</td><td class="n">40 MB</td><td class="n">91 MB</td></tr>
+<tr><td>45 000 of a kilobyte</td><td class="n">46 MB</td><td class="n">56 MB</td><td class="n">124 MB</td></tr>
+<tr><td>60 000 of a kilobyte</td><td class="n">61 MB</td><td class="n">75 MB</td><td class="n">156 MB</td></tr>
+<tr><td>100 000 of an application's, four indexes</td><td class="n">17 MB</td><td class="n">65 MB</td><td class="n">95 MB</td></tr>
+<tr><td>130 000 of an application's, four indexes</td><td class="n">21 MB</td><td class="n">76 MB</td><td class="n">123 MB</td></tr>
+<tr><td>20 000 × 128</td><td class="n">32 MB</td><td class="n">38 MB</td><td class="n">138 MB</td></tr>
 </tbody>
 </table>
 </div>
 
+<p>Cloudflare does not end an isolate at 128 MB sharp: the figures past it
+are databases that still answered, not sizes to plan for. About 30 MB of plain
+rows is the most where nothing else shares the isolate, and nothing says it
+will not. An answer is made in the module too: a statement that read a table
+of 20 MB whole took it from 28 to 118 MB.</p>
+
+<p>The same module in Node, where a size can be measured before it is
+deployed (<code>node --expose-gc memory.mjs held</code>). The vector rows have a
+text and an int beside the vector under HNSW, the plain ones a kilobyte of
+text, the application's four indexes, read once at each opening:</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>rows</th><th class="n">the image</th><th class="n">restored</th><th class="n">written, 100 a request</th><th class="n">then a checkpoint</th><th class="n">every row written over, the most</th></tr></thead>
+<tbody>
+<tr><td>10 000 × 128</td><td class="n">6 MB</td><td class="n">14 MB</td><td class="n">31 MB</td><td class="n">33 MB</td><td class="n">46 MB</td></tr>
+<tr><td>20 000 × 128</td><td class="n">12 MB</td><td class="n">32 MB</td><td class="n">43 MB</td><td class="n">55 MB</td><td class="n">83 MB</td></tr>
+<tr><td>30 000 × 128</td><td class="n">18 MB</td><td class="n">44 MB</td><td class="n">55 MB</td><td class="n">73 MB</td><td class="n">&nbsp;</td></tr>
+<tr><td>50 000 × 128</td><td class="n">30 MB</td><td class="n">70 MB</td><td class="n">113 MB</td><td class="n">113 MB</td><td class="n">&nbsp;</td></tr>
+<tr><td>60 000 × 128</td><td class="n">36 MB</td><td class="n">83 MB</td><td class="n">113 MB</td><td class="n">134 MB</td><td class="n">&nbsp;</td></tr>
+<tr><td>3 000 × 768</td><td class="n">9 MB</td><td class="n">25 MB</td><td class="n">39 MB</td><td class="n">43 MB</td><td class="n">86 MB</td></tr>
+<tr><td>5 000 × 768</td><td class="n">16 MB</td><td class="n">37 MB</td><td class="n">54 MB</td><td class="n">63 MB</td><td class="n">103 MB</td></tr>
+<tr><td>10 000 × 768</td><td class="n">32 MB</td><td class="n">70 MB</td><td class="n">107 MB</td><td class="n">111 MB</td><td class="n">187 MB</td></tr>
+<tr><td>12 000 × 768</td><td class="n">38 MB</td><td class="n">83 MB</td><td class="n">107 MB</td><td class="n">134 MB</td><td class="n">208 MB</td></tr>
+<tr><td>10 000 of a kilobyte</td><td class="n">10 MB</td><td class="n">16 MB</td><td class="n">32 MB</td><td class="n">32 MB</td><td class="n">38 MB</td></tr>
+<tr><td>30 000 of a kilobyte</td><td class="n">30 MB</td><td class="n">37 MB</td><td class="n">58 MB</td><td class="n">77 MB</td><td class="n">90 MB</td></tr>
+<tr><td>60 000 of an application's, four indexes</td><td class="n">6 MB</td><td class="n">19 MB</td><td class="n">34 MB</td><td class="n">39 MB</td><td class="n">48 MB</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>It leaves out the JavaScript beside the module, the answers it makes and
+the databases it shares the isolate with: the sizes at the top of this section
+are the ones whose last column leaves room for those. The application's text
+draws on twenty words; one drawing on 5 000 took 8 MB more to open. A graph
+past 12 000 vectors of 128 dimensions, or 6 000 of 768, is not built again by
+itself when worn (<a href="#maintenance">Maintenance</a>), and its memory
+grows with every one written over.</p>
+
 <p>A WebAssembly memory grows and never gives back, so an object holds
 the most it ever held. The module keeps an index's vectors in chunks of
 about a mebibyte and lets a segment of documents grow no further than the
-record that seals it: grown by doubling, old and new side by side, 5 000
-rows of 768 written 1 000 a request held 100 MB, 58 now, and 10 000 of
-them 150, 84 now. A restore keeps the image it reads and the documents in
-it, rather than copy each out: 10 000 rows of 768 restored held 97 MB, 66
-now; and it copies the rows into that image as it reads them, one at a
-time (<code>loadParts</code>): read whole, joined, then copied in, a
-27.6 MB image — 50 000 rows of 128 — held 60 MB of JavaScript beside the
-module's 42 at its peak, and holds 4, the process 105 MB more resident
-against 49 to 55 (<code>make cloudflare-bench</code>, in Node). A checkpoint takes the image a mebibyte at a time
-(<code>snapshotChunks</code>), each chunk made as it is taken out of the
-documents the stores hold, not a copy of them, and let go once it is in
-storage: made all at once, the image stood beside the rows, and 50 000
-rows of 128 went from 73 to 109 MB at it, 83 now. So an object holds
-about 60 000 rows of 128 dimensions and 12 000 of 768, however many a
-request brings; past that, a
-<code>fennec-server</code> node and <code>Fennec.connect</code>, or a tenant's
-data spread over more objects.</p>
+record that seals it, where doubling held old and new side by side. A restore
+keeps the image it reads and the documents in it, rather than copy each out,
+and copies the rows into that image as it reads them, one at a time
+(<code>loadParts</code>): read whole, joined, then copied in, a 27.6 MB image
+held 60 MB of JavaScript beside the module's 42 at its peak, and holds 4. A
+checkpoint takes the image a mebibyte at a time (<code>snapshotChunks</code>),
+each chunk made as it is taken out of the documents the stores hold, not a
+copy of them, and let go once it is in storage. A graph's record is made whole,
+though, with every vector retired since in it, which is most of what an image
+adds. Past these sizes, a <code>fennec-server</code> node and
+<code>Fennec.connect</code>, or a tenant's data spread over more objects.</p>
 </details>

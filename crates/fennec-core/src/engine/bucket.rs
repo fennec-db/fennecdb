@@ -10,14 +10,16 @@
 //! moves the rest of its run and no more, where one list moved every id
 //! after it -- the sweep takes the oldest rows, which a list ascending holds
 //! first. A bucket of a few ids, a `@unique` value's, stays one list, the
-//! size it was. The browser module keeps every bucket one list, sorted: its
-//! databases are a page's, and the runs were 1.3 KB brotli of it.
+//! size it was. A page's module keeps every bucket one list, sorted: its
+//! databases are its own user's, and the runs were 1.3 KB brotli of it. A
+//! Durable Object's has them, where any user's rows share a key: 90 000 of
+//! 100 000 took it 0.7 s to delete.
 
 use crate::value::DocId;
 
 /// The most ids a run holds, and the most a bucket holds as one list.
 /// Taking an id out moves at most this many: 4 KB.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 const CHUNK: usize = 512;
 
 /// The ids under one value of a `@hash` index, ascending and each once --
@@ -29,11 +31,11 @@ pub enum Bucket {
     /// Runs of at most [`CHUNK`] ids, each ascending and every one of a
     /// run below every one of the next, behind a box so a bucket is the
     /// size of a `Vec`.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     Runs(Box<Runs>),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 #[derive(Clone)]
 pub struct Runs {
     len: usize,
@@ -85,10 +87,10 @@ impl Bucket {
         Bucket::Flat(vec![n])
     }
 
-    /// `ids`, ascending and each once: one list in the browser module, with
-    /// the room it came with.
+    /// `ids`, ascending and each once: one list in a page's module, with the
+    /// room it came with.
     pub fn of(ids: Vec<DocId>) -> Bucket {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         if ids.len() > CHUNK {
             return Bucket::Runs(Box::new(Runs {
                 len: ids.len(),
@@ -112,13 +114,13 @@ impl Bucket {
     pub fn len(&self) -> usize {
         match self {
             Bucket::Flat(v) => v.len(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             Bucket::Runs(r) => r.len,
         }
     }
 
     /// Whether one more id grows its list.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
     pub fn full(&self) -> bool {
         let Bucket::Flat(v) = self;
         v.len() == v.capacity()
@@ -132,7 +134,7 @@ impl Bucket {
     pub fn runs(&self) -> &[Vec<DocId>] {
         match self {
             Bucket::Flat(v) => std::slice::from_ref(v),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             Bucket::Runs(r) => &r.runs,
         }
     }
@@ -170,7 +172,7 @@ impl Bucket {
         let w = std::mem::size_of::<DocId>();
         match self {
             Bucket::Flat(v) => v.capacity() * w,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             Bucket::Runs(r) => {
                 std::mem::size_of::<Runs>()
                     + r.runs.capacity() * std::mem::size_of::<Vec<DocId>>()
@@ -196,7 +198,7 @@ impl Bucket {
                 }
                 let after = v.capacity() as isize * w;
                 // Past a run's size: the list is cut in two runs.
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 if v.len() > CHUNK {
                     let runs = Runs {
                         len: v.len(),
@@ -207,7 +209,7 @@ impl Bucket {
                 }
                 after - before
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             Bucket::Runs(r) => r.add(id),
         }
     }
@@ -227,7 +229,7 @@ impl Bucket {
                 }
                 0
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             Bucket::Runs(r) => {
                 let d = r.remove(id);
                 if r.runs.len() > 1 {
@@ -246,14 +248,14 @@ impl Bucket {
 }
 
 /// A run holding `ids`, with room for a whole run.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn run_of(ids: &[DocId]) -> Vec<DocId> {
     let mut v = Vec::with_capacity(CHUNK);
     v.extend_from_slice(ids);
     v
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 impl Runs {
     /// The run `id` belongs in: the first whose last id is not below it,
     /// or the last.

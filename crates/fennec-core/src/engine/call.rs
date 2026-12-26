@@ -310,14 +310,12 @@ impl Database {
     /// call's answer is its last statement's, and that one decoded into
     /// values to be written out again cost a call by id a third more than
     /// the `get` it runs, sent alone.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_call_json(&self, callee: &Callee, out: &mut String) -> Result<CallRead> {
         self.read_call_json_within(callee, out, usize::MAX)
     }
 
     /// [`Self::read_call_json`], its JSON held to `most` bytes of `out` as
     /// [`Self::query_json_within`] holds it.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_call_json_within(
         &self,
         callee: &Callee,
@@ -353,9 +351,9 @@ impl Database {
     /// again -- a connection's panic must unwind alone. [`Bound`]'s work,
     /// for a body that takes the database whole.
     pub(super) fn bounded<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let before = hold(self.call_max_rows, SPARE, self.call_max_rows, Of::Call);
+        let before = hold_call(self.call_max_rows);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
-        give_back(before);
+        end_call(before);
         r.unwrap_or_else(|p| std::panic::resume_unwind(p))
     }
 
@@ -591,6 +589,8 @@ impl Database {
     /// request's (`--request-max-rows`).
     #[inline]
     pub(super) fn examine(&self, n: usize) -> Result<()> {
+        #[cfg(target_arch = "wasm32")]
+        super::room::holds_more()?;
         if !ARMED.load(Relaxed) {
             return Ok(());
         }
@@ -622,6 +622,8 @@ impl Database {
     /// `rows` rows charged what each is asked besides ([`Self::weight`]).
     #[inline]
     pub(super) fn weighed(&self, rows: usize, units: impl FnOnce() -> usize) -> Result<()> {
+        #[cfg(target_arch = "wasm32")]
+        super::room::holds_more()?;
         match self.weight(units) {
             0 => Ok(()),
             each => self.examine(rows.saturating_mul(each)),
@@ -979,6 +981,9 @@ impl Ordered {
 /// `uses` says, told where what they hold is long: each a copy.
 #[inline(always)]
 pub(super) fn slots(row: DocId, uses: &[(usize, usize)], env: &[Value]) -> Result<()> {
+    // Asked of each group's row as it is made.
+    #[cfg(target_arch = "wasm32")]
+    super::room::holds_more()?;
     // A name's length alone is asked, and the rest where one is long.
     let short = |&(at, _): &(usize, usize)| match env.get(at) {
         Some(Value::Text(t)) => t.len() < LONG,
@@ -1187,6 +1192,59 @@ fn hold(left: usize, spare: Spare, cap: usize, of: Of) -> Held {
     }
 }
 
+/// A call's budget: `rows` of its own, given back by [`end_call`].
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn hold_call(rows: usize) -> Held {
+    hold(rows, SPARE, rows, Of::Call)
+}
+
+/// [`hold_call`]'s budget put back.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn end_call(h: Held) {
+    give_back(h);
+}
+
+/// In a Durable Object's module a call's rows are its request's too, where
+/// the request is held to any ([`examined_at_most`]): the fewer of `rows` and
+/// of what the request has left, and what it read comes off the request's as
+/// it ends. A server hands a request its rows back whole, a call held to
+/// `--call-max-rows` on one of many threads; an object has one, which a
+/// `/batch` of calls holding a budget each would keep as many times as it has
+/// lines.
+#[cfg(target_arch = "wasm32")]
+fn hold_call(rows: usize) -> Held {
+    let left = LEFT.get();
+    if left == usize::MAX {
+        return hold(rows, SPARE, rows, Of::Call);
+    }
+    let reach = left.min(rows);
+    let (cap, of) = match reach < rows {
+        true => CAP.get(),
+        false => (rows, Of::Call),
+    };
+    // The request's rows past the call's reach, which its own rest is added to
+    // as it ends: never `usize::MAX`, by which `end_call` tells the two apart.
+    Held {
+        left: left - reach,
+        ..hold(reach, SPARED.get(), cap, of)
+    }
+}
+
+/// [`hold_call`]'s budget put back, the request's less what the call read.
+#[cfg(target_arch = "wasm32")]
+fn end_call(h: Held) {
+    give_back(match h.left {
+        usize::MAX => h,
+        past => Held {
+            left: past + LEFT.get(),
+            spare: SPARED.get(),
+            ..h
+        },
+    });
+}
+
 /// What [`hold`] replaced put back.
 fn give_back(h: Held) {
     LEFT.set(h.left);
@@ -1201,13 +1259,13 @@ struct Bound(Held);
 
 impl Bound {
     fn new(db: &Database) -> Self {
-        Bound(hold(db.call_max_rows, SPARE, db.call_max_rows, Of::Call))
+        Bound(hold_call(db.call_max_rows))
     }
 }
 
 impl Drop for Bound {
     fn drop(&mut self) {
-        give_back(self.0);
+        end_call(self.0);
     }
 }
 

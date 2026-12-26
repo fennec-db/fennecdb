@@ -32,7 +32,11 @@ default = ["sync"]
 # them in its own words (`sync::NAMED`): a build of the sync without them
 # would answer the parser's "this module is built without them" instead,
 # and the native library, its one user, names them anyway.
-sync = ["fennec-ql/statements"]
+sync = ["statements"]
+# Named statements, and a schema's description read as a server reads one: the
+# native library's by way of `sync`, and a Durable Object's module's
+# (fennec-wasm's `object`), which the browser's leaves out.
+statements = ["fennec-ql/statements"]
 
 [dev-dependencies]
 fennec-core = { workspace = true, features = ["full", "std-fs"] }

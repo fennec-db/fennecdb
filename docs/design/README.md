@@ -25,7 +25,7 @@ The invariants were written as one sequence, and "above" and "below" in them ref
 - [indexes.md](indexes.md) -- `@unique`, two indexes on a field, hash buckets and tables, `@ttl`, what reaches an index, bound filters, `@sorted`, composite indexes, lazy builds, `--warm` and `@geo`
 - [browser-module.md](browser-module.md) -- threads and features, what is core, and the bytes the module holds
 - [vector-search.md](vector-search.md) -- the distance kernels, vectors as numbers, quantized codes, filtered `near` and sparse vectors
-- [js-client.md](js-client.md) -- the module and the client entry, what a call reads of its options and values, how the page persists a database and chains its sealed chunks, live queries, how a replica writes the server's rows and lands a seed in parts, Durable Objects and their alarms, and what the HTTP clients send again
+- [js-client.md](js-client.md) -- the module and the client entry, what a call reads of its options and values, how the page persists a database and chains its sealed chunks, live queries, how a replica writes the server's rows and lands a seed in parts, Durable Objects, their alarms and a whole database behind HTTP in one, and what the HTTP clients send again
 - [text.md](text.md) -- collations, `nocase`, `match` and `match` as a filter, the text index, `fuzzy` and `prefix`, `rerank`, `fuse`, `highlight()` and facets
 - [lookup-and-aggregates.md](lookup-and-aggregates.md) -- `lookup`, `required`, keys of several fields, folded levels, select-list expressions, HyperLogLog and time zones
 - [native-and-sync.md](native-and-sync.md) -- `fennec-ffi`, the sans-IO sync core, what a replica makes of a later server's schema and what 1.x owes it, the scenario file both sync runners are held to and a seed's parts kept in the replica's file
@@ -233,3 +233,4 @@ A proposal holds no invariant until it is built, and is listed apart:
 183. [A server whose home is a bucket answers only under its generation's lease, and past it only a marked read](durability.md#a-server-whose-home-is-a-bucket) (added after the move, under *Replication and archives*)
 184. [A stream's client is watched as it waits](http.md#closed-streams) (added after the move, under *The HTTP server*)
 185. [A body reads into at most `max_values` values](http.md#a-bodys-values) (added after the move, under *The HTTP server*)
+186. [An object says what became of each request](js-client.md#a-database-behind-http) (added after the move, under *The JS client and Cloudflare*)

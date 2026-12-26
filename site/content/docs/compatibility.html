@@ -350,6 +350,23 @@ as a break:</p>
     URL (<a href="languages.html#builder">The builder</a>, <a
     href="integrations.html">Integrations</a>, <a
     href="microservices.html">Microservices</a>).</li>
+  <li><b><code>@fennecdb/cloudflare</code> maintains more, and says more.</b> A
+    database it kept is opened as it is. <code>maintain</code> writes an image
+    sooner, once openings have read as many rows of writes as an image is worth
+    (89 to 134 for 1 to 10 MB), so an object that sleeps between its writes
+    rings an alarm more often and pays less; and it builds a worn vector graph
+    again, the object answering nothing for some 5 s at the most, <code>rebuild:
+    0</code> for never. Call <code>schedule</code> once after
+    <code>restore</code> too. <code>maintain</code> asks for no
+    <code>reload</code> where the module had no room for the image, and says
+    <code>refused</code>. An error whose <code>outcome</code> is
+    <code>'unknown'</code> came after the storage took the writes: answer it as
+    a write that may have been made, never with a 503, which every client sends
+    again. The package now holds a module of its own for the ready-made
+    <code>FennecObject</code>, 0.6 MB to install, which nothing loads unless you
+    import <code>@fennecdb/cloudflare/object</code>; and it names what may be
+    imported (<code>exports</code>), <code>index.js</code> by its path still
+    among them (<a href="serverless.html">Durable Objects and serverless</a>).</li>
   <li><b>Go's <code>[]byte</code> and .NET's <code>byte[]</code> are bytes.</b>
     They went as base64 — .NET's inside an object — and a <code>bytes</code>
     field held the base64's letters. They go as their numbers now, and read

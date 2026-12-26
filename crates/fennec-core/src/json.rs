@@ -396,15 +396,15 @@ pub fn rows_array_within(out: &mut String, rs: &ResultSet, most: usize) -> bool 
         }
         let children = rs.nested.as_ref().map(|n| Children { level: n, group: i });
         row_object_into(out, &rs.columns, row, children, &mut cursors, 0);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         if out.len() > most {
             return false;
         }
     }
     out.push(']');
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
     return true;
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     return out.len() <= most;
 }
 
@@ -1211,6 +1211,8 @@ fn parse_array_at(s: &str, i: &mut usize, depth: usize, exact: bool) -> Result<V
             }
             break;
         }
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        crate::engine::one_more(&mut items)?;
         items.push(match exact {
             true => parse_exact_at(s, i, depth)?,
             false => parse_value_at(s, i, depth)?,
@@ -1754,6 +1756,8 @@ fn document(
     // asked as it is sorted (`Value::object`). Each beside every one before
     // it, a body of 100 000 keys, 1 MB of them, held a server's thread for
     // 47 s.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    crate::engine::read_on()?;
     let mut met = crate::query::Met::default();
     for (n, (k, _)) in out.iter().enumerate() {
         if met.again(&out, n, |(k, _)| k) {
@@ -1828,6 +1832,8 @@ fn parse_members(
         } else {
             parse_value_at(s, i, depth)?
         };
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        crate::engine::one_more(&mut out)?;
         out.push((key, value));
         #[cfg(not(target_arch = "wasm32"))]
         owed(out.len())?;
@@ -1893,6 +1899,19 @@ fn params(src: &str, exact: bool) -> Result<Vec<Value>> {
         return Err(Error::Query("trailing characters after JSON".into()));
     }
     Ok(items)
+}
+
+/// The room an object's module asks its memory for before a row
+/// [`Database::query_json_within`](crate::engine::Database::query_json_within)
+/// writes straight from its document, as [`rows_array_within`] asks it before
+/// one it writes from values: refused where there is none, never grown into a
+/// trap.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(crate) fn room_for_row(out: &mut String) -> Result<()> {
+    if out.capacity().saturating_sub(out.len()) < ROW_ROOM && room_for_rows(out).is_none() {
+        return Err(crate::engine::no_room_to_read());
+    }
+    Ok(())
 }
 
 // The tests count their inputs freely: no bytes of theirs come from outside.

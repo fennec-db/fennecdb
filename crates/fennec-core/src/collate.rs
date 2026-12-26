@@ -329,11 +329,11 @@ pub fn take_missing() -> u32 {
     MISSING.swap(0, Relaxed)
 }
 
-/// Whether the build may lack chunks: the browser module, which is handed
-/// them. Everything that checks for them is behind it, so a native build
-/// checks nothing -- and neither does one without the `collate` feature,
-/// which compares in no collation.
-pub const PARTIAL: bool = cfg!(all(target_arch = "wasm32", feature = "collate"));
+/// Whether the build may lack chunks: the browser module, which is handed them. Everything that
+/// checks for them is behind it, so a native build checks nothing -- and neither does one without
+/// the `collate` feature, which compares in no collation, nor an object's module, holding them all.
+pub const PARTIAL: bool =
+    cfg!(all(target_arch = "wasm32", feature = "collate")) && !cfg!(feature = "statements");
 
 /// The chunks this build has, a bit each.
 pub fn loaded() -> u32 {

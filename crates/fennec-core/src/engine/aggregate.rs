@@ -1089,6 +1089,9 @@ impl<'q> Folding<'q> {
             }
             return Ok(());
         }
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        return self.fold_all(g, ids, reg, clock);
+        #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
         self.fold_rows(g, ids, reg, clock)
     }
 
@@ -1175,6 +1178,8 @@ impl<'q> Folding<'q> {
                             }
                         }
                     }
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    room::holds_more()?;
                     // Hashed, compared, and kept three times for a new one.
                     #[cfg(feature = "statements")]
                     if g.key.len() >= 512 {
@@ -1246,7 +1251,7 @@ impl<'q> Folding<'q> {
     ) -> Result<Answered> {
         let (nk, ni, n) = (self.keys.len(), self.items.len(), g.n);
         let width = self.list.len();
-        let mut values: Vec<Value> = Vec::with_capacity(n * width);
+        let mut values: Vec<Value> = room::holding!(n * width);
         let (slots, given) = (nk + ni, nk + ni + params.len());
         let env = &mut g.env;
         if env.is_empty() {
@@ -1259,6 +1264,8 @@ impl<'q> Folding<'q> {
         let mut passed: Vec<Value> = Vec::new();
         let sifted = self.having.is_some() || keep.is_some();
         for at in 0..n {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::holds_more()?;
             env.truncate(given);
             for i in 0..nk {
                 env[i] = g.key_values[at * nk + i].clone();
@@ -1389,8 +1396,10 @@ impl<'q> Folding<'q> {
             keys.push((None, true, TextOrder { coll: None, fold }, None));
         }
         let w = keys.len();
-        let mut flat: Vec<Value> = Vec::with_capacity(n * w);
+        let mut flat: Vec<Value> = room::holding!(n * w);
         for at in 0..n {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::holds_more()?;
             for &p in &picked {
                 flat.push(a.values[at * width + p].clone());
             }
@@ -1402,11 +1411,15 @@ impl<'q> Folding<'q> {
         if call::is_held() {
             call::Ordered::new(n, k).compared(&flat, &keys, (n, outside(&flat)), true)?;
         }
-        let mut rows = Vec::with_capacity(k.saturating_sub(offset));
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::ordering(n, k)?;
+        let mut rows = room::holding!(k.saturating_sub(offset));
         for at in order_rows(&flat, w, n, &keys, k, true)
             .into_iter()
             .skip(offset)
         {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::holds_more()?;
             rows.push(Row {
                 id: 0,
                 values: a.values[at * width..at * width + width].to_vec(),
@@ -1826,5 +1839,39 @@ impl Database {
             nested,
             flat: None,
         })
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+impl Folding<'_> {
+    /// [`Self::fold_rows`] of every row, in a Durable Object's module some at
+    /// a time: its memory is asked before each part for what a group and a
+    /// distinct value a row would double, the read refused where it has no
+    /// room. What a group holds besides -- its key, its texts -- is made a
+    /// little at a time, and asked for at each row. A million groups of an int
+    /// doubled their folds from 8 MB to 16, past the reserve, and stopped the
+    /// module.
+    fn fold_all(
+        &mut self,
+        g: &mut Groups,
+        ids: &[DocId],
+        reg: &Registry,
+        clock: Option<i64>,
+    ) -> Result<()> {
+        let nk = self.keys.len();
+        let distinct = |it: &&Item| matches!(it.start, Fold::Distinct(..));
+        let nd = self.items.iter().filter(distinct).count();
+        for part in ids.chunks(4096) {
+            let n = part.len();
+            let grouped = nk == 0
+                || g.index.try_reserve(n).is_ok()
+                    && g.key_values.try_reserve(n * nk).is_ok()
+                    && g.folds.try_reserve(n * self.items.len()).is_ok();
+            if !grouped || (nd > 0 && !g.seen.map.try_reserve(n * nd)) {
+                return Err(room::no_room_to_read());
+            }
+            self.fold_rows(g, part, reg, clock)?;
+        }
+        Ok(())
     }
 }

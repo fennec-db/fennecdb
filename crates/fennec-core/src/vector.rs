@@ -4568,6 +4568,13 @@ impl VectorIndex {
         node
     }
 
+    /// What a load takes to make the map again that its nodes of ids far apart
+    /// are kept in (`Database::lists_again`).
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn apart(&self) -> usize {
+        self.by_doc.apart()
+    }
+
     /// Room for `n` nodes more in every array [`Self::alloc_links`] grows,
     /// each grown for them where it is short: `false` where the memory has
     /// no room to double one, the write refused rather than the module
@@ -6316,6 +6323,16 @@ impl VectorIndex {
             + after
     }
 
+    /// The most a record of this graph takes, as [`Self::serialize_into`] asks
+    /// it of the memory: what a compact's image in a Durable Object's module
+    /// asks for with its rows (`Database::image_most`).
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn record_most(&self) -> usize {
+        let n = self.doc_ids.len();
+        let lw = link_width(n);
+        self.record_room(n, lw, doc_width(&self.doc_ids), self.after_lists(n, lw))
+    }
+
     /// The lists above level 0 [`Self::record_room`] makes room for: as many
     /// as `record_bound` counts, twice the `n / (m - 1)` the levels
     /// `random_level` draws come to on average, and sixteen more.
@@ -7325,12 +7342,26 @@ fn nodes_hold<T>(v: &mut Vec<T>, width: usize, n: usize) -> bool {
     if v.capacity() - v.len() >= width.saturating_mul(n) {
         return true;
     }
+    // In a Durable Object's module by a quarter: it opens again what it stored
+    // in the memory it was written in, and the links of 30 000 nodes doubled
+    // there beside the old were 8 MB of it.
+    #[cfg(feature = "statements")]
+    let nodes = {
+        let held = v.len() / width.max(1);
+        held.saturating_add(n.max(held / 4))
+    };
+    #[cfg(not(feature = "statements"))]
     let Some(nodes) = (v.len() / width.max(1))
         .saturating_add(n)
         .checked_next_power_of_two()
     else {
         return false;
     };
+    #[cfg(feature = "statements")]
+    return v
+        .try_reserve_exact(nodes.saturating_mul(width).saturating_sub(v.len()))
+        .is_ok();
+    #[cfg(not(feature = "statements"))]
     v.try_reserve(nodes.saturating_mul(width).saturating_sub(v.len()))
         .is_ok()
 }

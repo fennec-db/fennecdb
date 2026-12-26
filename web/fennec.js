@@ -322,6 +322,9 @@ export class Fennec {
     this.#collation = collation;
   }
 
+  /** What a Durable Object asks its own module through (integrations/cloudflare/module.js). */
+  static [Symbol.for('fennecdb.module')] = (f) => [f.#wasm, f.#handle, (b) => f.#write(b), (at) => f.#readBytes(at)];
+
   static {
     // For `openFile` to try bytes in without touching the database it keeps.
     sibling = (f) => new Fennec(f.#wasm, f.#wasm.fennec_open(), f.#collation);
@@ -371,7 +374,10 @@ export class Fennec {
   static async open(src = './fennec.wasm', opts = {}) {
     let mod;
     try {
-      if (typeof src !== 'string') {
+      if (src instanceof WebAssembly.Instance) {
+        // Made over a memory of its maker's (integrations/cloudflare/module.js).
+        mod = src;
+      } else if (typeof src !== 'string') {
         mod = await WebAssembly.instantiate(src, {});
       } else {
         try {

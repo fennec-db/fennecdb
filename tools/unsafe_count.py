@@ -63,7 +63,7 @@ COUNTS = {
     "fennec-shard": (22, 7, 1, 0, 6),
     "fennec-sim": (0, 0, 0, 0, 0),
     "fennec-tls": (0, 0, 0, 0, 0),
-    "fennec-wasm": (44, 13, 2, 21, 1),
+    "fennec-wasm": (46, 14, 2, 24, 1),
     "fennec-wire": (5, 0, 0, 0, 2),
 }
 
