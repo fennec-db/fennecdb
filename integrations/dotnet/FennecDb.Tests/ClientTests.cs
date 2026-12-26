@@ -777,5 +777,11 @@ public sealed class ClientTests(Servers servers)
         object[] moved = [$"alter collection {name} rename field title to name"];
         Assert.Equal([1], (await db.SchemaAsync(v3, moved, migrate: true)).Migrations);
         Assert.Empty((await db.SchemaAsync(v3, moved, migrate: true)).Migrations);
+        // Rows the code's schema cannot hold: the server's words, no plan's.
+        await db.ExecAsync($"put {name} [{{name: 'a'}}, {{name: 'a'}}]");
+        var v4 = v3.Replace("name text required", "name text required @unique");
+        var held = await Assert.ThrowsAsync<FennecException>(() => db.SchemaAsync(v4, moved, migrate: true));
+        Assert.Equal(409, held.Status);
+        Assert.Contains("cannot be unique", held.Message);
     }
 }

@@ -26,8 +26,8 @@ public sealed record Answer(IReadOnlyList<JsonElement> Rows, IReadOnlyDictionary
 
     /// <summary>An answer as the server writes it: a bare array of rows, <c>{"rows": [...], "facets": {...}}</c>
     /// when the query asked facets -- what <c>/query</c> answers, and each rows item of a batch's
-    /// <see cref="BatchResult.Results"/>. Any other object, a write's <c>{"affected": n}</c>, is one row
-    /// holding it.</summary>
+    /// <see cref="BatchResult.Results"/>. An object whose <c>rows</c> is a list is one, whatever a later server
+    /// says beside them; any other, a write's <c>{"affected": n}</c>, is one row holding it.</summary>
     public static Answer Of(JsonElement body)
     {
         if (body.ValueKind == JsonValueKind.Array) return new(body.EnumerateArray().Select(e => e.Clone()).ToList(), None);
@@ -36,12 +36,12 @@ public sealed record Answer(IReadOnlyList<JsonElement> Rows, IReadOnlyDictionary
         return new([body.Clone()], None);
     }
 
-    // `{"rows": [...]}` with `facets` at most beside it: a write's answer or a create's message is an object too,
-    // and stays the one row it was.
-    static bool IsAnswer(JsonElement body) =>
+    // `{"rows": [...]}`, whatever stands beside the list: held to `facets` alone, an answer a later server gives a
+    // total or a page's token was one row holding the whole of it. A write's answer or a create's message is an
+    // object too, holds no such list, and stays the one row it was.
+    internal static bool IsAnswer(JsonElement body) =>
         body.ValueKind == JsonValueKind.Object
-        && body.EnumerateObject().All(p => p.Name is "rows" or "facets")
-        && body.TryGetProperty("rows", out var v) && v.ValueKind == JsonValueKind.Array;
+        && body.TryGetProperty("rows"u8, out var v) && v.ValueKind == JsonValueKind.Array;
 
     static IReadOnlyDictionary<string, IReadOnlyList<FacetCount>> FacetsOf(JsonElement body)
     {
@@ -86,7 +86,7 @@ public sealed record NamedStatement(
 /// <summary>A scheduled statement's last run, as <c>statements</c> lists it.</summary>
 /// <param name="Slot">The slot it ran for: what <c>slot()</c> read.</param>
 /// <param name="Outcome"><c>ran</c>, or <c>refused</c>: the statement's own refusal -- a <c>require</c> not met, a
-/// broken statement -- which marks the slot as run.</param>
+/// broken statement -- which marks the slot as run. A string later releases may add to.</param>
 /// <param name="Status">A refusal's status: 412 a <c>require</c> not met, 409 broken or a value taken.</param>
 /// <param name="Reason">The words a refusing <c>require</c> gave.</param>
 /// <param name="Skipped">The slots passed over before it: missed slots run once, the latest.</param>
@@ -108,7 +108,8 @@ public sealed record BatchResult(int Ok, IReadOnlyList<JsonElement> Results, lon
 /// replaces what the subscriber held -- <c>change</c> -- <see cref="Puts"/> and <see cref="Dels"/> since the last
 /// event -- or <c>error</c>, the last event, with <see cref="Error"/>. A seed past a mebibyte of rows comes in parts
 /// of one <see cref="Seq"/>: <see cref="Part"/> 0 replaces what the subscriber held, each after it adds its rows, and
-/// the last has <see cref="More"/> false; a part 0 coming again is the seed begun again.
+/// the last has <see cref="More"/> false; a part 0 coming again is the seed begun again. <see cref="Type"/> is a
+/// string later releases may add to: pass over one you do not know.
 /// </summary>
 public sealed record Event(
     string Type,
@@ -183,7 +184,8 @@ public sealed record Event(
 
 /// <summary>One write on the server's disk: its number, when the primary wrote it (ms since the epoch), the
 /// collection, <c>put</c>, <c>del</c>, <c>create</c>, <c>alter</c> or <c>drop</c>, the document's id, and a put's
-/// document as written.</summary>
+/// document as written. <see cref="Op"/> is a string later releases may add to: pass over one you do not
+/// know.</summary>
 public sealed record Change(long Seq, long At, string Collection, string Op, long? Id, JsonElement? Doc);
 
 /// <summary>What <see cref="FennecClient.ChangesAsync"/> hands over, and <see cref="Next"/> the last write it
@@ -237,7 +239,8 @@ public class FennecException : Exception
 
     /// <summary>The tenant's quota that refused the request: <c>bytes</c> and <c>rows</c> answer 507, and room
     /// is made by deleting; <c>streams</c>, <c>held</c>, <c>requests</c>, <c>writes</c> and <c>write_bytes</c>
-    /// answer 429 with <see cref="RetryAfter"/>. <c>null</c> for any other refusal.</summary>
+    /// answer 429 with <see cref="RetryAfter"/>. A string later releases may add to; <c>null</c> for any other
+    /// refusal.</summary>
     public string? Quota { get; }
 
     /// <summary>How long to wait before sending again, where the server said: a quota's 429 to the millisecond,
@@ -297,7 +300,18 @@ public class FennecException : Exception
         _ => $"http_{status}",
     };
 
+    /// <summary>The body it was read from, which holds a refused schema's plan
+    /// (<see cref="FennecClient.SchemaAsync"/>).</summary>
+    internal string Body { get; private set; } = "";
+
     internal static FennecException From(int status, string body)
+    {
+        var e = Read(status, body);
+        e.Body = body;
+        return e;
+    }
+
+    static FennecException Read(int status, string body)
     {
         try
         {

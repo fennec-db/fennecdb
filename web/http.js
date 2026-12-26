@@ -158,7 +158,8 @@ export class FennecHttp {
     // The endpoint returns rows as a plain array; the builder expects `{rows}`.
     // A write's (`returning`) says the change it left the database at too.
     if (Array.isArray(body)) return seq === null ? { rows: body } : { rows: body, seq, history, replayed };
-    if (body && typeof body.affected === 'number') {
+    // A list of rows is the answer, whatever a later server says beside it.
+    if (typeof body?.affected === 'number' && !Array.isArray(body.rows)) {
       return { kind: 'affected', count: body.affected, seq, history, replayed };
     }
     return body;
@@ -305,7 +306,7 @@ export class FennecHttp {
     return res;
   }
 
-  /** A POST's JSON answer; a status but `ok` among `also` is an error. */
+  /** A POST's JSON answer; a status but `ok` is an error, unless among `also` with `refusals`. */
   async #post(path, payload, also = []) {
     return (await this.#send(path, 'application/json', JSON.stringify(payload), null, also)).body;
   }
@@ -397,7 +398,9 @@ export class FennecHttp {
     }
     const body = text ? parsed(text) : null;
     if (body === undefined) throw new FennecError(`server did not return JSON (${res.status}): ${text.slice(0, 200)}`);
-    if (!res.ok && !also.includes(res.status)) {
+    // An apply's 409 is its plan where it names a difference. Naming none, as
+    // over two rows of one `@unique` value, it is a refusal as any other's.
+    if (!res.ok && !(also.includes(res.status) && body?.refusals?.length)) {
       // The status is the refusal's kind: 412 a write's `require` not met,
       // 409 a value taken, 403 outside the token's rules, 422 a key sent
       // with another request, 507 and 429 a tenant's quota. A batch says
@@ -429,6 +432,7 @@ export class FennecHttp {
    * server (`/_schema`): `'follow'` -- what a client that does not own it
    * does -- says what the code declares and the server lacks, `'plan'`
    * what an apply would do, `'apply'` runs it, with the server's token.
+   * An apply the rows refuse throws, as a statement's refusal does.
    */
   checkSchema(description, mode = 'follow') {
     const path = { follow: 'plan?mode=follow', plan: 'plan', apply: 'apply' }[mode];

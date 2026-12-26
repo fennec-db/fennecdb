@@ -162,7 +162,8 @@ class FennecError(Exception):
     and "write_bytes" answer 429, with the seconds to wait before sending
     again (`retry_after`) -- to the millisecond, as the server says it in
     `retry_after_ms` -- as a tenant being moved or failed over answers its
-    writes 503, in whole seconds. None otherwise.
+    writes 503, in whole seconds. A string that later releases may add to;
+    None otherwise.
 
     A 500 whose `outcome` is "unknown" is a write a tenant's node landed and
     answered after its lease from the router lapsed: its tenant may have
@@ -213,7 +214,8 @@ class FennecError(Exception):
 class SchemaError(FennecError):
     """The schema the code declares and the server's differ in what no
     open applies: each difference and how to resolve it, as the engine
-    writes them, in `refusals`."""
+    writes them, in `refusals`, each a dict whose `kind` names which, a
+    string that later releases may add to."""
 
     def __init__(self, refusals: list, status: int):
         self.refusals = refusals
@@ -237,7 +239,8 @@ class LastRun(NamedTuple):
     lists it: the slot it ran for (what `slot()` read), `"ran"` or
     `"refused"` -- the statement's own refusal, a `require` not met or a
     broken statement, which marks the slot as run -- its status and the
-    `reason` its `require` gave, and the slots passed over before it."""
+    `reason` its `require` gave, and the slots passed over before it.
+    `outcome` is a string that later releases may add to."""
 
     slot: datetime
     outcome: str
@@ -709,7 +712,9 @@ class Client:
         compared, and nothing applied, unless `migrate` -- with the server's
         token -- runs the migrations it has not recorded, in order, and adds
         what only adds, all one block. Raises `SchemaError` naming every
-        difference that would lose data or could mean two things."""
+        difference that would lose data or could mean two things; an apply
+        the rows refuse -- two holding a value declared `@unique` -- is a
+        `FennecError`, as a statement's is."""
         body = {"format": 1, "fennecql": fennecql, "migrations": list(migrations or [])}
         path = "/_schema/apply" if _flag(migrate, "migrate") else "/_schema/plan?mode=follow"
         out = self._post(path, json.dumps(body).encode(), "application/json", accept=409)
@@ -727,8 +732,10 @@ class Client:
     ) -> Changes:
         """The writes on the server's disk after `since` -- or after where
         `consumer` stands, or from now with neither -- at most `limit`, each
-        `{"seq", "at", "collection", "op", "id", "doc"}`. With `wait`, an
-        answer with nothing in it waits that many seconds for a write."""
+        `{"seq", "at", "collection", "op", "id", "doc"}`. `op` is "put",
+        "del", "create", "alter" or "drop", a string that later releases may
+        add to: pass over one you do not know. With `wait`, an answer with
+        nothing in it waits that many seconds for a write."""
         query = {"since": since, "consumer": consumer, "limit": limit}
         if wait is not None:
             query["wait"] = int(wait * 1000)
@@ -847,9 +854,9 @@ class Client:
             if seq is not None and not near:
                 self._shared.answered(int(seq), got.get("Fennec-History"))
             self._shared.replayed = got.get("Idempotent-Replayed") == "true"
-        # An answer that is no error: a schema's refusals (409).
-        if status == accept:
-            return json.loads(raw)
+        # An answer that is no error: a schema's plan, refused (409).
+        if status == accept and (plan := _refused_plan(raw)):
+            return plan
         return _answer(status, raw)
 
     def _send(
@@ -1050,6 +1057,17 @@ def _only(what: str, takes: str, kwargs: Mapping[str, Any], then: str = "") -> N
         raise TypeError(f"{what} takes {takes}, not `{name}`{then}")
 
 
+def _unmade(e: FennecError, collection: str) -> bool:
+    """Whether a refusal is of a store's own `collection`, not there: the
+    first write makes it, and a store nothing was written to is an empty one,
+    not an error. Told by the first name the words quote, since the words
+    are the server's to change -- a hint after the name, `there is no` before
+    it -- and a field missing from it quotes the field first (``field `x` in
+    collection `docs` ``): that one, and another collection's, is an error."""
+    named = re.match(r"[^`]*\bcollection `([^`]*)`", str(e))
+    return e.status == 404 and named is not None and named[1] == collection
+
+
 def _more(timeout: float | None, wait: float | None) -> float | None:
     """A request's timeout, and the `wait` the server may hold it on top."""
     return None if timeout is None else timeout + (wait or 0)
@@ -1070,11 +1088,26 @@ def _faceted(answer: Any) -> Any:
     """A `/query` answer as it came, but for a query that asked facets:
     the server sends `{"rows": [...], "facets": {...}}` for it rather than
     the bare array, and that becomes `Rows` -- a list of the rows, as every
-    other read answers, with the counts as its `facets`. A `/batch` answer
-    is left as it came, each read's result `{"rows": ..., "facets": ...}`."""
-    if isinstance(answer, dict) and "facets" in answer and isinstance(answer.get("rows"), list):
+    other read answers, with the counts as its `facets`. So does any object
+    whose `rows` is a list, whatever a later server says beside them: asked
+    for `facets` too, one given a page's token was a dict where every other
+    read answers a list. A `/batch` answer is left as it came, each read's
+    result `{"rows": ..., "facets": ...}`."""
+    if isinstance(answer, dict) and "rows" in answer and isinstance(answer["rows"], list):
         return _rows(answer)
     return answer
+
+
+def _refused_plan(raw: bytes) -> dict | None:
+    """The plan a 409 of `/_schema/apply` holds, naming each difference
+    (`refusals`), whatever stands beside them; None for a refusal as any
+    other's, naming none: two rows holding a value the code declares
+    `@unique`."""
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) and body.get("refusals") else None
 
 
 def _closed(conn: http.client.HTTPConnection) -> bool:
@@ -1424,7 +1457,10 @@ class AsyncClient:
                         break
                     parts.append(await _exactly(reader, size + 2, idle))
                 idle.tick()
-                await reader.readuntil(b"\r\n")
+                # Up to the empty line: a trailer's, one read alone, left the
+                # rest for the next request's answer, which had run.
+                while await reader.readuntil(b"\r\n") != b"\r\n":
+                    idle.tick()
                 raw = b"".join(p[:-2] for p in parts)
             else:
                 parts = []

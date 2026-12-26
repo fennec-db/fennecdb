@@ -349,6 +349,12 @@ def test_a_schema_is_compared_and_applied_only_when_asked(schema_client):
         moved = [f"alter collection {name} rename field title to name"]
         assert client.schema(v3, moved, migrate=True)["migrations"] == [1]
         assert client.schema(v3, moved, migrate=True)["migrations"] == []
+        # Rows the code's schema cannot hold: the server's words, no plan's.
+        client.query(f"put {name} [{{name: 'a'}}, {{name: 'a'}}]")
+        v4 = v3.replace("name text required", "name text required @unique")
+        with pytest.raises(FennecError, match=f"^`{name}.name` cannot be unique: ") as e:
+            client.schema(v4, moved, migrate=True)
+        assert e.value.status == 409 and not isinstance(e.value, SchemaError)
     finally:
         client.query(f"drop collection if exists {name}")
 

@@ -117,6 +117,33 @@ both('documents go in and are found again, their ids and scores kept', async (cl
   assert.deepEqual(await store.similaritySearch('x', 10), []);
 });
 
+// The words of a refusal are the server's to change (the HTTP reference): held
+// to them whole, a store nothing was written to threw at a hint after the name.
+test('a store nothing was written to is empty however its missing collection is said, and any other refusal is thrown', async () => {
+  const search = (message, status) => {
+    const run = async () => {
+      throw Object.assign(new Error(message), status === undefined ? {} : { status });
+    };
+    return new FennecVectorStore(embeddings, { client: { run }, collection: 'docs' }).similaritySearch('x', 2);
+  };
+  for (const said of [
+    ['collection `docs`', 404],
+    ['collection `docs`; did you mean `doc`?', 404],
+    ['there is no collection `docs`', 404],
+    ['not found: collection `docs`'],
+    ['not found: collection `docs`; did you mean `doc`?'],
+    ['collection `docs`'],
+  ]) assert.deepEqual(await search(...said), [], said[0]);
+  for (const said of [
+    ['collection `rules`', 404],
+    ['field `lc_id` in collection `docs`', 404],
+    ['tenant `docs`', 404],
+    ['collection `docs`', 403],
+    ['not found: field `lc_id` in collection `docs`'],
+    ['corrupt: collection `docs`'],
+  ]) await assert.rejects(search(...said), { message: said[0] });
+});
+
 both('a filter over the metadata fields is answered by their index', async (client) => {
   const store = await FennecVectorStore.fromDocuments(docs, embeddings, {
     client,

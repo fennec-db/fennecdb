@@ -1447,7 +1447,11 @@ class Query private constructor(private val s: State) {
      */
     suspend fun answer(): Answer = run(toFennecQL(), read = true)
 
-    /** The first row with `limit 1`, or null; an ungrouped aggregate's one row as it is. */
+    /**
+     * The first row with `limit 1`, or null; an ungrouped aggregate's one row as it is. An aggregate this
+     * release does not know, written through [Computed.expr], is read with [rows]: a limit over one picks
+     * the rows it folds.
+     */
     // A limit over an ungrouped aggregate picks the rows it folds --
     // `select("count(*)")` under `limit 1` counted one -- so its one row is
     // asked for as it is.

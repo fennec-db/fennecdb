@@ -30,7 +30,8 @@ public struct FennecError: Error, CustomStringConvertible, Sendable, Equatable {
     /// The tenant's quota a server refused with (`FennecRemote` to a tenant
     /// node): "bytes" and "rows" answer 507, and room is made by deleting;
     /// "streams", "held", "requests", "writes" and "write_bytes" answer 429
-    /// with `retryAfter`. nil for any other refusal.
+    /// with `retryAfter`. A string later releases may add to; nil for any
+    /// other refusal.
     public let quota: String?
     /// Seconds to wait before sending again, where the server said: a
     /// quota's 429 to the millisecond (`retry_after_ms`), a move's or a

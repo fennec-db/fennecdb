@@ -324,6 +324,117 @@ these, one rule each in every language it touches.
   first being sent nothing and left where it stood, by the rule a server's
   flags that hold one thing go by; of any other flag the last is taken.
 
+### What a later server says
+
+A 1.x server adds members to its answers and values to its strings, and the
+SDK that meets them is 1.0's, in an app nobody builds again (#PR). Each was
+run against a server that says more, and these read it as something else.
+
+- **An object whose `rows` is a list is an answer, whatever stands beside.**
+  Go and Python asked for `facets` beside the rows, and .NET that nothing but
+  `facets` stood there, so that a write's object was never taken for one. With
+  a page's token beside them, `{"rows": [...], "next": "..."}`, the whole
+  object was one row in Go and .NET, `RowsAs[T]` and `RowsAsync<T>()` answering
+  one of defaults with no error, and a dict where `rows()` is a list in Python;
+  JavaScript's `run` read `affected` before the rows, a write's count for an
+  answer holding both. No answer holds a list under `rows` that is not its
+  rows; an object holding none is the one row it was.
+- **A schema's 409 is its plan where it names a difference.**
+  `/_schema/apply` answers 409 with the plan it refused, or with a refusal as
+  any other's where the rows refuse what the schema asks:
+  `{"error": "`users.email` cannot be unique: ..."}` over two equal ones.
+  Python, Go and JavaScript took every 409 for the plan, so this one was a
+  `KeyError`, a `*json.SyntaxError` and a `TypeError`; and a plan that said
+  `error` too, as every other refusal does, would have lost its refusals in Go
+  and .NET. They are what tells the two apart. A 409 naming none, an empty list
+  among them, is the ordinary error: taken for a plan it had nothing to say,
+  which a caller reads as done.
+- **A chunked body is read past its trailer.** Python's `AsyncClient` reads
+  HTTP itself, and read one line after the last chunk: the rest of a trailer
+  was the next answer's status line on the kept connection, and a request the
+  server had run raised. The server frames an answer by its length and a proxy
+  in front of it may not.
+- **A store's empty collection is told by its name.** A search of a store
+  nothing was written to answers none, and what says so is a 404's words:
+  LangChain.js held them to one text whole, Python's two stores to its
+  beginning, and a word more on the server's side was an error where there had
+  been no rows. They ask for the first name the words quote now, and whether it
+  is the store's collection. The first, since a missing field's 404 names its
+  collection after the field (``field `tenant` in collection `docs` ``): a
+  store over a collection made without its columns, which is no empty store.
+  A `code` of its own in the body was not taken: 1.x would keep it, for three
+  stores.
+- **A string that names a kind may grow.** An event's type, a change's `op`, a
+  run's `outcome`, a quota and a refusal's `kind` are handed on as they came,
+  one an SDK does not know too, and each doc comment says that later releases
+  may add to it, as `code`'s did alone: a C# `switch` written from the three an
+  event's named threw at a fourth.
+- **An aggregate a release does not know is read with `rows()`.** A builder
+  knows one by the engine's ten names and takes any other call for a value of
+  each row, so `first()` over a later server's, written through `expr()`, asks
+  with the `limit 1` that picks the rows it folds. An unknown call taken for an
+  aggregate instead was tried in three builders and left: `first()` over a
+  plugin's function would read every matching row to hand back one. Each
+  `first()` says it.
+
+### How an SDK's types grow
+
+1.x adds to an SDK's public API and takes nothing from it
+([compatibility.md](compatibility.md)), and what counts as adding is the
+language's to say. The additions that look smallest break what was built on
+1.0, and the SDK's own tests pass over each: a test is built with the types it
+runs over.
+
+- **.NET: a record by an `init` property, a method by an overload.** A
+  record's positional members are its constructor and its `Deconstruct`, and a
+  method's optional parameters are part of its signature, which the caller's
+  compiler wrote into the caller: one more, last and with a default, is another
+  method. An app of eight calls built on 1.0 and run over a copy grown so --
+  `FacetCount.Sum`, `ExecResult.Facets`, a `limit` before `ChangesAsync`'s
+  token -- threw `MissingMethodException` at each of the eight, and built again
+  it had seven errors, `var (value, count) = facet` among them; the SDK's own
+  778 tests passed over that copy. Grown by `init` properties, as `Event` took
+  `Part` and `More`, and by an overload whose older form keeps its parameters
+  and loses its defaults, the app runs, and builds with no error; left on both,
+  a call that leaves them out is ambiguous. A constructor is a method here,
+  `FennecException`'s with its nine. `GrowthTests` holds each record's
+  positional members by reflection; the methods are review's until the SDK's
+  own package validation reads them against the published 1.0.0
+  (`EnablePackageValidation`, from 1.0.1: run offline here it named the broken
+  members, CP0002, and passed the other copy).
+- **Python: a result tuple keeps its items.** `for value, count in
+  rows.facets["brand"]`, a `dict()` of it, `== ("acme", 2)`, `[-1]` and a
+  `match` each hold a `FacetCount` to two, and a third field, last and with a
+  default, breaks all five. What a release adds is an attribute beside the
+  items, on a subclass of the tuple, as `os.stat_result` holds what came after
+  its ten: all five go on, and pickling and copying keep it. `test_growth.py`
+  holds the fields. An option is a keyword with a default.
+- **Kotlin: 1.0's signature stays beside the new one, hidden.** A function
+  with defaults, a data class's constructor and its `copy` are each one method
+  holding every parameter, so a library compiled over 1.0 finds none of them
+  once an option is added: `NoSuchMethodError` for `Shape(..)`, `near(.., ef =
+  64)`, `connect`, `toUpdate`, `SyncStatus(..)` and its `copy`, though its
+  source compiles again. With 1.0's form kept beside as `@Deprecated(level =
+  DeprecationLevel.HIDDEN)`, which the compiler no longer offers and a compiled
+  caller still finds, all of it held. `@JvmOverloads` moves to the hidden one:
+  on both, they declare the same shorter methods and clash. No option follows a
+  last lambda, `Fennec.sync`'s `tokenProvider`: `{ refusal -> .. }` after the
+  parentheses goes to the last parameter, an `argument type mismatch` where
+  that is an option, and it holds where the option stands before it.
+- **Swift and Dart: an option anywhere, with a default.** Both are built from
+  source with the app, which names an option by its label. Dart's classes are
+  interfaces too: a test's stand-in that `implements Replica` and writes out
+  every member stops compiling at the release that adds one, where one that
+  `extends Fake`, or a mocking package's `Mock`, goes on, as the README says.
+  And what the package's libraries share is no member of a class: `Fennec`'s
+  `lives`, `writing` and `runQuiet` were public since `live.dart` is a library
+  of its own, and 1.x would have kept them. They are an extension
+  `lib/fennecdb.dart` leaves out (`Inside`), and a test holds them off the
+  class.
+- **Go: a field on a struct, a function for an option.** A caller's literal
+  names its fields, and a step takes its options as values, so both are
+  additions as they stand.
+
 ## Audit of the published packages' dependencies
 
 The `audit` workflow (`.github/workflows/audit.yml`) reads what `packages.yml`

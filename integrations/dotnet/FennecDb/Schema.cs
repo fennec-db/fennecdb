@@ -5,7 +5,8 @@ using System.Text.Json.Serialization;
 namespace FennecDb;
 
 /// <summary>A difference no open applies -- one that would lose data or could mean two things -- and how to
-/// resolve it, as the engine writes them.</summary>
+/// resolve it, as the engine writes them. <see cref="Kind"/> names which, a string later releases may add
+/// to.</summary>
 public sealed record SchemaRefusal(string Kind, string Collection, string? Field, string Message, string Fix);
 
 /// <summary>What the engine found comparing the server's schema with the one the code declares, and did: the
@@ -44,7 +45,8 @@ public sealed partial class FennecClient
     /// schema: it is compared, and nothing applied, unless <paramref name="migrate"/> -- with the server's
     /// token -- runs the migrations it has not recorded, in order, and adds what only adds, all one block. A
     /// migration is FennecQL text or a <see cref="Rebuild"/>. A difference that would lose data or could mean
-    /// two things throws a <see cref="FennecSchemaException"/>.
+    /// two things throws a <see cref="FennecSchemaException"/>; an apply the rows refuse -- two holding a value
+    /// declared <c>@unique</c> -- a <see cref="FennecException"/>, as a statement's does.
     /// </summary>
     public async Task<SchemaPlan> SchemaAsync(
         string fennecql, IReadOnlyList<object>? migrations = null, bool migrate = false,
@@ -52,19 +54,32 @@ public sealed partial class FennecClient
     {
         var steps = (migrations ?? []).Select(m => m is Rebuild r ? (object)new { rebuild = r } : m).ToList();
         var body = JsonSerializer.SerializeToUtf8Bytes(new { format = 1, fennecql, migrations = steps });
-        byte[] raw;
+        SchemaPlan plan;
         try
         {
-            (raw, _) = await SendAsync(HttpMethod.Post, migrate ? "/_schema/apply" : "/_schema/plan?mode=follow",
+            var (raw, _) = await SendAsync(HttpMethod.Post, migrate ? "/_schema/apply" : "/_schema/plan?mode=follow",
                 "application/json", body, TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
+            plan = JsonSerializer.Deserialize<SchemaPlan>(raw, ByName)!;
         }
-        catch (FennecException e) when (e.Status == 409 && e.Message.StartsWith('{'))
+        catch (FennecException e) when (e.Status == 409 && RefusedPlan(e.Body) is { } refused)
         {
-            // Refusals, which the answer holds as a plan does.
-            raw = Encoding.UTF8.GetBytes(e.Message);
+            plan = refused;
         }
-        var plan = JsonSerializer.Deserialize<SchemaPlan>(raw, ByName)!;
         if (plan.Refusals.Count > 0) throw new FennecSchemaException(plan.Refusals);
         return plan;
+    }
+
+    /// <summary>The plan an apply's 409 holds, naming each difference, whatever stands beside them; null for a
+    /// refusal as any other's, naming none: two rows holding a value the code declares <c>@unique</c>.</summary>
+    static SchemaPlan? RefusedPlan(string body)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<SchemaPlan>(body, ByName) is { Refusals.Count: > 0 } plan ? plan : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 }
