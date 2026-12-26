@@ -1099,11 +1099,11 @@ once a level, not at each name of one: a `having` of many comparisons naming
 one long column would have walked it as often.
 
 It is asked once a statement, over its trees, by each way one comes in --
-`/query`, a line of `/batch`, REST, a stream's shape, MCP's tools, the
-shell, the module, the native library, a declared schema's migrations,
-`fennec import --where` (`kinds_held_over`, with the plan, so `--dry-run`
-says it) -- under the lock it then runs under, and never by
-`Database::execute` or `query` themselves. A token's rules are joined to a
+`/query`, a line of `/batch`, a Durable Object's of either, REST, a
+stream's shape, MCP's tools, the shell, the module, the native library, a
+declared schema's migrations, `fennec import --where` (`kinds_held_over`,
+with the plan, so `--dry-run` says it) -- under the lock it then runs
+under, and never by `Database::execute` or `query` themselves. A token's rules are joined to a
 statement as literals that hold a claim to its kind by this very order
 (`access::kind_held`), so what is asked is the statement as its writer sent
 it (`Sent`, fennec-http's), and asked once the rules let it through: before

@@ -1435,11 +1435,11 @@ compares it, and its memory imported, so that its host says how far it may
 grow. `integrations/cloudflare/module.js` calls them, which `object.js` alone
 loads: a page has no use for them, and its client is main's but for the one
 opening they go through (`Symbol.for('fennecdb.module')`, and `Fennec.open`
-taking an instance already made), 372 bytes of 346 053, 68 under brotli. In the
+taking an instance already made), 372 bytes of 346 768, 89 under brotli. In the
 crates it is `cfg(all(target_arch = "wasm32", feature = "statements"))`,
 which no other build is, and the page's module holds none of it: built from
 one path before and after, the two are one file but for the line numbers of the
-panics below what the shared sources gained, 298 of them in 905 705 bytes: the
+panics below what the shared sources gained, 359 of them in 927 001 bytes: the
 code and every other section are the same to the byte.
 
 *Why the body goes in and the answer comes out.* An object that parsed a
@@ -1448,12 +1448,14 @@ hold: an int past 2^53 rounded both ways, a list's `1.0` made `1`. Its
 statuses and its words were a second reading of the server's besides. The
 module reads the bytes the client sent and writes those it is sent, so a
 client meets one server wherever its database is. What decides an answer is
-shared already -- the parser, the engine, the rows' JSON, the schema's plan;
+shared already -- the parser, the engine, the rows' JSON, the schema's plan,
+the count of a text's parameters (`Params::held`, `found`) and the kinds an
+order is asked of (`Database::kinds_held`), each called where a server calls it;
 `fennec-http`'s envelope around it is not, being written into a connection's
 buffers under a server's locks, with its headers, spans and counts, on paths
 held to instructions an op. So `object.rs` writes the envelope again, and
 `parity.test.js` sends one list of requests to a real `fennec-server` and to
-the module and compares every status and every byte: 646 requests by hand, and
+the module and compares every status and every byte: 1 098 requests by hand, and
 statements written by a seed (`SEED`, `ROUNDS`; 24 seeds of 600 before it was
 committed). An answer, a refusal or a limit either side gains is a case there.
 
@@ -1463,8 +1465,34 @@ systems; the bytes a compact says it won; the rows a request may examine,
 which its calls share, where a server gives each call `--call-max-rows` of
 its own; the bytes a database is held to, which are its live records' and not
 a file's; the words, never the status, of a parameter numbered past 2^32,
-which a 32-bit module cannot count to; and how an `explain` says a filter's
-equality was tested.
+which a 32-bit module cannot count to; and a group by an ordered field over a
+range of it, which a server counts off the index and the module from its rows,
+as `explain` says and `rows` is charged.
+
+*What the page leaves out for its size is asked of this module again.* The
+engine builds some paths natively alone: a page's rows are few and its own
+user's, and each was half a kilobyte or more of what it loads. Three of them
+decide what a statement is answered, not only how soon, and are built here too:
+
+- *A value an `in` names again is passed over* once the ids found outnumber the
+  rows (`Database::candidates_held`). Its bucket laid down each time, `get t
+  where k in (get s select k) count`, 51 bytes, 1 000 rows of `s` naming a key
+  that 40 000 of `t` hold, asked 64 MiB for 320 MB of ids and stopped the module.
+  Of 108 statements by such a key, asked of modules filled until they refused, 51
+  stopped them; 91 are answered now and 17 refused, 507.
+- *A scan begins at the id its filter names* (`Expr::conjunct_id_floor`). From
+  the first row, a page read by its last id was charged each before it: 49 003 of
+  50 000, a 400 past `rows`, and 1 070 us where it takes 16.
+- *An ordered index is asked with a value of another kind* (`by_kind`, `beside`).
+  It stood aside, and each row was tested: 2.5 ms for a text beside an int over
+  50 000 rows, now 13 us, and a 404 for a term naming no field where a server
+  tested no row and answered none.
+
+2 975 bytes of this module. The random statements found the third, once they
+drew a value of another field's kind now and then, and reading for its like the
+others. After them 48 000 filters over every kind of index, and 24 000 beside
+`match`, `near` and `lookup`, were answered as a server answers them. A path the
+engine comes to keep natively alone owes the question.
 
 *Claims.* With `claims` -- of a token its host has verified -- a body is one
 `call <name> $1`, or `call <name>`, and runs with them; anything else is a 403,
@@ -1681,12 +1709,14 @@ A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 295 098 bytes, 565 820 as gzip and 469 725 as brotli,
-against 905 705, 377 169 and 311 156 of the page's: named statements, a
+*What it weighs.* 1 333 912 bytes, 582 701 as gzip and 483 752 as brotli,
+against 927 001, 386 412 and 319 187 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its
-host makes, the page's at 1.2. Compiled in 4.6 ms and opened in 2.0, the page's
-in 4.2 and 1.7, the least of 25 processes in Node 26 on a laptop at other work.
+host makes, the page's at 1.2. Compiled in 1.7 ms and opened in 1.1, the page's
+in 1.5 and 0.9, the least of 25 processes in Node 26 on a laptop. Asking a text's
+places and an order's kinds is 0.2 to 0.4 us of a request of 4.6 to 7.5, a row by
+its key to ten in an order, and 2 of the 57 a batch of ten reads takes.
 
 ## Alarms
 

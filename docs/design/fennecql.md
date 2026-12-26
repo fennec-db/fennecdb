@@ -1063,7 +1063,8 @@ the rows, and the same compare asks it before one is read.
 
 The count is the whole text's, asked before any of it runs, where a text is
 handed a list of its own: `/query`'s body and what MCP's `query` and `write`
-make of theirs (`api::alone`), a page's and an app's `run` as its text is
+make of theirs (`api::alone`), a Durable Object's request (`Asked::alone`,
+fennec-wasm's `object.rs`), a page's and an app's `run` as its text is
 read (`fennec_abi::prepare`) -- before the native library runs a lone
 `compact` or `create index` beside the database, which was asked nothing --
 and MCP's `search` of its filter. A query string's `where` and the shell have
