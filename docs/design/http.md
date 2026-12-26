@@ -2142,6 +2142,16 @@ them (`compare::OLDER`). The database in a page answers the studio in a
 server's words (`studio/engine.js`), and the studio, which began every 409
 with "A value is taken", leaves it to the words to say what is there.
 
+Two more were published and cannot be mended: the LangChain and LlamaIndex
+stores of `fennecdb` 0.2.0 and 1.0.0-rc.1 take a 404 for an empty store by
+words that begin ``collection ` ``, so over this server a search, a `get` or
+a `delete` in a store nothing was written to raises. No form of the words
+suits every published store -- LangChain.js's takes nothing after the name,
+Python's nothing before it -- and whoever prints an error is served by its
+kind for all of 1.x, so the kind stays; the stores of this tree read the
+first name the words quote, and the pages say to upgrade the package with
+the server.
+
 *What it costs.* Nothing where nothing is refused: an answer that is one
 formats a kind and its message, a few dozen bytes, once.
 
