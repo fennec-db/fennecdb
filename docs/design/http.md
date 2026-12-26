@@ -866,6 +866,9 @@ write keeps none, and a `compact`, which cannot be put back, takes none.
 Kept for `--idempotency-ttl` (a day): `at` is `@ttl`, so a key past its
 time is out of every read and the sweeper deletes it; the change stream
 leaves them out.
+The 422 says what a request is, its method, path and body to the byte, and
+that a retry with a new time in its body is another, which is what differs
+in practice: "a key is for one" left that to be found out.
 A write without a key is rendered after the lock as before; with one, 16
 200 single puts a second over HTTP against 18 300 -- with its statements
 parsed each time and the collection made if missing every time, 14 600.
