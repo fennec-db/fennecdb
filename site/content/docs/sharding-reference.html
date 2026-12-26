@@ -683,8 +683,8 @@ and <code>FENNEC_SHARD_ENTRY_TOKEN</code>, an archiver's from
 <code>FENNEC_REPLICATION_TOKEN</code>. A variable set and empty, as an
 environment file leaves a line it does not use, is no token; a token given
 empty as a flag is refused at the start, as is a variable that is not text
-and a token ending in white space, which no request can send. A request
-carrying no
+and a token that begins or ends in white space, which no request can send. A
+request carrying no
 <code>Authorization</code> reads as the empty token, so an empty
 <code>FENNEC_SHARD_TOKEN</code>, taken for one, let anyone into
 <code>/_shard/</code> -- and past the check that keeps a router with no

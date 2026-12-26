@@ -1912,7 +1912,11 @@ Kubernetes secret made with `echo`, the line's end in it -- is one no request
 carries, an `Authorization` line's value ending before it: the start said
 `[token]`, and the right token was 401 with every other. Both are refused at
 the start (2), the second as a flag too (`given::carried`), as is one holding
-a control character, whose request is 400. The shell is held to the same for
+a control character, whose request is 400, and one that begins in white
+space: a request can carry it, and `curl` does, but every SDK sends a token
+without the white space around it
+([integrations.md](integrations.md#what-an-sdk-is-given)), so the server that
+held it answered each of them 401. The shell is held to the same for
 the token it sends, though a server holding `T` took `--token 'T '`, its space
 passed over: `FENNEC_REPLICATION_TOKEN` names one token to a node and to its
 archiver, and is read one way by both. A JWT secret and the entry's token are

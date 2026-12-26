@@ -264,8 +264,10 @@ fn a_variable_that_is_not_text_is_refused() {
 /// A token of a line's end -- a Kubernetes secret made with `echo`, a file
 /// read whole -- or of a space at its end was one no request could send:
 /// what follows an `Authorization` line's value is none of it, so the start
-/// said `[token]` and every request was 401, the right one's too. Refused
-/// (2) in its variable and as a flag; a space inside a token is sent.
+/// said `[token]` and every request was 401, the right one's too. So was
+/// one of a space before it to every client of ours, which sends a token
+/// without. Refused (2) in its variable and as a flag; a space inside a
+/// token is sent.
 #[test]
 fn a_token_no_request_can_send_is_refused() {
     let path = tmp("tokens", "unsendable.fennec");
@@ -283,9 +285,10 @@ fn a_token_no_request_can_send_is_refused() {
         ),
     ] {
         for (token, why) in [
-            ("secret\n", "ends in white space"),
-            ("secret ", "ends in white space"),
-            (" ", "ends in white space"),
+            ("secret\n", "begins or ends in white space"),
+            ("secret ", "begins or ends in white space"),
+            (" secret", "begins or ends in white space"),
+            (" ", "begins or ends in white space"),
             ("two\nlines", "holds a control character"),
         ] {
             let bare = [&store[..], &["--http", "127.0.0.1:0", "--audit", audit]].concat();
