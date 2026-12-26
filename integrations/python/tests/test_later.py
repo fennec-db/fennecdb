@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from fennecdb import AsyncClient, Client, FacetCount, FennecError, Rows, SchemaError
+from fennecdb import AsyncClient, Client, FacetCount, FennecError, Rows, SchemaError, _unmade
 from test_retry import Server
 
 ROWS = [{"n": 1}, {"n": 2}]
@@ -120,3 +120,33 @@ def test_an_answer_in_chunks_is_read_past_its_trailer(trailer):
         assert len(server.seen) == 4
     finally:
         server.close()
+
+
+# How a server may say that a store's own collection, `docs`, is not there --
+# the words of a refusal are its to change -- and the 404s that name it, or
+# look as though they did, and are another refusal.
+NOT_THERE = [
+    "collection `docs`",
+    "collection `docs`; did you mean `doc`?",
+    "there is no collection `docs`",
+    "no collection `docs`: create it first",
+]
+ANOTHER_404 = ["collection `rules`", "field `lc_id` in collection `docs`", "tenant `docs`", "statement `docs`"]
+
+
+class Refusing:
+    """A store's client whose server refuses every statement in `words`."""
+
+    def __init__(self, words, status=404):
+        self.words, self.status = words, status
+
+    def query(self, statement, params=None):
+        raise FennecError(self.words, self.status)
+
+
+def test_a_store_s_own_collection_is_told_by_the_first_name_the_words_quote():
+    for words in NOT_THERE:
+        assert _unmade(FennecError(words, 404), "docs"), words
+        assert not _unmade(FennecError(words, 403), "docs"), words
+    for words in ANOTHER_404:
+        assert not _unmade(FennecError(words, 404), "docs"), words

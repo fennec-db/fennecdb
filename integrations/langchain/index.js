@@ -64,6 +64,20 @@ function each(a, what, b, beside) {
   if (b !== undefined && b !== null && a !== b.length) throw new Error(`${a} ${what} and ${b.length} ${beside}: one each, or none`);
 }
 
+/**
+ * Whether a refusal is of a store's own `collection`, not there: the first
+ * write makes it. Told by the first name the words quote, since the words
+ * are the server's to change -- a hint after the name, `there is no` before
+ * it -- and a field missing from it quotes the field first (`field `x` in
+ * collection `docs``): that one, and another collection's, is an error. Over
+ * HTTP the status says the kind; in the page the words begin with it.
+ */
+function unmade(e, collection) {
+  const words = String(e?.message);
+  const missing = e?.status === undefined ? /^(not found: |collection `)/.test(words) : e.status === 404;
+  return missing && /^[^`]*\bcollection `([^`]*)`/.exec(words)?.[1] === collection;
+}
+
 /** `$first, $first+1, ...`: `n` of them, for an `in [...]`. */
 const placeholders = (first, n) => Array.from({ length: n }, (_, i) => `$${first + i}`).join(', ');
 
@@ -269,9 +283,7 @@ export class FennecVectorStore extends VectorStore {
       const out = await this.client.run(sql, params);
       return out?.rows ?? [];
     } catch (e) {
-      // The page says `not found: collection `x``; the HTTP endpoint's 404
-      // says `collection `x`` alone.
-      if (/^(not found: )?collection `[^`]*`$/.test(String(e?.message))) return [];
+      if (unmade(e, this.collection)) return [];
       throw e;
     }
   }

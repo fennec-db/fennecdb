@@ -1052,6 +1052,17 @@ def _only(what: str, takes: str, kwargs: Mapping[str, Any], then: str = "") -> N
         raise TypeError(f"{what} takes {takes}, not `{name}`{then}")
 
 
+def _unmade(e: FennecError, collection: str) -> bool:
+    """Whether a refusal is of a store's own `collection`, not there: the
+    first write makes it, and a store nothing was written to is an empty one,
+    not an error. Told by the first name the words quote, since the words
+    are the server's to change -- a hint after the name, `there is no` before
+    it -- and a field missing from it quotes the field first (``field `x` in
+    collection `docs` ``): that one, and another collection's, is an error."""
+    named = re.match(r"[^`]*\bcollection `([^`]*)`", str(e))
+    return e.status == 404 and named is not None and named[1] == collection
+
+
 def _more(timeout: float | None, wait: float | None) -> float | None:
     """A request's timeout, and the `wait` the server may hold it on top."""
     return None if timeout is None else timeout + (wait or 0)
