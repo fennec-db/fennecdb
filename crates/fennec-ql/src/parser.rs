@@ -4483,7 +4483,7 @@ impl Parser {
             }
         }
         out.done()
-            .ok_or_else(|| self.error(&"`using` names the columns the tables share"))
+            .ok_or_else(|| self.error("`using` names the columns the tables share"))
     }
 
     /// A table's alias after its name in SQL's `from`: `[as] <name>`,
@@ -5353,14 +5353,14 @@ impl Parser {
         #[allow(clippy::arithmetic_side_effects)]
         let n = i + 1;
         if self.def.as_deref().is_some_and(|d| d.bound.is_some()) {
-            return self.error(&BOUND_VALUES);
+            return self.error(BOUND_VALUES);
         }
         if self.def.as_deref().is_some_and(|d| d.scheduled) {
-            return self.error(&fennec_core::named::SCHEDULED_VALUES);
+            return self.error(fennec_core::named::SCHEDULED_VALUES);
         }
         match self.def.as_deref().map(|d| d.hooked) {
             Some(Hooked::Condition) => {
-                return self.error(&fennec_core::named::HOOKED_CONDITION_VALUES)
+                return self.error(fennec_core::named::HOOKED_CONDITION_VALUES)
             }
             Some(Hooked::Body) => {
                 return self.error(&format!(
@@ -6885,7 +6885,7 @@ impl Parser {
         // Levels, each a few past `MAX_EXPR_DEPTH` at most.
         #[allow(clippy::arithmetic_side_effects)]
         if self.depth + self.parens >= MAX_EXPR_DEPTH {
-            return Err(self.error(&TOO_DEEP));
+            return Err(self.error(TOO_DEEP));
         }
         // Below `MAX_EXPR_DEPTH`, the test above.
         #[allow(clippy::arithmetic_side_effects)]
@@ -6902,7 +6902,7 @@ impl Parser {
         // Levels, each a few past `MAX_EXPR_DEPTH` at most.
         #[allow(clippy::arithmetic_side_effects)]
         if self.depth + self.parens >= MAX_EXPR_DEPTH {
-            return Err(self.error(&TOO_DEEP));
+            return Err(self.error(TOO_DEEP));
         }
         // Below `MAX_EXPR_DEPTH`, the test above.
         #[allow(clippy::arithmetic_side_effects)]
@@ -6923,7 +6923,7 @@ impl Parser {
     /// A node stands here: the tree is at least as deep as its level.
     fn stand(&mut self) -> Result<()> {
         if self.depth > MAX_EXPR_DEPTH {
-            return Err(self.error(&TOO_DEEP));
+            return Err(self.error(TOO_DEEP));
         }
         self.peak = self.peak.max(self.depth);
         Ok(())
@@ -6946,7 +6946,7 @@ impl Parser {
         #[allow(clippy::arithmetic_side_effects)]
         let p = self.peak.max(self.depth.saturating_sub(1)) + k;
         if p > MAX_EXPR_DEPTH {
-            return Err(self.error(&TOO_DEEP));
+            return Err(self.error(TOO_DEEP));
         }
         self.peak = p;
         Ok(())
@@ -7815,7 +7815,7 @@ impl Parser {
         // tokens.
         #[allow(clippy::arithmetic_side_effects)]
         if minus > 0 && self.depth + minus > MAX_EXPR_DEPTH + 1 {
-            return Err(self.error(&TOO_DEEP));
+            return Err(self.error(TOO_DEEP));
         }
         // One past `MAX_EXPR_DEPTH` at most, the test above.
         #[allow(clippy::arithmetic_side_effects)]
@@ -7973,7 +7973,7 @@ impl Parser {
             #[allow(clippy::arithmetic_side_effects)]
             let under = self.peak + 1;
             if under > MAX_EXPR_DEPTH {
-                return Err(self.error(&TOO_DEEP));
+                return Err(self.error(TOO_DEEP));
             }
             // 1 or 2 levels.
             #[allow(clippy::arithmetic_side_effects)]
