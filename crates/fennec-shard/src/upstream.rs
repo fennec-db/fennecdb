@@ -4,7 +4,8 @@
 //! The same scope as the server-side parser: a request with
 //! `Content-Length`, a response that is either `Content-Length` delimited
 //! or read to the close (an SSE stream). Nodes never send a chunked body,
-//! so there is none to decode.
+//! so none is decoded: one a proxy in front of a node chunks is a 502 in
+//! words (`Router::answer_out`), never its framing passed on as the body.
 //!
 //! Connections are kept per node address and reused, and a node closes one
 //! silent past its `--idle-timeout`. So a pooled connection is looked at

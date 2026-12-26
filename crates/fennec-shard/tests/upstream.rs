@@ -764,3 +764,75 @@ fn a_node_answering_an_admin_call_with_no_length_is_a_502_and_the_router_goes_on
     assert_eq!(r.0, 200, "{}", r.2);
     assert!(!r.2.contains(r#""name":"n1""#), "{}", r.2);
 }
+
+/// A node's answer to a client in chunks -- no node writes one, a proxy in
+/// front of it does where it compresses the answer -- is a 502 in words at
+/// its head. Taken for a stream, as one with no length is, it went to the
+/// client as its raw framing under a head that named none, and never ended:
+/// the proxy keeps its connection open, as the stand-in here does until the
+/// router lets go of it. A stream that ends as its connection does goes
+/// through as it did.
+#[test]
+fn a_node_answering_a_client_in_chunks_is_a_502_in_words_and_a_stream_goes_on() {
+    fennec_http::audit::set_delay(0);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            std::thread::spawn(move || {
+                let mut asked = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !asked.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match c.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => asked.extend_from_slice(&buf[..n]),
+                    }
+                }
+                if asked.starts_with(b"GET /t/acme/live") {
+                    let _ = c.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                          Connection: close\r\n\r\nevent: change\ndata: {}\n\n",
+                    );
+                    return;
+                }
+                let _ = c.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                      Transfer-Encoding: chunked\r\n\r\na\r\n[{\"id\":1}]\r\n0\r\n\r\n",
+                );
+                while let Ok(1..) = c.read(&mut buf) {}
+            });
+        }
+    });
+    let mut d = Directory::in_memory();
+    let node = Node {
+        addr,
+        token: "adm".to_string().into(),
+        ..Node::default()
+    };
+    d.set_node("n1", node).unwrap();
+    d.place("acme", "n1", State::Active).unwrap();
+    let router = Router::new(
+        d,
+        Config {
+            addr: "127.0.0.1:0".into(),
+            upstream_timeout: Duration::from_secs(10),
+            ..Config::default()
+        },
+    );
+    let listener = router.bind().unwrap();
+    let front = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let _ = router.serve_on(listener);
+    });
+    let get = r#"{"query":"get notes"}"#;
+    let (status, head, body) = call(&front, "POST", "/t/acme/query", get, "");
+    assert_eq!(status, 502, "{head}\n\n{body}");
+    assert!(body.contains("node `n1` answered in chunks"), "{body}");
+    assert!(body.contains("may have run"), "{body}");
+    let (status, _, body) = call(&front, "GET", "/t/acme/live", "", "");
+    assert_eq!(
+        (status, body.as_str()),
+        (200, "event: change\ndata: {}\n\n")
+    );
+}

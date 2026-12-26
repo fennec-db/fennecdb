@@ -498,6 +498,26 @@ the default ceiling its head goes on and its three bytes, then the end;
 nothing of the length is allocated. Over `--http-max-answer-bytes 0` the
 router reads every answer whole, as before the ceiling.
 
+**In chunks, refused.** An answer with no length is a stream, copied to its
+connection's end -- and so was one that names `Transfer-Encoding`, which no
+node writes. A proxy in front of a node does: nginx compressing a JSON
+answer, or any that speaks HTTP/1.1 to the router and is given a body of no
+length. Its client got a head that named no framing (it is a hop's, and
+dropped), the framing as the body (`13`, the rows, `0`), and then nothing,
+the proxy keeping its connection open: wrong bytes and a wait to the
+client's own timeout. It is a 502 at the answer's head now, which says a proxy
+wrote the answer again and to have it pass a node's on as they come
+(`in_chunks`), and counts as the node's in
+`fennec_router_upstream_errors_total`. A subscription framed so is refused
+too: a reader of events passes over a line that is no field, so small ones
+were read through the framing, and the first one cut across two chunks was a
+JSON syntax error (`web/http.js` behind a stand-in with a 4 KiB buffer).
+Decoded instead, the router would hold a second framing for a thing no node
+sends; a node of a later 1.x that would send a body as it makes it sends one
+that ends with its connection, which every router passes on. The look is on
+the path of an answer with no length alone, which no request with one takes.
+Held by `a_node_answering_a_client_in_chunks_is_a_502_in_words_and_a_stream_goes_on`.
+
 **Cost.** Under the ceiling nothing changed: the comparison of the length
 `answer_out` reads anyway, on a path it takes for every forward. The copy
 is `#[cold]` and out of line (`copy_out`), and faster than the whole read
