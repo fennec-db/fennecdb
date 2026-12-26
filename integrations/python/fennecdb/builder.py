@@ -725,8 +725,8 @@ def _render(c: Cond, bind: _Binder, parent: str | None = None) -> str:
     text = _ended("".join(out))
     # Beside another condition it is one of its own: an `or` in it, bare,
     # took the rows the other had left out -- `del docs where owner = $1 and
-    # x = $2 or x = $3` was every owner's -- and a clause in it is refused
-    # where the parenthesis closes.
+    # x = $2 or x = $3` took anybody's whose x is $3 -- and a clause in it is
+    # refused where the parenthesis closes.
     return f"({text})" if parent else text
 
 

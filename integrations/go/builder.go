@@ -947,8 +947,8 @@ func render(c *node, b *binder, parent string) (string, error) {
 	text := ended(out.String())
 	// Beside another condition it is one of its own: an or in it, bare,
 	// took the rows the other had left out -- `del docs where owner = $1 and
-	// x = $2 or x = $3` was every owner's -- and a clause in it is refused
-	// where the parenthesis closes.
+	// x = $2 or x = $3` took anybody's whose x is $3 -- and a clause in it is
+	// refused where the parenthesis closes.
 	if parent != "" {
 		return "(" + text + ")", nil
 	}

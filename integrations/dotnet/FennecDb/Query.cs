@@ -643,8 +643,8 @@ internal static class Builder
         if (pieces.Length - 1 != c.Values.Count) throw Refuse("raw(): too many parameters given");
         var text = Ended(out_.Append(pieces[^1]).ToString());
         // Beside another condition it is one of its own: an `or` in it, bare, took the rows the other had left out
-        // -- `del docs where owner = $1 and x = $2 or x = $3` was every owner's -- and a clause in it is refused
-        // where the parenthesis closes.
+        // -- `del docs where owner = $1 and x = $2 or x = $3` took anybody's whose x is $3 -- and a clause in it is
+        // refused where the parenthesis closes.
         return parent is null ? text : $"({text})";
     }
 

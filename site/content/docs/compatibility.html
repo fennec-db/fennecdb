@@ -302,7 +302,8 @@ as a break:</p>
   <li><b>The other SDKs do what they are given, or refuse it.</b> A
     <code>raw</code> beside another condition stands in parentheses in all
     seven builders: joined bare, <code>where("owner", me).where(raw("x = ? or
-    x = ?", 1, 2))</code> took every owner's rows. A builder's
+    x = ?", 1, 2))</code> took the caller's rows with the first value and
+    anybody's with the second. A builder's
     <code>like</code> is SQL's pattern, as FennecQL's is; the text anywhere,
     which it found, is <code>contains</code>. An <code>or</code> of no
     condition is refused, and a <code>select</code> of an empty list of

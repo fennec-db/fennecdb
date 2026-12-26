@@ -197,10 +197,11 @@ these, one rule each in every language it touches.
 
 - **A `raw` beside another condition is in parentheses.** `where owner = $1`
   joined with `raw('x = ? or x = ?')` was `owner = $1 and x = $2 or x = $3`;
-  `and` binds before `or`, so the delete it filtered was every owner's. The
-  parentheses are written whatever the raw holds, wherever it stands beside
-  another condition -- in an `or`, before an `orWhere`, in a lookup's `where`
-  -- and not where it stands alone or under a `not`, which has its own.
+  `and` binds before `or`, so the delete it filtered took anybody's rows with
+  the second value. The parentheses are written whatever the raw holds,
+  wherever it stands beside another condition -- in an `or`, before an
+  `orWhere`, in a lookup's `where` -- and not where it stands alone or under a
+  `not`, which has its own.
   Rejected: parentheses only where the raw holds an `or`, for which a builder
   would have to read FennecQL, strings and comments included. Five of the
   golden file's 551 texts moved by it, and none holds an `or`: each reads as
