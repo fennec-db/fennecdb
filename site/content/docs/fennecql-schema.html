@@ -230,8 +230,9 @@ text as its column's name — in <code>order</code>, and in
 <code>set</code> and <code>put</code>, which set the one key inside the
 field. A filter binds a path once a query, as it binds a field, and walks
 its keys over each row's bytes, passing the members before the key without
-decoding them. An aggregate and <code>group</code> read a field, not a
-path; a <code>lookup</code>'s keys are fields too. Comparisons are the
+decoding them. An aggregate and <code>group</code> read a path as they do a
+field, <code>group props.plan select props.plan, sum(props.n)</code>; a
+<code>lookup</code>'s keys are fields. Comparisons are the
 ones every value already has (<a href="#kinds">above</a>): an int and a
 float by their true values, <code>3</code> equal to <code>3.0</code> and one
 group with it, every number below every text — but beside a time, which
