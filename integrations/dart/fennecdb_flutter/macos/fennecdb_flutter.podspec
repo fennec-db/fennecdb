@@ -10,7 +10,7 @@
 # binary three times over.
 Pod::Spec.new do |s|
   s.name             = 'fennecdb_flutter'
-  s.version          = '1.0.0-rc.1'
+  s.version          = '1.0.0-rc.2'
   s.summary          = 'fennecdb in a Flutter app: the native library for macOS.'
   s.homepage         = 'https://github.com/fennec-db/fennecdb'
   s.license          = { :type => 'Apache-2.0' }

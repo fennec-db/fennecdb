@@ -6,7 +6,7 @@ the browser module share their code and file format with -- on its own, or
 a replica a server keeps in step.
 
 ```swift
-.package(url: "https://github.com/fennec-db/fennecdb", from: "1.0.0-rc.1")
+.package(url: "https://github.com/fennec-db/fennecdb", from: "1.0.0-rc.2")
 // target: .product(name: "FennecDB", package: "fennecdb")
 ```
 

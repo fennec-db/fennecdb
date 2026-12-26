@@ -7,5 +7,5 @@ plugins {
 // One version wherever a release reads it (tools/version.py writes it).
 allprojects {
     group = "com.fennecdb"
-    version = "1.0.0-rc.1"
+    version = "1.0.0-rc.2"
 }

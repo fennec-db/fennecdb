@@ -313,7 +313,7 @@ volume over and drops root itself
 ([Who owns the volume](https://fennecdb.com/docs/cloud#volume-owner)).
 
 ```bash
-docker pull ghcr.io/fennec-db/fennec-server:1.0.0-rc.1     # published, multi-arch
+docker pull ghcr.io/fennec-db/fennec-server:1.0.0-rc.2     # published, multi-arch
 export TOKEN=$(openssl rand -hex 32)                  # past loopback a token is 32 bytes at least
 make docker && make docker-run TOKEN=$TOKEN           # or build it yourself
 ```

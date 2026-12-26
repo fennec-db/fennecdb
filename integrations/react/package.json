@@ -1,6 +1,6 @@
 {
   "name": "@fennecdb/react",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "useLiveQuery for fennecdb: a query's rows over the database in the page, rendered again as they change",
   "license": "Apache-2.0",
   "type": "module",

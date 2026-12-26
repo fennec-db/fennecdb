@@ -1,1 +1,1 @@
-fennecdb==1.0.0rc1
+fennecdb==1.0.0rc2

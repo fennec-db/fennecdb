@@ -9,8 +9,8 @@
     "smoke": "tsx test/smoke.ts"
   },
   "dependencies": {
-    "@fennecdb/react": "^1.0.0-rc.1",
-    "@fennecdb/web": "^1.0.0-rc.1",
+    "@fennecdb/react": "^1.0.0-rc.2",
+    "@fennecdb/web": "^1.0.0-rc.2",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },

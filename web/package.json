@@ -1,6 +1,6 @@
 {
   "name": "@fennecdb/web",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "fennecdb in the browser: the engine as WebAssembly, and dependency-free ES modules with its query builder, HTTP client and sync layer -- or the client alone, with no engine (@fennecdb/web/client)",
   "license": "Apache-2.0",
   "type": "module",

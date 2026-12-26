@@ -21,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/fennec-db/fennecdb"
@@ -67,26 +67,26 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fennec_sim)', 'cfg(fennec_
 # Without its files: fennec-ql and fennec-wasm take the core as it is, and a
 # crate that opens files names `std-fs`. Left on here, the `default-features =
 # false` those two write was ignored and the browser build had them too.
-fennec-core = { version = "1.0.0-rc.1", path = "crates/fennec-core", default-features = false }
+fennec-core = { version = "1.0.0-rc.2", path = "crates/fennec-core", default-features = false }
 # Without named statements' definitions and calls (`statements`): the browser
 # module takes the parser as it is, and the server, the shell and the native
 # library name them.
-fennec-ql = { version = "1.0.0-rc.1", path = "crates/fennec-ql", default-features = false }
-fennec-abi = { version = "1.0.0-rc.1", path = "crates/fennec-abi", default-features = false }
-fennec-http = { version = "1.0.0-rc.1", path = "crates/fennec-http" }
+fennec-ql = { version = "1.0.0-rc.2", path = "crates/fennec-ql", default-features = false }
+fennec-abi = { version = "1.0.0-rc.2", path = "crates/fennec-abi", default-features = false }
+fennec-http = { version = "1.0.0-rc.2", path = "crates/fennec-http" }
 # Without TLS (`tls`), which the binaries name: a crate taking either has no
 # dependency from outside the workspace unless it asks for one.
-fennec-wire = { version = "1.0.0-rc.1", path = "crates/fennec-wire", default-features = false }
-fennec-import = { version = "1.0.0-rc.1", path = "crates/fennec-import", default-features = false }
+fennec-wire = { version = "1.0.0-rc.2", path = "crates/fennec-wire", default-features = false }
+fennec-import = { version = "1.0.0-rc.2", path = "crates/fennec-import", default-features = false }
 # rustls, ring and Mozilla's roots behind a crate of their own: the only
 # dependencies from outside the workspace a shipped crate may take
 # (docs/design/crates.md#zero-dependencies).
-fennec-tls = { version = "1.0.0-rc.1", path = "crates/fennec-tls" }
+fennec-tls = { version = "1.0.0-rc.2", path = "crates/fennec-tls" }
 # The S3 client an archive writes a bucket with: fennec-http alone beneath it.
-fennec-bucket = { version = "1.0.0-rc.1", path = "crates/fennec-bucket" }
+fennec-bucket = { version = "1.0.0-rc.2", path = "crates/fennec-bucket" }
 # The archive -- a directory's, a node's, a line in a bucket's -- and the
 # seal, above fennec-http.
-fennec-archive = { version = "1.0.0-rc.1", path = "crates/fennec-archive" }
+fennec-archive = { version = "1.0.0-rc.2", path = "crates/fennec-archive" }
 
 [profile.release]
 opt-level = 3
