@@ -30,7 +30,8 @@
 #
 # Settings, all optional:
 #
-#   FENNEC_VERSION  X.Y.Z (or vX.Y.Z); the latest release when unset
+#   FENNEC_VERSION  X.Y.Z (or vX.Y.Z), or a candidate's X.Y.Z-rc.N; the
+#                   latest release when unset, which a candidate never is
 #   FENNEC_INSTALL  where it goes: $FENNEC_INSTALL/bin; default ~/.fennecdb
 #   FENNEC_BASE_URL where releases are fetched from, for a mirror or a test:
 #                   https://github.com/fennec-db/fennecdb/releases by default,
@@ -65,7 +66,7 @@ Install fennecdb (fennec, the shell, and fennec-server) from a release.
     curl -fsSL https://fennecdb.com/install.sh | sh -s -- --help
     curl -fsSL https://fennecdb.com/install.sh | sh -s -- --app
 
-  FENNEC_VERSION  X.Y.Z; the latest release when unset
+  FENNEC_VERSION  X.Y.Z or X.Y.Z-rc.N; the latest release when unset
   FENNEC_INSTALL  installs into $FENNEC_INSTALL/bin; default ~/.fennecdb
   --app           the fennec studio app (beta) instead: into ~/Applications
                   on macOS with Apple silicon; on Linux (x86_64 or arm64,

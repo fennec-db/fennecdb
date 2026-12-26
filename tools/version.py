@@ -18,8 +18,9 @@ in its first step ([`FORM`]). Nothing else is taken, each refusal saying
 why ([`refusal`]): a version of another form could be written and never
 tagged. A candidate goes wherever a release's number does, since what a
 release publishes a candidate publishes too, as a pre-release, but for
-Homebrew's formula and the app, neither of which reads a file written here
-(RELEASING.md, step 4). Each file gets its ecosystem's spelling of one:
+Homebrew's formula, which reads no file written here (RELEASING.md, step 4),
+nor does the studio app, whose version is its server's. Each file gets its
+ecosystem's spelling of one:
 
   semver's own, `1.0.0-rc.1`  Cargo (the workspace, and each crate where the
                               workspace names it: `^1.0.0-rc.1` is met by

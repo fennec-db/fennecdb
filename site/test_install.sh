@@ -12,7 +12,9 @@
 # the app from the release's DMG into ~/Applications, again over it, and
 # refuses a DMG whose checksum is not the release's, an app whose signature
 # does not hold, a release with no DMG and an app that is running, each
-# leaving no image attached and nothing of its own behind.
+# leaving no image attached and nothing of its own behind. A candidate newer
+# than the latest release is given where FENNEC_VERSION names it and never
+# otherwise, its app too.
 #
 #   FENNEC_TEST_DMG=<the .dmg scripts/dist.sh made> sh site/test_install.sh
 #
@@ -283,10 +285,18 @@ EOF
 done
 list "$rel/fennec-studio-v$version-linux-x64.tar.xz" "$rel/fennec-studio-v$version-linux-arm64.tar.xz"
 cp "$rel/SHA256SUMS" "$work/site/latest/download/SHA256SUMS"
-# A release with the programs and no Linux app.
-mkdir -p "$work/site/download/v9.9.6"
-cp "$rel/fennec-v$version-x86_64-unknown-linux-musl.tar.gz" "$work/site/download/v9.9.6/fennec-v9.9.6-x86_64-unknown-linux-musl.tar.gz"
-list "$work/site/download/v9.9.6/fennec-v9.9.6-x86_64-unknown-linux-musl.tar.gz"
+# Two candidates newer than the latest release: one with an app of its own,
+# as desktop.yml attaches it, and the one before it with the programs and no
+# app, as 1.0.0-rc.1 was published.
+candidate=10.0.0-rc.2
+bare=10.0.0-rc.1
+crel=$work/site/download/v$candidate
+mkdir -p "$crel" "$work/site/download/v$bare"
+echo "// the x64 app of $candidate" >"$work/linuxapp-x64/fennec-studio/Resources/app/bun/index.js"
+tar -cJf "$crel/fennec-studio-v$candidate-linux-x64.tar.xz" -C "$work/linuxapp-x64" fennec-studio
+list "$crel/fennec-studio-v$candidate-linux-x64.tar.xz"
+cp "$rel/fennec-v$version-x86_64-unknown-linux-musl.tar.gz" "$work/site/download/v$bare/fennec-v$bare-x86_64-unknown-linux-musl.tar.gz"
+list "$work/site/download/v$bare/fennec-v$bare-x86_64-unknown-linux-musl.tar.gz"
 
 # linux_app NAME [VAR=value...]: --app as on a Linux on x86_64 that has what
 # the app needs, unless the variables say otherwise.
@@ -306,6 +316,7 @@ expect "--app on Linux: checked the sum" contains "$work/lin.out" "Checksum ok"
 expect "--app on Linux: says where it installed the app" contains "$work/lin.out" "Installed fennec studio $version (beta) in $(place lin)."
 expect "--app on Linux: the app is there, its launcher executable" test -x "$(place lin)/bin/launcher"
 expect "--app on Linux: the x64 app" contains "$(place lin)/Resources/app/bun/index.js" "the x64 app"
+expect "--app on Linux: the latest release's, a newer candidate passed over" lacks "$(place lin)/Resources/app/bun/index.js" "$candidate"
 expect "--app on Linux: nothing beside it" test "$(ls -A "$(data lin)/dev.fennecdb.studio/stable")" = app
 expect "--app on Linux: a menu entry starting it" contains "$(data lin)/applications/fennecstudio.desktop" "Exec=\"$(place lin)/bin/launcher\""
 expect "--app on Linux: the entry is an application's" contains "$(data lin)/applications/fennecstudio.desktop" "Type=Application"
@@ -333,6 +344,10 @@ expect "--app with XDG_DATA_HOME: nothing in the home" test -z "$(ls -A "$work/l
 
 linux_app linpinned FENNEC_VERSION=v$version
 expect "--app on Linux with FENNEC_VERSION: exit 0" status linpinned 0
+linux_app lincand FENNEC_VERSION=$candidate
+expect "--app on Linux, a candidate named: exit 0" status lincand 0
+expect "--app on Linux, a candidate named: its app" contains "$(place lincand)/Resources/app/bun/index.js" "the x64 app of $candidate"
+expect "--app on Linux, a candidate named: says which it installed" contains "$work/lincand.out" "Installed fennec studio $candidate (beta) in $(place lincand)."
 
 # What the app needs, each lack said before anything is downloaded.
 linux_app linold FAKE_GLIBC=2.35
@@ -385,7 +400,7 @@ kill "$sleeper_pid" 2>/dev/null || true
 wait "$sleeper_pid" 2>/dev/null || true
 sleeper_pid=
 
-# A tarball that is not the one the sums name, and a release with no app.
+# A tarball that is not the one the sums name, and a candidate with no app.
 tgz=$rel/fennec-studio-v$version-linux-x64.tar.xz
 cp "$tgz" "$work/good.tgz"
 printf 'x' >>"$tgz"
@@ -394,10 +409,10 @@ expect "--app on Linux, a tampered tarball: refused" failing lintampered
 expect "--app on Linux, a tampered tarball: names the checksum" contains "$work/lintampered.out" "checksum"
 expect "--app on Linux, a tampered tarball: installs nothing" test -z "$(ls -A "$work/lintampered-home")"
 cp "$work/good.tgz" "$tgz"
-linux_app linnoapp FENNEC_VERSION=9.9.6
-expect "--app on Linux, a release with no app: refused" failing linnoapp
-expect "--app on Linux, a release with no app: says so" contains "$work/linnoapp.out" "lists no fennec-studio-v9.9.6-linux-x64.tar.xz"
-expect "--app on Linux, a release with no app: installs nothing" test -z "$(ls -A "$work/linnoapp-home")"
+linux_app linnoapp FENNEC_VERSION=$bare
+expect "--app on Linux, a candidate with no app: refused" failing linnoapp
+expect "--app on Linux, a candidate with no app: says so" contains "$work/linnoapp.out" "release v$bare lists no fennec-studio-v$bare-linux-x64.tar.xz: it has no Linux app"
+expect "--app on Linux, a candidate with no app: installs nothing" test -z "$(ls -A "$work/linnoapp-home")"
 
 # A home whose path no menu entry can name (a dollar in it): the app, and no entry.
 linux_app "lin\$odd"
@@ -482,6 +497,15 @@ EOF
 
     install apppinned PATH="$work/shim:$PATH" FAKE_OS=Darwin FAKE_CPU=arm64 FENNEC_VERSION=v$version
     expect "--app with FENNEC_VERSION: exit 0" status apppinned 0
+    cdmg=$crel/fennec-studio-v$candidate-macos-arm64.dmg
+    make_app "$work/candidate/fennec studio.app"
+    make_dmg "$work/candidate/fennec studio.app" "$cdmg"
+    list "$cdmg"
+    install appcand PATH="$work/shim:$PATH" FAKE_OS=Darwin FAKE_CPU=arm64 FENNEC_VERSION=$candidate
+    expect "--app, a candidate named: exit 0" status appcand 0
+    expect "--app, a candidate named: its DMG" contains "$work/appcand.out" "Checksum ok ($(sha256 "$cdmg"))"
+    expect "--app, a candidate named: says which it installed" contains "$work/appcand.out" "Installed fennec studio $candidate (beta) in $(apps appcand)/fennec studio.app."
+    expect "--app, a candidate named: the app is there" verifies "$(apps appcand)/fennec studio.app"
 
     # The app running from where it is installed is not replaced under it.
     # The stand-in is sleep, its argv[0] a path inside the app, which is what
@@ -514,16 +538,16 @@ EOF
     expect "--app, a tampered DMG: attaches nothing" not_attached
     cp "$work/good.dmg" "$dmg"
 
-    # A release with no DMG, and one whose app's signature does not hold (a
-    # file of the bundle changed after it was signed).
-    for v in 9.9.7 9.9.8; do
+    # A candidate with no DMG, and a release whose app's signature does not
+    # hold (a file of the bundle changed after it was signed).
+    for v in 9.9.7 $bare; do
         mkdir -p "$work/site/download/v$v"
         cp "$rel/fennec-v$version-aarch64-apple-darwin.tar.gz" "$work/site/download/v$v/fennec-v$v-aarch64-apple-darwin.tar.gz"
         list "$work/site/download/v$v/fennec-v$v-aarch64-apple-darwin.tar.gz"
     done
-    install appnodmg PATH="$work/shim:$PATH" FAKE_OS=Darwin FAKE_CPU=arm64 FENNEC_VERSION=9.9.8
-    expect "--app, a release with no DMG: refused" failing appnodmg
-    expect "--app, a release with no DMG: says so" contains "$work/appnodmg.out" "lists no fennec-studio-v9.9.8-macos-arm64.dmg"
+    install appnodmg PATH="$work/shim:$PATH" FAKE_OS=Darwin FAKE_CPU=arm64 FENNEC_VERSION=$bare
+    expect "--app, a candidate with no DMG: refused" failing appnodmg
+    expect "--app, a candidate with no DMG: says so" contains "$work/appnodmg.out" "release v$bare lists no fennec-studio-v$bare-macos-arm64.dmg: it has no Mac app"
     make_app "$work/broken/fennec studio.app"
     printf '\n' >>"$work/broken/fennec studio.app/Contents/Info.plist"
     make_dmg "$work/broken/fennec studio.app" "$work/site/download/v9.9.7/fennec-studio-v9.9.7-macos-arm64.dmg"

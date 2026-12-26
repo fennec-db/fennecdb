@@ -1477,6 +1477,7 @@ html:not(.js) .dl-sys > .lang-tabs { display: none; }
 .dl-app-icon svg { width: 48px; height: 48px; }
 .dl-app-name { margin: 0; font: 700 27px/1.1 var(--sans); color: var(--star); letter-spacing: -.02em; }
 .dl-app-kind { margin: 7px 0 0; font: 400 13px/1.4 var(--mono); color: var(--sand-dim); }
+.dl-app-rel { white-space: nowrap; }
 .dl-beta {
   display: inline-block; margin-left: 10px; padding: 4px 9px; border: 1px solid rgba(79,224,196,.6); border-radius: 999px;
   color: var(--oasis); font: 500 11.5px/1 var(--mono); vertical-align: 4px; letter-spacing: .04em;
