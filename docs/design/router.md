@@ -498,25 +498,32 @@ the default ceiling its head goes on and its three bytes, then the end;
 nothing of the length is allocated. Over `--http-max-answer-bytes 0` the
 router reads every answer whole, as before the ceiling.
 
-**In chunks, refused.** An answer with no length is a stream, copied to its
+**In chunks, read.** An answer with no length is a stream, copied to its
 connection's end -- and so was one that names `Transfer-Encoding`, which no
-node writes. A proxy in front of a node does: nginx compressing a JSON
-answer, or any that speaks HTTP/1.1 to the router and is given a body of no
-length. Its client got a head that named no framing (it is a hop's, and
-dropped), the framing as the body (`13`, the rows, `0`), and then nothing,
-the proxy keeping its connection open: wrong bytes and a wait to the
-client's own timeout. It is a 502 at the answer's head now, which says a proxy
-wrote the answer again and to have it pass a node's on as they come
-(`in_chunks`), and counts as the node's in
-`fennec_router_upstream_errors_total`. A subscription framed so is refused
-too: a reader of events passes over a line that is no field, so small ones
-were read through the framing, and the first one cut across two chunks was a
-JSON syntax error (`web/http.js` behind a stand-in with a 4 KiB buffer).
-Decoded instead, the router would hold a second framing for a thing no node
-sends; a node of a later 1.x that would send a body as it makes it sends one
-that ends with its connection, which every router passes on. The look is on
-the path of an answer with no length alone, which no request with one takes.
-Held by `a_node_answering_a_client_in_chunks_is_a_502_in_words_and_a_stream_goes_on`.
+node writes. A proxy between the router and a node does: one that speaks
+HTTP/1.1 to the router puts every body of no length into chunks, so behind
+Envoy, and with it any service mesh, or behind nginx, every subscription
+came framed, and behind an nginx that compresses a JSON answer did too. Its
+client got a head that named no framing (it is a hop's, and dropped) and
+the framing as the body (`13`, the rows, `0`), and then nothing, the proxy
+keeping its connection open. A reader of events passes over a line that is
+no field, so small ones were read through it by luck, and the first one cut
+across two chunks was a JSON syntax error (`web/http.js` behind a stand-in
+with a 4 KiB buffer). The chunks are taken off as the answer is copied
+(`Answer::relay`), by the reader a bucket's answers and `fennec mcp`'s are
+read with (`fennec_http::http::answer`, fuzzed by `bucket_answer`): each
+piece goes on as it comes, the last chunk is the end, a `HEAD`'s answer
+ends with its head, and one that breaks off before its last chunk ends its
+client's connection as a stream cut short does. Refused at the head in a
+502 instead, as it first was before 1.0, live queries stopped for whoever
+runs a mesh: the build's own example moves a room to a node behind a Node
+relay (`examples/collab`, *a room moved between nodes*) and failed on it. A
+coding but `chunked` alone is that 502, naming it (`in_a_coding`), counted as
+the node's in `fennec_router_upstream_errors_total`. The look is on the path
+of an answer with no length alone, which no request with one takes, and a
+stream of a node's own is copied as it was. The router's own calls to a node
+still take no answer without a length ([pooled connections](#pooled-connections)).
+Held by `an_answer_a_proxy_put_into_chunks_goes_on_without_them`.
 
 **Cost.** Under the ceiling nothing changed: the comparison of the length
 `answer_out` reads anyway, on a path it takes for every forward. The copy

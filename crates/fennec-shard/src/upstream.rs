@@ -3,9 +3,11 @@
 //!
 //! The same scope as the server-side parser: a request with
 //! `Content-Length`, a response that is either `Content-Length` delimited
-//! or read to the close (an SSE stream). Nodes never send a chunked body,
-//! so none is decoded: one a proxy in front of a node chunks is a 502 in
-//! words (`Router::answer_out`), never its framing passed on as the body.
+//! or read to the close (an SSE stream). Nodes never send a chunked body; a
+//! proxy between the router and a node puts one of no length into chunks,
+//! a stream's among them, and its framing is taken off as it is relayed
+//! ([`Answer::relay`]), by the reader every answer this process asks for is
+//! read with (`fennec_http::http::answer`).
 //!
 //! Connections are kept per node address and reused, and a node closes one
 //! silent past its `--idle-timeout`. So a pooled connection is looked at
@@ -80,6 +82,7 @@
 
 use fennec_http::conn::{Conn as Client, Peer};
 use fennec_http::dial::Stream;
+use fennec_http::http::answer::{self, Framing};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -89,6 +92,12 @@ use std::time::{Duration, Instant};
 
 /// Response header ceiling, same as the server side's.
 const MAX_HEAD: usize = fennec_http::http::MAX_HEADER_BYTES;
+
+/// The header a proxy names its chunks by ([`Answer::coding`]).
+const CODING: &str = "transfer-encoding";
+
+/// Who framed an answer in chunks, in the words of one framed wrong.
+const PROXY: &str = "a proxy in front of the node";
 
 /// Idle connections kept per node. Beyond it a returned connection is
 /// closed: the pool bounds descriptors, the router's thread count bounds
@@ -637,6 +646,23 @@ impl Read for Reader {
         match self {
             Reader::Plain(r) => r.read(buf),
             Reader::Tls(r) => r.read(buf),
+        }
+    }
+}
+
+/// What a chunk's lines are read by ([`Answer::relay`]).
+impl BufRead for Reader {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self {
+            Reader::Plain(r) => r.fill_buf(),
+            Reader::Tls(r) => r.fill_buf(),
+        }
+    }
+
+    fn consume(&mut self, n: usize) {
+        match self {
+            Reader::Plain(r) => r.consume(n),
+            Reader::Tls(r) => r.consume(n),
         }
     }
 }
@@ -2246,6 +2272,19 @@ impl Answer {
         self.header("content-length")?.parse().ok()
     }
 
+    /// The transfer coding its head names, every `Transfer-Encoding` line
+    /// one list (RFC 9110 §5.3): a proxy's, for no node names one.
+    pub fn coding(&self) -> Option<String> {
+        let mut named = String::new();
+        for (_, v) in (self.headers.iter()).filter(|(k, _)| k.eq_ignore_ascii_case(CODING)) {
+            if !named.is_empty() {
+                named.push_str(", ");
+            }
+            named.push_str(v.trim());
+        }
+        (!named.is_empty()).then_some(named)
+    }
+
     /// [`Answer::read_body`], the answer kept for its head: the connection
     /// itself handed back to the pool, read to its end, and the answer left
     /// with none. What reads a read replica's whole answer before a byte of
@@ -2399,7 +2438,14 @@ impl Answer {
     /// The watch is the stream's, not each event's: the copy reads and
     /// writes as before, where a `poll` of both sockets before each read
     /// cost the router 3 us an event more (17.5 against 14.7, macOS).
+    ///
+    /// One a proxy put into chunks -- the caller has seen that its coding
+    /// is `chunked` and no other ([`Answer::coding`]) -- goes on without
+    /// them, each piece as it comes: its last chunk is its end, whatever
+    /// the proxy does with the connection, and the connection ending
+    /// before that one is an error, as a chunk that is none is.
     pub fn relay(self, pool: &Pool, client: &Client) -> io::Result<Relayed> {
+        let chunked = self.header(CODING).is_some();
         let mut reader = self.streamed(pool)?;
         let mut out = client;
         // Over TLS the session may hold what the socket shows no more: a
@@ -2416,7 +2462,10 @@ impl Answer {
             let flight = Arc::clone(reader.flight());
             fennec_http::conn::watch::Watch::on(client.socket(), move || flight.end_stream())
         });
-        let copied = io::copy(&mut reader, &mut out);
+        let copied = match chunked {
+            false => io::copy(&mut reader, &mut out),
+            true => answer::read_body(&mut reader, Framing::Chunked, u64::MAX, &mut out, PROXY),
+        };
         if watch.as_ref().is_some_and(|w| w.moved()) {
             return match looked(client) {
                 Ok(Peer::Ended) | Err(_) => Ok(Relayed::Left),

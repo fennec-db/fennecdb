@@ -765,21 +765,28 @@ fn a_node_answering_an_admin_call_with_no_length_is_a_502_and_the_router_goes_on
     assert!(!r.2.contains(r#""name":"n1""#), "{}", r.2);
 }
 
-/// A node's answer to a client in chunks -- no node writes one, a proxy in
-/// front of it does where it compresses the answer -- is a 502 in words at
-/// its head. Taken for a stream, as one with no length is, it went to the
-/// client as its raw framing under a head that named none, and never ended:
-/// the proxy keeps its connection open, as the stand-in here does until the
-/// router lets go of it. A stream that ends as its connection does goes
-/// through as it did.
+/// An answer a proxy between the router and a node put into chunks -- none
+/// a node writes, every one of no length behind a proxy that speaks
+/// HTTP/1.1, a service mesh's among them -- goes to its client without
+/// them. Its framing went on as the body: a row's answer was wrong bytes
+/// and then nothing, the proxy keeping its connection open, as the stand-in
+/// here does until the router lets go of it, and an event cut across two
+/// chunks was no JSON. A stream comes through an event at a time, as it is
+/// sent, and ends at its last chunk; a `HEAD`'s answer at its head; one cut
+/// before its last chunk ends where it was cut. A coding the router does
+/// not take off is a 502 in words.
 #[test]
-fn a_node_answering_a_client_in_chunks_is_a_502_in_words_and_a_stream_goes_on() {
+fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
     fennec_http::audit::set_delay(0);
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap().to_string();
+    // The stream's second half, sent once its first was read past the router.
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let gone = Arc::new(Mutex::new(gone));
     std::thread::spawn(move || {
         for c in l.incoming() {
             let Ok(mut c) = c else { continue };
+            let gone = Arc::clone(&gone);
             std::thread::spawn(move || {
                 let mut asked = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -789,17 +796,42 @@ fn a_node_answering_a_client_in_chunks_is_a_502_in_words_and_a_stream_goes_on() 
                         Ok(n) => asked.extend_from_slice(&buf[..n]),
                     }
                 }
-                if asked.starts_with(b"GET /t/acme/live") {
-                    let _ = c.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-                          Connection: close\r\n\r\nevent: change\ndata: {}\n\n",
-                    );
-                    return;
-                }
-                let _ = c.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                      Transfer-Encoding: chunked\r\n\r\na\r\n[{\"id\":1}]\r\n0\r\n\r\n",
-                );
+                let head = |kind: &str, coding: &str| {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nTransfer-Encoding: {coding}\r\n\r\n"
+                    )
+                };
+                let asked = String::from_utf8_lossy(&asked).into_owned();
+                let answer = match asked.split(' ').nth(1).unwrap_or_default() {
+                    "/t/acme/live" => {
+                        // An event and a half, the half in the middle of its JSON.
+                        let first = "event: change\ndata: {\"id\":1}\n\n";
+                        let (a, b) = ("event: change\ndata: {\"i", "d\":2}\n\n");
+                        let head = head("text/event-stream", "Chunked");
+                        let _ = write!(
+                            c,
+                            "{head}{:x}\r\n{first}\r\n{:x}\r\n{a}\r\n",
+                            first.len(),
+                            a.len()
+                        );
+                        let _ = gone.lock().unwrap().recv();
+                        format!("{:x};x=\"y\"\r\n{b}\r\n0\r\nDate: now\r\n\r\n", b.len())
+                    }
+                    "/t/acme/collections" => {
+                        head("application/json", "gzip, chunked") + "0\r\n\r\n"
+                    }
+                    // Broken off in its second chunk, the connection ended.
+                    "/t/acme/_info" => {
+                        let _ = write!(
+                            c,
+                            "{}5\r\n{{\"a\":\r\nff\r\n1, ",
+                            head("application/json", "chunked")
+                        );
+                        return;
+                    }
+                    _ => head("application/json", "chunked") + "a\r\n[{\"id\":1}]\r\n0\r\n\r\n",
+                };
+                let _ = c.write_all(answer.as_bytes());
                 while let Ok(1..) = c.read(&mut buf) {}
             });
         }
@@ -827,12 +859,40 @@ fn a_node_answering_a_client_in_chunks_is_a_502_in_words_and_a_stream_goes_on() 
     });
     let get = r#"{"query":"get notes"}"#;
     let (status, head, body) = call(&front, "POST", "/t/acme/query", get, "");
-    assert_eq!(status, 502, "{head}\n\n{body}");
-    assert!(body.contains("node `n1` answered in chunks"), "{body}");
-    assert!(body.contains("may have run"), "{body}");
-    let (status, _, body) = call(&front, "GET", "/t/acme/live", "", "");
-    assert_eq!(
-        (status, body.as_str()),
-        (200, "event: change\ndata: {}\n\n")
+    assert_eq!((status, body.as_str()), (200, r#"[{"id":1}]"#), "{head}");
+    assert!(
+        !head.to_ascii_lowercase().contains("transfer-encoding")
+            && head.contains("Connection: close"),
+        "{head}"
     );
+    let (status, head, body) = call(&front, "HEAD", "/t/acme/notes", "", "");
+    assert_eq!((status, body.as_str()), (200, ""), "{head}");
+    let (status, _, body) = call(&front, "GET", "/t/acme/_info", "", "");
+    assert_eq!((status, body.as_str()), (200, r#"{"a":1, "#));
+    let (status, _, body) = call(&front, "GET", "/t/acme/collections", "", "");
+    assert_eq!(status, 502, "{body}");
+    assert!(
+        body.contains(r#"node `n1` answered in the transfer coding \"gzip, chunked\""#)
+            && body.contains("may have run"),
+        "{body}"
+    );
+
+    let mut s = TcpStream::connect(&front).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    s.write_all(b"GET /t/acme/live HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    let mut got = String::new();
+    let mut buf = [0u8; 4096];
+    let half = "event: change\ndata: {\"id\":1}\n\nevent: change\ndata: {\"i";
+    while !got.ends_with(half) {
+        let n = s.read(&mut buf).unwrap();
+        assert!(n > 0, "{got}");
+        got.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+    }
+    go.send(()).unwrap();
+    // To its end, which the last chunk is: the stand-in keeps its own
+    // connection open.
+    s.read_to_string(&mut got).unwrap();
+    let (_, events) = got.split_once("\r\n\r\n").unwrap();
+    assert_eq!(events, format!("{half}d\":2}}\n\n"));
 }
