@@ -45,7 +45,8 @@ export class FennecObject<Env = any> extends DurableObject<Env> {
   /**
    * `fn(db)` for a method of the class's own, the database held as a request
    * holds it: resolves to what `fn` answered once what it wrote is stored,
-   * and rejects where it could not be. `fn` may await, but not on this
+   * and rejects where it could not be; an error whose `outcome` is
+   * `'unknown'` where it may have been all the same. `fn` may await, but not on this
    * object's own `use` or `fetch`, which may wait for it. `memory` and `data`
    * hold its writes; `answer`, `body` and `rows` are a request's alone.
    */

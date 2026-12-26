@@ -1429,10 +1429,13 @@ which `@fennecdb/cloudflare` ships and no page loads: the browser's module
 with fennec-wasm's `object` feature. It has named statements, which the
 page's leaves out for their size
 ([named-statements.md](named-statements.md#the-browser-module-and-embedded)),
-a request's body answered in the module (`fennec_request`, `Fennec.request`),
-what a database is held to (`fennec_hold`, `Fennec.hold`), a schema compared
-as `POST /_schema/plan?mode=follow` compares it, and its memory imported, so
-that its host says how far it may grow (`Fennec.open`'s `memory`). In the
+a request's body answered in the module (`fennec_request`), what a database is
+held to (`fennec_hold`), a schema compared as `POST /_schema/plan?mode=follow`
+compares it, and its memory imported, so that its host says how far it may
+grow. `integrations/cloudflare/module.js` calls them, which `object.js` alone
+loads: a page has no use for them, and its client is main's but for the one
+opening they go through (`Symbol.for('fennecdb.module')`, and `Fennec.open`
+taking an instance already made), 372 bytes of 346 053, 68 under brotli. In the
 crates it is `cfg(all(target_arch = "wasm32", feature = "statements"))`,
 which no other build is, and the page's module holds none of it: built from
 one path before and after, the two are one file but for the line numbers of the
@@ -1866,8 +1869,13 @@ open, the flush failed before its commit or was rolled back, the request
 waited behind one that did, the runtime never delivered it -- and anything
 else is `unknown`: a 500 with `outcome: "unknown"`, as a server answers a write
 whose fsync failed, which nothing sends again by itself. `persist` rejects
-alike either way, so the object hands it the storage with a failed `sync`
-marked (`told`, `Unsure`): past the commit the rows may be there. A read
+alike either way, so the library marks an error of the `sync` after a commit,
+and of whatever waited on it (`past`, `outcome: 'unknown'`), as the HTTP
+clients' errors are marked: past the commit the rows may be there. The object
+marked them itself at first, by a storage of its own around the real one, and
+missed two paths: a module that stopped between the commit and the answer, and
+`takeFrom`, whose image was in and whose caller was told to send the copy
+again. A read
 behind such a flush is a 503 all the same, having made nothing, and so is a
 write behind it, which the library never wrote; but a key sent again while its
 first try is in that flush is answered with the first try's fate, `unknown`:
@@ -1922,6 +1930,38 @@ not there, and every `Fennec-*` and conditional header. Passed over, a
 sent as conditional was made as one that is not. An object gives no `ETag` and
 no `Fennec-History`, so a poll always runs, and a client has nothing to hand
 back as another's position.
+
+*A memory its database outgrew.* A write is held to what opens again in the
+memory it was written in, which counts what is held; a load holds every version
+stored since the image and links its vectors beside them. 3 000 vectors of 768
+dimensions, written over by fifties for four days with a graph the module had
+no room to build again, were 31.5 MB of rows which 64 MiB refused at every
+opening, 3.9 s of CPU each: every request answered 500 for good, a `del` and a
+`drop` among them. So one refused is opened in 112 MiB (`#restored`, `ROOM`),
+the module told its own bound still, and there compacted, stored and opened
+again. 112 leaves an isolate's 128 MB some 10 for the code, the glue and two
+rows on their way: the database above took 97 MiB to be compacted, 18 000
+vectors of 128 dimensions in 31.7 MB took 111, and 80 stopped the module
+in the compact. It has not been run on Cloudflare, where the memory refused has
+to be given back before the larger is filled.
+
+An event has 30 s of CPU, and a compact cut off would be begun again by every
+request. What each linking takes is reckoned first, 0.7 ms a vector of 128
+dimensions as measured there; past 20 s of it (`SPEND`) the image is stored
+with its graphs, which the next opening then need not link, the request is
+answered from the larger memory and the alarm compacts. A row in a table of its
+own (`fennec:short`) holds how many bytes were refused, so the next opening does
+not try the small memory again, and whether a compact of them was begun, so none
+is begun twice; other bytes are tried anew. What is alive may be more than the
+memory holds: the object goes on in the larger one, its writes refused by the
+module's bound and what takes away landing, and opens in its own again once
+enough is gone. On an M1 beside other work the first took 11 to 16 s of CPU, the
+18 000 vectors 18 s for the first answer and 13 in the alarm.
+
+`maintain` has the same end earlier: an image due that the module has no room for
+(`refused`) is made in the larger memory by the alarm, before an opening fails.
+Asked for a reload instead, the database opened again with all it had held, and
+the next request's alarm asked again.
 
 *Who may ask.* `front` compares the SHA-256 digests of the two tokens to
 their ends, and takes one under 32 bytes, a server's least past loopback, for

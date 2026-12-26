@@ -223,7 +223,7 @@ Durable Object's binding is asked for no token: `front` is the door.
 
 | `limits` | unless set | past it |
 | --- | ---: | --- |
-| `memory` | 64 MiB | what the module's memory may grow to, 24 MiB at least: a write it has no room for is refused, 8 MiB short of the end so that the database opens again in it, and reads go on |
+| `memory` | 64 MiB | what the module's memory may grow to, 24 MiB at least: a write it has no room for is refused, 8 MiB short of the end so that the database opens again in it, and reads go on; one that does not open in it [is compacted in a larger one](#a-database-its-memory-no-longer-opens) |
 | `data` | 10 000 000 bytes of live records, a collection counted 1 KiB and 128 bytes a field, a statement 1 KiB and its text five times | a write that adds is a 507; reads, deletes and drops go on |
 | a quarter of `data`, beside it | 2 500 000 bytes of `Idempotency-Key`s, each kept a day: some 19 000 | a write under a key is a 507; without one it is made |
 | `answer` | 1 000 000 bytes | 413 |
@@ -240,6 +240,25 @@ Cloudflare puts objects of one class into one isolate as it sees fit, and they
 share its 128 MB; past it, all of them are reset. An object answers one
 request at a time, so `rows` bounds how long the others wait: a million rows
 examined were 0.3 to 0.6 s of CPU on an M1, by the filter.
+
+### A database its memory no longer opens
+
+An opening links again the vectors written since the last image, and holds
+every version stored: rows of vectors written over for days can come to more
+than `memory`. The object then opens the database in 112 MiB, held to
+`memory` as before, compacts it, stores the image and opens that in its own
+memory again. Past some 20 s of linking, two thirds of what an event may take,
+it answers from the larger memory and leaves the compact to its alarm. What is
+alive may be more than `memory` holds: the object then goes on in the larger
+one, where reads, deletes and drops are answered and a write that adds is a
+507, until enough is deleted. Each is one line in the Worker's log, with the
+sizes.
+
+The memory is the isolate's, which other objects of the class may share, so a
+line of it in the log says to delete, or to give the class a larger `memory`.
+3 000 rows of 768 dimensions grown to 31.5 MB of storage took 11 to 16 s of CPU
+on an M1 other work was running on, 97 to 112 MiB at the most, and were 9.5 MB
+after.
 
 ### An object reset under a request
 
@@ -351,6 +370,10 @@ would have without the new one, and the next flush tries the image again
 (`checkpoint` resolves to 0 meanwhile). Only a database's first image,
 which nothing stored can be followed by, is refused so.
 
+An error whose `outcome` is `'unknown'` came once the storage had taken the
+rows: the writes may be there when the database opens again, and made again
+they may be made twice. Any other error kept nothing.
+
 ## Maintenance
 
 A server sweeps the rows past their `@ttl`, compacts its file and keeps
@@ -452,7 +475,9 @@ write waited to be durable and another's waited behind it: the next
 request restored a second database and wrote, the first then stored the
 waiting write under the same id, and the second's answered write was gone
 on the next restore. An alarm that cannot be set is `maintain`'s `error`,
-no failure: what it did is stored. In Node
+no failure: what it did is stored. Where the module has no room for that
+image, `maintain` answers `refused: true` and no reload, which would give
+nothing back. In Node
 (memory.mjs), 25 000 rows of 128 dimensions with three in five past their
 time opened at 44.5 MB of module; a sweep of 10 000 and the image due after
 it left it at 66.3, the last 5 000 and theirs at 68.5, the JavaScript 8 MB
