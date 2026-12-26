@@ -1561,6 +1561,54 @@ test('a second tab asks the leader for the rows it has room for and none of, and
   }
 });
 
+// The leader finds by the listing alone what no stream told it, so nothing told
+// the tabs it feeds either: their `match` was refused beside one whose ran.
+test('an index made between the listing and the stream reaches the tab that leads and the one that follows', opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  let next = null;
+  const asked = { a: 0, b: 0 };
+  // As a migration's second statement does, it lands once the first had the listing read again.
+  const by = (tab) => async (u, init) => {
+    const r = await fetch(u, init);
+    if (!String(u).endsWith('/collections')) return r;
+    asked[tab]++;
+    const body = await r.text();
+    if (next) {
+      const q = next;
+      next = null;
+      await s.run(q);
+    }
+    return new Response(body, { status: r.status });
+  };
+  const a = await open(s.url, { leader: 'auto', locks, fetch: by('a') });
+  let b;
+  try {
+    await a.ready();
+    b = await open(s.url, { leader: 'auto', locks, fetch: by('b') });
+    await b.ready();
+    assert.deepEqual(asked, { a: 1, b: 1 });
+    next = 'create index on tasks (title) @text';
+    await s.run('alter collection tasks add field due int');
+    const found = (db) => {
+      try {
+        return db.local.run(`get tasks match title 'two' select key`).rows?.length === 1;
+      } catch {
+        return false;
+      }
+    };
+    await until(() => found(a) && found(b), 'the index in both', 30_000);
+    await until(() => a.status()[0].seeded && a.status()[0].connected, 'the stream open again', 30_000);
+    await s.run("set tasks {title: 'second', due: 7} where key = 'b'");
+    await until(async () => (await b.from('tasks').where({ key: 'b' }).first())?.due === 7, 'a change after it', 30_000);
+    assert.deepEqual(asked, { a: 4, b: 1 }, 'the change, its seed and the seed of the collection made again; the tab that follows asks nothing');
+  } finally {
+    a.close();
+    b?.close();
+    s.close();
+  }
+});
+
 // ------------------------------------------------------------- outages
 //
 // A write is kept until the server answers it: no answer and a 5xx send it
@@ -2761,6 +2809,14 @@ test("tabs that move to their account's election are seeded again by its leader"
   const s = await server();
   const locks = fakeLocks();
   const token = fakeJwt({ sub: 'alice', exp: 1 });
+  const hellos = [];
+  const Channel = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage(msg) {
+      if (msg.t === 'hello') hellos.push(msg.c);
+      super.postMessage(msg);
+    }
+  };
   const m = await open(s.url, { leader: 'auto', locks, token });
   await m.ready();
   const l = await open(s.url, { leader: 'auto', locks, persist: 'tabs' });
@@ -2778,7 +2834,10 @@ test("tabs that move to their account's election are seeded again by its leader"
       await until(async () => (await t.from('tasks').where('key', 'z').first())?.title === 'missed', `${name} was seeded by alice's leader`);
     }
     assert.deepEqual([m, l, f].map((t) => t.status()[0].leader), [true, false, false]);
+    // The leader that moved asked who leads there, and had no tab posted rows for it.
+    assert.ok(hellos.some((c) => c?.length === 0) && hellos.every(Array.isArray), JSON.stringify(hellos));
   } finally {
+    globalThis.BroadcastChannel = Channel;
     m.close();
     l.close();
     f.close();
