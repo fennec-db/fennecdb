@@ -2086,12 +2086,9 @@ fn listed_params(members: &mut [(String, Value)]) -> Result<Option<Vec<Value>>> 
         Some(Value::Null) => Ok(Some(Vec::new())),
         Some(Value::Object(none)) if none.is_empty() => Ok(Some(Vec::new())),
         Some(Value::List(items)) => Ok(Some(std::mem::take(items))),
-        Some(_) => Err(Error::Query(PARAMS_LIST.into())),
+        Some(_) => Err(Error::Query(json::PARAMS_LIST.into())),
     }
 }
-
-/// The refusal of parameters that are no list.
-pub(crate) const PARAMS_LIST: &str = "`params` is a list: [2024, \"rust\"]";
 
 /// What the parse cache holds of a body's text, found as its parameters
 /// are reached ([`parse_query`]): its hash, its statement where kept, and
@@ -3374,8 +3371,8 @@ mod tests {
                 "a body names its statement once: `query` or `sql`",
             ),
             (r#"{"query":"","sql":null}"#, "`query` is required"),
-            (r#"{"query":"get t","params":{"a":1}}"#, PARAMS_LIST),
-            (r#"{"query":"get t","params":1}"#, PARAMS_LIST),
+            (r#"{"query":"get t","params":{"a":1}}"#, json::PARAMS_LIST),
+            (r#"{"query":"get t","params":1}"#, json::PARAMS_LIST),
             (r#"{"params":[1]}"#, "`query` is required"),
             (r#"{}"#, "`query` is required"),
             (r#"{"query":1}"#, "`query` must be text"),
