@@ -182,7 +182,9 @@ Held so: the five writes, `lookup`, `near` and `match`; `run`, `batch` and
 `persist`, `restore`, `openFile` and `putState`; a sync shape; a relation and
 a vector's column of a schema in code; and by checks of their own, since they
 import nothing of the client, the LangChain store's constructor, `search` and
-`delete` and every call of `@fennecdb/cloudflare`. A refusal's hint goes by
+`delete`, every call of `@fennecdb/cloudflare` and the three functions of the
+AI SDK's file to copy (`rag.js`), whose `sources: 'blog'` answered every
+source. A refusal's hint goes by
 the name it answers (`hints`), never one for all a call does not take:
 `near(.., { limit: 5 })` was told that a filter is `where(...)`.
 Passed over still, which is the language's custom, where speed, order or a
