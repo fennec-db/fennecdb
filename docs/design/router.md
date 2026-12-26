@@ -21,7 +21,9 @@ node's (`cors::is_cors_header`: `Access-Control-*`, a `Vary: Origin`
 alone) for its own: kept both, a node allowing `*` behind a router
 allowing one origin answered two `Access-Control-Allow-Origin`s, which
 Chrome refuses whole (`studio/test/router-cors.test.mjs` holds it in the
-browser), and the answer has to say what the router's preflight said.
+browser), and the answer has to say what the router's preflight said. Its
+two lists of headers end in `*`, so a page behind it sends and reads one that
+only a later node knows ([http.md](http.md#what-a-route-takes)).
 Without the flag nothing changes: a node's headers pass through and a
 preflight goes to the node. The preflight is answered without
 `audit::http`, which clears an address's refusal count for any answer to

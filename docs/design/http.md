@@ -1934,6 +1934,28 @@ the name is ours: refused, a client from after 1.0 could not talk to a
 server from before it. What a router and its nodes send each other passes
 over a member it does not know for the same reason ([OpenAPI](#openapi)).
 
+*And let in from a page* (`cors::headers`, the entry Worker's
+`corsHeaders`). A page on another origin sends a header only where its
+browser was told it may, by the answer to a preflight. Up to 1.0.0-rc.1 that
+answer named each header a page might send, one a release
+(`Idempotency-Key`, `Fennec-Read`, MCP's three), so a page could send
+neither `X-Request-Id` nor `traceparent`, which the server reads and
+[Monitoring](../../site/content/docs/monitoring.html) tells callers to send,
+nor any a later client would: the request failed in the browser where the
+same one by hand was a 200. A 1.0 server in someone's hands never learns a
+name, so `Access-Control-Allow-Headers` ends in `*`, and
+`Access-Control-Expose-Headers` with it: a router puts its lists in the place
+of a node's, so a page behind a 1.0 router reads a later node's header by the
+router's `*` alone. The wildcard does not cover `Authorization`, which stays
+named, nor a page sending credentials, by which no answer here is read (none
+says `Access-Control-Allow-Credentials`); the other names stay for a browser
+that knows no wildcard. Whose page may ask is `--http-cors`'s alone, as it
+was, and what such a page now sends any other client could send before. Six
+bytes an answer under the flag, none without it. Held by
+`a_page_sends_and_reads_a_header_nobody_here_knows`, fennec-shard's
+`a_header_only_a_later_node_knows_is_a_pages_through_the_router` and
+`entry.test.js`, which holds the Worker's lists to a router's.
+
 *What asks for nothing is not refused.* A client that writes its defaults
 out sends `"sql": null` or `""` beside a `query`, any member of a near
 `null`, `"match_fuzzy": false` with no `match`, and `"params": {}`, or `[]`
