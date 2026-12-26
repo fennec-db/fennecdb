@@ -660,7 +660,8 @@ nothing reaches a registry before the notes have had a read.
    So look at what is there (`gh release view vX.Y.Z --json assets -q
    '.assets[].name'`), then:
    - *No fault of the tree*, or no runner -- GitHub often has no Mac to give
-     the `app` job, which its annotation says (`The job was not acquired by
+     the `app` job, or `sign` after it, which the DMG waits for with no secrets
+     there too; the job's annotation says so (`The job was not acquired by
      Runner of type hosted`): `gh run rerun <run-id> --failed`. The attach job
      runs again after it, finds what it attached before and adds the rest.
    - *The app, a check or a ceiling had to be fixed on `main`*: dispatch the
