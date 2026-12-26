@@ -117,8 +117,8 @@ add time (<a href="http-reference.html#gzip">Compressed answers</a>).</p>
 
 <p>When the REST routes do not fit, send FennecQL to <code>/query</code>.
 Parameters stay parameters: one for each <code>$n</code> the text names, and
-none besides (400) — the documents of <code>insert docs $1</code> are one,
-<code>"params": [[{…}, {…}]]</code>.</p>
+none besides but an empty list (400) — the documents of <code>insert docs
+$1</code> are one, <code>"params": [[{…}, {…}]]</code>.</p>
 
 <pre data-lang="bash">curl -X POST http://127.0.0.1:8080/query \
   -H 'content-type: application/json' \
@@ -410,9 +410,12 @@ waits for it as after the first answer.</p>
   <li>A key is for one request: the same key with another method, path or
   body is refused (422). A key is 1 to 255 bytes and holds no control
   character (400). Begin none of yours with <code>fennec-</code>: a
-  <a href="/docs/sync">synced replica</a>'s do, and a batch under one is not
-  asked for a value no line of it names (<a href="#batches">Batches</a>),
-  which a replica's lines may hold.</li>
+  <a href="/docs/sync">synced replica</a>'s do, and a value that nothing names
+  (<a href="#batches">Batches</a>) is taken under one, since a replica of 0.2.0
+  or 1.0.0-rc.1 sends the list its app made, which that release took.</li>
+  <li>A repeat of a write that an earlier release made, from 1.0.0-rc.1 on, is
+  answered as the first was, though this one refuses its statement or its
+  list of parameters.</li>
   <li>Under a scoped token a key is its caller's: bound to the token's
   issuer (<code>iss</code>) and subject (<code>sub</code>), the claims naming
   its tenants and roles, and every claim a rule of the policy reads. A token

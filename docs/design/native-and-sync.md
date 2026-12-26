@@ -44,7 +44,7 @@ So is a bit `fennec_open` does not know (`no fennec_open flag 0x8`), as an
 unknown schema mode and sync event already were: a 1.x will add a flag, and
 a library that took every bit would answer as if it kept the promise.
 `params` is a JSON array or refused (`json::PARAMS_LIST`), a value for each
-place the text names and none besides (`query::Params`,
+place the text names and none besides but an empty list (`fennec_ql::held`,
 [fennecql.md](fennecql.md#parameters-counted)): an object was `$1`'s value,
 which no row's `a` equals, so `del docs where a != $1` took them all. A panic leaves
 the database as a failed write does, as a server's does

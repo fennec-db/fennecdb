@@ -1150,14 +1150,27 @@ holds, and a json one is of any kind, as a path into a json field is. A hook's
 condition is asked before it is asked of the event, since one that holds for
 none passes every event over with a 200.
 
+A `check` and a hook's condition read no row, and are asked at a run where they
+come to a comparison (`Asked::reached`), what stands before it in an `or`, an
+`and` or a `case` deciding first, as it does when they are worked out. `$s text =
+''` with `check $s = '' or $s > now()` was refused its own default, a text that
+names no time, at the call that left the argument out; the `check $s > now()`
+handed `forever` is refused as it was. A definition and an open ask them whole, by
+the types. A body's filter is asked whole, before a row is read, which no row
+decides for it. *Rejected*: the defaults asked as a definition is made, which
+refuses the condition above to its author.
+
 What no run changes is known once, as the text is read (`Asks`). A condition
 beside the body reads no collection, so its types answer for every run, but
 where they refuse it or a text stands beside a time; a body reads fields, which
 a collection made again under it gives another type, and is walked where it
 compares by order at all. Walked at every call, `check $n >= 0 and $id > 0` was
-543 instructions; with this its call takes 30 675 where it took 30 619 before a
+543 instructions; with this its call takes 30 698 where it took 30 619 before a
 `check` was asked, a call that compares nothing by order 25 455 where it took
-25 579, and an event 21 more of the engine's own (callgrind, in process).
+25 579, and an event 21 more of the engine's own (callgrind, in process). A
+`check` that puts a text argument beside a time is asked at every call, which
+reads the text as a time once more: `$s > now()` takes its call to 31 392 from
+29 926, and `$s = '' or $s > now()` to 33 255 from 30 768.
 
 So a definition stored before opens as it was, and its call, its run or its
 event is refused in the words its definition now is, nothing of it run and no

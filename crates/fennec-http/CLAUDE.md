@@ -91,8 +91,9 @@ sent as its answer was to be: under `--sync always` every path that finds
 a key runs `Database::durability` after its lock (`idempotent::replay`),
 and a failed fsync is its answer, never the kept success; after a storage
 error a replay is the refusal under either `--sync`, its outcome unknown.
-A replay is a write's answer on every path, a call made to read's too
-(`metrics::wrote`), asked of a tenant's lease (`answered_under_lease`).
+A replay is a write's answer on every path, a call made to read's and a body
+that no longer reads (`refused_unread`) too (`metrics::wrote`), asked of a
+tenant's lease (`answered_under_lease`).
 
 **[Refusals and schema changes are logged; a refusal
 waits.](../../docs/design/http.md#audit)** Only `audit::verified_as`,

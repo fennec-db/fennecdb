@@ -79,10 +79,10 @@ list's first item.
 them](../../docs/design/fennecql.md#count-parameters)** (`Count::at`); a value is
 refused as its literal is (`Select::check_counts`). [A text's
 list](../../docs/design/fennecql.md#parameters-counted) holds a value for each
-place the text names and none besides, asked before any of it runs by each way
-in handed one, a new one too (`query::Params::held`); a line of a batch may be
-handed besides what another line of an equal list names, or an empty list
-(`fennec_ql::unnamed`), a replica's what its text's others name
+place the text names and none besides but an empty list, asked before any of it
+runs by each way in handed one, a new one too (`fennec_ql::held`); a line of a
+batch may be handed besides what another line of an equal list names
+(`fennec_ql::unnamed`), and a replica's write anything
 (`idempotent::a_replicas`), all lines asked before the first runs, by who runs
 the batch, never by an open block. What a statement makes
 for one row -- a `+`'s text, a marked text, a `set`'s copies of the row's

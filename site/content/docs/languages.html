@@ -38,8 +38,8 @@ order, searches the words with a typo in them and handles a refusal. Each
 sends one FennecQL statement a request to <code>POST /query</code>, its
 values as <code>$1</code>, <code>$2</code>, ... in <code>params</code>, and
 the token as <code>Authorization: Bearer</code>. <code>/query</code> takes
-one value for each <code>$n</code> the text names, and refuses a list holding
-more or fewer; the statements of one <code>/batch</code> may each be handed
+one value for each <code>$n</code> the text names, and refuses one missing and
+any besides but an empty list; the statements of one <code>/batch</code> may each be handed
 the same list and name what they need of it, each value named by one.</p>
 
 <h2 id="examples">Connect and search</h2>
