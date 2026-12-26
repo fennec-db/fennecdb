@@ -1602,7 +1602,7 @@ opening builds them again. An ordered index reads its rows one at a time here
 (`sorted_of`) and a table is made whole (`hash_of`), where the list of every row's
 value, 40 bytes a row in one piece, and the halves a table doubled through had no
 room beside two tables that did. Asleep or awake, that table is refused at 229 000
-rows now. By script seventeen schemas were filled at 24, 32, 40 and 64 MiB, awake and
+rows now. By script eighteen schemas were filled at 24, 32, 40 and 64 MiB, awake and
 opened again every few writes, to the last row there was room for, and read just
 opened by each index in either order. Short of the end the ask builds nothing: over
 8.8 MB of rows under four indexes the first insert after an opening took 33 ms, its
@@ -1611,7 +1611,8 @@ opened by each index in either order. Short of the end the ask builds nothing: o
 A `@unique` table is built by the first write that asks it for a clash, and now
 before the write asks for room (`room::uniques`): full to its last place near the
 memory's end, it doubled at the first key and stopped the module at the same `put`
-after each opening.
+after each opening. The lists of an `@inverted` field's dimensions, one each, are asked for
+too (`room::dimensions`).
 
 A read met the end more often than a write. Each block that adds asks before it
 grows, while a read held what it made of its rows unasked: 65 798 orders, each
@@ -1675,14 +1676,12 @@ again by the next search (`Collection::texts_whole`).
 
 - *A body of some 9 MB*, a text, a row or a million numbers, read at 35 MiB of
   64: past the 1 MB an object reads (`body`), so no caller of one can send it.
-- *An `@inverted` field whose dimensions are nearly all one row's alone*, at the
-  memory's end: each has a list of its own, and the list of them doubles unasked.
 
 A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 294 518 bytes, 565 547 as gzip and 469 500 as brotli,
+*What it weighs.* 1 295 098 bytes, 565 820 as gzip and 469 725 as brotli,
 against 905 705, 377 169 and 311 156 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its

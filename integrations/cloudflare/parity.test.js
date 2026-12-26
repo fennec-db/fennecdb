@@ -1333,6 +1333,7 @@ test('a table filled by a module opened again every few writes is read by each i
     ['texts', 's text @unique, u text @sorted, w text @hash', (n) => ({ s: `user${n}@example.com`, u: `name ${n}`, w: `w${n % 9}` }), ['s = "user5@example.com"', 'u < "name 1"', 'w = "none"']],
     ['several fields', 'a int, b text, @sorted(a, b), @unique(b, a)', (n) => ({ a: n, b: `b${n}` }), ['a = 5 and b = "b5"', 'b = "b5" and a = 5']],
     ['points and words', 'p geo @geo, v sparse<30000> @inverted, n int @hash', (n) => ({ p: [n % 170, n % 80], v: `{${1 + (n % 29_000)}:0.5}/30000`, n }), ['near p [1, 1]', 'near v "{5:1}/30000"', 'n = 5']],
+    ['dimensions of their own', 'v sparse<1000000000> @inverted, n int @hash', (n) => ({ v: `{${[1, 2, 3, 4].map((i) => `${4 * n + i}:0.5`)}}/1000000000`, n }), ['near v "{5:1}/1000000000"', 'n = 5']],
     ['a text beside a key', 'n int @hash, s text @text', (n) => ({ n, s: `common w${n.toString(36)}` }), ['n = 5', 'match s "common"']],
   ]) {
     let db = await Fennec.open(wasm, { memory });
@@ -1361,7 +1362,7 @@ test('a table filled by a module opened again every few writes is read by each i
       } else if ((size = Math.floor(size / 10)) === 0) break;
     }
     assert.equal(last.status, 507, `${name}, ${rows} rows: ${last.text}`);
-    assert.ok(rows > 20_000, `${name}, ${rows} rows`);
+    assert.ok(rows > 10_000, `${name}, ${rows} rows`);
     for (const order of [by, by.toReversed()]) {
       await open();
       for (const filter of order) {

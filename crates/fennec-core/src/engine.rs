@@ -18698,6 +18698,10 @@ fn sparse_of(store: &Store, pos: usize) -> Result<SparseIndex> {
     for id in build_ids(store) {
         stops()?;
         if let Some(Value::Sparse(_, e)) = store.read_field(id, pos)? {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            if !ix.try_reserve(e.len()) {
+                return Err(room::no_room_to_read());
+            }
             ix.insert(id, &e);
         }
     }

@@ -766,6 +766,8 @@ pub(super) fn row_holds(
     if assigns.iter().any(graphed) {
         graphs_hold(c, std::slice::from_ref(doc), Some(old))?;
     }
+    #[cfg(feature = "statements")]
+    dimensions(c, std::slice::from_ref(doc))?;
     let full = (c.hashes.iter()).any(|(_, ix)| {
         ix.built()
             .is_some_and(|ix| ix.map.len() == ix.map.capacity())
@@ -792,6 +794,23 @@ pub(super) fn uniques(c: &Collection) -> Result<()> {
     Ok(())
 }
 
+/// Room in `c`'s built sparse indexes for the lists of `docs`' dimensions, were
+/// each met for the first time.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+fn dimensions(c: &mut Collection, docs: &[Document]) -> Result<()> {
+    for (name, d) in c.sparse.iter_mut() {
+        let Some(ix) = d.get_mut() else { continue };
+        let of = |d: &Document| match d.get(name) {
+            Some(Value::Sparse(_, e)) => e.len(),
+            _ => 0,
+        };
+        if !ix.try_reserve(docs.iter().map(of).sum()) {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+
 /// [`batch_holds`] for a `put` of one document, asked as it is written, of
 /// the collection the write looks up: in line, a look at each table's
 /// length, and a call only where one is full or a graph may take a node.
@@ -802,6 +821,8 @@ pub(super) fn doc_holds(c: &mut Collection, doc: &Document) -> Result<()> {
         ix.built()
             .is_some_and(|ix| ix.map.len() == ix.map.capacity())
     });
+    #[cfg(feature = "statements")]
+    dimensions(c, std::slice::from_ref(doc))?;
     match full || c.vectors.iter().next().is_some() {
         true => batch_holds(c, std::slice::from_ref(doc)),
         false => Ok(()),
@@ -823,6 +844,8 @@ pub(super) fn doc_holds(c: &mut Collection, doc: &Document) -> Result<()> {
 #[inline(never)]
 pub(super) fn batch_holds(c: &mut Collection, docs: &[Document]) -> Result<()> {
     graphs_hold(c, docs, None)?;
+    #[cfg(feature = "statements")]
+    dimensions(c, docs)?;
     let n = docs.len();
     for (_, ix) in c.hashes.iter_mut() {
         let Some(ix) = ix.get_mut() else { continue };
