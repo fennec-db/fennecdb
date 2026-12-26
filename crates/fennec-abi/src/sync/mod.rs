@@ -260,6 +260,16 @@ struct Shape {
     /// The comparisons in a row that differed, each second one of them a
     /// wait ([`Sync::make`]).
     differed: u32,
+    /// Why the listing did not make its collection, until one does.
+    unmade: Option<String>,
+    /// It sits out the wait of its own a listing that did not make it began
+    /// ([`Timer::Make`]), `tries` of them in a row: no other shape's
+    /// listing is asked for it, and none waits for it.
+    held: bool,
+    tries: u32,
+    /// What its collection was made without, as the app is told it, until it
+    /// is made whole ([`Sync::make`]).
+    lacks: Option<String>,
     /// A seed in parts under way: its change, and how many of its parts
     /// are in `_sync_seed`.
     staged: Option<(u64, u64)>,
@@ -311,7 +321,10 @@ enum Timer {
     /// Stream `.1` of shape `.0` has stayed open [`PROVED_MS`].
     Proved(usize, u64),
     Send,
+    /// `GET /collections` again, which was not answered with a listing.
     Schema,
+    /// The listing again for the shapes `held` alone.
+    Make,
     /// The wait before a token is asked for again ([`TOKEN_BACKOFF_MS`]).
     Token,
 }
@@ -513,6 +526,12 @@ pub struct Sync {
     paused: bool,
     stopped: bool,
     fault: Option<Fault>,
+    /// Why `GET /collections` was not answered with one, until it is. Apart
+    /// from `fault`, as each shape's `unmade` and `lacks` are: a write's
+    /// answer and another shape's stream take a connection's back, and with
+    /// it went why a shape stood still, `offline` with no error between two
+    /// tries.
+    listing: Option<Fault>,
     last_state: &'static str,
 }
 
@@ -697,6 +716,18 @@ fn key_text(v: &Value) -> Option<String> {
     }
 }
 
+/// The ids a step of an undo would delete or write back.
+fn ids_of(step: &Value) -> Vec<DocId> {
+    let mut ids = id_list(step, "del");
+    if let Some(Value::Text(rows)) = shape::member(step, "put") {
+        if let Ok(Value::List(rows)) = json::parse_json(rows) {
+            let id = |r| shape::member(r, "id").map(|v| int_of(v) as DocId);
+            ids.extend(rows.iter().filter_map(id));
+        }
+    }
+    ids
+}
+
 /// An undo's ids: `[(collection, the ids its steps would delete or write
 /// back)]`, but those a step's `kept` names. An undo that cannot be read
 /// touches nothing, so a change is never held up by one.
@@ -709,7 +740,7 @@ fn touched_by(undo: &str) -> Vec<(String, HashSet<DocId>)> {
         let Some(Value::Text(c)) = shape::member(step, "c") else {
             continue;
         };
-        let kept = id_list(step, "kept");
+        let kept: HashSet<DocId> = id_list(step, "kept").into_iter().collect();
         let at = match by.iter().position(|(k, _)| k == c) {
             Some(at) => at,
             None => {
@@ -717,47 +748,37 @@ fn touched_by(undo: &str) -> Vec<(String, HashSet<DocId>)> {
                 by.len() - 1
             }
         };
-        let ids = &mut by[at].1;
-        ids.extend(
-            id_list(step, "del")
-                .into_iter()
-                .filter(|id| !kept.contains(id)),
-        );
-        if let Some(Value::Text(rows)) = shape::member(step, "put") {
-            if let Ok(Value::List(rows)) = json::parse_json(rows) {
-                ids.extend(
-                    rows.iter()
-                        .filter_map(|r| shape::member(r, "id"))
-                        .map(|v| int_of(v) as DocId)
-                        .filter(|id| !kept.contains(id)),
-                );
-            }
-        }
+        let ids = ids_of(step).into_iter().filter(|id| !kept.contains(id));
+        by[at].1.extend(ids);
     }
     by
 }
 
 /// The steps of `undo` whose documents the server passed over, of a landed
 /// write's inserts `if absent`: each names its line ([`Sync::if_absent`]),
-/// and `body`, the write's answer, counts what each line wrote. No other
-/// write's answer is read.
+/// and `body`, the write's answer, counts what each line wrote. Every one
+/// where it does not say, the stream bringing what was written: past 64 KB a
+/// server keeps a note in its first answer's place
+/// (`{"idempotent":"the first answer was N bytes, more than is kept"}`), and
+/// read as every line written, a row it had passed over stood here for good.
+/// No other write's answer is read.
 fn passed_over(undo: &str, body: &str) -> Vec<Value> {
     if !undo.contains("\"line\":") {
         return Vec::new();
     }
-    let (Ok(Value::List(steps)), Ok(answer)) = (json::parse_json(undo), json::parse_json(body))
-    else {
+    let Ok(Value::List(steps)) = json::parse_json(undo) else {
         return Vec::new();
     };
+    let answer = json::parse_json(body).unwrap_or(Value::Null);
+    let says = |m: &str| shape::member(&answer, m).is_some();
+    let silent = !says("results") && !says("affected");
     let none = |line: usize| {
         let said = match shape::member(&answer, "results") {
             Some(Value::List(each)) => each.get(line),
             _ => Some(&answer),
         };
-        matches!(
-            said.and_then(|r| shape::member(r, "affected")),
-            Some(Value::Int(0))
-        )
+        let wrote = said.and_then(|r| shape::member(r, "affected"));
+        silent || matches!(wrote, Some(Value::Int(0)))
     };
     let over = |s: &Value| shape::member(s, "line").is_some_and(|n| none(int_of(n) as usize));
     steps.into_iter().filter(over).collect()
@@ -796,20 +817,28 @@ fn id_list(step: &Value, name: &str) -> Vec<DocId> {
     }
 }
 
-/// `undo` again with `hit` among the `kept` of each of its steps over `c`.
+/// `undo` again with `hit` among the `kept` of its steps over `c`: of several,
+/// each its own of them, since an insert `if absent` is a step a document and
+/// every id in each was the square of them, 425 MB at 5 000.
 fn keep_in(undo: &str, c: &str, hit: &[DocId]) -> Result<String> {
     let mut steps = json::parse_json(undo)?;
     let Value::List(list) = &mut steps else {
         return Ok(undo.to_string());
     };
-    for step in list {
-        if !matches!(shape::member(step, "c"), Some(Value::Text(t)) if t == c) {
-            continue;
+    let over = |s: &Value| matches!(shape::member(s, "c"), Some(Value::Text(t)) if t == c);
+    let several = list.iter().filter(|s| over(s)).nth(1).is_some();
+    let sent: HashSet<DocId> = hit.iter().copied().collect();
+    for step in list.iter_mut().filter(|s| over(s)) {
+        let mut own = hit.to_vec();
+        if several {
+            own = ids_of(step);
+            own.retain(|id| sent.contains(id));
         }
         let Value::Object(m) = step else { continue };
-        let more = hit.iter().map(|&id| Value::Int(id as i64));
+        let more = own.iter().map(|&id| Value::Int(id as i64));
         match m.iter_mut().find(|(k, _)| k == "kept") {
             Some((_, Value::List(kept))) => kept.extend(more),
+            _ if own.is_empty() => {}
             _ => m.push(("kept".into(), Value::List(more.collect()))),
         }
     }
@@ -856,11 +885,12 @@ fn unlisted<'a>(
 /// The collection made again by `create`, the server's schema, its rows
 /// kept in the fields it still has: the replica reads as it did until the
 /// seed writes the shape over it, and the rows of writes not yet answered
-/// stay as a seed keeps them. A field of another type now, and a row with no
-/// value for one now `required`, come with the seed: put back as they were,
-/// they were refused, the block with them, and asked for again at every
-/// backoff -- a `required` field renamed on the server, an ordinary alter,
-/// stopped every shape and every write of the replica for good.
+/// stay as a seed keeps them. A field of another type now comes with the
+/// seed: put back as it was, it was refused, the block with it, and asked for
+/// again at every backoff. A `required` a row held has no value for is asked
+/// of no write until the collection is next made: rows and block were refused
+/// for it too, and then the rows left to the seed, an app offline for a day
+/// after a field was renamed reading none.
 fn remake(db: &mut Database, collection: &str, create: &Statement) -> Result<()> {
     let was = db.collection(collection)?.schema.clone();
     let held = match db.execute_with(
@@ -873,22 +903,15 @@ fn remake(db: &mut Database, collection: &str, create: &Statement) -> Result<()>
         Response::Rows(rs) => rs,
         _ => ResultSet::default(),
     };
-    // The server's schema, which a replica cannot refuse: a named statement
-    // it breaks is marked broken (`Database::internally`).
-    let drop = fennec_ql::parse_one(&format!("drop collection {collection}"))?;
-    db.internally(|db| -> Result<()> {
-        db.execute_with(&drop, &[])?;
-        db.execute_with(create, &[])?;
-        Ok(())
-    })?;
-    let schema = db.collection(collection)?.schema.clone();
-    let same = |k: &str| match (was.field(k), schema.field(k)) {
-        (Some(was), Some(is)) => was.ty == is.ty,
-        _ => false,
-    };
-    let kept: Vec<bool> = held.columns.iter().map(|k| same(k)).collect();
-    let docs: Vec<Vec<(String, Value)>> = (held.rows.into_iter())
-        .map(|r| {
+    let mut create = create.clone();
+    let mut docs: Vec<Vec<(String, Value)>> = Vec::new();
+    if let Statement::CreateCollection { schema, .. } = &mut create {
+        let same = |k: &str| match (was.field(k), schema.field(k)) {
+            (Some(was), Some(is)) => was.ty == is.ty,
+            _ => false,
+        };
+        let kept: Vec<bool> = held.columns.iter().map(|k| same(k)).collect();
+        docs.extend(held.rows.into_iter().map(|r| {
             let columns = held.columns.iter().zip(&kept).zip(r.values);
             let mut d = vec![("id".to_string(), Value::Int(r.id as i64))];
             d.extend(
@@ -896,12 +919,19 @@ fn remake(db: &mut Database, collection: &str, create: &Statement) -> Result<()>
                     .filter_map(|((k, kept), v)| (*kept && !v.is_null()).then(|| (k.clone(), v))),
             );
             d
-        })
-        .filter(|d| {
-            let holds = |f: &Field| d.iter().any(|(k, _)| *k == f.name);
-            schema.fields.iter().all(|f| !f.required || holds(f))
-        })
-        .collect();
+        }));
+        for f in schema.fields.iter_mut().filter(|f| f.required) {
+            f.required = (docs.iter()).all(|d| d.iter().any(|(k, _)| *k == f.name));
+        }
+    }
+    // The server's schema, which a replica cannot refuse: a named statement
+    // it breaks is marked broken (`Database::internally`).
+    let drop = fennec_ql::parse_one(&format!("drop collection {collection}"))?;
+    db.internally(|db| -> Result<()> {
+        db.execute_with(&drop, &[])?;
+        db.execute_with(&create, &[])?;
+        Ok(())
+    })?;
     if !docs.is_empty() {
         db.execute_with(&put_docs(collection, docs), &[])?;
     }
@@ -1089,6 +1119,10 @@ impl Sync {
                     refused: false,
                     asked: false,
                     differed: 0,
+                    unmade: None,
+                    held: false,
+                    tries: 0,
+                    lacks: None,
                     staged: None,
                     loose: false,
                 });
@@ -1160,6 +1194,7 @@ impl Sync {
             paused: false,
             stopped: false,
             fault: None,
+            listing: None,
             last_state: "",
         };
         sync.load(db)?;
@@ -1514,7 +1549,7 @@ impl Sync {
         }
         let failing = self.paused
             || self.schema_waiting
-            || self.shapes.iter().any(|s| s.waiting && !s.connected);
+            || (self.shapes.iter()).any(|s| (s.waiting || s.held) && !s.connected);
         match failing {
             true => "offline",
             false => "catching_up",
@@ -1537,6 +1572,11 @@ impl Sync {
     /// providers fail -- was written over it, the error naming the stream
     /// with the code and the ask's members gone, and an app handing its
     /// tokens over by the status missed the ask while nothing was sent.
+    ///
+    /// Otherwise it is the last failure of a connection or a refusal, and
+    /// where there is none, what the listing says ([`Sync::on_schemas`]): why
+    /// it was not read, the first collection it could not make, and what the
+    /// others were made without.
     pub fn status(&self) -> String {
         let mut out = format!(
             "{{\"state\":\"{}\",\"pending\":{},\"error\":",
@@ -1544,22 +1584,22 @@ impl Sync {
             self.queue.len()
         );
         let want = self.want.as_ref().filter(|_| self.paused);
-        match (want, &self.fault) {
-            (Some(w), _) => {
+        let error = match (want, self.fault.as_ref().or(self.listing.as_ref())) {
+            (Some(w), _) => Some((w.message(), 401, None, w.code.as_deref())),
+            (None, Some(f)) => Some((f.message.clone(), f.status, f.quota.as_deref(), None)),
+            (None, None) => self.listed().map(|why| (why, 0, None, None)),
+        };
+        match error {
+            None => out.push_str("null"),
+            Some((why, status, quota, code)) => {
                 out.push_str("{\"message\":");
-                json::escape_into(&mut out, &w.message());
-                out.push_str(",\"status\":401,\"quota\":null,\"code\":");
-                text_or_null(&mut out, w.code.as_deref());
+                json::escape_into(&mut out, &why);
+                out.push_str(&format!(",\"status\":{status},\"quota\":"));
+                text_or_null(&mut out, quota);
+                out.push_str(",\"code\":");
+                text_or_null(&mut out, code);
                 out.push('}');
             }
-            (None, Some(f)) => {
-                out.push_str("{\"message\":");
-                json::escape_into(&mut out, &f.message);
-                out.push_str(&format!(",\"status\":{},\"quota\":", f.status));
-                text_or_null(&mut out, f.quota.as_deref());
-                out.push_str(",\"code\":null}");
-            }
-            (None, None) => out.push_str("null"),
         }
         out.push_str(",\"token\":");
         match want {
@@ -1594,6 +1634,18 @@ impl Sync {
         out
     }
 
+    /// What the last listing left standing: the first collection it could not
+    /// make, or what the others were made without.
+    fn listed(&self) -> Option<String> {
+        let unmade = self.shapes.iter().find_map(|s| s.unmade.clone());
+        unmade.or_else(|| {
+            let lacks: Vec<&str> = (self.shapes.iter())
+                .filter_map(|s| s.lacks.as_deref())
+                .collect();
+            (!lacks.is_empty()).then(|| lacks.join(". "))
+        })
+    }
+
     /// Whether `collection` is one of the shapes'.
     pub fn synced(&self, collection: &str) -> bool {
         self.shapes.iter().any(|s| s.spec.collection == collection)
@@ -1605,13 +1657,17 @@ impl Sync {
     /// streams. A collection to be made holds the rest back while it is asked
     /// for, never while its shape or the schemas wait to ask again: one the
     /// server lists no more, or whose rows its listing does not cover, stopped
-    /// every other shape's stream and every write with its own.
+    /// every other shape's stream and every write with its own. Nor does the
+    /// wait of one keep another from asking (`Shape::held`): a change of the
+    /// schema of any reached the device up to 15 s late beside one collection
+    /// the server never had.
     fn kick(&mut self, db: &Database) {
         if self.stopped || self.offline {
             return;
         }
-        let due =
-            |s: &Shape| (s.rebuild && !s.waiting) || db.collection(&s.spec.collection).is_err();
+        let due = |s: &Shape| {
+            !s.held && ((s.rebuild && !s.waiting) || db.collection(&s.spec.collection).is_err())
+        };
         if !self.schema_waiting && self.shapes.iter().any(due) {
             return self.list(db);
         }
@@ -1633,7 +1689,8 @@ impl Sync {
             return;
         }
         for s in &mut self.shapes {
-            s.asked = s.rebuild || s.unsure || db.collection(&s.spec.collection).is_err();
+            let wants = s.rebuild || s.unsure || db.collection(&s.spec.collection).is_err();
+            s.asked = wants && !s.held;
         }
         let carried = self.carried();
         self.schema_req = Some((self.request("GET", "/collections", &[], None), carried));
@@ -1654,10 +1711,10 @@ impl Sync {
     /// one, for good.
     fn look(&mut self, db: &Database) {
         let coming = |s: &Shape| s.stream.is_some() && (s.fresh || !s.seeded);
-        let refused = |s: &Shape| s.refused && !s.waiting;
+        let refused = |s: &Shape| s.refused && !s.waiting && !s.held;
         let of = &self.shapes;
         if !self.schema_waiting
-            && of.iter().any(|s| s.unsure)
+            && of.iter().any(|s| s.unsure && !s.held)
             && (of.iter().any(refused) || !of.iter().any(coming))
         {
             self.list(db);
@@ -1823,9 +1880,19 @@ impl Sync {
         }
     }
 
+    /// The listing's answer. What it could not say or make is the status's
+    /// error until a listing does, and shows over what failed before it.
     fn on_schemas(&mut self, db: &mut Database, status: u16, body: &str, carried: Option<u64>) {
-        match status {
-            200..=299 => {}
+        let (why, status, said) = match status {
+            200..=299 => match json::parse_json(body) {
+                Ok(Value::List(all)) => return self.make_all(db, &all),
+                Ok(_) => (
+                    "the server's collections are not a list".to_string(),
+                    0,
+                    Said::default(),
+                ),
+                Err(e) => (e.to_string(), 0, Said::default()),
+            },
             // Refused for a token since replaced, `kick` asks again with it.
             401 => {
                 self.token_refused(said(body), carried);
@@ -1833,71 +1900,69 @@ impl Sync {
             }
             _ => {
                 let why = message(status, body);
-                let said = said(body);
-                self.fault_naming(
-                    format!("could not read the server's collections: {why}"),
-                    status,
-                    true,
-                    said.quota,
-                );
-                self.schema_waiting = true;
-                let a = self.schema_attempt;
-                self.schema_attempt += 1;
-                return self.wait(Timer::Schema, a, said.retry_ms);
+                let why = format!("could not read the server's collections: {why}");
+                (why, status, said(body))
             }
-        }
-        let mut unread = Vec::new();
-        match self.make_all(db, body, &mut unread) {
-            Ok(()) => {
-                // Answered now, where no stream is opened after it to say so.
-                if self.schema_attempt > 0 && self.fault.as_ref().is_some_and(|f| f.connection) {
-                    self.fault = None;
-                    self.once("{\"do\":\"status\"}");
-                }
-                self.schema_attempt = 0;
-            }
-            Err(e) => {
-                self.fault(e.to_string(), 0, true);
-                self.schema_waiting = true;
-                let a = self.schema_attempt;
-                self.schema_attempt += 1;
-                self.wait(Timer::Schema, a, 0);
-            }
-        }
-        // Told once, as the collections are made: no connection's fault, it
-        // stays the status's error until the next.
-        if !unread.is_empty() {
-            self.fault(unread.join(". "), 0, false);
-        }
+        };
+        self.fault = None;
+        self.listing = Some(Fault {
+            message: why,
+            status,
+            connection: true,
+            quota: said.quota,
+        });
+        self.once("{\"do\":\"status\"}");
+        self.schema_waiting = true;
+        let a = self.schema_attempt;
+        self.schema_attempt += 1;
+        self.wait(Timer::Schema, a, said.retry_ms);
     }
 
-    /// Every shape that wanted `body`, the server's schemas, as it was asked
+    /// Every shape that wanted `all`, the server's schemas, as it was asked
     /// for held to it ([`Self::make`]), each in a block of its own: one refused
-    /// leaves the others made, the first refusal answered after them.
-    fn make_all(&mut self, db: &mut Database, body: &str, unread: &mut Vec<String>) -> Result<()> {
-        let Value::List(all) = json::parse_json(body)? else {
-            return Err(Error::Query(
-                "the server's collections are not a list".into(),
-            ));
-        };
-        let mut r = Ok(());
+    /// leaves the others made, and is asked for again after its backoff. The
+    /// shapes that stand still share one wait and one request at its end, the
+    /// one that failed last beginning it.
+    fn make_all(&mut self, db: &mut Database, all: &[Value]) {
+        self.schema_attempt = 0;
+        let mut told = self.listing.take().is_some();
+        let (mut failed, mut newer) = (None, false);
         for i in 0..self.shapes.len() {
             if !std::mem::take(&mut self.shapes[i].asked) {
                 continue;
             }
-            match self.make(db, &all, i) {
-                Ok(left) => unread.extend(left),
-                Err(e) => r = r.and(Err(e)),
+            let (says, why) = match self.make(db, all, i) {
+                Ok(says) => (says, None),
+                Err(e) => (false, Some(e.to_string())),
+            };
+            let s = &mut self.shapes[i];
+            newer |= says && s.lacks.is_some();
+            told |= says || why != s.unmade;
+            s.unmade = why;
+            s.held = s.unmade.is_some();
+            if s.held {
+                failed = Some(s.tries.min(failed.unwrap_or(s.tries)));
             }
+            s.tries = if s.held { s.tries + 1 } else { 0 };
         }
-        r
+        if failed.is_some() || newer {
+            self.fault = None;
+        }
+        if failed.is_some() || told {
+            self.once("{\"do\":\"status\"}");
+        }
+        if let Some(tries) = failed {
+            self.timers.retain(|t| t.1 != Timer::Make);
+            self.wait(Timer::Make, tries, 0);
+        }
     }
 
     /// Shape `i`'s collection made as `all`, the server's, lists it, or made
     /// again over the one held ([`remake`]): refused, the replica keeps what
     /// it holds. A listing that makes what it was made of leaves it as it is.
-    /// Answers what of the listing this library does not read, in words
-    /// ([`shape::read`]).
+    /// What of the listing this library does not read ([`shape::read`]) is
+    /// told as the collection is made, and taken back once a listing leaves
+    /// nothing out (`Shape::lacks`): answers whether either came.
     ///
     /// Where no change said the schema changed, the listing alone does, and
     /// the shape is sent whole again. Two nodes of a rolling upgrade behind one
@@ -1905,7 +1970,7 @@ impl Sync {
     /// each second time in a row that a comparison differs is asked again
     /// after the backoff, the stream open meanwhile, and one that agrees ends
     /// the row.
-    fn make(&mut self, db: &mut Database, all: &[Value], i: usize) -> Result<Option<String>> {
+    fn make(&mut self, db: &mut Database, all: &[Value], i: usize) -> Result<bool> {
         let c = self.shapes[i].spec.collection.clone();
         let schema = all
             .iter()
@@ -1916,15 +1981,26 @@ impl Sync {
             text,
             unread,
         } = shape::read(schema)?;
+        let lacks = (!unread.is_empty()).then(|| {
+            format!(
+                "`{c}` is kept without what this client does not read of its server's schema: \
+                 {}; a release of the app with a later client reads it",
+                unread.join(", ")
+            )
+        });
         let held = db.collection(&c).is_ok();
         let s = &mut self.shapes[i];
         if held && text == s.made {
             (s.rebuild, s.unsure, s.refused, s.differed) = (false, false, false, 0);
-            return self.save_schema(db, i, &text, true).map(|()| None);
+            // A look tells nothing anew: an app opened again was told.
+            let was = std::mem::take(&mut s.lacks);
+            s.lacks = was.as_ref().and(lacks);
+            let told = was != s.lacks;
+            return self.save_schema(db, i, &text, true).map(|()| told);
         }
         let compared = held && !s.rebuild;
         if compared && s.differed % 2 == 1 {
-            self.schema_attempt = s.differed / 2;
+            s.tries = s.differed / 2;
             s.differed += 1;
             return Err(Error::Query(format!(
                 "`{c}` is asked for again after a wait: the server lists its schema \
@@ -1954,13 +2030,8 @@ impl Sync {
         (s.rebuild, s.unsure, s.refused) = (false, false, false);
         s.fresh |= held;
         (s.made, s.first) = (text, !held);
-        Ok((!unread.is_empty()).then(|| {
-            format!(
-                "`{c}` is kept without what this client does not read of its server's schema: \
-                 {}; a release of the app with a later client reads it",
-                unread.join(", ")
-            )
-        }))
+        let was = std::mem::replace(&mut s.lacks, lacks);
+        Ok(was.is_some() || s.lacks.is_some())
     }
 
     fn on_answer(
@@ -2043,9 +2114,6 @@ impl Sync {
                     self.exec(db, DEL_TEMP, &[Value::Int(id as i64)])?;
                 }
             }
-            if !over.is_empty() {
-                rebased = self.rebase(db, &json::to_string(&Value::List(over)))?;
-            }
             self.exec(db, DEL_OP, &[Value::Int(n)])?;
             for i in 0..self.temps.len() {
                 if self.temps[i].op == n {
@@ -2072,6 +2140,10 @@ impl Sync {
             {
                 db.unbound(|db| self.drop_passed(db, &c.0, c.1))?;
             }
+            // Over the undos as the rows dropped left them: each keeps both.
+            if !over.is_empty() {
+                rebased = self.rebase(db, &json::to_string(&Value::List(over)))?;
+            }
             db.commit()
         })();
         match r {
@@ -2093,6 +2165,12 @@ impl Sync {
     /// the tenant's quota where one refused it, so an app says "storage
     /// full" rather than "refused", and the reason a `require <n> else
     /// '<reason>'` gave, so it says "no seats left".
+    ///
+    /// Its collection may have been made again since, a field of another
+    /// type or gone ([`remake`]): the rows that no longer fit are left as
+    /// they are, their shape's seed on its way, and the write goes all the
+    /// same. Refused with them, the block kept the write in the file: each
+    /// start sent it again, its refusal's undo refused again.
     fn refused(&mut self, db: &mut Database, n: i64, status: u16, why: &str, said: Said) {
         let Said { quota, reason, .. } = said;
         let Some(at) = self.queue.iter().position(|o| o.n == n) else {
@@ -2102,9 +2180,9 @@ impl Sync {
         let mut rebased = Vec::new();
         let r = (|| -> Result<()> {
             db.begin()?;
-            if let Value::List(steps) = json::parse_json(&op.undo)? {
+            if let Ok(Value::List(steps)) = json::parse_json(&op.undo) {
                 for step in steps.iter().rev() {
-                    db.unbound(|db| self.undo_step(db, step))?;
+                    db.unbound(|db| self.undo_step(db, step)).ok();
                 }
             }
             rebased = self.rebase(db, &op.undo)?;
@@ -2168,7 +2246,7 @@ impl Sync {
         let Some(Value::Text(c)) = shape::member(step, "c") else {
             return Ok(());
         };
-        let kept = id_list(step, "kept");
+        let kept: HashSet<DocId> = id_list(step, "kept").into_iter().collect();
         let ids: Vec<DocId> = id_list(step, "del")
             .into_iter()
             .filter(|id| !kept.contains(id))
@@ -2347,12 +2425,22 @@ impl Sync {
             .filter(|t| t.collection == collection && t.op == 0 && t.until <= cursor)
             .map(|t| t.temp)
             .collect();
+        self.drop_temps(db, collection, &gone)
+    }
+
+    /// The temporary rows `gone` of `c` for good. No change ever names such
+    /// an id, so what a write not answered yet would put back of them is
+    /// marked here, as [`Sync::heard`] marks what the server sends: an update
+    /// of a row just inserted, refused once the server's copy stood in its
+    /// place, left the row twice, in the file with it.
+    fn drop_temps(&mut self, db: &mut Database, c: &str, gone: &[i64]) -> Result<()> {
         if gone.is_empty() {
             return Ok(());
         }
         let ids: Vec<DocId> = gone.iter().map(|&t| t as DocId).collect();
-        db.execute_with(&del_ids(collection, &ids), &[])?;
-        for t in &gone {
+        self.heard(db, c, Sent::Ids(&ids))?;
+        db.execute_with(&del_ids(c, &ids), &[])?;
+        for t in gone {
             self.exec(db, DEL_TEMP, &[Value::Int(*t)])?;
         }
         self.temps.retain(|t| !gone.contains(&t.temp));
@@ -2543,6 +2631,7 @@ impl Sync {
             }
             Timer::Send => self.send_waiting = false,
             Timer::Schema => self.schema_waiting = false,
+            Timer::Make => self.shapes.iter_mut().for_each(|s| s.held = false),
             Timer::Token => self.ask(),
         }
         self.kick(db);
@@ -2671,6 +2760,7 @@ impl Sync {
                 for (i, s) in self.shapes.iter_mut().enumerate() {
                     s.waiting = held(Timer::Stream(i), &self.timers);
                     s.attempt = 0;
+                    (s.held, s.tries) = (false, 0);
                 }
                 // A write the server said to hold back lets the streams
                 // open, as its 429 did.
@@ -2964,8 +3054,9 @@ impl Sync {
         self.drop_stream(i, true);
         let s = &mut self.shapes[i];
         s.rebuild = true;
-        // A listing under way was asked for before this change.
-        (s.asked, s.unsure, s.refused) = (false, false, false);
+        // A listing under way was asked for before this change, and so was
+        // the one it waits after.
+        (s.asked, s.unsure, s.refused, s.held) = (false, false, false, false);
         if !std::mem::replace(&mut s.fresh, true) {
             return;
         }
@@ -2974,8 +3065,9 @@ impl Sync {
             Some(n) => format!("its rows name `{n}`, which the server did not list"),
             None => "its schema changed again before its rows came".into(),
         };
-        let why = format!("`{c}` is asked for again after a wait: {why}");
-        self.fault(why, 0, true);
+        s.unmade = Some(format!("`{c}` is asked for again after a wait: {why}"));
+        self.fault = None;
+        self.once("{\"do\":\"status\"}");
         self.retry_stream(i, 0);
     }
 
@@ -3019,8 +3111,8 @@ impl Sync {
         let Some(key) = self.shapes[i].spec.key.clone() else {
             return Ok(());
         };
-        let c = &self.shapes[i].spec.collection;
-        if !self.temps.iter().any(|t| &t.collection == c) {
+        let c = self.shapes[i].spec.collection.clone();
+        if !self.temps.iter().any(|t| t.collection == c) {
             return Ok(());
         }
         let mut drop = Vec::new();
@@ -3033,22 +3125,13 @@ impl Sync {
                 continue;
             };
             let id = d.iter().find(|(f, _)| f == "id").map(|(_, v)| int_of(v));
-            if let Some(t) = self.temps.iter().find(|t| &t.collection == c && t.key == k) {
+            if let Some(t) = (self.temps.iter()).find(|t| t.collection == c && t.key == k) {
                 if Some(t.temp) != id {
                     drop.push(t.temp);
                 }
             }
         }
-        if drop.is_empty() {
-            return Ok(());
-        }
-        let ids: Vec<DocId> = drop.iter().map(|&t| t as DocId).collect();
-        db.execute_with(&del_ids(c, &ids), &[])?;
-        for t in &drop {
-            self.exec(db, DEL_TEMP, &[Value::Int(*t)])?;
-        }
-        self.temps.retain(|t| !drop.contains(&t.temp));
-        Ok(())
+        self.drop_temps(db, &c, &drop)
     }
 
     // ------------------------------------------------------------- writes
@@ -4027,6 +4110,28 @@ mod tests {
             _ => Vec::new(),
         };
         assert_eq!(kept, (1..=N).collect::<Vec<_>>(), "{undo}");
+    }
+
+    /// An insert `if absent` is a step a document, and each held the id of
+    /// every row the server had sent: 425 MB of undo at 5 000 documents.
+    #[test]
+    fn of_several_steps_each_keeps_its_own_ids() {
+        let undo = concat!(
+            r#"[{"c":"t","del":[7],"line":0,"put":"[]"},{"c":"u","del":[8],"put":"[]"},"#,
+            r#"{"c":"t","del":[],"kept":[8],"put":"[{\"id\":8,\"a\":1},{\"id\":9,\"a\":2}]"},"#,
+            r#"{"c":"t","del":[5],"put":"[]"}]"#
+        );
+        let kept = concat!(
+            r#"[{"c":"t","del":[7],"line":0,"put":"[]","kept":[7]},{"c":"u","del":[8],"put":"[]"},"#,
+            r#"{"c":"t","del":[],"kept":[8,9],"put":"[{\"id\":8,\"a\":1},{\"id\":9,\"a\":2}]"},"#,
+            r#"{"c":"t","del":[5],"put":"[]"}]"#
+        );
+        assert_eq!(keep_in(undo, "t", &[9, 7]).unwrap(), kept);
+        let left: HashSet<DocId> = [5].into();
+        assert_eq!(touched_by(kept)[0], ("t".to_string(), left));
+        let one = r#"[{"c":"t","del":[7,9],"put":"[]"}]"#;
+        let kept = r#"[{"c":"t","del":[7,9],"put":"[]","kept":[9,7]}]"#;
+        assert_eq!(keep_in(one, "t", &[9, 7]).unwrap(), kept);
     }
 
     /// H2 (docs/design/simulation.md): a refused write's rows, gone once

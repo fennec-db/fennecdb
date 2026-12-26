@@ -2401,8 +2401,15 @@ function listed(texts) {
     ? `"${v.replace(/["\\]/g, '\\$&')}"` : v)).join();
 }
 
+/**
+ * The pieces of one collection's schema a listing has tried, and those left
+ * out that are named, at most (the native core's `TRIES` and `TOLD`).
+ */
+const TRIES = 1000;
+const TOLD = 20;
+
 /** Whether a write here is asked for the server's field `f`: a `required` one, but not one listed with a `default`, which the server fills. */
-const required = (f) => f.required && (f.default ?? null) === null;
+const required = (f) => f.required === true && (f.default ?? null) === null;
 
 /**
  * `create collection` text from a schema: field name, type, collation,
@@ -2414,12 +2421,19 @@ const required = (f) => f.required && (f.default ?? null) === null;
  * last states one at a time, and a value moved between two collided -- and
  * a unique index over several fields an ordered one.
  *
- * Of a later server's, each piece is kept where `reads` says its line reads
+ * Of a later server's, each piece is kept where `takes` says its line reads
  * with it, the rest told in `left`: what stands in for it is the native
  * core's (`sync/shape.rs`,
- * docs/design/native-and-sync.md#beside-a-later-server).
+ * docs/design/native-and-sync.md#beside-a-later-server), and so are the
+ * pieces asked at most, those of fields declared alike once.
  */
-function schemaDDL(schema, reads = () => true, left = []) {
+function schemaDDL(schema, takes, left = []) {
+  const asked = new Map();
+  const reads = (lines) => {
+    if (!takes) return true;
+    if (!asked.has(lines) && asked.size < TRIES) asked.set(lines, takes(lines));
+    return asked.get(lines) ?? false;
+  };
   // An older server's `@text` may list what no text may write now, written as it acts: a `b`
   // past 1 is 1, and a `prefix` under its `prefix_min` indexes none.
   const settled = (ix) =>
@@ -2427,48 +2441,65 @@ function schemaDDL(schema, reads = () => true, left = []) {
       .replace(/^unique/, 'hash')
       .replace(/\bb=(?:[2-9]|1[\d.])[\d.]*/, 'b=1')
       .replace(/, prefix=(\d+)(?:, prefix_min=(\d+))?/, (all, most, least = 3) => (+most < +least ? '' : all));
+  // What a server lists: a text, or a form a later one gives it; none where it says there is none.
   const indexText = (ix) => (typeof ix === 'string' ? ix : JSON.stringify(ix));
+  const word = (w) => ([null, undefined, false, '', 'none'].includes(w) ? null : indexText(w));
+  const list = (l) => (Array.isArray(l) ? l : []);
   // Two expiries in one collection: each an ordered index, as one that does not read whole.
-  const two = schema.fields.filter((f) => /^ttl/.test(f.index)).length > 1 && !reads('a timestamp @ttl(1h), b timestamp @ttl(1h)');
-  const lines = schema.fields.map((f) => {
-    const n = ident(f.name);
-    let line = `${n} ${f.type}`;
+  const two = list(schema.fields).filter((f) => /^ttl/.test(f?.index)).length > 1 && !reads('a timestamp @ttl(1h), b timestamp @ttl(1h)');
+  const lines = list(schema.fields).map((f) => {
+    const n = ident(f?.name);
+    const [type, collate] = [word(f.type) ?? 'null', word(f.collate)];
+    let line = type;
+    const alone = (more) => reads(`a ${line}${more}`);
     const add = (more) => {
-      const read = !(two && more.startsWith('@ttl')) && reads(`${line} ${more}`);
+      const read = !(two && more.startsWith('@ttl')) && alone(` ${more}`);
       if (read) line += ` ${more}`;
       return read;
     };
-    if (!reads(line)) {
-      left.push(`the type \`${f.type}\` of \`${n}\`, held as json`);
-      line = `${n} json`;
+    if (!alone('')) {
+      left.push(`the type \`${type}\` of \`${n}\`, held as json`);
+      line = 'json';
     }
-    if (f.collate && !add(`collate ${f.collate}`)) {
-      left.push(`the collation \`${f.collate}\` of \`${n}\``);
+    if (collate && !add(`collate ${collate}`)) {
+      left.push(`the collation \`${collate}\` of \`${n}\``);
       add('collate und');
     }
-    if (f.nocase && !add('nocase')) left.push(`the \`nocase\` of \`${n}\``);
+    if (f.nocase === true && !add('nocase')) left.push(`the \`nocase\` of \`${n}\``);
     if (required(f)) add('required');
-    for (const ix of [f.index, f.also].filter(Boolean).map(indexText)) {
+    for (const ix of [f.index, f.also].map(word).filter(Boolean)) {
       if (add(`@${settled(ix)}`)) continue;
       const [, kind, given] = /^([^(]*)\((.*)\)$/.exec(settled(ix)) ?? [, settled(ix), ''];
       const words = given.split(', ').filter(Boolean);
       const kept = [];
       const lost = [];
-      for (const w of words) (reads(`${line} @${kind}(${[...kept, w].join(', ')})`) ? kept : lost).push(w);
+      for (const w of words) (alone(` @${kind}(${[...kept, w].join(', ')})`) ? kept : lost).push(w);
       const by = words.find((w) => !w.includes('='));
       const made = kind === 'ttl' ? 'sorted' : kept.length ? `${kind}(${kept.join(', ')})` : kind;
       if ((kind === 'hnsw' && lost.includes(by)) || !add(`@${made}`) || kind === 'ttl') left.push(`the index \`${ix}\` of \`${n}\``);
       else left.push(...lost.map((w) => `the setting \`${w}\` of \`${n}\`'s index`));
     }
-    return line;
+    return `${n} ${line}`;
   });
-  for (const ix of (schema.indexes ?? []).map(indexText)) {
+  // An index over several fields is asked with the indexes before it, and the fields they name.
+  const named = new Map(lines.map((l) => [l.split(' ')[0], l]));
+  const over = [];
+  for (const ix of list(schema.indexes).map(indexText)) {
     const line = `@${ix.replace(/^unique\(/, 'sorted(')}`;
-    if (reads([...lines, line].join(', '))) lines.push(line);
+    const beside = () => [...new Set(`${over}${line}`.match(/[\p{L}\p{N}_]+/gu))].flatMap((n) => named.get(n) ?? []);
+    if (!takes || (asked.size < TRIES && reads([...beside(), ...over, line].join(', ')))) over.push(line);
     else left.push(`the index \`${ix}\``);
   }
-  return `create collection if not exists ${ident(schema.name, 'collection')} (${lines.join(', ')})`;
+  return `create collection if not exists ${ident(schema.name, 'collection')} (${[...lines, ...over].join(', ')})`;
 }
+
+/** What of its server's schema (`left`) the collection `c` was made without, in the native core's words; null for nothing. */
+const lacking = (c, left) =>
+  left.length
+    ? `\`${c}\` is kept without what this client does not read of its server's schema: ` +
+      `${left.slice(0, TOLD).join(', ')}${left.length > TOLD ? `, and ${left.length - TOLD} more` : ''}` +
+      '; a release of the app with a later client reads it'
+    : null;
 
 function newKey() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
@@ -2634,6 +2665,8 @@ const TOKEN_EXPIRED = 'token_expired';
 const UNPUSHED = 'closed before its writes were answered';
 /** An insert `if absent` answered by a leader that does not say what the server wrote (`#passedOver`). */
 const UNSAID = 'the server answered, and the tab that leads, of an earlier version, did not say whether it wrote: load that tab again';
+/** One the server answered with a note in its first answer's place, which it keeps to 64 KB. */
+const UNKEPT = 'the server kept no answer that says what the write made: the rows it holds come with the stream';
 
 /**
  * What an answer says beyond its words -- the tenant's quota and its wait,
@@ -2823,6 +2856,13 @@ export class FennecSync {
   /** Waiting for a token after a 401. */
   #paused = false;
   #fault = null;
+  /**
+   * Why `GET /collections` was not answered with one, until it is. Apart from
+   * `#fault`, as each shape's `unmade` and `lacks` are: a write's answer and
+   * another shape's stream take a connection's back, and with it went why a
+   * shape stood still, no error between two tries.
+   */
+  #listing = null;
   #waits = new Set();
   #pushed = [];
   #listeners = null;
@@ -2948,14 +2988,19 @@ export class FennecSync {
     // written over it, and an app handing its tokens over by the status
     // missed the ask while nothing was sent.
     const token = this.#paused && this.#want ? Object.freeze({ stage: this.#stage, refusal: this.#want }) : null;
-    const fault = token ? { message: this.#tokenMessage(), quota: null, code: this.#want.errorCode } : this.#fault;
-    return [...this.#shapes.values()].map((s) => ({
+    const fault = token ? { message: this.#tokenMessage(), quota: null, code: this.#want.errorCode } : this.#fault ?? this.#listing;
+    const shapes = [...this.#shapes.values()];
+    // What the last listing left standing: the first collection it could not
+    // make, or what the others were made without.
+    const of = (k) => shapes.map((s) => s[k]).filter(Boolean);
+    const listed = of('unmade')[0] || of('lacks').join('. ') || null;
+    return shapes.map((s) => ({
       collection: s.collection,
       cursor: s.cursor,
       seeded: s.seeded,
       connected: s.connected,
       pending: this.#queue.length,
-      error: fault?.message ?? (s.error ? String(s.error.message ?? s.error) : null),
+      error: fault?.message ?? listed ?? (s.error ? String(s.error.message ?? s.error) : null),
       // The tenant's quota the error names: a stream over the `streams`
       // quota is not connected, as one the network dropped is not.
       quota: fault?.quota ?? null,
@@ -3005,11 +3050,7 @@ export class FennecSync {
       // out: it is what the ask would have brought.
       this.#want = null;
       this.#stage = null;
-      for (const w of this.#waits) {
-        if (w.what !== 'token') continue;
-        clearTimeout(w.t);
-        this.#waits.delete(w);
-      }
+      this.#unwait('token');
     }
     this.#kick();
   }
@@ -3038,8 +3079,9 @@ export class FennecSync {
     }
     const held = (what) => [...this.#waits].some((w) => w.what === what);
     for (const s of this.#shapes.values()) {
-      s.attempt = 0;
+      s.attempt = s.tries = 0;
       s.waiting = held(s);
+      s.held = false;
     }
     this.#sendWaiting = held('send');
     this.#schemaWaiting = held('schema');
@@ -3483,10 +3525,11 @@ export class FennecSync {
    * streams. A collection to be made holds the rest back while it is asked
    * for, never while its shape or the schemas wait to ask again: one that
    * cannot be made stopped every other shape and every write with its own.
+   * Nor does the wait of one (`held`) keep another from asking.
    */
   #kick() {
     if (this.#closed || this.#offline) return;
-    if (!this.#schemaWaiting && [...this.#shapes.values()].some((s) => !s.made || (s.rebuild && !s.waiting))) {
+    if (!this.#schemaWaiting && [...this.#shapes.values()].some((s) => !s.held && (!s.made || (s.rebuild && !s.waiting)))) {
       this.#schemas().catch((e) => this.#told(e));
       return;
     }
@@ -3518,6 +3561,15 @@ export class FennecSync {
     };
     w.t.unref?.();
     this.#waits.add(w);
+  }
+
+  /** Ends the wait of `what`, unheard. */
+  #unwait(what) {
+    for (const w of this.#waits) {
+      if (w.what !== what) continue;
+      clearTimeout(w.t);
+      this.#waits.delete(w);
+    }
   }
 
   /** `onError` told `e`: one that throws is the page's error (`heard`), never the sync's. */
@@ -3667,11 +3719,7 @@ export class FennecSync {
     if (this.#paused && this.#want) {
       this.#stage = 'failed';
       this.#tokenWhy = FOREIGN;
-      for (const w of this.#waits) {
-        if (w.what !== 'token') continue;
-        clearTimeout(w.t);
-        this.#waits.delete(w);
-      }
+      this.#unwait('token');
     } else this.#setFault(FOREIGN, 0, false);
   }
 
@@ -3706,8 +3754,8 @@ export class FennecSync {
    */
   get #unsure() {
     const shapes = [...this.#shapes.values()];
-    if (!shapes.some((s) => s.unsure)) return false;
-    return shapes.some((s) => s.refused && !s.waiting) || !shapes.some((s) => s.stream && (s.fresh || !s.seeded));
+    if (!shapes.some((s) => s.unsure && !s.held)) return false;
+    return shapes.some((s) => s.refused && !s.waiting && !s.held) || !shapes.some((s) => s.stream && (s.fresh || !s.seeded));
   }
 
   /**
@@ -3720,7 +3768,7 @@ export class FennecSync {
     if (this.#schemaBusy || this.#schemaWaiting || this.#paused) return;
     this.#schemaBusy = true;
     // Its leader compares for a tab that follows.
-    for (const s of this.#shapes.values()) s.asked = !s.made || s.rebuild || (s.unsure && this.#leader);
+    for (const s of this.#shapes.values()) s.asked = !s.held && (!s.made || s.rebuild || (s.unsure && this.#leader));
     const carried = this.#carried();
     const [status, , body] = await this.#call('GET', '/collections', null, {});
     if (this.#closed) return;
@@ -3733,16 +3781,18 @@ export class FennecSync {
     const news = [];
     try {
       if (status < 200 || status > 299) throw new FennecError(`could not read the server's collections: ${why(status, body)}`);
-      await this.#make(JSON.parse(body), news);
-      // Answered now, where no stream is opened after it to say so.
-      if (this.#schemaAttempt) this.#clearConnectionFault();
+      const all = JSON.parse(body);
+      if (!Array.isArray(all)) throw new FennecError("the server's collections are not a list");
+      this.#listing = null;
       this.#schemaAttempt = 0;
+      await this.#make(all, news);
     } catch (e) {
-      const s = said(body);
-      this.#setFault(String(e.message ?? e), status, true, s.quota);
+      const { quota, retryMs } = said(body);
+      this.#fault = null;
+      this.#listing = { message: String(e.message ?? e), quota };
       this.#told(e);
       this.#schemaWaiting = true;
-      this.#wait('schema', this.#schemaAttempt++, s.retryMs, () => {
+      this.#wait('schema', this.#schemaAttempt++, retryMs, () => {
         this.#schemaWaiting = false;
         this.#kick();
       });
@@ -3757,25 +3807,44 @@ export class FennecSync {
     if (this.#leader) for (const s of this.#shapes.values()) s.first &&= !!s.stream;
   }
 
-  /** Every shape that wanted the listing held to it, each alone: the first refusal is thrown after the others are made. */
+  /**
+   * Every shape that wanted the listing held to it, each alone: one that
+   * cannot be made says why until it is (`unmade`), shown over what failed
+   * before, and is asked for again after its backoff, the others made. The
+   * shapes that stand still share one wait and one request at its end, the
+   * one that failed last beginning it (the core's `Sync::make_all`).
+   */
   async #make(all, news) {
     let failed = null;
+    let tries = Infinity;
     for (const s of this.#shapes.values()) {
       if (!s.asked) continue;
       try {
         const schema = all.find((x) => x?.name === s.collection);
         if (!schema) throw new FennecError(`the server has no \`${s.collection}\` collection`);
         if (await this.#remake(s, schema, news)) this.#relay({ t: 'schema', c: s.collection, s: schema });
+        s.unmade = null;
+        s.tries = 0;
       } catch (e) {
+        s.unmade = String(e.message ?? e);
+        s.held = true;
+        tries = Math.min(tries, s.tries++);
         failed ??= e;
       }
     }
-    if (failed) throw failed;
+    if (!failed) return;
+    this.#fault = null;
+    this.#told(failed);
+    this.#unwait('make');
+    this.#wait('make', tries, 0, () => {
+      for (const s of this.#shapes.values()) s.held = false;
+      this.#kick();
+    });
   }
 
-  /** What each collection was made without (`#create`), told once: no connection's fault, the status's error until the next. */
+  /** What each collection was made without (`#create`), told once, and the status's error until it is made whole. */
   #news(news) {
-    if (news.length) this.#setFault(news.join('. '), 0, false);
+    if (news.length) this.#fault = null;
     for (const n of news) this.#told(new FennecError(n));
   }
 
@@ -3784,9 +3853,11 @@ export class FennecSync {
    * the replica holds, which it answers -- its rows kept in the fields that
    * are left, so it reads as it did until the seed writes the shape over it,
    * and the rows of writes not yet answered stay as a seed keeps them. A field
-   * of another type now, and a row with no value for one now `required`, the
-   * module refuses: they come with the seed. A schema that makes what it was
-   * made of leaves it as it is.
+   * of another type now the module refuses, and it comes with the seed. A
+   * `required` a row held has no value for is asked of no write until the
+   * collection is next made: an app offline after a field was renamed read
+   * none of its rows. A schema that makes what it was made of leaves it as it
+   * is.
    *
    * No change said so (`told`): the listing alone does, and the shape is sent
    * whole again. One that says two things by turns waits the backoff each
@@ -3799,10 +3870,11 @@ export class FennecSync {
     const had = made();
     // A listing under way is from before this one.
     s.asked = false;
-    const same = !!had && !!s.text && (s.text === schemaDDL(schema) || s.text === schemaDDL(schema, this.#reads));
+    const left = [];
+    const same = !!had && !!s.text && (s.text === schemaDDL(schema) || s.text === schemaDDL(schema, this.#reads, left));
     const compared = had && !same && !told;
     if (compared && s.differed % 2) {
-      this.#schemaAttempt = s.differed++ >> 1;
+      s.tries = s.differed++ >> 1;
       throw new FennecError(`\`${c}\` is asked for again after a wait: the server lists its schema otherwise from one answer to the next`);
     }
     // The code's schema checked again: the server's changed under it.
@@ -3811,7 +3883,8 @@ export class FennecSync {
       if (d) checked(this.#remote, d, 'follow').catch((e) => this.#told(e));
     };
     if (same) {
-      Object.assign(s, { rebuild: false, unsure: false, refused: false, differed: 0 });
+      // A look tells nothing anew: an app opened again was told.
+      Object.assign(s, { rebuild: false, unsure: false, refused: false, differed: 0, lacks: s.lacks && lacking(c, left) });
       this.#local.run(PUT_SCHEMA, [s.row, c, s.text, true]);
       this.#persistSoon();
       if (told) check();
@@ -3833,10 +3906,12 @@ export class FennecSync {
     s.fields = new Set(is.keys());
     if (had) {
       const was = types(had);
-      const needed = schema.fields.filter(required).map((f) => f.name);
-      const rows = held
-        .map((r) => Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== null && (k === 'id' || was.get(k) === is.get(k)))))
-        .filter((r) => needed.every((k) => k in r));
+      const rows = held.map((r) => Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== null && (k === 'id' || was.get(k) === is.get(k)))));
+      const met = (f) => !required(f) || rows.every((r) => f.name in r);
+      if (!schema.fields.every(met)) {
+        const fields = schema.fields.map((f) => ({ ...f, required: met(f) && f.required }));
+        this.#create(s, { ...schema, fields }, true, [], s.text);
+      }
       await this.#putRows(s, rows);
       check();
     }
@@ -3852,31 +3927,28 @@ export class FennecSync {
    * `had`: refused, the replica and its store keep what they hold, which a
    * drop of its own had taken from a page a release behind its server. As it
    * is listed, whole; only where the module refuses that, of the pieces it
-   * takes (`schemaDDL`, `#reads`). Answers the text, `news` told what it
-   * leaves out.
+   * takes (`schemaDDL`, `#reads`). Answers the text, `news` and the status
+   * (`lacks`) told what it leaves out.
    *
    * Over one it `had`, the shape is kept at change 0 until the next seed
    * lands: a page that ended before it went on from a cursor past the rows.
+   * `listed` is the listing's own text, kept in its place where the
+   * collection asks for less.
    */
-  #create(s, schema, had, news) {
+  #create(s, schema, had, news, listed) {
     const c = schema.name;
     const before = had ? [`drop collection ${c}`, [PUT_SHAPE, [s.row, c, s.fingerprint, 0, s.seeded]]] : [];
+    const left = [];
     const make = (text) => {
-      this.#block(true, ...before, text, [PUT_SCHEMA, [s.row, c, text, true]]);
+      this.#block(true, ...before, text, [PUT_SCHEMA, [s.row, c, listed ?? text, true]]);
+      s.lacks = lacking(c, left);
+      if (s.lacks) news.push(s.lacks);
       return text;
     };
     try {
       return make(schemaDDL(schema));
     } catch {
-      const left = [];
-      const text = make(schemaDDL(schema, this.#reads, left));
-      if (left.length) {
-        news.push(
-          `\`${c}\` is kept without what this client does not read of its server's schema: ` +
-            `${left.join(', ')}; a release of the app with a later client reads it`,
-        );
-      }
-      return text;
+      return make(schemaDDL(schema, this.#reads, left));
     }
   }
 
@@ -3916,12 +3988,13 @@ export class FennecSync {
   #refresh(s, name) {
     this.#cancel(s);
     s.rebuild = true;
-    // A listing under way was asked for before this change.
-    s.asked = s.unsure = s.refused = false;
+    // A listing under way was asked for before this change, and so was the one it waits after.
+    s.asked = s.unsure = s.refused = s.held = false;
     if (s.fresh) {
       const why = name != null ? `its rows name \`${name}\`, which the server did not list` : 'its schema changed again before its rows came';
       const e = new FennecError(`\`${s.collection}\` is asked for again after a wait: ${why}`);
-      this.#setFault(e.message, 0, true);
+      s.unmade = e.message;
+      this.#fault = null;
       this.#told(e);
       // Waiting for a token, nothing is sent: the token asks again.
       if (!this.#paused) this.#retry(s, 0);
@@ -4030,7 +4103,7 @@ export class FennecSync {
     // not hold the row.
     for (const s of this.#shapes.values()) this.#dropPassed(s.collection, s.cursor);
     this.#settled(op, { t: 'ans', key: op.key, status: 200, seq, body });
-    if (wrote === null) op.done?.reject(new FennecError(UNSAID));
+    if (wrote === null) op.done?.reject(new FennecError(body === undefined ? UNSAID : UNKEPT));
     else op.done?.resolve(wrote);
   }
 
@@ -4039,16 +4112,16 @@ export class FennecSync {
    * count its answer gives each one's line: the row made here for it is
    * taken back as a refused write's is, but where the server sent that id
    * since. Answers how many the server wrote, null where the answer does
-   * not say -- one relayed by a leader of 1.0.0-rc.1, which relays no body:
-   * every row made here is taken back then, the stream bringing those the
-   * server holds, and the write rejects, never answering that a lock
-   * another holds is taken.
+   * not say -- one relayed by a leader of 1.0.0-rc.1, which relays no body,
+   * or a note in the place of one too long to keep (`UNKEPT`): every row made
+   * here is taken back then, the stream bringing those the server holds, and
+   * the write rejects, never answering that a lock another holds is taken.
    */
   #passedOver(op, body) {
     let results = null;
     try {
       const b = JSON.parse(body);
-      results = b.results ?? [b];
+      results = b.results ?? (b.affected === undefined ? null : [b]);
     } catch {
       /* it does not say */
     }
@@ -4102,10 +4175,22 @@ export class FennecSync {
    * `cursor`: the server's copy is here by now, or the shape does not hold it.
    */
   #dropPassed(collection, cursor) {
-    const gone = this.#temps.filter((t) => t.collection === collection && t.op === 0 && t.until <= cursor);
+    this.#dropTemps(collection, this.#temps.filter((t) => t.collection === collection && t.op === 0 && t.until <= cursor));
+  }
+
+  /**
+   * The temporary rows `gone` of `c` for good. No change ever names such an
+   * id, so what a write not answered yet would put back of them is marked
+   * here, as `#heard` marks what the server sends: an update of a row just
+   * inserted, refused once the server's copy stood in its place, left the row
+   * twice. Marked before they go: a page that ends between the two (`openFile`)
+   * finds them, and drops them again.
+   */
+  #dropTemps(c, gone) {
     if (!gone.length) return;
     const ids = gone.map((t) => t.temp);
-    this.#deleteLocal(collection, ids);
+    this.#heard(c, ids);
+    this.#deleteLocal(c, ids);
     this.#deleteLocal('_sync_temps', ids);
     this.#temps = this.#temps.filter((t) => !gone.includes(t));
   }
@@ -4334,7 +4419,13 @@ export class FennecSync {
       if (!ids) for (const id of hit) mine.delete(id);
       if (!hit.length) continue;
       const steps = JSON.parse(op.undo);
-      for (const st of steps) if (st.c === c) st.kept = [...(st.kept ?? []), ...hit];
+      const over = steps.filter((st) => st.c === c);
+      const sent = new Set(hit);
+      for (const st of over) {
+        // Each its own: an insert `if absent` is a step a document, and every id in each ran a page out of memory at 5 000.
+        const own = over.length > 1 ? idsOf(st).filter((id) => sent.has(id)) : hit;
+        if (own.length) st.kept = [...(st.kept ?? []), ...own];
+      }
       op.undo = JSON.stringify(steps);
       this.#keep(op);
     }
@@ -4387,11 +4478,7 @@ export class FennecSync {
       const t = this.#temps.find((x) => x.collection === c && x.key === keyText(k));
       if (t && t.temp !== r.id) drop.push(t);
     }
-    if (!drop.length) return;
-    const ids = drop.map((t) => t.temp);
-    this.#deleteLocal(c, ids);
-    this.#deleteLocal('_sync_temps', ids);
-    this.#temps = this.#temps.filter((t) => !drop.includes(t));
+    this.#dropTemps(c, drop);
   }
 
   /**
@@ -4956,6 +5043,7 @@ export class FennecSync {
         throw Object.assign(e, { status: refusal.status }, refusal.quota && { quota: refusal.quota });
       }
       s.connected = true;
+      s.error = null;
       // The count starts again once the stream stays open, not at its
       // head: `PROVED_MS`, the native core's too.
       if (s.attempt) {
@@ -5290,20 +5378,22 @@ function why(status, body) {
   return `HTTP ${status}: ${String(body).slice(0, 200)}`;
 }
 
-/** What another tab needs of a write to send it. */
+/** The ids a step of an undo would delete or write back. */
+const idsOf = (step) => [...step.del, ...JSON.parse(step.put).map((r) => r.id)];
+
 /** The ids each collection's steps of an undo would delete or write back, by collection. */
 function touchedBy(undo) {
   const by = new Map();
   for (const s of JSON.parse(undo)) {
     const kept = new Set(s.kept);
-    let ids = by.get(s.c);
-    if (!ids) by.set(s.c, (ids = new Set()));
-    for (const id of s.del) if (!kept.has(id)) ids.add(id);
-    for (const r of JSON.parse(s.put)) if (!kept.has(r.id)) ids.add(r.id);
+    const ids = by.get(s.c) ?? new Set();
+    for (const id of idsOf(s)) if (!kept.has(id)) ids.add(id);
+    by.set(s.c, ids);
   }
   return by;
 }
 
+/** What another tab needs of a write to send it. */
 function wire(op) {
   return { path: op.path, body: op.body, key: op.key, label: op.label };
 }
@@ -5368,6 +5458,13 @@ function normalizeShape(spec, url) {
     asked: false,
     // The comparisons in a row that differed, each second one a wait (`#remake`).
     differed: 0,
+    // Why the listing did not make its collection, until one does; the wait
+    // of its own it sits out after it, and how many in a row (`#make`).
+    unmade: null,
+    held: false,
+    tries: 0,
+    // What its collection was made without, as the app is told it, until it is made whole.
+    lacks: null,
     // A seed in parts under way: its change and its parts' texts (`#seedPart`).
     parts: null,
     // A landing of parts the page ended half way, found as it opened (`start`).

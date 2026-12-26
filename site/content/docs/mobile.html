@@ -581,7 +581,8 @@ in the fields left as they were -- and the whole shape sent again. A server
 is upgraded before the app is, and a type, an index or a collation of its
 schema that the app's library does not read stops nothing: a field of such a
 type is held as <code>json</code>, compared and ordered as the JSON it came as,
-the rest is left out, the status's error naming each piece once, and the rows,
+the rest is left out, the status's error naming each piece until the
+collection is made with none left out, and the rows,
 the other collections and every write go on
 (<a href="sync.html#later-server">a server a release ahead of the app</a>).</p>
 <p>The file holds seven collections of the sync's own beside the
@@ -613,7 +614,7 @@ when the replica opens again, and the next stream seeds from its start.</p>
 <p>The browser's <code>sync</code> (<a href="sync.html">Sync</a>) is
 written apart -- this core in the browser module was 21 KB brotli more --
 and the two are held to one script: <code>integrations/sync-scenarios.json</code>,
-168 scenarios of shapes, writes, answers and server events, each step's
+179 scenarios of shapes, writes, answers and server events, each step's
 replica, queue and requests stated once and run against both. What is left
 between them is the platforms':</p>
 <ul>

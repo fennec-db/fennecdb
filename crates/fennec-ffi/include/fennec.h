@@ -224,7 +224,9 @@ int32_t fennec_sync_feed(uint64_t handle, uint32_t kind, uint64_t id, int32_t st
  * {"online":true} asks again; code, had_token and attempt the action's, or
  * the next one's while delayed. While a token is wanted the error is the
  * token's -- "the token provider failed: <why>" once failed -- whatever else
- * failed since, a stream that ended among them.
+ * failed since, a stream that ended among them. With no connection failed and
+ * no write refused, it is why the server's schema was not read, or a
+ * collection not made of it, until one is; or what one is kept without.
  */
 int32_t fennec_sync_status(uint64_t handle, char **out, size_t *out_len);
 

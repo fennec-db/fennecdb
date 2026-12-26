@@ -2786,4 +2786,19 @@ mod tests {
         w.answered("k3", after + 1);
         assert_eq!(w.races_run(), 1);
     }
+
+    /// A settled replica's file holds no write the server answered: its next
+    /// start would send it again, which no count of what is pending says.
+    #[test]
+    fn an_answered_write_left_in_the_file_fails_the_end() {
+        oracle::start(false);
+        let mut w = World::new(&Ask::default(), &Plan::default());
+        w.quiesce();
+        w.check_end().expect("a run of nothing settles");
+        let left = r#"put _sync_queue {id: 1, key: "k", label: "set tasks {title: 'x'}"}"#;
+        let left = fennec_ql::parse_one(left).expect("it parses");
+        w.client.execute(&left).expect("it is written");
+        let why = w.check_end().expect_err("the write is left");
+        assert!(why.message.contains("set tasks"), "{why:?}");
+    }
 }

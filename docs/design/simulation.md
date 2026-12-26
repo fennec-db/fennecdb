@@ -520,7 +520,10 @@ At the end, settled:
 
 - **S-end-1, liveness.** Nothing pending, the replica not failed, a stream
   open and caught up to the server's change, every shape connected, no row
-  under a temporary id, `_sync_seed` empty.
+  under a temporary id, `_sync_seed` empty, and `_sync_queue` too: an
+  answered write left in the replica's file is sent again by its next start,
+  and nothing pending says so
+  (`an_answered_write_left_in_the_file_fails_the_end`).
 - **S-end-2, convergence.** The replica's rows are the server's answer to
   the shape's query, projected to its fields.
 - **S-end-3, acknowledged writes.** Every acknowledged write reached the

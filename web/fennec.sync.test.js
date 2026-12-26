@@ -2014,6 +2014,38 @@ test('a lock taken back stays back when the write behind it is refused, and two 
   }
 });
 
+// A step of undo a document: each held the id of every row the stream had
+// brought, 425 MB of 5 000 documents, and the page ran out of memory.
+test('the undo of an insert if absent of many documents holds an id once, its rows come before its answer', opts, async () => {
+  const s = await server();
+  await s.run('create collection locks (name text @unique, owner text @hash)');
+  let answer;
+  const answered = new Promise((r) => (answer = r));
+  const db = await open(s.url, {
+    shapes: [{ collection: 'locks', key: 'name' }],
+    fetch: async (u, init) => {
+      const r = await fetch(u, init);
+      if (init?.method === 'POST') await answered;
+      return r;
+    },
+  });
+  try {
+    await db.ready();
+    const docs = Array.from({ length: 300 }, (_, i) => ({ name: `n${i}`, owner: 'w2' }));
+    const p = db.from('locks').insert(docs, { ifAbsent: true });
+    await until(() => db.local.rows('get _sync_temps count')[0].count === 0, "the server's copies");
+    const steps = JSON.parse(db.local.rows('get _sync_queue select undo')[0].undo);
+    assert.deepEqual(steps.map((st) => st.kept), steps.map((st) => st.del));
+    answer();
+    assert.equal(await p, 300);
+    assert.equal(await db.from('locks').count(), 300);
+  } finally {
+    answer();
+    db.close();
+    s.close();
+  }
+});
+
 // 1.0.0-rc.1's leader relays an answer without its body: its follower took
 // the lock for taken, and kept a row the server never had.
 test('a lock whose answer a leader relays without its body is no lock taken', opts, async () => {
@@ -4960,7 +4992,7 @@ test('a module made without collations keeps a collection of what it reads, and 
       "`names` is kept without what this client does not read of its server's schema: " +
       'the collation `tr` of `name`, the `nocase` of `name`; a release of the app with a later client reads it';
     assert.deepEqual(told, [said]);
-    assert.equal(db.status()[0].error, said, 'the status says it until the next');
+    assert.equal(db.status()[0].error, said, 'the status says it while it stands');
     await db.from('names').insert({ key: 'c', name: 'Zeynep' });
     assert.deepEqual((await db.from('names').order('key').rows()).map((r) => r.name), ['Ali', 'Çiğdem', 'Zeynep']);
     assert.equal(db.local.schemas().find((x) => x.name === 'names').fields[1].index, 'sorted');
@@ -4968,6 +5000,46 @@ test('a module made without collations keeps a collection of what it reads, and 
     db?.close();
     s.close();
   }
+});
+
+// A listing no client reads much of is a hostile server's or a broken one's:
+// each piece tried in turn, 100 000 indexes held the page's thread four minutes.
+test("a listing's pieces are tried a thousand at most, fields declared alike once, and the rest are left out", opts, async () => {
+  const of = async (fields) => {
+    const local = await Fennec.open(wasm);
+    const run = local.run;
+    let tries = 0;
+    local.run = function (q, ...more) {
+      if (q.startsWith('create collection _sync_reads')) tries++;
+      return run.call(this, q, ...more);
+    };
+    const told = [];
+    const db = await sync({
+      url: 'http://127.0.0.1:1',
+      local,
+      leader: false,
+      shapes: [{ collection: 'tasks', key: 'f0' }],
+      onError: (e) => told.push(e.message),
+      fetch: async (u, init) => (String(u).endsWith('/collections') ? Response.json([{ name: 'tasks', fields }]) : streamOf(init.signal, [])),
+    });
+    try {
+      await until(() => told.length, 'the collection made', 60_000);
+      return [tries, told[0], local.describe().collections.find((c) => c.name === 'tasks').fields];
+    } finally {
+      db.close();
+      local.close();
+    }
+  };
+  const field = (i, more) => ({ name: `f${i}`, type: 'text', index: null, required: false, collate: 'de', ...more });
+  const [once, , alike] = await of(Array.from({ length: 600 }, (_, i) => field(i)));
+  assert.ok(once < 10, `${once} tries for fields declared alike`);
+  assert.equal(alike[599].collate, 'und');
+  // Two tries a field, but for what the first says of them all.
+  const face = (i) => ({ name: `f${i}`, type: 'vector<4>', index: `hnsw(l2, m=16, ef_search=${i + 1}, prune=${i})`, required: false });
+  const [tries, told, made] = await of(Array.from({ length: 600 }, (_, i) => face(i)));
+  assert.equal(tries, 1000);
+  assert.match(told, /schema: the setting `prune=0` of `f0`'s index, .*`prune=19` of `f19`'s index, and 682 more; a release of the app/);
+  assert.deepEqual([9, 497, 599].map((i) => made[i].index.ef_search), [10, 498, 100]);
 });
 
 test('sync opens the full module by default, and the module it is given', { ...opts, skip: skip || (liteWasm ? false : 'no web/fennec-lite.wasm (make wasm-lite)') }, async () => {
