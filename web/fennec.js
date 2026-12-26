@@ -3480,6 +3480,7 @@ export class FennecSync {
       return;
     }
     if (!this.#leader) return;
+    if (this.#unsure) this.#schemas().catch((e) => this.#told(e));
     this.#pump().catch((e) => this.#told(e));
     if (this.#paused || (this.#flushing && this.#queue.length)) return;
     for (const s of this.#shapes.values()) this.#connect(s);
@@ -3686,24 +3687,42 @@ export class FennecSync {
   }
 
   /**
+   * Whether the listing is asked for once more: a seed landed since a shape's
+   * collection was made of one, and says nothing of a change of the schema
+   * that came between the two. Once for every such shape, when no seed is on
+   * its way that would leave another unsure (the core's `Sync::look`).
+   */
+  get #unsure() {
+    const shapes = [...this.#shapes.values()];
+    return shapes.some((s) => s.unsure) && !shapes.some((s) => s.stream && (s.fresh || !s.seeded));
+  }
+
+  /**
    * The server's collections, made in the replica as it declares them --
    * field order is part of the record encoding, and rows cannot be decoded
-   * if the two drift -- and made again when its schema changed.
+   * if the two drift -- and made again when its schema changed. Each answer
+   * serves the shapes that wanted it as it was asked for.
    */
   async #schemas() {
     if (this.#schemaBusy || this.#schemaWaiting || this.#paused) return;
     this.#schemaBusy = true;
+    // A tab that follows compares nothing: its rows are its leader's, which asks.
+    for (const s of this.#shapes.values()) s.asked = !s.made || s.rebuild || (s.unsure && this.#leader);
     const carried = this.#carried();
     const [status, , body] = await this.#call('GET', '/collections', null, {});
-    this.#schemaBusy = false;
     if (this.#closed) return;
     this.#answered(status, carried);
-    // Refused for a token since replaced, it is asked again with that one.
-    if (status === 401) return this.#tokenRefused(said(body).code, carried) || this.#kick();
+    if (status === 401) {
+      this.#schemaBusy = false;
+      // Refused for a token since replaced, it is asked again with that one.
+      return this.#tokenRefused(said(body).code, carried) || this.#kick();
+    }
     const news = [];
     try {
       if (status < 200 || status > 299) throw new FennecError(`could not read the server's collections: ${why(status, body)}`);
       await this.#make(JSON.parse(body), news);
+      // Answered now, where no stream is opened after it to say so.
+      if (this.#schemaAttempt) this.#clearConnectionFault();
       this.#schemaAttempt = 0;
     } catch (e) {
       const s = said(body);
@@ -3715,6 +3734,7 @@ export class FennecSync {
         this.#kick();
       });
     }
+    this.#schemaBusy = false;
     if (this.#closed) return;
     this.#news(news);
     // A tab that follows can hold its rows now (`#onRelay`).
@@ -3722,17 +3742,15 @@ export class FennecSync {
     this.#kick();
   }
 
-  /** Every collection to be made, each alone: the first refusal is thrown after the others are made. */
+  /** Every shape that wanted the listing held to it, each alone: the first refusal is thrown after the others are made. */
   async #make(all, news) {
     let failed = null;
     for (const s of this.#shapes.values()) {
-      if (s.made && !s.rebuild) continue;
+      if (!s.asked) continue;
       try {
         const schema = all.find((x) => x?.name === s.collection);
         if (!schema) throw new FennecError(`the server has no \`${s.collection}\` collection`);
-        const again = s.rebuild;
-        await this.#remake(s, schema, news);
-        if (again) this.#relay({ t: 'schema', c: s.collection, s: schema });
+        if (await this.#remake(s, schema, news)) this.#relay({ t: 'schema', c: s.collection, s: schema });
       } catch (e) {
         failed ??= e;
       }
@@ -3748,23 +3766,51 @@ export class FennecSync {
 
   /**
    * `shape`'s collection made as `schema` says: anew, or again over the one
-   * the replica holds -- its rows kept in the fields that are left, so it
-   * reads as it did until the seed writes the shape over it, and the rows of
-   * writes not yet answered stay as a seed keeps them. A field of another
-   * type now, and a row with no value for one now `required`, the module
-   * refuses: they come with the seed.
+   * the replica holds, which it answers -- its rows kept in the fields that
+   * are left, so it reads as it did until the seed writes the shape over it,
+   * and the rows of writes not yet answered stay as a seed keeps them. A field
+   * of another type now, and a row with no value for one now `required`, the
+   * module refuses: they come with the seed. A schema that makes what it was
+   * made of leaves it as it is.
+   *
+   * Where no change said so (`told`), the listing alone says the schema is
+   * another, and the shape is sent whole again. A server that lists it in two
+   * ways by turns is asked again after the backoff each second time in a row,
+   * the stream open meanwhile (the core's `Sync::make`).
    */
-  async #remake(s, schema, news) {
+  async #remake(s, schema, news, told = s.rebuild) {
     const c = s.collection;
     const made = () => this.#local.schemas().find((x) => x.name === c);
     const types = (x) => new Map(x.fields.map((f) => [f.name, f.type]));
     const had = made();
+    // A listing asked for before this one came is from before it.
+    s.asked = false;
+    const same = !!had && !!s.text && (s.text === schemaDDL(schema) || s.text === schemaDDL(schema, this.#reads));
+    if (had && !same && !told && ++s.differed % 2 === 0) {
+      this.#schemaAttempt = s.differed / 2 - 1;
+      throw new FennecError(`\`${c}\` is asked for again after a wait: the server lists its schema otherwise from one answer to the next`);
+    }
+    // The code's schema checked again: the server's changed under it.
+    const check = () => {
+      const d = declared.get(this);
+      if (d) checked(this.#remote, d, 'follow').catch((e) => this.#told(e));
+    };
+    if (same) {
+      Object.assign(s, { rebuild: false, unsure: false, differed: 0 });
+      if (told) check();
+      return false;
+    }
     const held = had ? this.#local.run(`get ${c}`).rows ?? [] : [];
-    const text = this.#create(schema, !!had, news);
+    s.text = this.#create(s, schema, !!had, news);
+    if (had) {
+      this.#cancel(s);
+      s.rebuild = s.fresh = true;
+    }
+    s.unsure = false;
     const has = made();
     const is = types(has);
     s.apart = apartIn(has);
-    s.collated = text.includes(' collate ');
+    s.collated = s.text.includes(' collate ');
     s.fields = new Set(is.keys());
     if (had) {
       const was = types(had);
@@ -3773,14 +3819,13 @@ export class FennecSync {
         .map((r) => Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== null && (k === 'id' || was.get(k) === is.get(k)))))
         .filter((r) => needed.every((k) => k in r));
       await this.#putRows(s, rows);
-      // The code's schema checked again: the server's changed under it.
-      const d = declared.get(this);
-      if (d) checked(this.#remote, d, 'follow').catch((e) => this.#told(e));
+      check();
     }
     s.made = true;
     s.rebuild = false;
     this.#touch();
     this.#persistSoon();
+    return !!had;
   }
 
   /**
@@ -3788,36 +3833,21 @@ export class FennecSync {
    * `had`: refused, the replica and its store keep what they hold, which a
    * drop of its own had taken from a page a release behind its server. As it
    * is listed, whole; only where the module refuses that, of the pieces it
-   * takes (`schemaDDL`), each asked by making it in a block put back, since a
-   * module built without a feature refuses its words as they run. Answers the
-   * text, `news` told what it leaves out.
+   * takes (`schemaDDL`, `#reads`). Answers the text, `news` told what it
+   * leaves out.
+   *
+   * Over one the replica `had`, the shape is kept as one to be sent from
+   * change 0: its rows are whole again once the next seed lands, and a page
+   * that ended before that went on from a cursor they are not of.
    */
-  #create(schema, had, news) {
+  #create(s, schema, had, news) {
     const c = schema.name;
-    const run = (kept, ...texts) => {
-      block(this.#local, 0);
-      try {
-        for (const text of texts) this.#local.run(text);
-        block(this.#local, kept ? 1 : 2);
-      } catch (e) {
-        block(this.#local, 2);
-        throw e;
-      }
-      return texts.at(-1);
-    };
-    const drop = had ? [`drop collection ${c}`] : [];
+    const before = had ? [`drop collection ${c}`, [PUT_SHAPE, [s.row, c, s.fingerprint, 0, s.seeded]]] : [];
     try {
-      return run(true, ...drop, schemaDDL(schema));
+      return this.#block(true, ...before, schemaDDL(schema));
     } catch {
       const left = [];
-      const reads = (lines) => {
-        try {
-          return !!run(false, `create collection _sync_reads (${lines})`);
-        } catch {
-          return false;
-        }
-      };
-      const text = run(true, ...drop, schemaDDL(schema, reads, left));
+      const text = this.#block(true, ...before, schemaDDL(schema, this.#reads, left));
       if (left.length) {
         news.push(
           `\`${c}\` is kept without what this client does not read of its server's schema: ` +
@@ -3827,6 +3857,32 @@ export class FennecSync {
       return text;
     }
   }
+
+  /** Statements, a text or `[text, params]` each, run in a block, put back where one is refused or it is not to be `kept`; answers the last. */
+  #block(kept, ...run) {
+    block(this.#local, 0);
+    try {
+      for (const q of run) this.#local.run(...[q].flat());
+      block(this.#local, kept ? 1 : 2);
+    } catch (e) {
+      block(this.#local, 2);
+      throw e;
+    }
+    return run.at(-1);
+  }
+
+  /**
+   * Whether the module takes a collection of `lines`, asked by making one in a
+   * block put back: a module built without a feature refuses its words only as
+   * they run.
+   */
+  #reads = (lines) => {
+    try {
+      return !!this.#block(false, `create collection _sync_reads (${lines})`);
+    } catch {
+      return false;
+    }
+  };
 
   /**
    * The server's schema is not the replica's: a change said so, or rows came
@@ -3842,6 +3898,8 @@ export class FennecSync {
   #refresh(s, name) {
     this.#cancel(s);
     s.rebuild = true;
+    // A listing under way was asked for before this change.
+    s.asked = s.unsure = false;
     if (s.fresh) {
       const why = name != null ? `its rows name \`${name}\`, which the server did not list` : 'its schema changed again before its rows came';
       const e = new FennecError(`\`${s.collection}\` is asked for again after a wait: ${why}`);
@@ -4135,6 +4193,7 @@ export class FennecSync {
     s.cursor = seq;
     s.history = seedHistory(last);
     s.seeded = true;
+    s.unsure ||= s.fresh;
     s.fresh = false;
     this.#afterApply(s, true);
     return true;
@@ -4350,9 +4409,13 @@ export class FennecSync {
     }
   }
 
-  /** The cursor kept beside the rows it stands for: in their block where `saved`. */
+  /**
+   * The cursor kept beside the rows it stands for: in their block where
+   * `saved`, and as `#create` left it where the collection was made again as
+   * a change's rows waited for a collation's data.
+   */
   #afterApply(s, saved = false) {
-    if (!saved) this.#local.run(PUT_SHAPE, [s.row, s.collection, s.fingerprint, s.cursor, s.seeded]);
+    if (!saved && !s.fresh) this.#local.run(PUT_SHAPE, [s.row, s.collection, s.fingerprint, s.cursor, s.seeded]);
     s.error = null;
     this.#touch();
     this.#persistSoon();
@@ -4914,6 +4977,7 @@ export class FennecSync {
   async #onEvent(s, ev) {
     if (ev.name === 'seed') {
       if (await this.#seedPart(s, ev.data)) this.#relay({ t: 'seed', c: s.collection, data: ev.data });
+      if (this.#unsure) this.#kick();
     } else if (ev.name === 'change') {
       const msg = ev.data ? JSON.parse(ev.data) : {};
       if (s.seeded && (await this.#applyChange(s, msg))) this.#relay({ t: 'change', c: s.collection, ...msg });
@@ -5023,7 +5087,7 @@ export class FennecSync {
     if (!s) return;
     if (msg.t === 'schema') {
       const news = [];
-      await this.#remake(s, msg.s, news);
+      await this.#remake(s, msg.s, news, true);
       return this.#news(news);
     }
     // The leader's rows come before the tab's own `GET /collections` does:
@@ -5253,6 +5317,14 @@ function normalizeShape(spec, url) {
     collated: false,
     rebuild: false,
     fresh: false,
+    // What its collection was made of (`#create`), '' for one held as the page opened.
+    text: '',
+    // A seed landed since the listing its collection was made of was read (`#unsure`).
+    unsure: false,
+    // It wanted the listing under way as that was asked for (`#schemas`).
+    asked: false,
+    // The comparisons in a row that differed (`#remake`).
+    differed: 0,
     // A seed in parts under way: its change and its parts' texts (`#seedPart`).
     parts: null,
     // A landing of parts the page ended half way, found as it opened (`start`).

@@ -295,23 +295,42 @@ pub fn encode(s: &str, out: &mut String) {
     }
 }
 
-/// The `create collection` this library makes of a schema of `GET
-/// /collections`, and what of the schema it does not read, a piece in words
-/// each: nothing of what a server of its release or an earlier one lists.
+/// What this library makes of a schema of `GET /collections` ([`read`]).
+pub struct Read {
+    /// The `create collection` it makes, and its text: two listings that
+    /// make one text say the same of the collection to this library.
+    pub create: Statement,
+    pub text: String,
+    /// What of the schema it does not read, a piece in words each: nothing
+    /// of what a server of its release or an earlier one lists.
+    pub unread: Vec<String>,
+}
+
+/// The collection this library makes of a schema of `GET /collections`.
 ///
 /// An app's replica is upgraded with the app, after its server, and one word
 /// of a listing it did not read stopped every shape's stream and every write
 /// for good. So the listing is read as it is ([`schema_ddl`]), whole, and
 /// only where that is refused a piece at a time ([`ddl`]).
-pub fn read(schema: &Value) -> Result<(Statement, Vec<String>)> {
-    if let Ok(listed) = fennec_ql::parse_listed(&schema_ddl(schema)?) {
-        return Ok((listed, Vec::new()));
+pub fn read(schema: &Value) -> Result<Read> {
+    let text = schema_ddl(schema)?;
+    if let Ok(create) = fennec_ql::parse_listed(&text) {
+        let unread = Vec::new();
+        return Ok(Read {
+            create,
+            text,
+            unread,
+        });
     }
     let reads =
         |lines: &str| fennec_ql::parse_listed(&format!("create collection t ({lines})")).is_ok();
     let mut unread = Vec::new();
-    let made = ddl(schema, &reads, &mut unread)?;
-    Ok((fennec_ql::parse_listed(&made)?, unread))
+    let text = ddl(schema, &reads, &mut unread)?;
+    Ok(Read {
+        create: fennec_ql::parse_listed(&text)?,
+        text,
+        unread,
+    })
 }
 
 /// `create collection if not exists` text from a schema of `GET
@@ -672,12 +691,12 @@ mod tests {
     /// leaves out, in words.
     fn made(fields: &str, indexes: &str) -> (String, Vec<String>) {
         let s = format!(r#"{{"name":"t","fields":[{fields}],"indexes":[{indexes}]}}"#);
-        let (create, unread) = read(&json::parse_json(&s).unwrap()).unwrap();
-        let Statement::CreateCollection { schema, .. } = create else {
-            panic!("{create:?}");
+        let read = read(&json::parse_json(&s).unwrap()).unwrap();
+        let Statement::CreateCollection { schema, .. } = read.create else {
+            panic!("{:?}", read.create);
         };
         let text = fennec_core::declared::create(&schema).join("; ");
-        (text, unread)
+        (text, read.unread)
     }
 
     /// A later server's listing is read a piece at a time, each kept that
@@ -798,7 +817,7 @@ mod tests {
         );
         // What no text makes of it is refused, in the parser's words.
         let twice = r#"{"name":"t","fields":[{"name":"a","type":"text"},{"name":"a","type":"x"}]}"#;
-        let e = read(&json::parse_json(twice).unwrap()).unwrap_err();
+        let e = read(&json::parse_json(twice).unwrap()).err().unwrap();
         assert!(e.to_string().contains("duplicate field `a`"), "{e}");
     }
 }

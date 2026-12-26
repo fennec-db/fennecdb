@@ -2199,7 +2199,8 @@
         {"do": "seed", "seq": 4, "rows": [
           {"due": "12.50", "face": [0.1, 0.25], "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
           {"due": null, "id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}], "expect": {
-          "rows": {"tasks": [{"id": 1, "due": "12.50", "face": [0.1, 0.25]}, {"id": 2, "due": null}]}, "ready": true, "requests": [], "streams": []}},
+          "rows": {"tasks": [{"id": 1, "due": "12.50", "face": [0.1, 0.25]}, {"id": 2, "due": null}]}, "ready": true,
+          "requests": [{"path": "/collections"}], "streams": []}},
         {"do": "write", "write": {"update": "tasks", "set": {"due": "9.75"}, "where": {"key": "b"}}, "expect": {
           "rows": {"tasks": [{"id": 1}, {"id": 2, "due": "9.75"}]}, "requests": [{"body": [{"params": ["9.75", "b"]}]}]}},
         {"do": "answer", "status": 200, "seq": 6},
@@ -2487,7 +2488,271 @@
           "streams": [{"path": "/tasks/changes", "auth": "Bearer t1"}]}},
         {"do": "answer", "status": 200, "seq": 5, "expect": {"pending": 0, "requests": []}},
         {"do": "seed", "seq": 4, "rows": [{"id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"}], "expect": {
-          "requests": [], "streams": [], "waits": [], "rows": {"tasks": [{"id": 1, "title": "one"}]}, "ready": true}}
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [], "rows": {"tasks": [{"id": 1, "title": "one"}]}, "ready": true}}
+      ]
+    },
+    {
+      "name": "a schema that changed again between the listing and the stream is found once the seed landed, the listing asked for once more",
+      "covers": "native-and-sync.md#unsure-of-its-schema: a seed says nothing of the schema, so the second statement of a migration left the replica without its index until the next change; a start, a seed, a change and a restart ask nothing more, nor does a listing that says the same",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start", "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}, {"path": "/notes/changes"}]}},
+        {"do": "seed", "seq": 3, "rows": "@open", "expect": {"requests": [], "streams": []}},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}], "expect": {"requests": [], "streams": [], "ready": true}},
+        {"do": "change", "seq": 4, "puts": [{"id": 2, "key": "b", "priority": 6, "status": "open", "title": "two"}], "dels": [], "expect": {"requests": [], "streams": []}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "due", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 5, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}]}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=1.2, b=0.75)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "due", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "seed", "seq": 6, "rows": [
+          {"due": 9, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
+          {"due": null, "id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}], "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [], "status_error": null, "ready": true,
+          "rows": {"tasks": [{"id": 1, "due": 9}, {"id": 2, "due": null}], "notes": [{"id": 1}]}}},
+        {"do": "seed", "seq": 6, "rows": [
+          {"due": 9, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
+          {"due": null, "id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}], "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": [], "ready": true,
+          "reads": {"get tasks match title 'two' select id, due": [{"id": 2, "due": null}]}}},
+        {"do": "change", "seq": 7, "puts": [{"due": 3, "id": 2, "key": "b", "priority": 6, "status": "open", "title": "two"}], "dels": [], "expect": {
+          "requests": [], "streams": [], "rows": {"tasks": [{"id": 1}, {"id": 2, "due": 3}]}}},
+        {"do": "restart", "expect": {
+          "requests": [], "streams": [{"path": "/tasks/changes?since=7"}, {"path": "/notes/changes?since=3"}],
+          "reads": {"get tasks match title 'two' select id, due": [{"id": 2, "due": 3}]}}}
+      ]
+    },
+    {
+      "name": "shapes made again have the listing asked for once, after the last of their seeds, one whose stream waits holding back no other",
+      "covers": "native-and-sync.md#unsure-of-its-schema: a replica of twenty shapes asks once and not twenty times",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "due", "type": "int", "index": null, "required": false}]},
+          {"name": "notes", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "body", "type": "text", "index": null, "required": false},
+            {"name": "stars", "type": "int", "index": null, "required": false}]}]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}]}},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [], "dels": [], "schema": true, "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/notes/changes"}]}},
+        {"do": "seed", "seq": 5, "rows": [
+          {"due": 9, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
+          {"due": null, "id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}], "expect": {"requests": [], "streams": []}},
+        {"do": "seed", "shape": 1, "seq": 5, "rows": [{"body": "red fox", "id": 1, "key": "n", "stars": 3}], "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [], "ready": true}},
+        {"do": "change", "shape": 1, "seq": 6, "puts": [{"body": "red fox", "id": 1, "key": "n", "stars": 4}], "dels": [], "expect": {"requests": [], "streams": [], "rows": {"notes": [{"id": 1, "stars": 4}]}}},
+        {"do": "stream_status", "status": 503, "body": {"error": "moving"}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=1.2, b=0.75)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "due", "type": "int", "index": null, "required": false}]},
+          {"name": "notes", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "body", "type": "text", "index": null, "required": false}]}]},
+        {"do": "change", "shape": 1, "seq": 7, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/notes/changes"}], "waits": [[250, 325]]}},
+        {"do": "change", "seq": 7, "puts": [], "dels": [], "schema": true, "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}]}},
+        {"do": "seed", "seq": 7, "rows": [
+          {"due": 9, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
+          {"due": null, "id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}], "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": []}},
+        {"do": "fire", "expect": {"requests": [], "streams": [{"path": "/notes/changes"}], "waits": [[20000, 20000]]}},
+        {"do": "seed", "shape": 1, "seq": 7, "rows": [{"body": "red fox", "id": 1, "key": "n"}], "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [], "ready": true}}
+      ]
+    },
+    {
+      "name": "the listing asked for once more and not answered holds up no stream and no write, and is asked for again as the first is",
+      "covers": "native-and-sync.md#unsure-of-its-schema: a 503 waits its retry_after, a 401 the token, no answer the backoff, the replica online meanwhile; the status's error goes with the answer that comes",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "due", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}]}},
+        {"do": "schema_status", "status": 503, "body": {"error": "the tenant is moving", "retry_after": 2}},
+        {"do": "seed", "seq": 4, "rows": [
+          {"due": 9, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
+          {"due": null, "id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}], "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": [[2000, 2600]], "ready": true,
+          "status_error": "could not read the server's collections: the tenant is moving"}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {"pending": 1, "requests": [{"method": "POST", "path": "/query"}]}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {"pending": 0, "requests": []}},
+        {"do": "change", "seq": 6, "puts": [{"due": 4, "id": 2, "key": "b", "priority": 6, "status": "open", "title": "two"}], "dels": [], "expect": {
+          "requests": [], "streams": [], "rows": {"tasks": [{"id": 1}, {"id": 2, "due": 4}]}}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=1.2, b=0.75)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "due", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "fire", "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [], "status_error": null}},
+        {"do": "schema_status", "status": 401, "body": {"error": "unauthorized"}},
+        {"do": "seed", "seq": 6, "rows": [
+          {"due": 9, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
+          {"due": null, "id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}], "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": [], "token_asked": true, "ready": true}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "brown bear"}]}, "expect": {"pending": 1, "requests": []}},
+        {"do": "net", "up": false},
+        {"do": "token", "token": "t1", "expect": {
+          "requests": [{"method": "GET", "path": "/collections", "auth": "Bearer t1"}, {"method": "POST", "auth": "Bearer t1"}], "streams": [], "waits": [[250, 325]],
+          "status_error": "could not read the server's collections"}},
+        {"do": "answer", "status": 200, "seq": 7, "expect": {"pending": 0, "requests": []}},
+        {"do": "net", "up": true},
+        {"do": "fire", "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": [], "status_error": null,
+          "reads": {"get tasks match title 'two' select id": [{"id": 2}]}}},
+        {"do": "change", "seq": 8, "puts": [], "dels": [1], "expect": {"requests": [], "streams": [], "rows": {"tasks": [{"id": 2}]}}}
+      ]
+    },
+    {
+      "name": "a server that lists a schema in two ways by turns is asked after a wait from the second time, the stream open meanwhile",
+      "covers": "native-and-sync.md#unsure-of-its-schema: two nodes of a rolling upgrade behind one address; each collection made again of a comparison is a whole seed, so every second one waits the backoff, the status saying why, and a listing that says the same ends the row",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=1.2, b=0.75)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}]}},
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "seed", "seq": 4, "rows": "@open", "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [], "status_error": null}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=1.2, b=0.75)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "seed", "seq": 4, "rows": "@open", "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": [[250, 325]], "ready": true,
+          "status_error": "`tasks` is asked for again after a wait: the server lists its schema otherwise from one answer to the next"}},
+        {"do": "change", "seq": 5, "puts": [{"id": 2, "key": "b", "priority": 7, "status": "open", "title": "two"}], "dels": [], "expect": {
+          "requests": [], "streams": [], "rows": {"tasks": [{"id": 1}, {"id": 2, "priority": 7}]}}},
+        {"do": "fire", "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [], "status_error": null}},
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "seed", "seq": 5, "rows": "@open", "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": [[500, 650]], "status_error": "`tasks` is asked for again after a wait: the server lists its schema otherwise from one answer to the next"}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=1.2, b=0.75)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "fire", "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": [], "status_error": null, "reads": {"get tasks match title 'two' select id": [{"id": 2}]}}},
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "change", "seq": 6, "puts": [], "dels": [], "schema": true, "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}]}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=1.2, b=0.75)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "seed", "seq": 6, "rows": "@open", "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": []}},
+        {"do": "seed", "seq": 6, "rows": "@open", "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [], "waits": []}}
+      ]
+    },
+    {
+      "name": "a replica opened again before the rows of a collection made again came asks for all of them",
+      "covers": "native-and-sync.md#unsure-of-its-schema: a field of another type now holds nothing until the seed, and the cursor held is past the change that made it so: resumed from it, the replica was sent none of them again",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=1.2, b=0.75)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}]}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=1.2, b=0.75)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "float", "index": null, "required": false}]}, "@notes"]},
+        {"do": "seed", "seq": 5, "rows": "@open", "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "ready": true,
+          "rows": {"tasks": [{"id": 1, "priority": null, "title": "one"}, {"id": 2, "priority": null, "title": "two"}]}}},
+        {"do": "restart", "expect": {
+          "requests": [], "streams": [{"path": "/tasks/changes?since=0"}, {"path": "/notes/changes?since=3"}], "ready": true,
+          "rows": {"tasks": [{"id": 1, "priority": null, "title": "one"}, {"id": 2, "priority": null, "title": "two"}]}}},
+        {"do": "seed", "seq": 5, "rows": "@open", "expect": {
+          "streams": [], "waits": [], "rows": {"tasks": [{"id": 1, "priority": 1}, {"id": 2, "priority": 5}]}}},
+        {"do": "restart", "expect": {
+          "requests": [], "streams": [{"path": "/tasks/changes?since=5"}, {"path": "/notes/changes?since=3"}]}}
+      ]
+    },
+    {
+      "name": "a listing asked for before a change said the schema changed is not read for it: it is asked for again",
+      "covers": "native-and-sync.md#unsure-of-its-schema: made of the listing under way, the collection was the one the change had just replaced",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema_status", "status": 200, "body": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "due", "type": "int", "index": null, "required": false}]}, "@notes"], "held": true},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "due", "type": "int", "index": null, "required": false}]},
+          {"name": "notes", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "body", "type": "text", "index": "text(k1=1.2, b=0.75)", "required": false}]}]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": []}},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [], "dels": [], "schema": true, "expect": {"requests": [], "streams": []}},
+        {"do": "release", "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}, {"path": "/notes/changes"}]}},
+        {"do": "seed", "shape": 1, "seq": 5, "rows": [{"body": "red fox", "id": 1, "key": "n"}], "expect": {
+          "requests": [], "streams": [], "reads": {"get notes match body 'fox' select id": [{"id": 1}]}}},
+        {"do": "seed", "seq": 5, "rows": [
+          {"due": 9, "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
+          {"due": null, "id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}], "expect": {"requests": [{"method": "GET", "path": "/collections"}], "streams": [], "ready": true}}
       ]
     },
     {
