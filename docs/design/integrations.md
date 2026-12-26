@@ -371,7 +371,19 @@ run against a server that says more, and these read it as something else.
   run's `outcome`, a quota and a refusal's `kind` are handed on as they came,
   one an SDK does not know too, and each doc comment says that later releases
   may add to it, as `code`'s did alone: a C# `switch` written from the three an
-  event's named threw at a fourth.
+  event's named threw at a fourth. So is the `outcome` an error names, which
+  JavaScript's and Python's have as a member: both passed over any word but
+  `unknown`, and with it the `seq` that says where the write left the database.
+  Go and .NET tell that one word by the error's code, `outcome_unknown`; over
+  another it is the status's, `http_500`. Two words do not arrive. JavaScript's
+  `subscribe` passes over an event it does not know, since it hands a caller a
+  seed or a change, and an `else` written for the two would take a third for
+  the second. And on the JVM a 401's code may be missing: `HttpURLConnection`
+  keeps no body of a 401 whose request went with its length fixed, as
+  `FennecRemote` sends what must not run twice, a text with no idempotency key.
+  The status is 401 there and `errorCode` null. Rejected: asking once more for
+  the body. The server refuses that as well, and makes each refusal in a row
+  wait longer, so that five expired calls took 26 s where they take 3.
 - **An aggregate a release does not know is read with `rows()`.** A builder
   knows one by the engine's ten names and takes any other call for a value of
   each row, so `first()` over a later server's, written through `expr()`, asks

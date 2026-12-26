@@ -1546,7 +1546,8 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * a `seed` first, the whole shape, then each `change` as it lands. A
    * stream that ends is opened again and seeds again; one refused or ended
    * for its token (a `FennecError` of status 401 to `onError`, as the server
-   * ends one at its token's `exp`) is not. Returns the function that stops it.
+   * ends one at its token's `exp`) is not. An event of a kind this release
+   * does not know is passed over. Returns the function that stops it.
    */
   subscribe<K extends keyof S & string>(
     collection: K,
