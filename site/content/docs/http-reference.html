@@ -219,7 +219,7 @@ server's answers.</p>
 <table>
 <thead><tr><th></th><th>What</th></tr></thead>
 <tbody>
-<tr><td><b>May change without notice</b></td><td>a new route; a new optional parameter, header or body field; a new field or header in an answer, or one made always present; a status for a new case, or a status folded into its range (<code>200</code> into <code>2XX</code>); a request type taking more (a value, a longer list, another form, <code>int32</code> to <code>int64</code>); a flag a route needed no longer needed; a token or a scope no longer asked; the words of a refusal's <code>error</code>, a description, the order of an object's fields. A client ignores what it does not know and reads a refusal by its status.</td></tr>
+<tr><td><b>May change without notice</b></td><td>a new route; a new optional parameter, header or body field; a new field or header in an answer, or one made always present; a new value where an answer names one of several: a field's type, an index's kind, a refusal's <code>code</code> or <code>quota</code>, a plan's refusal <code>kind</code>, a run's or a write's <code>outcome</code>, a stream's event, an <code>op</code> of <a href="#changes"><code>/_changes</code></a>; a status for a new case, or a status folded into its range (<code>200</code> into <code>2XX</code>); a request type taking more (a value, a longer list, another form, <code>int32</code> to <code>int64</code>); a flag a route needed no longer needed; a token or a scope no longer asked; the words of a refusal's <code>error</code>, a description, the order of an object's fields. A client ignores what it does not know and reads a refusal by its status.</td></tr>
 <tr><td><b>Announced first</b></td><td>a route removed or moved, its <code>operationId</code> or a path parameter renamed, or a flag added to what serves it (<code>x-fennec-flag</code>); a parameter or body field removed or made required; a request type taking less, or its <code>pattern</code> changed at all; a documented status, answer field or header removed, one no longer always present, or a field's or header's type changed; a token or a scope asked where none was, or a security scheme defined otherwise; what a parameter left out means. Each is made on purpose, named with its reason, and moves the document's <code>info.version</code>, a whole number, forward.</td></tr>
 </tbody>
 </table>
@@ -1361,7 +1361,10 @@ all, one JSON object a line, from any write the server still keeps.</p>
   server starts.</li>
   <li><code>op</code> is <code>put</code>, <code>del</code>,
   <code>create</code>, <code>alter</code> or <code>drop</code>; a put
-  carries the document as it was written, as JSON writes a row.</li>
+  carries the document as it was written, as JSON writes a row. An
+  <code>alter</code> changes rows and names none, and a later release may
+  write another <code>op</code>: at either, a copy reads that collection
+  again.</li>
   <li><code>at</code> is when the write was appended, in milliseconds since
   the epoch. On a replica, and a replica of one, it is when the primary
   appended it, by the primary's clock; a promoted replica times its own

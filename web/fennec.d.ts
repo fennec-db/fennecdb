@@ -21,6 +21,10 @@
 //
 //     import type { FennecSchema } from './fennec-schema.js';
 //     const db = await Fennec.open<FennecSchema>('./fennec.wasm');
+//
+// These only grow in 1.x. A union an answer holds (`ShapeEvent`, `BatchItem`,
+// `IndexDescription`) may gain a case, and an answer a member: test an
+// event's `type`, and give a switch a `default`.
 
 /** A `timestamp` field. ISO-8601 text when read; Date/number on write. */
 export type Timestamp = string & { readonly __fennec: 'timestamp' };

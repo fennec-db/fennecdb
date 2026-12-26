@@ -864,6 +864,11 @@ integrations/openapi/` against the last tag shows each operation added
 and each newly `deprecated`, with its `x-fennec-sunset`. A deprecated route
 is removed no sooner than its sunset, in a release whose notes say so.
 
+**And every floor it raised.** A minor may raise the oldest iOS, macOS,
+Android, glibc, Swift, Kotlin or Dart it builds for
+(`docs/design/compatibility.md`, *Not frozen*), and its notes name each: an app
+under the new floor stays on the release before.
+
 **Every reader upgrades before any primary.** Across two releases, every
 binary that reads a file or a stream -- a replica, a standby, an archiver,
 a router, a node, the `fennec` that verifies and restores -- runs the new
