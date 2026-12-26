@@ -317,8 +317,9 @@ type ChildKey<C extends Fields> = keyof Row<C> & string;
 /**
  * The widened type accepted in write position, or a `param()` holding one. A
  * number's place takes a `bigint`, sent as every digit of its int, to a
- * server and to the module alike, and refused past 64 bits; an answer's ints
- * are JavaScript's numbers either way.
+ * server and to the module alike, and refused past 64 bits, or as the
+ * `toJSON` an app gave the type writes it; an answer's ints are JavaScript's
+ * numbers either way.
  */
 export type Writable<T> = Plain<T> | Param<Plain<T>>;
 

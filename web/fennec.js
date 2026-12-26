@@ -42,6 +42,7 @@ import {
   kindOf,
   nameOf,
   namedIn,
+  normalize,
   notText,
   only,
   plain,
@@ -514,9 +515,7 @@ export class Fennec {
     } catch {
       text = ` ${jsonOf(json, true)}`;
     }
-    const was = bigs;
     if (!parsed) written(json, 'value');
-    if (bigs !== was && text[0] !== ' ') text = ` ${jsonOf(json, true)}`;
     const [sp, sl] = this.#write(sql);
     let pp = 0;
     let pl = 0;
@@ -1222,15 +1221,10 @@ function written(v, what, within) {
   }
 }
 
-/** The BigInts `written` met: `JSON.stringify` throws at none the app gave a `toJSON`. */
-let bigs = 0;
-
 /** One value `written` stops at; `at` its place in a list within a value (`sent`). */
 function odd(x, what, at) {
-  if (x === null || typeof x !== 'object') {
-    sent(x, what, at);
-    if (typeof x === 'bigint') bigs++;
-  } else if (Array.isArray(x)) written(x, what, true);
+  if (x === null || typeof x !== 'object') sent(x, what, at);
+  else if (Array.isArray(x)) written(x, what, true);
   else if (x instanceof Date) {
     if (Number.isNaN(x.getTime())) throw new FennecError(`${what} is an invalid Date -- did you mean 'null'?`);
   } else if (ArrayBuffer.isView(x)) {
@@ -1287,6 +1281,12 @@ function vectorsApart(params, asJson = null) {
     const typed = !Array.isArray(p);
     const list = !typed || (ArrayBuffer.isView(p) && !(p instanceof DataView)) ? p : null;
     if (!LITTLE || !list || list.length === 0) return;
+    // A typed array of BigInts is no vector: its ints, as the builder sends them.
+    if (typed && typeof list[0] === 'bigint') {
+      params = params.slice();
+      params[i] = normalize(p);
+      return;
+    }
     // A typed array's numbers pass as they are, a NaN or an infinity among
     // them, as a native binding hands its `f32`s: the module refuses a
     // vector holding one where a vector field or `near` takes it, naming the
@@ -2696,13 +2696,16 @@ function paced(res, c, ms) {
 /** A key's text, as the native core writes it: a text as it is, else its JSON. */
 const keyText = (k) => (typeof k === 'string' ? k : JSON.stringify(k));
 
-/** `d`, a BigInt its id or its shape's `key` the number a replica reads its row back by. */
+/** `d`, a BigInt its id or its shape's `key` the number a replica reads its row back by, or as the app writes one (`unsent`). */
 function numbered(d, key) {
   for (const f of [key, 'id']) {
     const v = d?.[f];
     if (typeof v !== 'bigint') continue;
-    d = { ...d, [f]: Number(v) };
-    if (BigInt(d[f]) !== v) throw new FennecError(`${f} is ${v}, which no JavaScript number holds, and a replica finds its rows by numbers`);
+    const x = sent(v, f);
+    d = { ...d, [f]: typeof x === 'bigint' ? Number(x) : x };
+    if (typeof x === 'bigint' && BigInt(d[f]) !== x) {
+      throw new FennecError(`${f} is ${v}, which no JavaScript number holds, and a replica finds its rows by numbers`);
+    }
   }
   return d;
 }

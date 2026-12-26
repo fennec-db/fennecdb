@@ -578,34 +578,28 @@ test('a whole number from 2^53 to 2^63 goes out as every digit of it, anything e
 });
 
 // `JSON.stringify` throws at a BigInt, "Do not know how to serialize a
-// BigInt", wherever it stood. Where the app gave the type a `toJSON`, as the
-// snippet everyone copies does, it went out as a text, which no int field
-// takes.
-test('a BigInt goes out as its digits, and one past 64 bits is refused before anything is sent', async (t) => {
+// BigInt", wherever it stood.
+test('a BigInt goes out as its digits, and one past 64 bits is refused before anything is sent', async () => {
   const { from, inc, raw, param, call } = await import('./builder.js');
   const { db, sent } = noted();
   const big = 2n ** 53n + 1n;
-  const params = (body) => /"params":(.*)\}$/.exec(body)[1];
-  const all = async () => {
-    const t0 = db.from('t');
-    const min = -(2n ** 63n);
-    for (const [name, run, want] of [
-      ['a text', () => db.run('put t {a: $1, b: $2, c: $3}', [5n, big, min]), '[5,9007199254740993,-9223372036854775808]'],
-      ['a document', () => db.run('put t $1', [[{ a: -5n, j: { deep: [big, 0.1, 'x', null] } }]]), '[[{"a":-5,"j":{"deep":[9007199254740993,0.1,"x",null]}}]]'],
-      // A number beside it is written as it always is.
-      ['a number beside', () => db.run('put t {a: $1}', [[big, 2 ** 60]]), '[[9007199254740993,1152921504606846976]]'],
-      ['a typed array', () => db.run('put t {a: $1}', [new BigInt64Array([1n, big])]), '[[1,9007199254740993]]'],
-      ['an insert', () => t0.insert({ a: 5n, b: big, c: new BigInt64Array([big]) }), '[5,9007199254740993,[9007199254740993]]'],
-      ['an update', () => t0.where('a', 'in', [1n, big]).update({ b: inc(big), a: inc(1n) }), '[9007199254740993,1,1,9007199254740993]'],
-      ['a condition', () => t0.where({ a: { gte: big } }).where(raw('b > ?', 7n)).where('c', param(big)).delete(), '[9007199254740993,7,9007199254740993]'],
-      ['a call', () => db.call('f', { a: 5n, b: big }), '[{"a":5,"b":9007199254740993}]'],
-      ['a batch', () => db.batch([['put t {a: $1}', [big]]]), '[9007199254740993]'],
-    ]) {
-      await run();
-      assert.equal(params(sent.pop().body), want, name);
-    }
-  };
-  await all();
+  const t0 = db.from('t');
+  const min = -(2n ** 63n);
+  for (const [name, run, want] of [
+    ['a text', () => db.run('put t {a: $1, b: $2, c: $3}', [5n, big, min]), '[5,9007199254740993,-9223372036854775808]'],
+    ['a document', () => db.run('put t $1', [[{ a: -5n, j: { deep: [big, 0.1, 'x', null] } }]]), '[[{"a":-5,"j":{"deep":[9007199254740993,0.1,"x",null]}}]]'],
+    // A number beside it is written as it always is.
+    ['a number beside', () => db.run('put t {a: $1}', [[big, 2 ** 60]]), '[[9007199254740993,1152921504606846976]]'],
+    ['a typed array', () => db.run('put t {a: $1}', [new BigInt64Array([1n, big])]), '[[1,9007199254740993]]'],
+    ['an insert', () => t0.insert({ a: 5n, b: big, c: new BigInt64Array([big]) }), '[5,9007199254740993,[9007199254740993]]'],
+    ['an update', () => t0.where('a', 'in', [1n, big]).update({ b: inc(big), a: inc(1n) }), '[9007199254740993,1,1,9007199254740993]'],
+    ['a condition', () => t0.where({ a: { gte: big } }).where(raw('b > ?', 7n)).where('c', param(big)).delete(), '[9007199254740993,7,9007199254740993]'],
+    ['a call', () => db.call('f', { a: 5n, b: big }), '[{"a":5,"b":9007199254740993}]'],
+    ['a batch', () => db.batch([['put t {a: $1}', [big]]]), '[9007199254740993]'],
+  ]) {
+    await run();
+    assert.equal(sentParams(sent.pop()), want, name);
+  }
   // Numbers where one holds it, so what a caller does with a statement's
   // parameters goes on.
   assert.deepEqual(from('t').where('a', 5n).toFennecQL()[1], [5]);
@@ -620,14 +614,45 @@ test('a BigInt goes out as its digits, and one past 64 bits is refused before an
   assert.throws(() => db.from('t').where('a', past).toFennecQL(), words('a', past));
   assert.throws(() => inc('5'), { message: 'inc() takes a number: "5"' });
   assert.equal(sent.length, 0);
-
-  // The app's own way of writing one.
-  t.after(() => delete BigInt.prototype.toJSON);
-  BigInt.prototype.toJSON = function () {
-    return this.toString();
-  };
-  await all();
 });
+
+// Up to 1.0's first candidate the one way to send a BigInt was to give the
+// type a `toJSON`, as MDN shows, so an app whose ids pass 2^53 holds what that
+// wrote: digits for it, no filter found a row of theirs, and no text field
+// took another.
+test('a BigInt goes out as the app has the type write itself', async (t) => {
+  const { inc } = await import('./builder.js');
+  const { db, sent } = noted();
+  const big = 2n ** 53n + 1n;
+  const past = 2n ** 64n;
+  t.after(() => delete BigInt.prototype.toJSON);
+  const all = async (toJSON, [five, odd, far]) => {
+    BigInt.prototype.toJSON = toJSON;
+    const t0 = db.from('t');
+    for (const [name, run, want] of [
+      ['a text', () => db.run('put t {a: $1, b: $2}', [5n, past]), `[${five},${far}]`],
+      // A number beside one goes as every digit of its int, as it always does.
+      ['a document', () => db.run('put t $1', [[{ a: 5n, j: { deep: [big, 2 ** 60] } }]]), `[[{"a":${five},"j":{"deep":[${odd},1152921504606846976]}}]]`],
+      ['a typed array', () => db.run('put t {a: $1}', [new BigInt64Array([5n, big])]), `[[${five},${odd}]]`],
+      ['an insert', () => t0.insert({ a: 5n, c: new BigInt64Array([big]) }), `[${five},[${odd}]]`],
+      ['an update', () => t0.where('a', 'in', [5n, big]).update({ b: past }), `[${far},${five},${odd}]`],
+      ['a batch', () => db.batch([['put t {a: $1}', [big]]]), `[${odd}]`],
+      // What `inc` adds is a number, whatever writes it.
+      ['an inc', () => t0.where('a', 5n).update({ b: inc(1) }), `[1,${five}]`],
+    ]) {
+      await run();
+      assert.equal(sentParams(sent.pop()), want, name);
+    }
+  };
+  await all(function () { return this.toString(); }, ['"5"', '"9007199254740993"', '"18446744073709551616"']);
+  // MDN's own, read back by a reviver.
+  await all(function () { return { $bigint: this.toString() }; }, ['{"$bigint":"5"}', '{"$bigint":"9007199254740993"}', '{"$bigint":"18446744073709551616"}']);
+  // By a number: rounded where none holds it, the app's own choice.
+  await all(function () { return Number(this); }, ['5', '9007199254740992', '18446744073709552000']);
+});
+
+/** The parameters of a request `noted` kept, as their JSON was written. */
+const sentParams = ({ body }) => /"params":(.*)\}$/.exec(body)[1];
 
 /** A client whose requests are noted and answered as a write's are. */
 function noted(opts = {}) {

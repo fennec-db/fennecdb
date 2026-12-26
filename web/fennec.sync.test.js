@@ -4119,44 +4119,39 @@ test('a BigInt goes from a replica to the server as its digits, a row made by on
   const s = await server();
   await s.run('create collection w (ref int @unique, n int, m json)');
   await s.run('create collection u (n int, m json)');
+  await s.run('create collection x (sid text @unique, n int, m json)');
   const db = await sync({
     url: s.url,
     local: await Fennec.open(wasm),
     leader: false,
-    shapes: [{ collection: 'w', key: 'ref' }, { collection: 'u' }],
+    shapes: [{ collection: 'w', key: 'ref' }, { collection: 'u' }, { collection: 'x', key: 'sid' }],
   });
   const odd = 2n ** 53n + 1n;
   const text = async (query) => (await fetch(`${s.url}/query`, { method: 'POST', body: JSON.stringify({ query }) })).text();
   const refs = async () => (await db.from('w').select('ref').order('ref').rows()).map((r) => r.ref);
   try {
     await db.ready();
-    const all = async () => {
-      await s.run('del w where true');
-      await s.run('del u where true');
-      await until(async () => (await db.from('w').count()) + (await db.from('u').count()) === 0, 'the replica emptied');
-      await db.from('w').insert({ ref: 7n, n: odd, m: { a: [odd, 5n] } });
-      await db.from('w').insert({ ref: 2n ** 60n, n: 5n });
-      await db.from('w').where('ref', 7n).update({ n: inc(odd) });
-      await db.from('w').upsert({ ref: 8n, n: 1n }, { n: 1n });
-      await db.from('w').upsert({ ref: 8n, n: 1n }, { n: odd });
-      // One the replica waits for the server on, its line walked.
-      await db.from('u').insert({ n: odd, m: [odd] });
-      // By an id of the caller's own, and taken back where the server refuses it.
-      await db.from('u').insert({ id: 40n, n: 1 });
-      await db.pushed();
-      const w = await text('get w select ref, n, m order ref');
-      assert.equal(w, '[{"ref":7,"n":18014398509481986,"m":{"a":[9007199254740993,5]}},{"ref":8,"n":9007199254740993,"m":null},{"ref":1152921504606846976,"n":5,"m":null}]');
-      assert.equal(await text('get u select n, m where id != 40'), '[{"n":9007199254740993,"m":[9007199254740993]}]');
-      // Each the server's row by now, none left beside it under an id of the replica's own.
-      await until(async () => (await db.from('w').where('id', '>=', 2 ** 52).count()) === 0, 'the server\'s rows in the place of the replica\'s');
-      assert.deepEqual(await refs(), [7, 8, 2 ** 60]);
-      await s.run('put w {ref: 9, n: 1}');
-      await s.run('put u {id: 41, n: 2}');
-      await until(async () => (await refs()).length === 4 && (await db.from('u').count()) === 3, 'the rows another client wrote');
-      await assert.rejects(db.from('u').insertNew({ id: 41n, n: 3 }), FennecError);
-      assert.deepEqual(await db.from('u').select('id', 'n').where('id', 'in', [40n, 41n]).order('id').rows(), [{ id: 40, n: 1 }, { id: 41, n: 2 }]);
-    };
-    await all();
+    await db.from('w').insert({ ref: 7n, n: odd, m: { a: [odd, 5n] } });
+    await db.from('w').insert({ ref: 2n ** 60n, n: 5n });
+    await db.from('w').where('ref', 7n).update({ n: inc(odd) });
+    await db.from('w').upsert({ ref: 8n, n: 1n }, { n: 1n });
+    await db.from('w').upsert({ ref: 8n, n: 1n }, { n: odd });
+    // One the replica waits for the server on, its line walked.
+    await db.from('u').insert({ n: odd, m: [odd] });
+    // By an id of the caller's own, and taken back where the server refuses it.
+    await db.from('u').insert({ id: 40n, n: 1 });
+    await db.pushed();
+    const w = await text('get w select ref, n, m order ref');
+    assert.equal(w, '[{"ref":7,"n":18014398509481986,"m":{"a":[9007199254740993,5]}},{"ref":8,"n":9007199254740993,"m":null},{"ref":1152921504606846976,"n":5,"m":null}]');
+    assert.equal(await text('get u select n, m where id != 40'), '[{"n":9007199254740993,"m":[9007199254740993]}]');
+    // Each the server's row by now, none left beside it under an id of the replica's own.
+    await until(async () => (await db.from('w').where('id', '>=', 2 ** 52).count()) === 0, 'the server\'s rows in the place of the replica\'s');
+    assert.deepEqual(await refs(), [7, 8, 2 ** 60]);
+    await s.run('put w {ref: 9, n: 1}');
+    await s.run('put u {id: 41, n: 2}');
+    await until(async () => (await refs()).length === 4 && (await db.from('u').count()) === 3, 'the rows another client wrote');
+    await assert.rejects(db.from('u').insertNew({ id: 41n, n: 3 }), FennecError);
+    assert.deepEqual(await db.from('u').select('id', 'n').where('id', 'in', [40n, 41n]).order('id').rows(), [{ id: 40, n: 1 }, { id: 41, n: 2 }]);
     // One no JavaScript number holds names no row a replica finds: refused
     // before anything is applied or sent.
     await assert.rejects(db.from('w').insert({ ref: odd }), { message: `ref is ${odd}, which no JavaScript number holds, and a replica finds its rows by numbers` });
@@ -4164,11 +4159,18 @@ test('a BigInt goes from a replica to the server as its digits, a row made by on
     await assert.rejects(db.from('u').insert({ id: odd, n: 1 }), /^Error: id is 9007199254740993, which no JavaScript number holds/);
     assert.equal((await db.from('u').count()) + (await refs()).length, 7);
     assert.equal(db.status()[0].pending, 0);
+    // An app that gave the type a way to write itself has a key and a value
+    // of one go so, here and to the server.
     t.after(() => delete BigInt.prototype.toJSON);
     BigInt.prototype.toJSON = function () {
       return this.toString();
     };
-    await all();
+    await db.from('x').insert({ sid: odd, n: 1, m: { of: odd } });
+    await db.from('x').upsert({ sid: odd, n: 1 }, { n: 2 });
+    await db.from('x').where('sid', odd).update({ n: inc(1) });
+    await db.pushed();
+    assert.equal(await text('get x select sid, n, m'), '[{"sid":"9007199254740993","n":3,"m":{"of":"9007199254740993"}}]');
+    assert.equal(await db.from('x').where('sid', odd).count(), 1);
   } finally {
     db.close();
     s.close();

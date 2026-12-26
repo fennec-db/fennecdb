@@ -363,10 +363,15 @@ export function sent(v, what = 'value', at) {
   return unsent(v, what, at);
 }
 
-/** What JSON has no text for: a BigInt, a number where one holds it, else for `jsonOf`; the rest refused. */
+/**
+ * What JSON has no text for: a BigInt, as an app that gave the type a `toJSON`
+ * writes one, its rows holding what that wrote, else a number where one holds
+ * it, else for `jsonOf`; the rest refused.
+ */
 function unsent(v, what, at) {
   const place = at === undefined ? '' : `[${at}]`;
   if (typeof v === 'bigint') {
+    if (typeof v.toJSON === 'function') return itself(v, what);
     if (Number.isSafeInteger(Number(v))) return Number(v);
     if (BigInt.asIntN(64, v) === v) return v;
     throw new FennecError(`${what}${place} is ${v}, past a 64-bit int, the widest integer fennecdb holds`);
@@ -541,11 +546,9 @@ export function jsonOf(v, holds) {
     }
   }
   let clash = false;
-  const marked = JSON.stringify(v, function (k, x) {
+  const marked = JSON.stringify(v, (k, x) => {
     if (k.startsWith(MARK) || (typeof x === 'string' && x.startsWith(MARK))) clash = true;
-    // Not `x`, a text where the app gave BigInt a `toJSON`.
-    if (typeof this[k] === 'bigint') return MARK + this[k];
-    return typeof x === 'number' && wide(x) ? MARK + BigInt(x) : x;
+    return typeof x === 'bigint' || (typeof x === 'number' && wide(x)) ? MARK + BigInt(x) : x;
   });
   return clash ? JSON.stringify(v) : marked.replace(MARKED, '$1');
 }
