@@ -704,7 +704,8 @@ a tab that handed one and lives hands it to its new leader again, and the
 key, one account's, lands it once. A leader leads on, its streams, sends
 and store as they were, till it is elected there (`#elect(true)`, the store
 step passed over while it holds the store), or hears of a tab elected
-before it (`leader` or `unkept`, which its `hello` asks for) and steps down
+before it (`leader` or `unkept`, which its `hello` asks for, and for no
+rows) and steps down
 (`#stepDown`): it stores what it holds, ends its streams and lets go of the
 store for that tab, which takes its queue over from it. Till then it feeds
 no tab (`#relay` is the elected leader's alone). Any other tab follows
@@ -1661,11 +1662,14 @@ chunks it named fetched, the seed lands again. The leader tab hands each part to
 came (`{t: 'seed', data}`), and a tab that missed one waits for the seed
 begun again; a new tab is handed what the leader holds as a seed in parts
 of 2 000 rows (`HELLO_ROWS`), posted in one task, so it lands them as one.
-They come before its own `GET /collections` is answered: with no collection
-to land in they are passed over, and it asks again once it has made it
-(`#onRelay`, `#schemas`). Landed on none, they told `onError` "not found:
-collection `tasks`" in every second tab a page opened, and its rows came at
-the next hello, 400 ms on.
+It asks for them once it has a collection for them to land in, and names the
+shapes it has none of (`{t: 'hello', c}`, `#hello`), every 400 ms until they
+came. Asked for as the tab opened, they came before its own `GET
+/collections` was answered and told `onError` "not found: collection `tasks`"
+in every second tab a page opened; passed over there, as those another tab
+asked for are, they were every shape's rows posted to every tab each 400 ms
+for as long as one tab had a collection it could not make. A tab of an earlier
+release names no shape, and is handed them all.
 
 Measured in Node 26 on an M1 (load under 3), a process a run: a seed of
 155-byte rows handed to `sync()` by a stand-in `fetch` -- one event before,

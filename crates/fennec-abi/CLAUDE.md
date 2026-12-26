@@ -61,7 +61,11 @@ pieces its client reads (`shape::read`, the page's `schemaDDL` and `#create`),
 the rest told once. A type, an index kind, a setting or a collation the server
 gains owes what that section lists: the release that learns it makes such a
 collection again at its first start, and a field the server fills is listed
-with a `default`.
+with a `default`. A seed says nothing of the schema: after one, but the first
+of a collection just made, and after rows the replica refused, the listing is
+looked at once more, one request for every shape, and the collection made
+again only where it makes another text ([unsure of its
+schema](../../docs/design/native-and-sync.md#unsure-of-its-schema)).
 
 **[A sync's event or action kind is drawn in the
 simulator.](../../docs/design/simulation.md#the-sync-subject)**
