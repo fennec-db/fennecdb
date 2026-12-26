@@ -492,36 +492,33 @@ export class Fennec {
   /**
    * `run`, the parameters at `asJson` sent as JSON rather than apart; a
    * live query's own run `quiet`, which has nothing to tell them; `how`,
-   * the sync's: `params` a text already (`PARSED`), or the rows answered
-   * with theirs (`TEXT`).
+   * the sync's: its parameters looked at no more (`PARSED`, `EXACT`), or
+   * its rows answered with their text (`TEXT`).
    */
   #run(sql, params, asJson, quiet = false, how) {
-    let text = params;
-    let vectors = null;
-    if (how !== PARSED) {
-      // A typed array sent as JSON goes as the numbers it holds.
-      if (asJson) params = params.map((p, i) => (asJson.includes(i) && ArrayBuffer.isView(p) ? Array.from(p) : p));
-      let json = params;
-      // A module from before vectors went over as f32s takes five arguments,
-      // and would read the JSON's `null` where each vector goes.
-      if (this.#wasm.fennec_query.length > 5) [json, vectors] = vectorsApart(params, asJson);
-      // A text whose lists the module asked for as JSON before sends them so
-      // at once: sent apart, they were refused and sent again, the text and
-      // its parameters read twice each run. Looked up only where a list of
-      // numbers is among the parameters, so a run with none pays nothing.
-      const known = vectors && !asJson ? this.#asked?.get(sql) : null;
-      if (known) return this.#run(sql, params, known, quiet, how);
-      // First: it refuses a cycle in words, which `written` would follow.
-      // Not `jsonOf`: the module reads an int no double holds as the double
-      // it rounds to (`as_double`), and a look here cost every `run`. Beside
-      // a BigInt each goes as every digit, which a space ahead tells it.
-      try {
-        text = JSON.stringify(json);
-      } catch {
-        text = ` ${jsonOf(json, true)}`;
-      }
-      written(json, 'value');
+    // A typed array sent as JSON goes as the numbers it holds.
+    if (asJson) params = params.map((p, i) => (asJson.includes(i) && ArrayBuffer.isView(p) ? Array.from(p) : p));
+    // A module from before vectors went over as f32s takes five arguments,
+    // and would read the JSON's `null` where each vector goes.
+    const [json, vectors] = this.#wasm.fennec_query.length > 5 ? vectorsApart(params, asJson) : [params, null];
+    // A text whose lists the module asked for as JSON before sends them so
+    // at once: sent apart, they were refused and sent again, the text and
+    // its parameters read twice each run. Looked up only where a list of
+    // numbers is among the parameters, so a run with none pays nothing.
+    const known = vectors && !asJson ? this.#asked?.get(sql) : null;
+    if (known) return this.#run(sql, params, known, quiet, how);
+    // First: it refuses a cycle in words, which `written` would follow.
+    // Not `jsonOf`: the module reads an int no double holds as the double
+    // it rounds to (`as_double`), and a look here cost every `run`. Beside
+    // a BigInt each goes as every digit, which a space ahead tells it.
+    let text;
+    try {
+      text = JSON.stringify(json);
+    } catch {
+      text = ` ${jsonOf(json, true)}`;
     }
+    if (how === EXACT) text = ` ${text.replace(AS_DIGITS, '$1')}`;
+    else if (how !== PARSED) written(json, 'value');
     const [sp, sl] = this.#write(sql);
     let pp = 0;
     let pl = 0;
@@ -1248,8 +1245,10 @@ function odd(x, what, at) {
   }
 }
 
-/** The options of a run handed its parameters as their JSON: a stream's rows, which hold nothing `written` looks for. */
+/** The options of a run whose parameters `JSON.parse` made: a stream's rows, which hold nothing `written` looks for. */
 const PARSED = Object.freeze({});
+/** Of one whose parameters `exactly` made: each int a number would round goes as its digits. */
+const EXACT = Object.freeze({});
 /** Of a read whose rows are answered with their JSON as the module wrote it, `text`: every digit of an int that `rows` rounds. */
 const TEXT = Object.freeze({});
 
@@ -1260,7 +1259,7 @@ const TEXT = Object.freeze({});
  * read is not asked.
  */
 function here(opts, call, takes = RUN) {
-  if (opts === undefined || opts === PARSED || opts === TEXT || opts?.[BUILT]) return;
+  if (opts === undefined || opts === PARSED || opts === EXACT || opts === TEXT || opts?.[BUILT]) return;
   servers(only(opts, call, takes, SAID));
 }
 
@@ -2654,9 +2653,9 @@ const DIGITS = '\\ud800';
 const AS_DIGITS = /"\\ud800(-?\d+)"/g;
 /**
  * The rows `text` holds -- a seed's part, a change, a list of them -- with
- * each int a number may round as a text of its digits, `DIGITS` ahead:
- * `#puts` writes them as those digits. An id is the number a replica finds
- * its row by. Marked by a pattern and parsed, at a fifth of a reviver's
+ * each int a number may round as a text of its digits, `DIGITS` ahead: a
+ * run writes them as those digits (`EXACT`). An id is the number a replica
+ * finds its row by. Marked by a pattern and parsed, at a fifth of a reviver's
  * time, which some browsers give no digits: where a text of a row's holds
  * its like the mark's quote ends that text, the parse fails, and the texts
  * are passed over one by one.
@@ -4515,20 +4514,16 @@ export class FennecSync {
   }
 
   /**
-   * The statements that write them, and each its parameters. `exact`, they
-   * are `exactly`'s: their ints go as the digits they were read with, an id
-   * past 2^53 as every digit of its number, which a delete of it writes, a
-   * space ahead telling the module so (`#run`).
+   * The statements that write them, each with its parameters and how they
+   * go. `exact`, they are `exactly`'s, an id past 2^53 every digit of its
+   * number, as a delete of it writes one.
    */
   *#puts(s, rows, exact) {
     const c = ident(s.collection, 'collection');
     for (let i = 0; i < rows.length; i += PUT_ROWS) {
       let chunk = rows.slice(i, i + PUT_ROWS);
-      if (exact) {
-        chunk = chunk.map((r) => (r.id >= 2 ** 53 ? { ...r, id: `\ud800${r.id < 2 ** 63 ? BigInt(r.id) : '9223372036854775807'}` } : r));
-        yield [`put ${c} $1`, ` [${JSON.stringify(chunk).replace(AS_DIGITS, '$1')}]`, PARSED];
-      } else if (s.apart) yield from(c).toInsert(chunk);
-      else yield [`put ${c} $1`, JSON.stringify([chunk]), PARSED];
+      if (exact) chunk = chunk.map((r) => (r.id >= 2 ** 53 ? { ...r, id: `\ud800${r.id < 2 ** 63 ? BigInt(r.id) : '9223372036854775807'}` } : r));
+      yield s.apart ? [...from(c).toInsert(chunk), exact ? EXACT : undefined] : [`put ${c} $1`, [chunk], exact ? EXACT : PARSED];
     }
   }
 

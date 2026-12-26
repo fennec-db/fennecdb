@@ -4310,13 +4310,15 @@ test("a replica holds every digit of its server's ints, whichever way a row reac
       held(db, 'change');
     }
     // An id is the number a replica reads its row back with, as it was.
-    await s.run('put w {id: 1234567890123456789, key: "wide", n: 1}');
-    await s.run('put w {id: 9223372036854775807, key: "last", n: 1}');
-    for (const db of both) await until(() => count(db, 'w') === 14, 'two rows of ids no number holds');
-    const [{ id }] = await a.from('w').where('key', 'wide').rows();
-    assert.deepEqual((await a.from('w').where('id', id).rows()).map((r) => r.key), ['wide']);
-    await s.run('del w where key = "wide"');
-    for (const db of both) await until(() => count(db, 'w') === 13, 'the row gone');
+    for (const c of ['w', 'e']) {
+      await s.run(`put ${c} {id: 1234567890123456789, key: "wide", n: 1}`);
+      await s.run(`put ${c} {id: 9223372036854775807, key: "last", n: 1}`);
+      for (const db of both) await until(() => count(db, c) === 14, 'two rows of ids no number holds');
+      const [{ id }] = await a.from(c).where('key', 'wide').rows();
+      assert.deepEqual((await a.from(c).where('id', id).rows()).map((r) => r.key), ['wide']);
+      await s.run(`del ${c} where key = "wide"`);
+      for (const db of both) await until(() => count(db, c) === 13, 'the row gone');
+    }
     assert.deepEqual(told, []);
   } finally {
     for (const db of both) db.close();

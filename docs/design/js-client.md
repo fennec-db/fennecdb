@@ -2388,14 +2388,15 @@ it and opened again at each backoff for good. So a part of a seed, or a change,
 one of whose rows holds a number from 2^53 on is read a second time for the
 module (`exactly`): each int of 16 digits or more, where a value stands in the
 text, is marked as a text of its digits behind half a surrogate pair, which no
-UTF-8 holds and so no text of a server's, the text is parsed, and the chunk's
-JSON loses the marks again (`AS_DIGITS`), a space ahead of it telling the
-module that every int is written in full. Where a row's own text holds such
-digits between commas or brackets, as one holding JSON does, the mark's quote
-ends that text and the parse fails, always; the texts are then passed over one
-by one. All else in the page reads the rows `JSON.parse` made, by whose numbers
-a replica finds its own: an id past 2^53 is still the number it rounds to, in
-every digit of that number, one past an int64 the end itself.
+UTF-8 holds and so no text of a server's, the text is parsed, and the run that
+writes the rows takes the marks off their JSON (`EXACT`), a space ahead of it
+telling the module that every int is written in full; a vector beside them goes
+apart as before. Where a row's own text holds such digits between commas or
+brackets, as one holding JSON does, the mark's quote ends that text and the
+parse fails, always; the texts are then passed over one by one. All else in the
+page reads the rows `JSON.parse` made, by whose numbers a replica finds its
+own: an id past 2^53 is still the number it rounds to, in every digit of that
+number, one past an int64 the end itself.
 
 *What writes rows it read back does so by their text.* What a refused write
 puts back, what a second refusal leaves for the write behind it (`#rebase`),
