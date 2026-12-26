@@ -1784,9 +1784,10 @@ upgrade-check:
 	CARGO=$(CARGO) bash tools/upgrade-order.sh $(CURDIR)/target/debug $(or $(BASE),12d6f8db^)
 
 ## Two releases' processes beside each other: this tree's fennec-server,
-## fennec and fennec-shard against the last published release's, OLD (a tag;
+## fennec and fennec-shard against a published release's, OLD (a tag;
 ## `latest`, the default, is the published release highest in version order
-## up to this tree's, asked of GitHub with gh), through
+## up to this tree's, asked of GitHub with gh; OLD=v0.2.0 the one whose
+## files and copies every 1.x reads: compat.yml runs both), through
 ## tools/compat-matrix.sh: replication both ways, archives and backups plain
 ## and sealed, the values 0.2.0 wrote that this tree does not read whole, a
 ## router over nodes of the other release, a rolling upgrade of a router
@@ -1800,7 +1801,8 @@ upgrade-check:
 ## run there, the router's hook secrets copied onto old nodes, the hook
 ## answered there, a sealed file of this tree refused in words with every
 ## file as it was, the old `fennec backup` into one named by this tree, and
-## `<file>.times` left as it was
+## `<file>.times` left as it was -- of 0.2.0; of a release from 1.0.0-rc.1
+## on, that each of its exceptions is gone
 ## (docs/design/compatibility.md#the-compatibility-matrix). The harness's
 ## own tests run first. The release's fennec-server and fennec come from its
 ## tarball, checked against its SHA256SUMS by site/install.sh

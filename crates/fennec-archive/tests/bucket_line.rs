@@ -11,6 +11,7 @@ use fennec_archive::bucket_line::mem::{Client, MemObjects};
 use fennec_archive::bucket_line::names::Name;
 use fennec_archive::bucket_line::read;
 use fennec_archive::bucket_line::records::{End, Kind, Slot, Start};
+use fennec_archive::bucket_line::root;
 use fennec_archive::bucket_line::writer::LineWriter;
 use fennec_archive::bucket_line::{prune, Judged, Line, Timings};
 use fennec_archive::seal::Key;
@@ -135,15 +136,20 @@ fn writer(
 
 /// An image of `src` put, the stream going on after it.
 fn put_image(w: &mut LineWriter, src: &Source) -> String {
+    let key = land_image(w, src);
+    w.imaged(src.at()).unwrap();
+    key
+}
+
+/// An image of `src` as it stands, landed and no more: the segments `w` put
+/// before it not rolled up, as a holder killed there leaves them.
+fn land_image(w: &LineWriter, src: &Source) -> String {
     let bytes = src.image();
-    let key = w
-        .images()
+    w.images()
         .image(src.at(), bytes.len() as u64, &mut |out| {
             out.write_all(&bytes)
         })
-        .unwrap();
-    w.imaged(src.at()).unwrap();
-    key
+        .unwrap()
 }
 
 /// A write of `src` put by `w` as one segment, at `time`.
@@ -736,6 +742,7 @@ fn start_is_the_lines_end() {
         size: bytes.len() as u64,
         first: end + 1,
         last: Some(src.at()),
+        short: false,
     };
     assert_eq!(
         read::checked(&line, &pick, bytes).unwrap(),
@@ -1254,6 +1261,138 @@ fn a_restore_goes_on_with_the_segments_put_since() {
     }
 }
 
+/// An archiver away past what its primary kept goes on from an image, the
+/// changes between in no object. The segment before such a gap ends where
+/// its own writes do, not where the next one begins, and the line is read
+/// as a directory's archive of the same is: it verifies, naming each gap;
+/// a restore to the end, to a moment in a gap or after it, and to a change
+/// some object holds answers; only one to a change in a gap is refused,
+/// before its file is begun. Held to the next segment's first change, that
+/// segment was refused from the archiver's return on: no verify of the
+/// line, no restore to a change of the segment. Gaps after a segment, after
+/// an image with no write since, after a rollup and at the line's end,
+/// across two generations. Mutations: no segment short (`checked` refuses
+/// the first); the chain ended at a gap no segment reaches into (the
+/// verify); the image a gap ends at not fetched (the directory's verify:
+/// missing changes); a segment rolled up alone fetched beside its rollup;
+/// the line's end read off the last segment alone.
+#[test]
+fn a_gap_an_image_ends_is_named_and_restored_around() {
+    let moment = || {
+        std::thread::sleep(Duration::from_millis(3));
+        let t = now_ms();
+        std::thread::sleep(Duration::from_millis(3));
+        t
+    };
+    for sealed in [false, true] {
+        let m = MemObjects::new();
+        let line = line_of(m.client(), sealed.then(key));
+        let mut src = Source::new();
+        src.run("create collection notes (n int)");
+        let mut n = 0;
+        let mut note = || {
+            n += 1;
+            format!("put notes {{n: {n}}}")
+        };
+        // What the line held at each change it holds, and the moments.
+        let mut at: Vec<(Target, u64)> = Vec::new();
+        m.put_raw(&Name::Claim(1).key(), b"");
+        let mut w = writer(&line, 1, 0, 0, &src, true);
+        for _ in 0..2 {
+            put(&mut w, &mut src, &note(), now_ms());
+        }
+        at.extend([(Target::Change(2), 2), (Target::Change(3), 3)]);
+        // Away for 4 and 5, back within the generation.
+        src.run(&note());
+        src.run(&note());
+        at.push((Target::Time(moment()), 3));
+        put_image(&mut w, &src);
+        at.extend([(Target::Time(moment()), 5), (Target::Change(5), 5)]);
+        put(&mut w, &mut src, &note(), now_ms());
+        at.push((Target::Change(6), 6));
+        // The next generation, away for 7 and 8, then for 9 at once.
+        m.put_raw(&Name::Claim(2).key(), b"");
+        let below = read::View::read(&line).unwrap().below(2);
+        let (end, time) = read::line_end(&line, &below).unwrap();
+        assert_eq!(end, 6);
+        let mut w = writer(&line, 2, end, time, &src, false);
+        src.run(&note());
+        src.run(&note());
+        put_image(&mut w, &src);
+        at.push((Target::Change(8), 8));
+        src.run(&note());
+        at.push((Target::Time(moment()), 8));
+        put_image(&mut w, &src);
+        at.push((Target::Change(9), 9));
+        for _ in 0..3 {
+            put(&mut w, &mut src, &note(), now_ms());
+        }
+        at.push((Target::Change(11), 11));
+        // Rolled up, and away for 13 and 14.
+        w.roll().unwrap();
+        assert_eq!(w.rollups, 1);
+        src.run(&note());
+        src.run(&note());
+        at.push((Target::Time(moment()), 12));
+        put_image(&mut w, &src);
+        at.push((Target::Time(moment()), 14));
+        put(&mut w, &mut src, &note(), now_ms());
+        at.extend([(Target::Change(12), 12), (Target::Change(15), 15)]);
+        // Away for 16, no write after it.
+        src.run(&note());
+        put_image(&mut w, &src);
+        at.extend([(Target::Time(moment()), 16), (Target::End, 16)]);
+        let ends = || {
+            let view = read::View::read(&line).unwrap();
+            read::line_end(&line, &view).unwrap().0
+        };
+        assert_eq!(ends(), 16);
+
+        let d = dir("gaps");
+        let v = root::verify_line(&line, &d.join("verify")).unwrap();
+        assert_eq!((v.first, v.last), (1, 15));
+        // The last gap, before no write, is known by the image alone, which
+        // `fennec verify` of one line reads beside the rest.
+        assert_eq!(v.gaps, [(4, 5), (7, 9), (13, 14)]);
+        assert_eq!(v.images, 4, "the oldest, and those the gaps end at");
+        let whole = d.join("whole");
+        read::fetch_whole(&line, &whole, true).unwrap();
+        let v = read::scratch_archive(&line, &whole)
+            .unwrap()
+            .verify()
+            .unwrap();
+        assert_eq!((v.first, v.last, v.images), (1, 16, 5));
+        assert_eq!(v.gaps, [(4, 5), (7, 9), (13, 14), (16, 16)]);
+        for (to, change) in at {
+            let (got, ns) = restored(&line, to, "around").unwrap_or_else(|e| panic!("{to:?}: {e}"));
+            assert_eq!(got, change, "{to:?}");
+            assert_eq!(ns, (1..change as i64).collect::<Vec<_>>(), "{to:?}");
+        }
+        for (change, before) in [(4, 3), (7, 6), (13, 12)] {
+            let e = restored(&line, Target::Change(change), "in-a-gap").unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "the line lacks change {}: writes after it are kept, none holds it (a \
+                     restore can reach the change before it on purpose, with --to-change \
+                     {before})",
+                    before + 1
+                )
+            );
+        }
+
+        // Away again for 18, and killed as its image landed, the write
+        // before it not rolled up: the next holder begins at the image.
+        put(&mut w, &mut src, &note(), now_ms());
+        assert_eq!(ends(), 17);
+        src.run(&note());
+        land_image(&w, &src);
+        drop(w);
+        assert_eq!(ends(), 18);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
 /// Guarantee 17, the review's case of #854's line: a `.start` that lands
 /// late cuts no range. Generation 1 holds from 0, its segment of the next
 /// three writes still on its way; 2 claims and reads the line's end before
@@ -1405,6 +1544,121 @@ impl Following {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         self.done.join().unwrap()
     }
+
+    /// How it ended by itself, [`BOUND`] at most: refused.
+    fn refused(self) -> std::io::Error {
+        self.until("the archiver was not refused", || self.done.is_finished());
+        self.done.join().unwrap().unwrap_err()
+    }
+}
+
+/// A line holds one database: an archiver of another's primary is refused
+/// wherever that one stands, putting nothing of it, and the generation it
+/// claimed is ended so that the next start takes the line at once. Past the
+/// line's end its image was taken as the line going on. The database the
+/// line holds, forked short of its end, goes on past it from an image.
+/// Mutation: the place judged by its change alone (`seq <= at`).
+#[test]
+fn a_line_is_refused_another_databases_primary_wherever_it_stands() {
+    let d = dir("another");
+    let settle = Duration::from_secs(3600);
+    let made = |name: &str, notes: usize| {
+        let p = crate::archive::primary(&d.join(name), 1 << 20);
+        p.exec("create collection notes (n int)");
+        for n in 0..notes {
+            p.exec(&format!("put notes {{n: {n}}}"));
+        }
+        p
+    };
+    let p = made("p.fennec", 4);
+    let m = MemObjects::new();
+    let line = || line_of(m.client(), None);
+    let end = || {
+        read::line_end(&line(), &read::View::read(&line()).unwrap())
+            .unwrap()
+            .0
+    };
+    let a = following(line(), &p.url, settle);
+    a.until("the line did not reach the primary", || end() == p.seq());
+    p.exec("put notes {n: 4}");
+    a.until("the line did not reach the write", || end() == p.seq());
+    a.finish().unwrap();
+    let at = p.seq();
+    for (gen, notes, why) in [
+        (
+            2,
+            1,
+            "it was restored to an earlier moment, or is another database. Its writes would \
+             land among those the line holds",
+        ),
+        (3, 9, "it is another database, and the line holds one"),
+    ] {
+        let other = made(&format!("other-{notes}.fennec"), notes);
+        assert_eq!(other.seq() > at, notes == 9);
+        let e = following(line(), &other.url, settle).refused();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the primary is at change {} on a history that does not lead from the line's \
+                 change {at}: {why}; archive it under a prefix of its own",
+                other.seq()
+            )
+        );
+        assert!(m.keys().contains(&Name::End(gen).key()), "{:?}", m.keys());
+        assert_eq!(end(), at);
+    }
+    // The line's own database, restored to an earlier moment and gone on
+    // past the line's end.
+    let back = d.join("back.fennec");
+    read::restore(&line(), &back, Target::Change(at - 1), &d.join("s")).unwrap();
+    let q = crate::archive::primary(&back, 1 << 20);
+    while q.seq() <= at {
+        q.exec("put notes {n: 100}");
+    }
+    let a = following(line(), &q.url, settle);
+    a.until("the line did not go on", || end() == q.seq());
+    a.finish().unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A writer given another key than its line's is refused before it claims a
+/// generation: a fence, which a server's home and a node's root start as an
+/// archiver does. Claimed first, the line had a generation no one read past,
+/// the archiver trying again without an end and the one with the right key
+/// waiting behind it. A store failing that look is no refusal: the protocol
+/// asks again. Mutations: no look; the look's every error a refusal.
+#[test]
+fn another_key_claims_nothing_of_a_line() {
+    let d = dir("another-key");
+    let p = crate::archive::primary(&d.join("p.fennec"), 1 << 20);
+    p.exec("create collection t (n int)");
+    let m = MemObjects::new();
+    let other = Key::from_hex(&"a5".repeat(32)).unwrap();
+    let settle = Duration::from_secs(3600);
+    let a = following(line_of(m.client(), Some(key())), &p.url, settle);
+    a.until("generation 1 held", || a.said("holding generation 1"));
+    a.finish().unwrap();
+    let before = m.keys();
+    let mis = line_of(m.client(), Some(other));
+    let fence = Fence::start(Arc::clone(&mis), T, opts("other"));
+    let archiver = following(mis, &p.url, settle).refused();
+    for e in [fence.err().expect("a fence of another key"), archiver] {
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+        assert_eq!(
+            e.to_string(),
+            "the line does not open with the key given, and nothing of it was claimed: \
+             gen/0000000001.start: frame 0 does not open: another key, or bytes changed"
+        );
+    }
+    assert_eq!(m.keys(), before, "a refused writer left a key");
+    let c = m.client();
+    let right = line_of(Arc::clone(&c), Some(key()));
+    c.fail_lists(1);
+    let f = Fence::start(right, T, opts("own")).unwrap();
+    assert!(matches!(holding(&f), Status::Holding { gen: 2, .. }));
+    drop(f);
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A line's archiver sweeps the uploads in parts earlier generations left

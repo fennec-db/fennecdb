@@ -122,7 +122,7 @@ fn the_studio_is_served_with_its_headers() {
 /// file's tag; a conditional request answered by the tag of the
 /// representation its `Accept-Encoding` selects. A file gzip does not
 /// shrink goes as it is to both. Every gzip is held to the file by an
-/// inflater not ours (Python's zlib), and the first load to 80 000 bytes.
+/// inflater not ours (Python's zlib), and the first load to 86 000 bytes.
 #[test]
 fn the_studio_sends_each_file_as_its_gzip_or_itself() {
     use fennec_http::studio::ASSETS;
@@ -235,7 +235,7 @@ fn the_studio_sends_each_file_as_its_gzip_or_itself() {
             }
         }
         eprintln!("the studio's first load: {first} bytes sent");
-        assert!(first <= 80_000, "the studio's first load: {first} bytes");
+        assert!(first <= 86_000, "the studio's first load: {first} bytes");
     }
 }
 

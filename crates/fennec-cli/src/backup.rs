@@ -27,10 +27,11 @@ usage: fennec backup <primary> <file.fennec | archive-dir> [--token <t>] [--forc
                      [--s3-endpoint <url>]  [the same]
 
   The database as it stands, taken while the server runs: into a file that
-  opens as a database of its own, or into an archive as a base image a
-  restore can start from. In a bucket, a name ending in .fennec is one
-  object, created once and never written over; a prefix is a line, which
-  the image goes into.
+  opens as a database of its own, or into an archive of the same database
+  as a base image a restore can start from; one of another database, or
+  sealed where this backup is not, is refused. In a bucket, a name ending
+  in .fennec is one object, created once and never written over; a prefix
+  is a line, which the image goes into.
 "#;
 
 const ARCHIVE: &str = r#"
@@ -44,10 +45,10 @@ usage: fennec archive <primary> <archive-dir | s3://bucket/prefix> [--token <t>]
   until interrupted; starts with a base image, and takes one of its own end
   every --image-every (1h unless given) without asking the primary, so a
   restore replays at most that much; with --keep, lets go of what no
-  restore within it needs. A primary on a history that does not lead from
-  the archive's end, at or before it -- restored to an earlier moment, or
-  another database -- is refused: its writes would land among the
-  archive's; archive it into a directory of its own.
+  restore within it needs. A primary restored to an earlier moment is
+  refused at or before the archive's end, where its writes would land
+  among the archive's, and another database wherever it stands: an archive
+  holds one; archive it into a directory of its own.
 
   Into a bucket, the archive is a line of objects under the prefix, never
   overwritten, written by one writer at a time: this archiver holds the
@@ -67,12 +68,14 @@ usage: fennec restore <archive-dir | sealed-file | s3://bucket/prefix[/name.fenn
        fennec restore --tenants <root-dir | s3://bucket/prefix> <out-dir> [--to <time>]
                       [--key-file <path>] [--s3-endpoint <url>]
 
-  The database as it stood at <time> (2026-09-22T10:15:00Z) or after change
-  <n>, or at the archive's end: the latest image at or before that point
-  and the writes after it. A backup file sealed with a key, given in place
-  of the archive, is opened with that key. A tenant's line of a node's root
-  in a bucket (s3://bucket/prefix/<tenant>) is restored as any line is,
-  said first where a later line of the tenant began.
+  The database as it stood at <time>, which names its zone
+  (2026-09-22T10:15:00Z, or +03:00 for the Z), or after change <n>, or at
+  the archive's end: the latest image at or before that point and the
+  writes after it. A backup file sealed with a key, given in place of the
+  archive, is opened with that key, whole: it holds one moment. A tenant's
+  line of a node's root in a bucket (s3://bucket/prefix/<tenant>) is
+  restored as any line is, said first where a later line of the tenant
+  began.
 "#;
 
 const PRUNE: &str = r#"
@@ -98,8 +101,9 @@ usage: fennec verify [--tenants] <archive-dir | root-dir | file.fennec | s3://bu
   unchecked, the sync log's writes put back as an open would -- and exits 1
   naming the first that fails; on a file no server is writing, whose last
   record a write in flight would show cut short. In a bucket, fetches the
-  line's oldest image, its newest, and every write after the oldest, into
-  the system's temporary directory, and checks them as a directory's.
+  line's oldest image, its newest, every write after the oldest and the
+  image each gap among them ends at, into the system's temporary
+  directory, and checks them as a directory's.
 "#;
 
 const KEY: &str = r#"
@@ -158,9 +162,9 @@ const TENANTS_ARCHIVE: &str = r#"
 
             A root follows one node: an archiver given another address
             than the one the root's last archiver followed archives
-            nothing and exits 2, naming both -- another node's tenant of a
-            name the root holds would be taken as that tenant's line going
-            on.
+            nothing and exits 2, naming both -- another node's tenants
+            would take the place of those the root holds, their lines ended
+            or noted gone.
   --node-moved the node now answers at the address given -- moved, or
             named anew: the root follows it there. Given to one archiver
             started after the move, every other one of the node stopped,
@@ -288,6 +292,23 @@ fn fail(msg: &str) -> ! {
     exit::now(Code::Refused);
 }
 
+/// Whether `v`, a time `time::parse` read, says its zone: a `Z` at its end,
+/// or an offset, which stands past the date's own `-`s as the parser reads
+/// one.
+fn names_zone(v: &str) -> bool {
+    let v = v.trim();
+    v.ends_with(['Z', 'z']) || v.chars().skip(10).any(|c| matches!(c, '+' | '-'))
+}
+
+/// What the file at `path` begins with, as many bytes as say what it is: a
+/// database, or a sealed file.
+fn first_of(path: &str) -> std::io::Result<Vec<u8>> {
+    let mut first = Vec::new();
+    let file = std::fs::File::open(path)?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, 8), &mut first)?;
+    Ok(first)
+}
+
 /// Runs `fennec backup|archive|restore ...`; the return value is the process
 /// exit code. The whole line is read, and every refusal of it -- a flag not
 /// the command's or wanting a value it lacks, the arguments, a flag the
@@ -299,12 +320,17 @@ pub fn main(command: &str, args: &[String]) -> Code {
     let mut positional = Vec::new();
     let mut token: Option<String> = None;
     let mut target = Target::End;
+    // The flag that gave it.
+    let mut moment: Option<&str> = None;
     let mut every = Duration::from_secs(3600);
     // `--archive-every`: a bucket's alone, refused with a directory.
     let mut put_every: Option<Duration> = None;
     let mut node_moved = false;
     let mut keep: Option<Duration> = None;
     let mut key_file: Option<String> = None;
+    // Asked for by the flag, which says the file named is sealed: the
+    // variable, which a machine sets for its archives, says nothing of one.
+    let mut key_asked = false;
     let mut tenants = false;
     let mut force = false;
     // Read once the line is: as it was read, `--tls-ca --help <no such
@@ -330,12 +356,31 @@ pub fn main(command: &str, args: &[String]) -> Code {
             "--tenants" => tenants = true,
             "--node-moved" => node_moved = true,
             "--force" => force = true,
-            "--key-file" => key_file = Some(next(&mut i, "--key-file")),
+            "--key-file" => {
+                key_file = Some(next(&mut i, "--key-file"));
+                key_asked = true;
+            }
             "--tls-ca" => tls_ca = Some(next(&mut i, "--tls-ca")),
             "--s3-endpoint" => s3_endpoint = Some(next(&mut i, "--s3-endpoint")),
+            // A restore stops at one moment: of two the later was taken,
+            // the other said nowhere.
+            "--to" | "--to-change" if moment.is_some_and(|m| m != flag) => {
+                fail("--to and --to-change: pick one")
+            }
+            "--to" | "--to-change" if moment.is_some() => fail(&format!(
+                "{flag} a second time: a restore stops at one moment"
+            )),
             "--to" => {
+                moment = Some(flag);
                 let v = next(&mut i, "--to");
                 match fennec_core::time::parse(&v) {
+                    // Read as UTC, a time typed from the clock on the wall
+                    // was hours off: east of UTC the copy still held the
+                    // mistake, west of it it lacked what came before one,
+                    // and both exited 0.
+                    Ok(_) if !names_zone(&v) => fail(&format!(
+                        "--to {v} names no zone: end it with Z for UTC, or with an offset, +03:00"
+                    )),
                     Ok(ms) if ms >= 0 => target = Target::Time(ms as u64),
                     _ => fail(&format!(
                         "--to expects a time like 2026-09-22T10:15:00Z, got `{v}`"
@@ -343,6 +388,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
                 }
             }
             "--to-change" => {
+                moment = Some(flag);
                 let v = next(&mut i, "--to-change");
                 match v.parse() {
                     Ok(n) => target = Target::Change(n),
@@ -515,19 +561,35 @@ pub fn main(command: &str, args: &[String]) -> Code {
         }
         _ => None,
     };
+    // One backup holds one moment, and the whole of it was written for any
+    // other asked: a restore to before a mistake gave the mistake back.
+    let whole = || -> ! {
+        fail(&format!(
+            "--to and --to-change choose a moment of an archive: {} is one backup, restored whole",
+            positional[0]
+        ))
+    };
+    if moment.is_some() && place.as_ref().is_some_and(|p| p.object.is_some()) {
+        whole();
+    }
     // A backup file is sealed, and opens with its key: refused without one
     // before `<file>.lock` is taken -- after it, the refusal left the lock
     // file made. Looked at once: the restore below is the one this says.
-    let sealed = command == "restore" && !tenants && Path::new(&positional[0]).is_file();
-    if sealed && key_file.is_none() {
+    let one_file = !tenants && Path::new(&positional[0]).is_file();
+    let sealed = command == "restore" && one_file;
+    if sealed {
         // What the file is, from its first bytes: a backup taken without a
         // key is the database itself, which nothing restores, and was told
-        // to give a key it never had.
-        let mut first = [0u8; 8];
-        let read = std::fs::File::open(&positional[0])
-            .and_then(|mut f| std::io::Read::read(&mut f, &mut first));
-        let first = &first[..read.unwrap_or(0)];
+        // to give a key it never had, or, given one, that it is "not a
+        // sealed file", once its lock was taken.
         let path = &positional[0];
+        let first = match first_of(path) {
+            Ok(first) => first,
+            Err(e) => {
+                eprintln!("fennec restore: {path}: {e}");
+                return Code::Failed;
+            }
+        };
         if first.starts_with(&fennec_core::engine::MAGIC[..]) {
             fail(&format!(
                 "{path} is a database file, not a sealed backup: a backup taken without \
@@ -535,13 +597,29 @@ pub fn main(command: &str, args: &[String]) -> Code {
                  sealed backup or an archive's directory"
             ));
         }
-        if !fennec_archive::seal::is_sealed(first) {
+        if !fennec_archive::seal::is_sealed(&first) {
             fail(&format!(
                 "{path} is neither a sealed backup nor a database file: `fennec restore` takes \
                  a sealed backup or an archive's directory"
             ));
         }
-        fail("a sealed backup opens with --key-file");
+        if moment.is_some() {
+            whole();
+        }
+        if key_file.is_none() {
+            fail("a sealed backup opens with --key-file");
+        }
+    }
+    // A file in the clear verified with a key was said whole, the key
+    // passed over: a backup meant sealed, and written in the clear.
+    if command == "verify" && one_file && key_asked {
+        let first = first_of(&positional[0]);
+        if first.is_ok_and(|first| !fennec_archive::seal::is_sealed(&first)) {
+            fail(&format!(
+                "--key-file opens a sealed file, and {} is not one",
+                positional[0]
+            ));
+        }
     }
     // The files the flags name, once the line is not refused.
     if let Some(pem) = &tls_ca {
@@ -613,7 +691,16 @@ pub fn main(command: &str, args: &[String]) -> Code {
     }
     if command == "verify" {
         let dir = &positional[0];
-        if std::path::Path::new(dir).is_file() {
+        if one_file {
+            // Read as a database, a sealed backup was told corrupt, under
+            // its right key too.
+            if first_of(dir).is_ok_and(|first| fennec_archive::seal::is_sealed(&first)) {
+                eprintln!(
+                    "fennec verify: {dir} is sealed: restore it with its key, then verify the \
+                     file that gives"
+                );
+                return Code::Failed;
+            }
             // The sync log's writes put back first, as an open would: after
             // the machine went down they are in the log alone, and the file
             // read as it was failed their sums.
@@ -724,9 +811,10 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // A restore's own file is none of that: where `.restoring` is all that
     // is beside the name, a restore before this one was cut before it was
     // done, and this one writes it anew, as the open's refusal of it says
-    // to ("run the restore again"). Refused here too, a restore killed and
-    // run again exited 2 until given `--force`, the flag that writes over
-    // a database, where the restore before #782 wrote over its file unasked.
+    // to ("run the restore again"), and says so as it does. Refused here
+    // too, a restore killed and run again exited 2 until given `--force`,
+    // the flag that writes over a database, where the restore before #782
+    // wrote over its file unasked.
     let asked = || {
         if force {
             return;
@@ -735,25 +823,18 @@ pub fn main(command: &str, args: &[String]) -> Code {
             there();
         }
         let at = fennec_core::fs::resolved(Path::new(b));
-        let own = match command {
-            "restore" => fennec_core::fs::restore_left_alone(&at),
-            _ => None,
-        };
-        match own {
-            Some((left, bytes)) => eprintln!(
-                "{}: a restore's file, cut before it was done ({bytes} bytes): written anew",
-                left.display()
-            ),
-            None => match fennec_core::fs::finish_swap(&at) {
-                Ok(None) => {}
-                Ok(Some(taken)) => {
-                    eprintln!("{}", taken.said(&b));
-                    there();
-                }
-                Err(e) => fail(&format!(
-                    "fennec {command}: {e}; or give --force to replace what is beside it"
-                )),
-            },
+        if command == "restore" && fennec_core::fs::restore_left_alone(&at).is_some() {
+            return;
+        }
+        match fennec_core::fs::finish_swap(&at) {
+            Ok(None) => {}
+            Ok(Some(taken)) => {
+                eprintln!("{}", taken.said(&b));
+                there();
+            }
+            Err(e) => fail(&format!(
+                "fennec {command}: {e}; or give --force to replace what is beside it"
+            )),
         }
     };
     // The lock comes first where something is at the name -- a file, a
@@ -794,7 +875,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
                 let p = place.as_ref().expect("looked at above");
                 Source::Bucket(bucket::restore_from(
                     p,
-                    key.as_ref(),
+                    (key.as_ref(), key_asked),
                     target,
                     Path::new(b),
                     s3_endpoint.as_deref(),
@@ -975,7 +1056,7 @@ fn every_tenant(
             // to a moment may take. A root that cannot be read is the work
             // failing (1), as an archive's directory that cannot be is to
             // `verify` and `prune` of one.
-            let lines = match node_archive::lines(Path::new(root)) {
+            let lines = match node_archive::root_lines(Path::new(root)) {
                 Ok(lines) => lines,
                 Err(e) => {
                     eprintln!("fennec {command} --tenants: {root}: {e}");
@@ -1058,7 +1139,9 @@ fn every_tenant(
 }
 
 /// What `restore --tenants` did, tenant by tenant, from a directory's root
-/// or a bucket's: 1 where a tenant failed, or the root could not be read.
+/// or a bucket's: 1 where a tenant failed, where none was restored and the
+/// moment asked for is before one's archive began, or the root could not be
+/// read. A node its tenants had all left by then held none: 0.
 fn restored_tenants(
     out: &str,
     done: std::io::Result<Vec<(String, node_archive::Restoring)>>,
@@ -1072,6 +1155,7 @@ fn restored_tenants(
         }
     };
     let (mut restored, mut passed, mut failed) = (0, 0, 0);
+    let mut not_yet = 0;
     for (name, outcome) in &done {
         match outcome {
             node_archive::Restoring::Restored(seq, from) if from == name => {
@@ -1089,6 +1173,7 @@ fn restored_tenants(
             node_archive::Restoring::NotYet => {
                 println!("{name}: archived only from after then, passed over");
                 passed += 1;
+                not_yet += 1;
             }
             node_archive::Restoring::LetGo(first) => {
                 eprintln!(
@@ -1105,8 +1190,14 @@ fn restored_tenants(
         }
     }
     println!("{out}: {restored} tenants restored, {passed} passed over, {failed} failed");
-    match failed {
-        0 => Code::Ok,
+    match (restored, not_yet, failed) {
+        // A moment before the root's first is refused of one database's
+        // archive too.
+        (0, 1.., 0) => {
+            eprintln!("fennec restore --tenants: every tenant was passed over, none restored");
+            Code::Failed
+        }
+        (_, _, 0) => Code::Ok,
         _ => Code::Failed,
     }
 }

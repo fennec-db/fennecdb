@@ -92,7 +92,8 @@ fn rest_op(k: &str) -> Option<&'static str> {
         "<=" | "lte" | "le" => "lte",
         ">" | "gt" => "gt",
         ">=" | "gte" | "ge" => "gte",
-        "~" | "like" | "contains" => "like",
+        "like" => "like",
+        "~" | "contains" => "contains",
         "has" => "has",
         "in" => "in",
         _ => return None,
@@ -138,7 +139,14 @@ fn op(k: &str, v: &Value, field: &str) -> Result<String> {
     let op = rest_op(k)
         .ok_or_else(|| Error::Query(format!("unknown operator `{k}` in shape (field: {field})")))?;
     if op != "in" {
-        return Ok(format!("{op}.{}", scalar(v, field)?));
+        let mut text = scalar(v, field)?;
+        // A shape's `like` is FennecQL's, a builder's too, whose pattern has
+        // no escape: the query string's has, and takes no star bare
+        // (fennec-http's `api::text_test`).
+        if op == "like" {
+            text = text.replace('\\', "\\\\").replace('*', "\\*");
+        }
+        return Ok(format!("{op}.{text}"));
     }
     let items: Vec<Value> = match v {
         Value::List(l) => l.clone(),
@@ -150,8 +158,74 @@ fn op(k: &str, v: &Value, field: &str) -> Result<String> {
             "`in` expects a non-empty array (field: {field})"
         )));
     }
-    let parts: Result<Vec<String>> = items.iter().map(|x| scalar(x, field)).collect();
-    Ok(format!("in.({})", parts?.join(",")))
+    let texts: Result<Vec<String>> = items.iter().map(|x| scalar(x, field)).collect();
+    Ok(format!("in.({})", listed(&texts?)))
+}
+
+/// The texts of a shape's `in` as the list of `in.(..)` holds them: each as
+/// it is, or, where a server would read another of it, in double quotes, a
+/// `\` before each quote and backslash (fennec-http's `api::listed`). Bare,
+/// `Doe, Jane` was the two texts `Doe` and `Jane`: a replica followed the
+/// wrong rows, and said nothing.
+///
+/// Quoted only there, and so by its place too: a server from before the
+/// quotes looks for a text with them on, and reads every other as it did.
+/// It split the list at its commas, took the blanks off each text and cut
+/// every bracket the list began or ended with. Beside those, this release's
+/// reads another of a text that begins with a quote and of the empty one
+/// alone, `in.()`, a list of nothing, and refuses texts whose brackets read
+/// two ways, by those that do not pair in their text (`api::two_ways`): one
+/// that a later text closes, `f(a,b)`, or a list that seems to end and
+/// another to begin, `a),(b`. As `web/fennec.js` quotes them.
+fn listed(texts: &[String]) -> String {
+    let last = texts.len().saturating_sub(1);
+    let quoted = |i: usize, t: &str| {
+        t.contains(',')
+            || t.starts_with(|c: char| c == '"' || c.is_whitespace())
+            || t.ends_with(char::is_whitespace)
+            || (i == 0 && t.starts_with('('))
+            || (i == last && t.ends_with(')'))
+            || (last == 0 && t.is_empty())
+    };
+    // Each without the pairs of brackets in it, a quoted one a quote.
+    let without = |(i, t): (usize, &String)| {
+        if quoted(i, t) {
+            return "\"".to_string();
+        }
+        let (mut left, mut opened) = (String::new(), Vec::new());
+        for c in t.chars() {
+            match c {
+                '(' => opened.push(left.len()),
+                ')' => {
+                    if let Some(at) = opened.pop() {
+                        left.truncate(at);
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            left.push(c);
+        }
+        left
+    };
+    let left: Vec<String> = texts.iter().enumerate().map(without).collect();
+    let (mut two_ways, mut opened, mut closed) = (false, false, false);
+    for c in left.join(",").chars() {
+        match c {
+            '(' => (two_ways, opened) = (two_ways || closed, true),
+            ')' => (two_ways, closed) = (two_ways || opened, true),
+            ',' => {}
+            c => closed &= c.is_whitespace(),
+        }
+    }
+    let written = |(t, left): (&String, &String)| {
+        if left != "\"" && !(two_ways && left.contains(['(', ')'])) {
+            return t.clone();
+        }
+        format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
+    };
+    let each: Vec<String> = texts.iter().zip(&left).map(written).collect();
+    each.join(",")
 }
 
 fn scalar(v: &Value, field: &str) -> Result<String> {
@@ -274,6 +348,93 @@ mod tests {
             r#"{"where":{}}"#,
         ] {
             assert!(spec(&json::parse_json(bad).unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    /// A listed text a server would read as another goes in quotes, by its
+    /// place too, and no other: a server from before the quotes reads the
+    /// rest as it did.
+    #[test]
+    fn a_listed_text_is_quoted_where_it_needs_it() {
+        let sent = |texts: &[&str]| {
+            let list = texts.iter().map(|t| Value::Text(t.to_string())).collect();
+            let list = json::to_string(&Value::List(list));
+            let shape = format!(
+                r#"{{"collection":"t","where":{{"n":{{"not":{{"in":{list}}}}},"s":{{"in":{list}}}}}}}"#
+            );
+            let of = params(&shape);
+            let sent = (of[1].1.strip_prefix("in.")).unwrap().to_string();
+            assert_eq!(of[0].1, format!("not.in.{sent}"));
+            sent
+        };
+        // Alone, before another and after one.
+        for (text, alone, before, after) in [
+            ("Doe, Jane", true, true, true),
+            ("f(a,b)", true, true, true),
+            (" padded", true, true, true),
+            ("padded\u{85}", true, true, true),
+            (r#""quoted""#, true, true, true),
+            (r"C:\a,b", true, true, true),
+            ("(one)", true, true, true),
+            ("(one", true, true, false),
+            ("one)", true, false, true),
+            ("Smith (Jr)", true, false, true),
+            ("", true, false, false),
+            // A bracket of no pair is read as the text's own by every server.
+            ("one (two", false, false, false),
+            ("one) two", false, false, false),
+            ("\u{feff}x", false, false, false),
+            ("plain", false, false, false),
+            ("two words", false, false, false),
+            (r#"5" pipe"#, false, false, false),
+            (r"C:\a", false, false, false),
+            ("a.b", false, false, false),
+        ] {
+            let quotes = format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+            let held = |quoted: bool| if quoted { &quotes } else { text };
+            assert_eq!(sent(&[text]), format!("({})", held(alone)));
+            assert_eq!(sent(&[text, "x"]), format!("({},x)", held(before)));
+            assert_eq!(sent(&["x", text]), format!("(x,{})", held(after)));
+        }
+        // Between two, brackets that pair are a text's own, and so is one of
+        // no pair but where it reads two ways: a later text closes it, or a
+        // list seems to end and another to begin.
+        for (texts, held) in [
+            (&["x", "(one)", "y"][..], "(x,(one),y)"),
+            (&["x) a", "b (y", "(z)", "w"], "(x) a,b (y,(z),w)"),
+            (&["f(a", "b)", "(z)", "w"], r#"("f(a","b)",(z),w)"#),
+            (&["x)", "(z)", "(y", "w"], r#"("x)",(z),"(y",w)"#),
+            (&["x", "b) (a", "w"], r#"(x,"b) (a",w)"#),
+            (&["x)", "a,b", "(y", "w"], r#"(x),"a,b",(y,w)"#),
+        ] {
+            assert_eq!(sent(texts), held);
+        }
+    }
+
+    /// `like` is SQL's pattern and `contains` what `~` is, as in FennecQL. A
+    /// pattern goes with the query string's escape before what FennecQL's,
+    /// which has none, reads as itself.
+    #[test]
+    fn a_shapes_like_is_a_pattern_and_contains_a_part() {
+        for (op, text, sent) in [
+            ("like", "old%", "like.old%"),
+            ("like", "50*%", r"like.50\*%"),
+            ("like", r"C:\%", r"like.C:\\%"),
+            ("contains", r"50*%\", r"contains.50*%\"),
+            ("~", "old", "contains.old"),
+        ] {
+            let text = json::to_string(&Value::Text(text.into()));
+            let shape = format!(
+                r#"{{"collection":"t","where":{{"a":{{"{op}":{text}}},"b":{{"not":{{"{op}":{text}}}}}}}}}"#
+            );
+            assert_eq!(
+                params(&shape),
+                [
+                    ("a".to_string(), sent.to_string()),
+                    ("b".to_string(), format!("not.{sent}")),
+                ],
+                "{op} {text}"
+            );
         }
     }
 

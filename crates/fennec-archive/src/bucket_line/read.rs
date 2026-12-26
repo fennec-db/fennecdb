@@ -321,6 +321,13 @@ pub struct Pick {
     pub size: u64,
     pub first: u64,
     pub last: Option<u64>,
+    /// A segment whose writes may end before `last`: an image of that
+    /// change stands there, which an archiver goes on from where its
+    /// primary no longer held the writes since the segment's, the changes
+    /// between in no object ([`Fetched::gaps`]). Held to `last` all the
+    /// same, such a line verified no more and restored to no change of the
+    /// segment, from the archiver's return on.
+    pub short: bool,
 }
 
 /// What a restore fetches.
@@ -388,8 +395,11 @@ fn newest_first(listed: &mut [(Name, String, u64)]) {
 /// generation's range holds their first change -- a passed-over holder's
 /// late puts lie past it -- chained from the image's change unbroken, a
 /// rollup where one covers the change wanted. A change missing with writes
-/// kept after it is a gap, refused by the change; past `to`'s change, the
-/// line's end is said.
+/// kept after it is a gap, refused by the change -- but where an image ends
+/// the gap, as an archiver leaves one that was away past what its primary
+/// kept: a restore to a moment stops before it, or began at that image, and
+/// only one to a change in it is refused. Past `to`'s change, the line's
+/// end is said.
 pub fn select(line: &Line, view: &View, to: Target) -> io::Result<Selected> {
     select_in(line, view, to, Scope::Chain)
 }
@@ -398,10 +408,14 @@ fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<S
     // Newest first, the first held taken: a generation's range is fetched
     // down the chain only as far as the image chosen.
     let mut images: Vec<(Name, String, u64)> = Vec::new();
+    // Every image's change and generation, those past `to` too: where one
+    // stands, a gap may end.
+    let mut stands: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for (n, key, size) in listed(line, names::IMAGES, "")? {
-        let Name::Image { seq, time, .. } = n else {
+        let Name::Image { seq, time, gen } = n else {
             return Err(damaged(&key, "is no image"));
         };
+        stands.entry(seq).or_default().push(gen);
         let fits = match to {
             Target::End => true,
             Target::Change(c) => seq <= c,
@@ -418,16 +432,18 @@ fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<S
             continue;
         };
         if scope.holds_image(view, gen, seq)? {
-            image = Some(Pick {
-                name: n,
-                key,
-                size,
-                first: seq,
-                last: Some(seq),
-            });
+            image = Some(image_pick(n, key, size, seq));
             break;
         }
     }
+    let imaged = |change: u64| -> io::Result<bool> {
+        for &gen in stands.get(&change).into_iter().flatten() {
+            if scope.holds_image(view, gen, change)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
     // Where the chain starts: after the image, or where the chain's foot
     // began on a line with no image yet -- the head's start, for a holder.
     let base = match (&image, scope) {
@@ -463,6 +479,7 @@ fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<S
                 size,
                 first,
                 last: Some(last),
+                short: false,
             };
             let e = rollups.entry(first).or_insert(p.clone());
             if p.last > e.last {
@@ -515,6 +532,7 @@ fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<S
                 size,
                 first,
                 last: None,
+                short: false,
             });
         }
     }
@@ -522,41 +540,55 @@ fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<S
     // after it: no sort.
     for k in 0..segments.len().saturating_sub(1) {
         let next = segments[k.saturating_add(1)].first;
-        segments[k].last = next.checked_sub(1);
+        let last = next.saturating_sub(1);
+        segments[k].last = Some(last);
+        segments[k].short = imaged(last)?;
     }
-    let mut writes = Vec::new();
+    let mut writes: Vec<Pick> = Vec::new();
     // The change wanted next: none once an open segment or the counter's
     // end is reached.
     let mut next = Some(want);
     while let Some(want) = next.filter(|&w| w <= stop) {
-        let pick = match covering(&rollups, want) {
-            Some(r) => r.clone(),
-            None => match segments
+        // The image may fall inside the first segment; one that begins
+        // inside what was picked before it was rolled up in that, whole. The
+        // last segment listed, open, was picked beside a rollup of itself
+        // alone, the two of one name in the directory they are fetched to.
+        let at_the_image = writes.is_empty();
+        let held = covering(&rollups, want).or_else(|| {
+            segments
                 .iter()
                 .rev()
                 .find(|s| s.first <= want && s.last.is_none_or(|l| l >= want))
-            {
-                Some(s) => s.clone(),
-                None => break,
-            },
-        };
-        next = pick.last.and_then(|l| l.checked_add(1));
-        writes.push(pick);
-    }
-    if let Some(want) = next.filter(|&w| w <= stop) {
-        let beyond = rollups
+                .filter(|s| at_the_image || s.first == want)
+        });
+        if let Some(pick) = held {
+            next = pick.last.and_then(|l| l.checked_add(1));
+            writes.push(pick.clone());
+            continue;
+        }
+        let after = rollups
             .keys()
             .chain(segments.iter().map(|s| &s.first))
-            .any(|&f| f > want);
-        if beyond {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "the line lacks change {want}: writes after it are kept, none holds it \
-                     (a restore can reach the change before it on purpose, with --to-change {})",
-                    want.saturating_sub(1)
-                ),
-            ));
+            .copied()
+            .filter(|&f| f > want)
+            .min();
+        match after {
+            // A gap an image ends, on the way to a moment or the end: the
+            // writes past it are gone on with, as a directory's are.
+            Some(first) if stop == u64::MAX && imaged(first.saturating_sub(1))? => {
+                next = Some(first);
+            }
+            Some(_) => return Err(lacks(want)),
+            None => break,
+        }
+    }
+    // A change asked for within a segment that may end short of it: known
+    // only as the segment is read, and refused here, before a restore
+    // begins its file, as a gap no segment reaches into is.
+    if let (Target::Change(change), Some(last)) = (to, writes.last().filter(|p| p.short)) {
+        let (end, _) = ends_at(line, last)?;
+        if end < change {
+            return Err(lacks(end.saturating_add(1)));
         }
     }
     if let Scope::Head { .. } = scope {
@@ -580,6 +612,7 @@ fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<S
                 size,
                 first: 0,
                 last: None,
+                short: false,
             });
             break;
         }
@@ -593,6 +626,7 @@ fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<S
             size,
             first: 0,
             last: None,
+            short: false,
         });
     Ok(Selected {
         image,
@@ -600,6 +634,44 @@ fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<S
         history,
         began,
     })
+}
+
+/// The refusal of a change no object holds, with writes kept after it.
+fn lacks(want: u64) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "the line lacks change {want}: writes after it are kept, none holds it (a restore \
+             can reach the change before it on purpose, with --to-change {})",
+            want.saturating_sub(1)
+        ),
+    )
+}
+
+/// The image named `name`, of change `seq`.
+fn image_pick(name: Name, key: String, size: u64, seq: u64) -> Pick {
+    Pick {
+        name,
+        key,
+        size,
+        first: seq,
+        last: Some(seq),
+        short: false,
+    }
+}
+
+/// The images of `line` a restore may start from, oldest first: each one
+/// whose generation's range holds its change, read down the line's chain.
+pub fn images(line: &Line, view: &View) -> io::Result<Vec<Pick>> {
+    let mut held = Vec::new();
+    for (n, key, size) in listed(line, names::IMAGES, "")? {
+        if let Name::Image { seq, gen, .. } = n {
+            if view.holds_image(gen, seq)? {
+                held.push(image_pick(n, key, size, seq));
+            }
+        }
+    }
+    Ok(held)
 }
 
 /// The rollup kept that holds `want` and reaches furthest.
@@ -623,8 +695,9 @@ const fn sealed_most(plain: u64) -> u64 {
 /// What a fetched segment's or rollup's bytes hold, held to its pick: its
 /// seal opened and bound to the line and its first change, every record
 /// whole and summed, its first change its key's and its last the one its
-/// key or the next object kept says. Its last change and that write's time.
-/// A bucket's bytes: fuzzed (`bucket_records`).
+/// key or the next object kept says, or one before it where it may
+/// ([`Pick::short`]). Its last change and that write's time. A bucket's
+/// bytes: fuzzed (`bucket_records`).
 pub fn checked(line: &Line, pick: &Pick, bytes: Vec<u8>) -> io::Result<(u64, u64)> {
     let key = &pick.key;
     let plain = match line.key() {
@@ -662,7 +735,7 @@ pub fn checked(line: &Line, pick: &Pick, bytes: Vec<u8>) -> io::Result<(u64, u64
         return Err(damaged(key, "holds no write"));
     };
     if let Some(said) = pick.last {
-        if last != said {
+        if last > said || last < said && !pick.short {
             return Err(damaged(
                 key,
                 format!("its writes end at change {last}, where the line says {said}"),
@@ -809,10 +882,13 @@ impl Drop for Share<'_> {
 
 /// What was fetched: where the writes end and when the last was appended
 /// -- the image's where none came after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fetched {
     pub end: u64,
     pub time: u64,
+    /// The changes among them in no object, each run's first and last: an
+    /// image of its last stands in the line, and ends it ([`Pick::short`]).
+    pub gaps: Vec<(u64, u64)>,
     /// Objects fetched.
     pub objects: usize,
 }
@@ -952,29 +1028,73 @@ pub fn fetch(line: &Line, sel: &Selected, dir: &Path) -> io::Result<Fetched> {
     if let Some(e) = failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
         return Err(e);
     }
-    let spans = spans.into_inner().unwrap_or_else(|e| e.into_inner());
-    let (end, time) = match spans.values().next_back() {
-        Some(&(last, time)) => (last, time),
-        None => match &sel.image {
-            Some(Pick {
-                name: Name::Image { seq, time, .. },
-                ..
-            }) => (*seq, *time),
-            _ => (0, 0),
-        },
-    };
+    let mut gaps = Vec::new();
+    let mut at = image_at(sel);
+    for (k, (last, time)) in spans.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        let first = picks.get(k).map_or(0, |p| p.first);
+        let want = at.map_or(first, |a| a.0.saturating_add(1));
+        if first > want {
+            gaps.push((want, first.saturating_sub(1)));
+        }
+        // A segment from before the image, read for no write past it.
+        if at.is_none_or(|a| last >= a.0) {
+            at = Some((last, time));
+        }
+    }
+    let (end, time) = at.unwrap_or_default();
     Ok(Fetched {
         end,
         time,
+        gaps,
         objects: picks.len(),
     })
 }
 
+/// The change and the time of the image `sel` starts from.
+fn image_at(sel: &Selected) -> Option<(u64, u64)> {
+    match sel.image.as_ref()?.name {
+        Name::Image { seq, time, .. } => Some((seq, time)),
+        _ => None,
+    }
+}
+
+/// What a verify of `line` reads, fetched into `dir`: the objects a restore
+/// from its oldest image to its end takes, and the image each gap among the
+/// writes ends at, which the directory's verify names the gap by -- with
+/// `newest`, the image a restore to the end starts from too. The objects
+/// fetched; a line with no image refused.
+pub fn fetch_whole(line: &Line, dir: &Path, newest: bool) -> io::Result<usize> {
+    let view = View::read(line)?;
+    let images = images(line, &view)?;
+    let oldest = images.first().map(|p| p.name);
+    let Some(Name::Image { time, .. }) = oldest else {
+        return Err(io::Error::other("the line holds no image to start from"));
+    };
+    let sel = select(line, &view, Target::Time(time))?;
+    let got = fetch(line, &sel, dir)?;
+    let mut objects = got.objects;
+    let last = images.last().filter(|_| newest);
+    for image in &images {
+        let ends_a_gap = got.gaps.iter().any(|g| g.1 == image.first);
+        if sel.image.as_ref() == Some(image) || !(ends_a_gap || last == Some(image)) {
+            continue;
+        }
+        let alone = Selected {
+            image: Some(image.clone()),
+            writes: Vec::new(),
+            history: None,
+            began: None,
+        };
+        objects = objects.saturating_add(fetch(line, &alone, dir)?.objects);
+    }
+    Ok(objects)
+}
+
 /// The line's end, of the generations `view` holds: the head's `.end`
 /// where it has one, else the last change its own objects hold unbroken
-/// from its start -- an image of it past the start where one is -- and the
-/// time of it: the change a new generation starts at and the time no write
-/// of it is archived before. Read after the claim, so a holder passed over
+/// from its start, or an image of it past them, and the time of it: the
+/// change a new generation starts at and the time no write of it is
+/// archived before. Read after the claim, so a holder passed over
 /// puts nothing before it. Only the head's range is read: every write of
 /// an earlier generation is at or before the head's start, which its own
 /// claim read, so the requests are the same at one generation or a
@@ -995,35 +1115,39 @@ pub fn line_end(line: &Line, view: &View) -> io::Result<(u64, u64)> {
         from: start.change,
     };
     let sel = select_in(line, view, Target::End, scope)?;
+    let image = image_at(&sel);
     let Some(last) = sel.writes.last() else {
-        let at = match &sel.image {
-            Some(Pick {
-                name: Name::Image { seq, time, .. },
-                ..
-            }) => (*seq, *time),
-            _ => floor,
-        };
+        let at = image.unwrap_or(floor);
         return Ok(if at.0 >= floor.0 { at } else { floor });
     };
-    sized(last)?;
+    let (end, time) = ends_at(line, last)?;
+    // The newest segment is one from before the newest image where an
+    // archiver took that image for a gap and ended before a write.
+    let at = image.filter(|i| i.0 > end).unwrap_or((end, time));
+    Ok((at.0, at.1.max(floor.1)))
+}
+
+/// Where `pick`'s writes end and when the last was appended, read off the
+/// object, in memory: one PUT's writes, or one write's alone.
+fn ends_at(line: &Line, pick: &Pick) -> io::Result<(u64, u64)> {
+    sized(pick)?;
     let mut bytes = Vec::new();
-    let n = match past_a_put(last) {
+    let n = match past_a_put(pick) {
         true => {
-            let mut out = HeadFirst::new(line, last, &mut bytes);
-            let n = line.objects.get(&last.key, last.size, &mut out)?;
+            let mut out = HeadFirst::new(line, pick, &mut bytes);
+            let n = line.objects.get(&pick.key, pick.size, &mut out)?;
             out.finish()?;
             n
         }
-        false => line.objects.get(&last.key, last.size, &mut bytes)?,
+        false => line.objects.get(&pick.key, pick.size, &mut bytes)?,
     };
-    if n != last.size {
+    if n != pick.size {
         return Err(damaged(
-            &last.key,
-            format!("{n} bytes, where its listing said {}", last.size),
+            &pick.key,
+            format!("{n} bytes, where its listing said {}", pick.size),
         ));
     }
-    let (end, time) = checked(line, last, bytes)?;
-    Ok((end, time.max(floor.1)))
+    checked(line, pick, bytes)
 }
 
 /// The directory archive the objects of `line` fetched into `dir` are: a

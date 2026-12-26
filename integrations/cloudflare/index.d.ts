@@ -26,6 +26,12 @@ export interface Storage {
   setAlarm?(at: number): Promise<void>;
 }
 
+/**
+ * An object may hand one set of options to every call: each passes over
+ * the ones the others read (`min`, `every`, `quiet`, `grace`, `sweep`,
+ * `rebuild`). A name none of them reads is refused, before anything is
+ * stored.
+ */
 export interface Options {
   /** Where in the storage the database is kept; `fennec` by default: the table `fennec:<gen>`, or keys under `fennec:`. */
   key?: string;

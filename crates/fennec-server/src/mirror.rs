@@ -226,12 +226,14 @@ impl Drop for Ending {
     }
 }
 
-/// The follower's words for a log line: an error or a warning may carry
-/// PostgreSQL's -- a column's name, a cell -- or whoever's stands in its
-/// place: control characters escaped, the line cut at 4 KiB, as only the
-/// follower's lines are. Every other log line is the server's own.
+/// The follower's words for a log line, the flags they name by the names
+/// this server has for them: an error or a warning may carry PostgreSQL's
+/// -- a column's name, a cell -- or whoever's stands in its place: control
+/// characters escaped, the line cut at 4 KiB, as only the follower's lines
+/// are. Every other log line is the server's own.
 fn said(e: &impl std::fmt::Display) -> String {
-    fennec_import::pg::peer_text(e.to_string().as_bytes(), 4096)
+    let text = fennec_import::args::follow_flags(&e.to_string());
+    fennec_import::pg::peer_text(text.as_bytes(), 4096)
 }
 
 /// What the follower reports, as log lines: its progress now and then
@@ -363,6 +365,35 @@ mod tests {
         release.store(true, Ordering::SeqCst);
         assert!(took >= STOP_WAIT - before, "{took:?}");
         assert!(took < Duration::from_secs(3), "{took:?}");
+    }
+
+    /// The importer's refusals name `fennec import`'s flags: said by this
+    /// server, each is the one it takes, and one that has them already, or
+    /// names none, is as it was.
+    #[test]
+    fn a_mirrors_refusal_names_this_servers_flags() {
+        for (theirs, ours) in [
+            (
+                "the source has no `owne` column (--cast)",
+                "the source has no `owne` column (--follow-cast)",
+            ),
+            (
+                "an integer `id` column, or --id <column>: pick one with --slot / --publication",
+                "an integer `id` column, or --follow-id <column>: pick one with --follow-slot / \
+                 --follow-publication",
+            ),
+            (
+                "give the options of the first run (--vector, --cast, --id)",
+                "give the options of the first run (--follow-vector, --follow-cast, --follow-id)",
+            ),
+            ("--follow-id and --follow", "--follow-id and --follow"),
+            ("no such table", "no such table"),
+        ] {
+            assert_eq!(said(&theirs), ours);
+        }
+        for flag in fennec_import::args::OPTIONS {
+            assert_eq!(said(&flag), flag.replacen("--", "--follow-", 1));
+        }
     }
 
     /// The mirrored collection takes the follower's writes and deletes and

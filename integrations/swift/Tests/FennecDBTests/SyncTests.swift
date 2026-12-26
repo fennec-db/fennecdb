@@ -534,6 +534,31 @@
             } catch let e as FennecError {
                 #expect(e.status == 422 && e.at == nil)
             }
+            // An empty key is one the server refuses, never a write sent as
+            // one that may run twice.
+            for e in [
+                await refusal { try await db.withIdempotencyKey("").run(#"put tasks {key: "j"}"#) },
+                await refusal { try await db.run(#"put tasks {key: "j"}"#, params: [], idempotencyKey: "") },
+            ] {
+                #expect(e?.status == 400 && e?.message.contains("an Idempotency-Key is 1 to 255 bytes") == true, "\(e as Any)")
+            }
+            #expect(try await tasks.count() == 7)
+        }
+
+        /// A NaN or an infinity is refused before a request is made, where
+        /// `null` went in its place.
+        @Test func connectSendsNoNumberJSONCannotCarry() async throws {
+            let stub = try Stub()
+            defer { stub.close() }
+            let db = Fennec.connect(url: stub.url)
+            let words = { (what: String) in "\(what) is NaN, a number JSON cannot carry -- did you mean 'null'?" }
+            await #expect(throws: FennecError.builder(words("value"))) { try await db.run("del docs where x != $1", Double.nan) }
+            await #expect(throws: FennecError.builder(words("x"))) { try await db.run("put docs $1", [["x": .double(.nan)]] as Value) }
+            await #expect(throws: FennecError.builder(words("value"))) {
+                try await db.batch([("put docs {v: $1}", [.floats([1, .nan])])])
+            }
+            await #expect(throws: FennecError.builder(words("x"))) { try await db.from("docs").where("x", Double.nan).delete() }
+            #expect(stub.seen.isEmpty)
         }
 
         /// A claim held at the server until a job comes (`withWait`): taken

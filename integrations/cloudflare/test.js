@@ -71,6 +71,52 @@ each('a database comes back as it was kept', async (make) => {
   assert.deepEqual(rows(await back(storage)), rows(again));
 });
 
+// Passed over, each kept the database under the default key, over the one
+// there, or in pieces no restore reads.
+each('options nobody reads are refused before anything is stored', async (make) => {
+  const storage = make();
+  const kept = await open();
+  kept.run('create collection t (n int, s text, e vector<8>)');
+  kept.run(many(3, 0, 'a'));
+  await persist(kept, storage);
+  const before = storage.rows;
+  const db = await open();
+  db.run('create collection t (n int, s text, e vector<8>)');
+  db.run(many(5, 100, 'b'));
+  const names = 'fennecdb: the options are `key`, `piece`, `min`, `every`, `quiet`, `grace`, `sweep` and `rebuild`, not';
+  const calls = { persist, checkpoint, restore, due, schedule, maintain };
+  for (const [name, call] of Object.entries(calls)) {
+    const refused = (options, message) =>
+      assert.rejects(async () => call(db, storage, options), { message }, `${name}: ${JSON.stringify(options)}`);
+    await refused({ name: 'b' }, `${names} \`name\``);
+    await refused({ Key: 'mine' }, `${names} \`Key\``);
+    await refused('mine', 'fennecdb: the options are an object, { key: \'mine\' }: "mine"');
+    await refused(null, "fennecdb: the options are an object, { key: 'mine' }: null");
+    for (const [v, what] of [[new Map([['key', 'b']]), 'Map'], [Promise.resolve({ key: 'b' }), 'Promise'], [() => ({ key: 'b' }), 'function'], [['b'], 'list']]) {
+      await refused(v, `fennecdb: the options are an object, { key: 'mine' }: a ${what}`);
+    }
+    for (const [piece, said] of [['x', '"x"'], [NaN, 'NaN'], [0, '0'], [-5, '-5'], [1.5, '1.5']]) {
+      await refused({ piece }, `fennecdb: piece is a whole number of bytes from 1: ${said}`);
+    }
+  }
+  assert.equal(storage.rows, before, 'nothing stored');
+  assert.deepEqual(rows(await back(storage)), rows(kept));
+
+  // One set for every call, a name left undefined among it, and pieces of a size.
+  const options = { key: 'mine', piece: 1000, min: 1, every: 1000, quiet: 10, grace: 0, sweep: 10, rebuild: 0, name: undefined };
+  await persist(db, storage, options);
+  db.run(many(5, 200, 'c'));
+  await checkpoint(db, storage, options);
+  assert.equal(due(db, storage, options), null);
+  assert.equal(await schedule(db, storage, options), null);
+  assert.equal((await maintain(db, storage, options)).swept, 0);
+  assert.deepEqual(rows(await back(storage, options)), rows(db));
+  assert.deepEqual(rows(await back(storage)), rows(kept));
+  // An instance of a class of the app's, holding its options, is one too.
+  await persist(db, storage, new (class { key = 'theirs'; })());
+  assert.deepEqual(rows(await back(storage, Object.assign(Object.create(null), { key: 'theirs' }))), rows(db));
+});
+
 each('a write is one row, and a new image its rows', async (make, kind) => {
   const storage = make();
   const db = await open();

@@ -1,6 +1,6 @@
 # Two releases' processes beside each other (docs/design/compatibility.md,
 # "The compatibility matrix"): this commit's fennec-server, fennec and
-# fennec-shard against the last published release's -- its Linux x86_64
+# fennec-shard against a published release's -- its Linux x86_64
 # musl tarball, checked against its SHA256SUMS by site/install.sh, and its
 # router built from its tag, which no release ships (tools/release-bins.sh)
 # -- through tools/compat-matrix.sh: replication both ways, archives and
@@ -14,6 +14,12 @@
 # answerer -- do with what this tree wrote, reading it, or stopping in words
 # with every file as it was.
 #
+# Against two releases, one after the other, since 1.x promises something of
+# each: the last one, which a fleet upgrades from and goes back to, and
+# v0.2.0, whose files and copies every 1.x reads ("What 1.x does not read of
+# 0.2.0's files", there). Until 1.0.0 is published the last one is v0.2.0,
+# and it is run once: the tag is asked for before anything is downloaded.
+#
 # The last release is `tools/release-bins.sh latest`'s, the one rule
 # night-base.yml names its base by too (`--tag latest`): the newest
 # published release in version order up to this tree's version, no draft,
@@ -21,16 +27,16 @@
 # held to the release before it. GitHub's Latest flag is no part of it.
 #
 # Minutes, and a check of a release rather than of a change: weekly, on a
-# release's tag, and by hand with the release to hold this tree to. Not
-# part of ci.yml and no merge waits for it; a release needs its run on the
-# release commit green (RELEASING.md).
+# release's tag, and by hand, with a release named to hold this tree to that
+# one alone. Not part of ci.yml and no merge waits for it; a release needs
+# its run on the release commit green (RELEASING.md).
 name: compat
 
 on:
   workflow_dispatch:
     inputs:
       old:
-        description: "The release to hold this tree to (vX.Y.Z); empty: the newest published one up to this tree's version, none tagged at this commit"
+        description: "The one release to hold this tree to (vX.Y.Z); empty: the newest published one up to this tree's version, none tagged at this commit, and v0.2.0"
         required: false
         default: ''
   schedule:
@@ -47,7 +53,7 @@ concurrency:
 
 jobs:
   matrix:
-    name: compat (the last release's binaries)
+    name: compat (the last release's and v0.2.0's binaries)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -72,8 +78,8 @@ jobs:
       # #662's pattern: restored on every run, saved on main's alone -- the
       # weekly run is main's (a schedule runs on the default branch) and so
       # is a dispatch from main, and they save; a run on a release's tag
-      # only restores. target/ holds this tree's build and the old router's
-      # (target/compat-shard, tools/release-bins.sh), so neither builds its
+      # only restores. target/ holds this tree's build and the old routers'
+      # (target/compat-shard, tools/release-bins.sh), so none builds its
       # dependencies cold.
       - id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -89,24 +95,35 @@ jobs:
       - name: This tree's binaries
         run: cargo build -p fennec-server -p fennec-cli -p fennec-shard
 
-      - name: The old release's binaries
+      # The release named, alone; else the last one, and v0.2.0 beside it
+      # unless it is that one. Each tag's binaries in a directory of its name.
+      - name: The old releases' binaries
         env:
           GH_TOKEN: ${{ github.token }}
           OLD: ${{ github.event.inputs.old }}
-        run: bash tools/release-bins.sh "${OLD:-latest}" "$RUNNER_TEMP/old"
+        run: |
+          last=$(bash tools/release-bins.sh --tag "${OLD:-latest}")
+          olds=$last
+          if [ -z "$OLD" ] && [ "$last" != v0.2.0 ]; then olds="$last v0.2.0"; fi
+          echo "$olds" | tee "$RUNNER_TEMP/olds"
+          for tag in $olds; do bash tools/release-bins.sh "$tag" "$RUNNER_TEMP/old/$tag"; done
 
+      # Beside each in turn, the second run whatever the first found.
       - name: The matrix
         run: |
           set -o pipefail
           status=0
-          COMPAT_LOGS="$RUNNER_TEMP/compat-logs" bash tools/compat-matrix.sh "$RUNNER_TEMP/old" target/debug 2>&1 |
-            tee "$RUNNER_TEMP/compat.log" || status=$?
-          {
-            echo '### The compatibility matrix'
-            echo '```'
-            grep -E '^(old:|new:|[a-z][0-9a-z]* (ok|FAILED):|compat-matrix:)' "$RUNNER_TEMP/compat.log" || true
-            echo '```'
-          } >>"$GITHUB_STEP_SUMMARY"
+          for tag in $(cat "$RUNNER_TEMP/olds"); do
+            log=$RUNNER_TEMP/compat-$tag.log
+            COMPAT_LOGS="$RUNNER_TEMP/compat-logs/$tag" bash tools/compat-matrix.sh "$RUNNER_TEMP/old/$tag" target/debug 2>&1 |
+              tee "$log" || status=$?
+            {
+              echo "### The compatibility matrix beside $tag"
+              echo '```'
+              grep -E '^(old:|new:|[a-z][0-9a-z]* (ok|FAILED):|compat-matrix:)' "$log" || true
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+          done
           exit "$status"
 
       - name: The logs, where it failed
@@ -115,7 +132,7 @@ jobs:
         with:
           name: compat-logs
           path: |
-            ${{ runner.temp }}/compat.log
+            ${{ runner.temp }}/compat-*.log
             ${{ runner.temp }}/compat-logs/
           retention-days: 14
           if-no-files-found: ignore

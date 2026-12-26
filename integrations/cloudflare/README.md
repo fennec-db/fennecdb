@@ -282,6 +282,12 @@ function there, `(env, name) => stub`, for a jurisdiction or a list of the
 names there are; `null` is a 404. `example-object/` is the Worker above, and
 `object.worker.test.js` runs it under `wrangler dev`.
 
+The options are an object, and one set may go to every call: each passes
+over the ones another reads. A name none of them reads (`{ name: 'b' }`),
+the key as a text, or a `piece` that is no whole number of bytes from 1 is
+refused before anything is stored: passed over, the database went under the
+default key, over the one kept there.
+
 ## Where it is kept
 
 A SQLite-backed object -- the only kind a new account can make -- has

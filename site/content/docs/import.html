@@ -10,7 +10,8 @@ following the table's changes.</p>
 
 <h2>Import a table</h2>
 
-<p>Name the source, the table and the collection to make. The schema is worked
+<p>Name the source, the table and the collection to make: one import copies one
+table, and a second <code>--table</code> is refused. The schema is worked
 out from the table's columns, and each index you name is built once the rows
 are in.</p>
 
@@ -27,10 +28,19 @@ target   articles.fennec -> articles
 index    category @hash
 </pre>
 
+<p>An integer column named <code>id</code> becomes each document's id;
+<code>--id</code> names another column, and <code>--id none</code> has
+fennecdb number the rows. An id met twice stops the import, naming it: under
+a key of two columns, <code>(tenant, id)</code>, an <code>id</code> is one
+tenant's alone, and two rows are not one document. So does an id fennecdb
+gave a row that had none, met in a row after it. An import that stops takes
+the file it made with it; from a file that was there before it, drop the
+collection it began before you import again.</p>
+
 <details class="deep"><summary>What the import derives and writes</summary>
-<p>The import derives the schema, the table's integer key becoming each
-document's id, writes the rows in batches and builds the indexes after the
-last, rather than keep them up a row at a time. The collection goes into
+<p>The import derives the schema, writes the rows in batches and builds the
+indexes after the last, rather than keep them up a row at a time. The
+collection goes into
 <code>&lt;into&gt;.fennec</code> unless <code>--file</code> names another, held
 while the import runs as the shell holds a file: one a server has open is
 refused, since two processes writing one file corrupt it. What a crash left
@@ -94,7 +104,8 @@ untyped columns are resolved from the first 1000 rows.</p>
 <p>Each column is read where SQLite puts it in a row. A <code>VIRTUAL</code>
 generated column (<code>b AS (a * 2)</code>), which SQLite computes as a row
 is read and never stores, is left out, and the import names it in a
-<code>warning</code> line; a <code>STORED</code> one comes across as a plain
+<code>warning</code> line, or in the refusal of a <code>--cast</code> or an
+<code>--id</code> that names it; a <code>STORED</code> one comes across as a plain
 field holding the values SQLite stored. The import computes no expression. A
 column named <code>""</code> keeps its place as <code>column&lt;N&gt;</code>,
 N its place from 1, as SQLite names a result column that has no name. A row
@@ -228,7 +239,11 @@ is the public store, taken only by <code>verify-full</code>, and
 <code>verify-ca</code> takes a file: with every public CA trusted and no
 name checked, any certificate a public CA signed would pass.
 <code>PGSSLMODE</code> and <code>PGSSLROOTCERT</code> are read where the
-string names neither. <code>allow</code>, client certificates
+string names neither, as <code>PGUSER</code> and <code>PGPASSWORD</code> are
+for the sign-in, and no other of libpq's variables is:
+<code>PGCHANNELBINDING=require</code> does nothing here, and
+<code>channel_binding=require</code> goes in the string
+(<a href="#signing-in">Signing in</a>). <code>allow</code>, client certificates
 (<code>sslcert</code>, <code>sslkey</code>) and every other parameter are
 refused rather than passed over.</p>
 
@@ -336,7 +351,12 @@ match are refused until you say what to do with <code>--cast</code>.</p>
 
 <details class="deep"><summary>Types with no equivalent, and --cast</summary>
 <p>Types without an equivalent are not silently rounded: say what you want with
-<code>--cast &lt;field&gt;=&lt;type&gt;</code>. On PostgreSQL,
+<code>--cast &lt;field&gt;=&lt;type&gt;</code>. It names a column of the source,
+as <code>--vector</code> does, and a column takes one type, from one of the
+two: a name the source has not, a second type for a column, and any for the
+column the document ids come from are refused — an id is always an integer,
+and <code>--id none</code> makes that column a field, <code>source_id</code>,
+which takes one. On PostgreSQL,
 <code>--cast price=text</code> preserves a decimal exactly. In SQLite a
 <code>decimal</code> is already stored as an <code>int</code> or a
 <code>float</code> at the source, so the exact value is gone before the import
@@ -354,8 +374,12 @@ sources.</p>
 </pre>
 
 <ul>
+  <li><b>It is one condition.</b> A second <code>--where</code> is refused, as
+    is anything after the condition — a <code>match</code>, a
+    <code>limit</code>: join conditions with <code>and</code>.</li>
   <li><b><code>--source-where</code></b> (PostgreSQL only) filters on the
-    server in SQL, so skipped rows never travel.</li>
+    server in SQL, so skipped rows never travel; a second one is refused as a
+    second <code>--where</code> is.</li>
   <li><b><code>--limit</code></b> counts rows that pass the filter.</li>
 </ul>
 
@@ -410,7 +434,9 @@ following docs: ctrl-c stops, and the same command resumes
   <li><b>Drop the slot when you stop for good,</b> or PostgreSQL keeps its log
     for it. A follower that stops waits up to 3 s for PostgreSQL to let the
     slot go, so a drop right after is not refused as "active for PID"; a
-    second ctrl-c stops that wait.</li>
+    second ctrl-c stops that wait. One that ends on an error no later start
+    gets past, ids that repeat in the table for one, names the slot it leaves
+    and how to drop it, each time.</li>
   <li><b>TLS is the connection string's</b>, <code>sslmode</code> and all,
     as for the copy (<a href="#tls">TLS</a>).</li>
 </ul>
@@ -428,7 +454,9 @@ publication and the slot are made when missing (<code>--publication</code>,
 server needs <code>wal_level = logical</code>, and the table needs an integer
 key that becomes the document id, since a changed row has to be found again.
 It must also be in the replica identity: the primary key, or
-<code>replica identity full</code>.</p>
+<code>replica identity full</code>. It has to be one row's alone: an id the
+copy meets twice stops it, and a row that comes later under an id another row
+holds is written over that one.</p>
 
 <ul>
   <li><b>A row arrives as the copy would have written it.</b> The stream goes
@@ -534,7 +562,11 @@ follow: docs: streaming its changes
 
 <ul>
   <li><b>Import options take a <code>--follow-</code> prefix:</b>
-    <code>--follow-index</code>, <code>--follow-cast</code> and so on.</li>
+    <code>--follow-index</code>, <code>--follow-cast</code> and so on, as the
+    server's log names them.</li>
+  <li><b>A server follows one table:</b> a second
+    <code>--follow-table</code> is refused, as a second
+    <code>--follow-where</code> is.</li>
   <li><b>The mirrored collection is read-only</b> to clients
     (403); the rest of the file takes writes.</li>
 </ul>
@@ -688,7 +720,7 @@ import without it, <code>prefer</code> then plain text).
 backup</code>, <code>archive</code>, <code>restore</code> and <code>fennec
 mcp</code> with them (1876 KB). Those three figures are the
 <code>release</code> profile's on macOS arm64. As a release builds it, on
-the <code>cli</code> profile, <code>fennec</code> is 5703 KB on x86-64 Linux,
-and 3199 KB without its default features (<code>make small</code>), as CI
+the <code>cli</code> profile, <code>fennec</code> is 5787 KB on x86-64 Linux,
+and 3215 KB without its default features (<code>make small</code>), as CI
 measures them.</p>
 </details>

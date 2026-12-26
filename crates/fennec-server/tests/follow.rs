@@ -618,6 +618,45 @@ fn follow_stand_in(p: &StandIn, tag: &str) -> Server {
     ])
 }
 
+/// A server mirrors one table, of the rows one condition keeps: of two
+/// `--follow-table`s or `--follow-where`s the last alone was taken, and a
+/// clause after the condition was passed over, so rows meant to stay were
+/// mirrored. Refused with the line (2), by the flag's own name, before the
+/// file is made or PostgreSQL asked.
+#[test]
+fn a_mirror_of_two_tables_or_two_conditions_is_refused() {
+    let file = tmp("mirror-flags");
+    let given = [
+        "--file",
+        file.to_str().unwrap(),
+        "--follow",
+        "postgres://u@127.0.0.1:1/d",
+        "--follow-table",
+        "items",
+    ];
+    for (more, says) in [
+        (
+            &["--follow-table", "orders"][..],
+            "--follow-table a second time: a server mirrors one table",
+        ),
+        (
+            &["--follow-where", "a = 1", "--follow-where", "b = 2"],
+            "--follow-where a second time: join the conditions with `and`",
+        ),
+        (
+            &["--follow-where", "a = 1 require 1"],
+            "--follow-where only takes a condition expression",
+        ),
+    ] {
+        let args = [&given[..], more].concat();
+        let (code, log) =
+            crate::support::ended(crate::support::command(&args), Duration::from_secs(60));
+        assert_eq!(code, 2, "{more:?}: {log}");
+        assert!(log.contains(says), "{more:?}: {log}");
+        assert!(!file.exists(), "{more:?}: {log}");
+    }
+}
+
 /// A follower that fails at what it read stores its exit code before
 /// anything of its stop waits: it closes its stream, never asking the
 /// server to end it, and a SIGTERM that comes as it does -- the shutdown

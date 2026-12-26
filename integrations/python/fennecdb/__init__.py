@@ -88,6 +88,7 @@ import asyncio
 import errno
 import http.client
 import json
+import operator
 import random
 import re
 import select
@@ -548,9 +549,7 @@ class Client:
         reads: str = "home",
         retry: Retry | bool = True,
     ):
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme not in ("http", "https"):
-            raise ValueError(f"not an http(s) URL: {url!r}")
+        parts = _address(url)
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
@@ -658,7 +657,7 @@ class Client:
         a router near the tenant's read replica answers it there, after
         this client's writes. A read answers its rows, a list; one with a
         `facet` clause a `Rows`, the counts as its `facets`."""
-        body = {"query": fennecql, "params": list(params or [])}
+        body = {"query": fennecql, "params": _params(params)}
         return _faceted(
             self._post(
                 "/query",
@@ -691,7 +690,7 @@ class Client:
         alone takes no key. With `wait` one whose `set`s and `del`s write
         nothing is held until they can, as `query`'s; `read=True`, a batch
         of reads alone, goes near as `query`'s does."""
-        lines = [json.dumps({"query": q, "params": list(p)}) for q, p in statements]
+        lines = [json.dumps({"query": q, "params": _params(p)}) for q, p in statements]
         return self._post(
             "/batch",
             "\n".join(lines).encode(),
@@ -712,7 +711,7 @@ class Client:
         what only adds, all one block. Raises `SchemaError` naming every
         difference that would lose data or could mean two things."""
         body = {"format": 1, "fennecql": fennecql, "migrations": list(migrations or [])}
-        path = "/_schema/apply" if migrate else "/_schema/plan?mode=follow"
+        path = "/_schema/apply" if _flag(migrate, "migrate") else "/_schema/plan?mode=follow"
         out = self._post(path, json.dumps(body).encode(), "application/json", accept=409)
         if out["refusals"]:
             raise SchemaError(out["refusals"], 409)
@@ -812,9 +811,12 @@ class Client:
             _near(headers, sent, after)
         elif after is not None:
             headers["Fennec-After"] = str(after)
-        key = key or self.idempotency_key
-        if key:
-            headers["Idempotency-Key"] = key
+        # An empty key goes too, for the server to refuse: passed over, a
+        # write that asked to run once was sent as one that may run twice.
+        if key is None:
+            key = self.idempotency_key
+        if key is not None:
+            headers["Idempotency-Key"] = _keyed(key)
         if wait:
             headers["Fennec-Wait"] = _wait_ms(wait)
         timeout = _more(self.timeout, wait)
@@ -823,7 +825,7 @@ class Client:
         # read-only (`Fennec-Read`), and a write under a key. The caller's
         # `read=True` is a claim nothing checks at home: a call it names
         # may have been made to write since.
-        twice = read is _BUILT or bool(key)
+        twice = read is _BUILT or key is not None
         status, got, raw = self._send("POST", self._base + path, body, headers, timeout, twice or near)
         # 504: no copy the router reached holds that write in the wait --
         # the write lost in a failover of home, which says where it stands
@@ -980,6 +982,74 @@ class _Unsent(Exception):
     stopped it, is what the caller meets once no try is left."""
 
 
+def _address(url: str) -> urllib.parse.SplitResult:
+    """A server's address, or a webhook's, held to being one."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError(f"not an http(s) URL: {url!r}")
+    return parts
+
+
+def _listed(v: Any, what: str) -> list:
+    """The items of a list its caller gives, which `what` names. `list` takes
+    a text apart into its letters, bytes into numbers and a dict into its
+    keys: a delete of `owner != $1` given `"red"` compared with `r` and took
+    red's rows too. They are refused, never saying the value, and so is what
+    has no items; a list, a tuple, a generator is its items."""
+    if isinstance(v, list):
+        return v
+    if isinstance(v, (str, bytes, bytearray, memoryview, Mapping)) or not isinstance(v, Iterable):
+        raise TypeError(f"{what} a list of values, not {_kind(v)}: one value is [value]")
+    return list(v)
+
+
+def _kind(v: Any) -> str:
+    """What `v` is, in a refusal's words: never the value, which may be a secret."""
+    kind = type(v).__name__
+    return f"{'an' if kind[0] in 'aeiouAEIOU' else 'a'} {kind}"
+
+
+def _keyed(key: Any) -> Any:
+    """`key`, refused where it is a bool: `retried and key` is False where
+    there is none, and every write so sent went under the one key `False`,
+    all but the first of two alike not made."""
+    if isinstance(key, bool):
+        raise TypeError(f"an idempotency key is a text, not {_kind(key)}: None is no key")
+    return key
+
+
+def _params(params: Any) -> list:
+    """A statement's parameters, `$1` first; `None` is none, and so is `{}`,
+    a wrapper's default, which holds nothing to misread. A set has no first:
+    its items were `$1` and `$2` in whichever order it gave them."""
+    if isinstance(params, list):
+        return params
+    if isinstance(params, (set, frozenset)):
+        raise TypeError("params is a list of values, not a set, which has no order")
+    if params is None or (isinstance(params, Mapping) and not params):
+        return []
+    return _listed(params, "params is")
+
+
+def _whole(n: Any, what: str) -> int:
+    """How many rows a store is asked for, as written: `int` read 2.9 as 2
+    and `"5"` as 5. numpy's integers are whole numbers too, which `json`
+    does not write."""
+    try:
+        return operator.index(n)
+    except TypeError:
+        raise ValueError(f"{what} takes a whole number from 0, not {n!r}") from None
+
+
+def _only(what: str, takes: str, kwargs: Mapping[str, Any], then: str = "") -> None:
+    """Refuses what a store's method is given and does not read. The
+    frameworks end theirs in `**kwargs`, and a name passed over there was a
+    filter: `filters=` for `filter=` answered every tenant's documents, and
+    `delete(filter=...)` emptied the collection."""
+    for name in kwargs:
+        raise TypeError(f"{what} takes {takes}, not `{name}`{then}")
+
+
 def _more(timeout: float | None, wait: float | None) -> float | None:
     """A request's timeout, and the `wait` the server may hold it on top."""
     return None if timeout is None else timeout + (wait or 0)
@@ -1107,9 +1177,7 @@ class AsyncClient:
         reads: str = "home",
         retry: Retry | bool = True,
     ):
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme not in ("http", "https"):
-            raise ValueError(f"not an http(s) URL: {url!r}")
+        parts = _address(url)
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
@@ -1179,7 +1247,7 @@ class AsyncClient:
     ) -> Any:
         """One FennecQL statement, as `Client.query`; a held one is
         cancelled as any task is, its connection closed with it."""
-        body = {"query": fennecql, "params": list(params or [])}
+        body = {"query": fennecql, "params": _params(params)}
         return _faceted(
             await self._post(
                 "/query", json.dumps(body).encode(), "application/json", idempotency_key, wait, read
@@ -1195,7 +1263,7 @@ class AsyncClient:
         read: bool = False,
     ) -> Any:
         """Statements under one write lock, as one block, as `Client.batch`."""
-        lines = [json.dumps({"query": q, "params": list(p)}) for q, p in statements]
+        lines = [json.dumps({"query": q, "params": _params(p)}) for q, p in statements]
         return await self._post(
             "/batch", "\n".join(lines).encode(), "application/x-ndjson", idempotency_key, wait, read
         )
@@ -1225,12 +1293,12 @@ class AsyncClient:
         wait: float | None = None,
         read: bool = False,
     ) -> Any:
-        key = key or self.idempotency_key
+        key = _keyed(self.idempotency_key if key is None else key)
         _header_value("Idempotency-Key", key)
         held = _wait_ms(wait) if wait else None
         # As `Client._post`'s: what may run twice -- a read the builder made,
         # one sent near, a write under a key -- goes again after a reset too.
-        twice = read is _BUILT or bool(key)
+        twice = read is _BUILT or key is not None
         limit = _more(self.timeout, wait)
         async with self._s.lock:
             # A read near, as `Client`'s: marked, after this client's
@@ -1409,7 +1477,7 @@ class AsyncClient:
         ]
         if self.token:
             head.append(f"Authorization: Bearer {self.token}")
-        if key:
+        if key is not None:
             head.append(f"Idempotency-Key: {key}")
         if held:
             head.append(f"Fennec-Wait: {held}")
@@ -1505,6 +1573,7 @@ from .builder import (  # noqa: E402
     Query,
     Rows,
     _BUILT,
+    _flag,
     _rows,
     and_,
     bucket,

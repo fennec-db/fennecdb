@@ -30,13 +30,14 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Mapping
 from typing import Any, Callable, Iterable, Sequence
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStore
 
-from fennecdb import Client, FennecError, placeholders
+from fennecdb import Client, FennecError, _kind, _listed, _only, _whole, placeholders
 
 __all__ = ["FennecVectorStore"]
 
@@ -47,6 +48,19 @@ _RESERVED = {"id", "lc_id", "content", "metadata", "embedding"}
 _METRICS = {"cosine", "l2", "dot"}
 _QUANT = {None, "int8", "bit"}
 _MODES = {"similarity", "text", "hybrid"}
+# What LangChain hands a store's writes for itself: `index` the size of its
+# batches, a time-weighted retriever the time it has put in the metadata.
+_ITS_OWN = {"batch_size", "current_time"}
+
+
+def _beside(texts: list, given: Iterable[Any] | None, what: str) -> list:
+    """`given`, one for each text, or none. Cut to the shorter list, texts
+    were lost whose ids came back as stored, and an id too many had its
+    document deleted."""
+    given = [] if given is None else _listed(given, f"{what} is")
+    if given and len(given) != len(texts):
+        raise ValueError(f"{len(texts)} texts and {len(given)} {what}: one each, or none")
+    return given
 
 
 class FennecVectorStore(VectorStore):
@@ -102,19 +116,24 @@ class FennecVectorStore(VectorStore):
         ids: list[str | None] | None = None,
         **kwargs: Any,
     ) -> list[str]:
-        texts = list(texts)
+        """Writes the texts, each with the metadata and the id beside it: one
+        a text, or none."""
+        stray = {k: v for k, v in kwargs.items() if k not in _ITS_OWN}
+        _only("add_texts", "metadatas and ids", stray, ": nothing was written")
+        texts = _listed(texts, "texts is")
+        metadatas = _beside(texts, metadatas, "metadatas") or [{} for _ in texts]
+        ids = _beside(texts, ids, "ids") or [None] * len(texts)
         if not texts:
             return []
-        metadatas = list(metadatas) if metadatas else [{} for _ in texts]
         # A document that came without an id gets one, and so does each of
         # the documents without one among some that have theirs.
-        ids = [i or str(uuid.uuid4()) for i in (ids or [None] * len(texts))]
+        ids = [i or str(uuid.uuid4()) for i in ids]
         # numpy's floats are not JSON's.
         vectors = [[float(x) for x in v] for v in self._embedding.embed_documents(texts)]
         self._ensure(len(vectors[0]))
 
         docs, params = [], []
-        for doc_id, text, meta, vector in zip(ids, texts, metadatas, vectors):
+        for doc_id, text, meta, vector in zip(ids, texts, metadatas, vectors, strict=True):
             values = [doc_id, text, json.dumps(meta, default=str), vector]
             values += [meta.get(f) for f in self._fields]
             names = ["lc_id", "content", "metadata", "embedding", *self._fields]
@@ -133,10 +152,11 @@ class FennecVectorStore(VectorStore):
 
     def delete(self, ids: list[str] | None = None, **kwargs: Any) -> bool | None:
         """Deletes these ids, or every document when `ids` is None."""
+        _only("delete", "ids", kwargs, ": nothing was deleted")
         if ids is None:
             statement, params = f"del {self.collection}", []
         else:
-            params = list(ids)
+            params = _listed(ids, "ids is")
             if not params:
                 return True
             statement = (
@@ -153,7 +173,7 @@ class FennecVectorStore(VectorStore):
     # ------------------------------------------------------------ reading
 
     def get_by_ids(self, ids: Sequence[str], /) -> list[Document]:
-        ids = list(ids)
+        ids = _listed(ids, "ids is")
         if not ids:
             return []
         rows = self._run(
@@ -164,10 +184,17 @@ class FennecVectorStore(VectorStore):
         return [self._document(r) for r in rows]
 
     def similarity_search(
-        self, query: str, k: int = 4, filter: dict | None = None, **kwargs: Any
+        self,
+        query: str,
+        k: int = 4,
+        filter: dict | None = None,
+        *,
+        mode: str = "similarity",
+        **kwargs: Any,
     ) -> list[Document]:
         """`mode` as `similarity_search_with_score` takes it."""
-        return [d for d, _ in self.similarity_search_with_score(query, k, filter, **kwargs)]
+        _only("similarity_search", "k, filter and mode", kwargs)
+        return [d for d, _ in self.similarity_search_with_score(query, k, filter, mode=mode)]
 
     def similarity_search_with_score(
         self,
@@ -182,11 +209,12 @@ class FennecVectorStore(VectorStore):
         `cosine`, higher is nearer; the distance under `l2`; the product
         under `dot`. With `mode="text"` or `"hybrid"` (`full_text=True`)
         BM25's score, or the fusion's."""
+        _only("similarity_search_with_score", "k, filter and mode", kwargs)
         if mode not in _MODES:
             raise ValueError(f"mode is one of {sorted(_MODES)}, not {mode!r}")
         if mode == "similarity":
             vector = self._embedding.embed_query(query)
-            return self.similarity_search_with_score_by_vector(vector, k, filter, **kwargs)
+            return self.similarity_search_with_score_by_vector(vector, k, filter)
         if not self._full_text:
             raise ValueError(f"mode {mode!r} needs the store made with full_text=True")
         if mode == "text":
@@ -199,24 +227,26 @@ class FennecVectorStore(VectorStore):
         rows = self._run(
             f"get {self.collection} select lc_id, content, metadata{where} "
             f"{rank} limit ${len(ahead) + len(params) + 1}",
-            [*ahead, *params, int(k)],
+            [*ahead, *params, _whole(k, "k")],
         )
         return [(self._document(r), r["_score"]) for r in rows]
 
     def similarity_search_by_vector(
         self, embedding: list[float], k: int = 4, filter: dict | None = None, **kwargs: Any
     ) -> list[Document]:
-        pairs = self.similarity_search_with_score_by_vector(embedding, k, filter, **kwargs)
+        _only("similarity_search_by_vector", "k and filter", kwargs)
+        pairs = self.similarity_search_with_score_by_vector(embedding, k, filter)
         return [d for d, _ in pairs]
 
     def similarity_search_with_score_by_vector(
         self, embedding: list[float], k: int = 4, filter: dict | None = None, **kwargs: Any
     ) -> list[tuple[Document, float]]:
+        _only("similarity_search_with_score_by_vector", "k and filter", kwargs)
         where, params = self._where(filter, first=2)
         rows = self._run(
             f"get {self.collection} select lc_id, content, metadata{where} "
             f"near embedding $1 limit ${len(params) + 2}",
-            [[float(x) for x in embedding], *params, int(k)],
+            [[float(x) for x in embedding], *params, _whole(k, "k")],
         )
         return [(self._document(r), r["_score"]) for r in rows]
 
@@ -272,7 +302,13 @@ class FennecVectorStore(VectorStore):
             raise
 
     def _where(self, filter: dict | None, first: int) -> tuple[str, list]:
-        """` where f = $n and g in [$m, ...]` over the indexed fields."""
+        """` where f = $n and g in [$m, ...]` over the indexed fields; None
+        and `{}` are no filter. A filter that came as `""` or `[]`, read as
+        none too, answered every tenant's documents."""
+        if filter is None:
+            return "", []
+        if not isinstance(filter, Mapping):
+            raise TypeError(f"filter is a dict of metadata fields, not {_kind(filter)}")
         if not filter:
             return "", []
         terms, params = [], []
@@ -285,7 +321,7 @@ class FennecVectorStore(VectorStore):
                 if set(want) == {"$eq"}:
                     want = want["$eq"]
                 elif set(want) == {"$in"}:
-                    want = list(want["$in"])
+                    want = _listed(want["$in"], f"{name}: $in takes")
                 else:
                     raise ValueError(f"{name}: only $eq and $in are supported, not {want}")
             if isinstance(want, (list, tuple, set)):

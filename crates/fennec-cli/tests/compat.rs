@@ -12,7 +12,8 @@
 //! image alone before the first write, each write's change after; and of
 //! the node's archive of every tenant too, whose `fennec restore
 //! --tenants` to each moment the release's was run to says what it said
-//! and answers as it did. A file
+//! and answers as it did, but where it passed over every tenant: 0 then,
+//! and 1 now. A file
 //! the release wrote torn, as a crash leaves one, is refused as it lies,
 //! naming its damage. fennec-core's
 //! `compat::` holds the files themselves to their answers, fennec-http's
@@ -101,11 +102,20 @@ fn node_archive(set: &Path, name: &str, scratch: &Path) -> Vec<String> {
             .lines()
             .map(String::from)
             .collect();
-        let theirs = texts(member(r, "said"));
-        let status = match member(r, "status") {
+        let mut theirs = texts(member(r, "said"));
+        let mut status = match member(r, "status") {
             Value::Int(n) => *n as i32,
             v => panic!("status: {v:?}"),
         };
+        // Changed on purpose before 1.0: a restore that passed over every
+        // tenant there is brought nothing back, and ended 0.
+        let none = |l: &String| l.starts_with("<out>: 0 tenants restored, ");
+        if status == 0 && theirs.len() > 1 && theirs.last().is_some_and(none) {
+            status = 1;
+            theirs.push(
+                "fennec restore --tenants: every tenant was passed over, none restored".into(),
+            );
+        }
         if code != status || ours != theirs {
             found.push(format!(
                 "{name}/node-archive: restore --tenants {:?}\n  release: {status} {theirs:?}\n  this build: {code} {ours:?}",

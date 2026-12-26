@@ -24,8 +24,8 @@ and removed only in 2.0. 0.x releases promise nothing.</p>
 <tr><td>JavaScript types</td><td><code>fennec.d.ts</code> and <code>client.d.ts</code> only gain declarations.</td><td><code>make types-check</code>, the builder's and schema's golden files, and <code>make api-check</code>, which holds every export of both files to a dump of them, kept current and never smaller than the last release's: a removed export, a changed declaration or a dropped overload fails.</td></tr>
 <tr><td>The SDKs</td><td>Python, JavaScript, Go, .NET, Swift, Kotlin and Dart keep the public names they ship at 1.0.</td><td>Each SDK's tests; a dump per language (each needs an outside tool, so they come after 1.0) and a run against servers of other versions are to come.</td></tr>
 <tr><td>Sync</td><td>A replica of one release syncs with a server of another.</td><td><code>make sync-scenarios-check</code>: both runners pass every scenario.</td></tr>
-<tr><td>Sealed archives and backups</td><td>A file sealed with a key opens with that key in every later 1.x, those 0.2.0 sealed among them. A release from before files were bound to what they are refuses one sealed after, so upgrade every <code>fennec</code> that restores, verifies or backs up into an archive before any archiver (<a href="replication.html#sealed">Sealed archives and backups</a>).</td><td>An archive and a backup sealed by 0.2.0's code, opened by every build; a weekly run beside the last release's server and shell, whose <code>fennec</code> seals files this release opens and refuses the ones this release sealed, changing none, whose archiver started on such an archive stops, and whose backup into one this release names.</td></tr>
-<tr><td>Replicas, archives and the router across releases</td><td>Every reader of a file or a stream — a replica, a standby, an archiver, a router, a node, the shell that verifies and restores — upgrades before any primary. One a release back beside a newer one works or stops in words, never reading wrong, naming the record kind, type tag or version where it names one. A newer one follows an older and reads what it wrote, but for the <a href="#not-read-whole">four exceptions</a>.</td><td>A weekly run, and one on every release tag, of this release's server, shell and router beside the last release's server and shell and its router, built from its tag (no release publishes one yet): replication both ways, every record kind, type tag and statement record of the release written, kept by the last release's replica and archiver and restored and opened by its shell and server, archives and backups, a router over nodes of the other release, a tenant with the newest statements moved onto a node of the last release or placed on one, its schedule run and its hook answered there, the last release's replicas and standbys following this release's primaries, over HTTPS too, and a rolling upgrade of a router and a node pair under writes, every acknowledged write read back from both nodes.</td></tr>
+<tr><td>Sealed archives and backups</td><td>A file sealed with a key opens with that key in every later 1.x, those 0.2.0 sealed among them. A release from before files were bound to what they are refuses one sealed after, so upgrade every <code>fennec</code> that restores, verifies or backs up into an archive before any archiver (<a href="replication.html#sealed">Sealed archives and backups</a>).</td><td>An archive and a backup sealed by 0.2.0's code, opened by every build; a weekly run beside v0.2.0's server and shell, whose <code>fennec</code> seals files this release opens and refuses the ones this release sealed, changing none, whose archiver started on such an archive stops, and whose backup into one this release names; and beside the last release's from 1.0.0 on, each opening what the other sealed and going on with the archives the other began.</td></tr>
+<tr><td>Replicas, archives and the router across releases</td><td>Every reader of a file or a stream — a replica, a standby, an archiver, a router, a node, the shell that verifies and restores — upgrades before any primary. One a release back beside a newer one works or stops in words, never reading wrong, naming the record kind, type tag or version where it names one. A newer one follows an older and reads what it wrote, but for the <a href="#not-read-whole">four exceptions</a>.</td><td>A weekly run, and one on every release tag, of this release's server, shell and router beside the last release's server and shell and its router, built from its tag (no release publishes one yet), and beside v0.2.0's: replication both ways, every record kind, type tag and statement record of the release written, kept by the last release's replica and archiver and restored and opened by its shell and server, archives and backups, a router over nodes of the other release, a tenant with the newest statements moved onto a node of the last release or placed on one, its schedule run and its hook answered there, the last release's replicas and standbys following this release's primaries, over HTTPS too, and a rolling upgrade of a router and a node pair under writes, every acknowledged write read back from both nodes.</td></tr>
 <tr><td>Command line</td><td>A flag of <code>fennec</code>, <code>fennec-server</code> or <code>fennec-shard</code> is not removed, and a switch does not start taking a value or the reverse. An exit code keeps its meaning (<a href="server.html">Server</a> lists the server's, <a href="shell.html#exit-codes">the shell</a> the shell's).</td><td><code>make api-check</code> and each binary's tests, on every pull request: every command's flags, read off its <code>--help</code> and asked of the binary itself, and its exit codes with their meanings, held to a dump kept current and never smaller than the last release's.</td></tr>
 <tr><td>Archives in a bucket, from the shell</td><td><code>s3://bucket/prefix</code> wherever <code>fennec archive</code>, <code>backup</code>, <code>restore</code>, <code>verify</code> and <code>prune</code> take an archive's directory, <code>s3://bucket/prefix/name.fennec</code> wherever <code>backup</code> and <code>restore</code> take a backup's file, <code>--s3-endpoint</code>, and the <code>AWS_*</code> variables they read — the key pair, the container's credentials, the region and the endpoint — keep their meaning. A refusal of an address, a region or credentials exits 2, before anything is fetched or locked; a store's failure exits 1.</td><td>The shell's flags dump (<code>make api-check</code>), and the shell's tests against a stand-in S3 server, on every pull request.</td></tr>
 <tr><td>Metrics</td><td>A metric of <code>/_metrics</code>, the server's or the router's, keeps its name, its type and its labels; new metrics and new labels are added beside them.</td><td>The same check: every metric a scrape shows, with its type and labels, held to a dump, and every metric name in the code held to be in it.</td></tr>
@@ -98,6 +98,51 @@ as a break:</p>
     (<a href="fennecql.html#statements">Statements</a>), in a
     <code>--policy</code> file at the server's start. A named statement
     defined so before reads as it did until it is defined again.</li>
+  <li><b>A request is read whole.</b> v0.2.0 passed over what a route did
+    not know: a <code>"require": 1</code> beside a <code>query</code>, a
+    <code>limit=</code> on a <code>DELETE</code>, a clause given twice, a
+    misspelt <code>since</code>, an <code>If-None-Match: "*"</code>. The
+    write was made, or the rows answered, without it. Each is
+    <code>400</code> now, before anything is written, naming what was not
+    read and what to write instead (<a href="http-reference.html#whole">A
+    request is read whole</a>). So is a filter that could hold of no row, a
+    <code>has</code> over a text or a <code>like</code> over a number, whose
+    <code>not.</code> was every row, and a text that begins with a word kept
+    for an operator, <code>?title=match.point</code>, which is written
+    <code>eq.match.point</code>. And in a list of the query string a
+    value in double quotes is the text between them,
+    <code>in.("Doe, Jane",Ada)</code>, where v0.2.0 looked for it quotes and
+    all.</li>
+  <li><b><code>like</code> over REST, and in a sync shape, is SQL's.</b>
+    v0.2.0 read <code>?title=like.red</code> as <i>contains</i>, whatever
+    the case, where FennecQL's <code>like</code> is a pattern. Now it is the
+    pattern there too: <code>like.red</code> finds the rows equal to
+    <code>red</code>, <code>like.red%25</code> those beginning with it, and
+    <code>contains.red</code> what <code>like.red</code> found.
+    <code>ilike.</code> is new, the pattern whatever the case
+    (<a href="http-reference.html#filters">Filters</a>). An app built with
+    v0.2.0 or 1.0.0-rc.1 sends a shape's <code>contains</code>, or
+    <code>~</code>, as <code>like.</code>: beside this server such a shape
+    follows only the rows equal to its text, until the app is built with
+    this client.</li>
+  <li><b><code>fennec</code>'s commands refuse what they passed over.</b>
+    v0.2.0's <code>fennec import</code> wrote a row over the one before it
+    where their ids were the same, took the last of two <code>--table</code>s,
+    <code>--where</code>s or <code>--source-where</code>s, and passed over a
+    misspelt <code>--cast</code>
+    (<a href="import.html">Import</a>). <code>fennec backup</code> and
+    <code>fennec archive</code> put another database's image into an archive,
+    and wrote in the clear into a sealed one, a node's root too;
+    <code>fennec restore</code> read a <code>--to</code> with no zone as UTC,
+    and gave the whole of one backup whatever <code>--to</code> said;
+    <code>verify --tenants</code> of an empty directory passed
+    (<a href="replication.html">Replication</a>); <code>fennec types -o</code>
+    wrote over a database, or over the schema it read. Each is refused now, in
+    words that say what to
+    write instead. A script piped to the shell runs to its end as before, and
+    exits <code>1</code>, not <code>0</code>, where a statement or a command
+    of it failed: one that is run again says <code>create collection if not
+    exists</code> (<a href="shell.html#exit-codes">The shell</a>).</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a
@@ -156,6 +201,88 @@ as a break:</p>
     across lines sends its line breaks as <code>\n</code>. Every official
     client already escapes them, and what a file holds reads as before
     (<a href="http-reference.html#bodies">Request bodies</a>).</li>
+  <li><b>The JavaScript client reads what it is given, or refuses it.</b>
+    v0.2.0 passed over an option it did not know and read what shows no
+    fields as an empty object: <code>delete({ where, all: true })</code> took
+    every row, <code>insert(doc, { ifabsent: true })</code> wrote over the
+    row it was to keep, <code>persist(db, key, { cryptokey })</code> stored
+    the database in the clear, and a filter that was a promise not awaited
+    was no filter. Each is an error now, before anything is read or written,
+    naming what the call takes (<a
+    href="javascript.html#what-the-builder-will-not-do">What the builder will
+    not do</a>). So are a NaN, an infinity and a function among the values,
+    which were stored as <code>null</code>, <code>or()</code> of no
+    condition, <code>not(a, b)</code>, which was <code>not(a)</code>, a
+    <code>select</code> of an empty list, which was every field, and an
+    option nobody reads in the LangChain.js and Cloudflare packages. And what is taken is done: a builder's write goes under its
+    <code>idempotencyKey</code>, which was typed and never sent,
+    <code>insert(doc, { ifAbsent: true })</code> on a synced replica keeps
+    the row that is there, and <code>first()</code> over a total answers the
+    total, where it counted one row. <code>run</code> and
+    <code>batch</code> take <code>SendOptions</code>, and no more a builder's
+    <code>require</code>, in TypeScript too.</li>
+  <li><b>The other SDKs do what they are given, or refuse it.</b> A
+    <code>raw</code> beside another condition stands in parentheses in all
+    seven builders: joined bare, <code>where("owner", me).where(raw("x = ? or
+    x = ?", 1, 2))</code> took every owner's rows. A builder's
+    <code>like</code> is SQL's pattern, as FennecQL's is; the text anywhere,
+    which it found, is <code>contains</code>. An <code>or</code> of no
+    condition is refused, and a <code>select</code> of an empty list of
+    fields, which was every row and every field; <code>first</code> over a
+    total answers the total. An <code>expr</code>, an <code>inc</code> or a condition inside a
+    value is refused, where JavaScript, Go, .NET and Swift stored the object
+    it is made of. Swift, Kotlin and Dart refuse a NaN and an infinity, which
+    went as <code>null</code>; Python a text where a statement's parameters
+    are a list, read a letter a parameter, and an <code>if_absent</code> that
+    is neither true nor false, as a numpy comparison's answer, which was
+    dropped and a held row written over; Go an option beside a step that does
+    not read it, as the <code>Where</code> of <code>Delete(ctx, All(),
+    Where(...))</code>, which deleted every row. An empty idempotency key is
+    sent, for the server to refuse. The LangChain and LlamaIndex stores
+    refuse a <code>delete</code> by what is no id and a name they do not
+    read, and <code>python -m fennecdb.relay</code> a second
+    <code>--to</code> or <code>--consumer</code> and an address that is no
+    URL (<a href="languages.html#builder">The builder</a>, <a
+    href="integrations.html">Integrations</a>, <a
+    href="microservices.html">Microservices</a>).</li>
+  <li><b>Go's <code>[]byte</code> and .NET's <code>byte[]</code> are bytes.</b>
+    They went as base64 — .NET's inside an object — and a <code>bytes</code>
+    field held the base64's letters. They go as their numbers now, and read
+    back. A row written so before the upgrade holds the letters: write it
+    again from its source.</li>
+  <li><b>A change to a router or a node is read whole.</b> v0.2.0 passed
+    over what a route did not know and did the rest: <code>{"dry_run":
+    true}</code> failed over a node that was up, a misspelt
+    <code>region</code> placed a tenant elsewhere, <code>?forget</code> on a
+    tenant deleted it, and an empty body lifted its quota. Each is
+    <code>400</code> now, nothing done, naming what the route takes
+    (<a href="sharding-reference.html#whole">Sharding reference</a>): a
+    node's <code>promote?lineage=</code> and <code>reclaim?dry_run=1</code>
+    among them, whose query strings no change reads. So is a body or a
+    query string on a replica's <code>/_replication/promote</code>.</li>
+  <li><b>A stop whose last writes are not on disk exits 1.</b>
+    <code>fennec-server</code> exited 0 where its final sync failed, a file's
+    or a node's, its log saying the writes were synced. Now the last line says
+    they are not on disk, and the code is a failure's
+    (<a href="server.html#exit-codes">Exit codes</a>).</li>
+  <li><b>A policy holds what it says, or stops the start.</b> A claim
+    inside a text (<code>owner = "$jwt.sub"</code>),
+    <code>read,read(title)</code>, <code>ledger,docs append-only</code>,
+    <code>ledger* append-only</code>, <code>for admin,editor</code> and
+    a file saved with a byte order mark each started v0.2.0 and held less
+    than was written; now the server names the line and does not start. A
+    rule ordering a field by a value of another kind, <code>level &lt;=
+    '3'</code> over an int, read every row and gives none now, the log
+    saying so, and one denying by a claim, <code>level !=
+    $jwt.hidden</code>, gives none to a token holding another kind there. A
+    write under a rule naming a field its collection does not
+    hold is <code>404</code>, as a read was, one naming another's value at a
+    path a rule fixes (<code>meta.owner = $jwt.sub</code>) is
+    <code>403</code>, and a token whose
+    <code>exp</code> or <code>nbf</code> is no number is <code>401</code>.
+    What a rule shows on some rows alone is ordered, counted, summed and
+    faceted from those rows
+    (<a href="http-access.html#policy-lines">Scoped access</a>).</li>
 </ul>
 
 <h2>Upgrading</h2>
@@ -207,8 +334,8 @@ replicas or standbys, then primaries
 <ul>
   <li>A newer replica follows an older primary, and one a release back beside
     a newer primary follows it or stops in words. Each release is run beside
-    the last one's server and shell and its tag's router, weekly and at its
-    tag, both ways.</li>
+    the last one's server and shell and its tag's router, and beside
+    v0.2.0's, weekly and at its tag, both ways.</li>
   <li>An older replica that meets a record kind or type tag it does not know
     stops and names it, for example <code>record kind 13 is not a
     write</code>. It never reads it as something else. Where the older release

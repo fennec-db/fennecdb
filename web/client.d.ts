@@ -43,6 +43,7 @@ export type {
   Row,
   Rows,
   Schema,
+  SendOptions,
   SchemaDescription,
   SchemaInfo,
   SchemaOf,

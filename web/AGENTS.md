@@ -13,8 +13,14 @@ run.](../docs/design/js-client.md#the-module-and-the-client)** `fennec-lite` and
 (`web/fennec.client.test.js`), and `FennecHttp` calls `fetch` on its own
 (`#request`), never as its method. On a client reading near (`reads:
 'nearest'`), `FennecHttp.live`'s streams and polls stay home and its runs
-read near. A Durable Object's module is another, in no page (`make
-wasm-object`, [an object's own
+read near. A call hands `only` the names it takes, and another is refused
+before anything is read or written
+([options](../docs/design/js-client.md#options)): an option gained goes in
+its call's list, in `fennec.d.ts` and on its page. A filter, a replica's
+document and a call's arguments are an object of fields (`fieldsOf`), never
+one that shows none, which read as `{}` was every row, nor a filter one named
+by a symbol (`namedIn`). A Durable Object's module is another, in no page
+(`make wasm-object`, [an object's own
 module](../docs/design/js-client.md#an-objects-own-module)):
 `Fennec.request` answers a body as `fennec-server` answers it, status and
 bytes, from an envelope of its own (`crates/fennec-wasm/src/object.rs`), and
@@ -202,8 +208,13 @@ close, as `pushed()` with writes unanswered and `ready()` before the seed
 are at the close and after it (`UNPUSHED`). Where the tab stores nothing (`#unkept`) it rejects, a follower's
 too where its leader stores nothing under its key (`k`). A write never
 waits for its store: the optimistic apply stays synchronous and the
-write's promise means the server's answer. `web/fennec.sync.test.js`
-holds each branch.
+write's promise means the server's answer -- an insert `if absent` a line a
+document, so that the answer says which the server passed over, their rows
+taken back
+([js-client.md](../docs/design/js-client.md#an-insert-if-absent-on-a-replica),
+`#passedOver`). A write goes by the row's key too only where it names a
+temporary id (`byTemporary`, the core's `by_temporary`): beside any other,
+an increment lands twice. `web/fennec.sync.test.js` holds each branch.
 
 **[A number from 2^53 on goes out as every
 digit.](../docs/design/indexes.md#sorted)** Whatever sends values to a
@@ -215,7 +226,10 @@ module's count of such ints read (`fennec_wide`) around the replica's run
 of its write -- so a write marked `ran` sends no value that run did not
 read -- the rest walked. The module's parameters go by `JSON.stringify`,
 which it reads as JavaScript's doubles (`as_double`). `normalize` itself
-notes nothing: the module's builder runs through it. Kotlin's `Json.write`
+notes nothing: the module's builder runs through it. A NaN, an infinity, a
+function and a symbol, which JSON writes `null` or leaves out, are refused
+wherever a value goes (`sent`: `normalize`, `counted`, `restValue`, the
+page's `written`). Kotlin's `Json.write`
 and Swift's `ValueEncoder` write an integer as every digit too, or refuse
 one past an `i64` before anything is sent, never rounding it -- Kotlin a
 `Number` of a kind it does not name by its text (`Json.other`), never by

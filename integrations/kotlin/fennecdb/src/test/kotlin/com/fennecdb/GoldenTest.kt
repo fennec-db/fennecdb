@@ -310,6 +310,18 @@ class GoldenTest {
         assertEquals(2, shelf.where("lang", "en").count())
         assertEquals("Dunes", shelf.order("year").first()?.string("title"))
         assertTrue(shelf.near("embed", v).limit(1).explain().isNotEmpty())
+        // Bare, the `or` of the raw took the English rows with the Turkish one.
+        assertEquals(1, shelf.where("lang", "tr").where(Cond.raw("year = ? or year = ?", 2023, 2021)).count())
+        // `D%` is what begins with a D; `contains` finds the text anywhere.
+        for ((op, text, n) in listOf(Triple("like", "D%", 1L), Triple("like", "d%", 0L), Triple("contains", "D%", 0L), Triple("contains", "D", 1L), Triple("~", "u", 2L))) {
+            assertEquals(n, shelf.where("title", op, text).count(), "$op $text")
+        }
+        // A limit picks the rows an ungrouped aggregate folds, so the one `first` added counted one row of three;
+        // one the caller wrote stays theirs.
+        val folded = shelf.select("count(*)", "sum(year)")
+        assertEquals<Any?>(mapOf("count" to 3L, "sum(year)" to 6068L), folded.first())
+        assertEquals<Any?>(mapOf("count" to 2L, "sum(year)" to 4047L), folded.order("year", "desc").limit(2).first())
+        assertEquals<Any?>(mapOf("lang" to "en", "count" to 2L), shelf.select("lang", "count(*)").group("lang").order("lang").first())
         assertEquals(1, shelf.where("lang", "tr").update(mapOf("year" to 2025)))
         kotlin.test.assertFailsWith<FennecException> { shelf.delete() }
         assertEquals(1, shelf.where("year", "<", 2022).delete())
@@ -339,6 +351,56 @@ class GoldenTest {
         // Only an `in` takes a query: any other operator refuses it as a value.
         val e = kotlin.test.assertFailsWith<FennecException> { Query.from("orders").where("customer", "=", inner).toFennecQL() }
         assertEquals("this object cannot be used as a fennecdb value (a query is one only as an `in`'s list)", e.message)
+    }
+
+    /** The list of the fields a user may see, empty, showed them all. */
+    @Test
+    fun selectOfAnEmptyListIsRefused() {
+        val docs = Query.from("docs").select("title")
+        val none = emptyList<String>()
+        for (made in listOf({ docs.select(none) }, { docs.lookup("notes", on = "doc_id", select = none) })) {
+            val e = kotlin.test.assertFailsWith<FennecException> { made() }
+            assertEquals("select names the fields it answers, one at least: '*' is every one", e.message)
+        }
+        for (all in listOf(docs.select(), docs.select("*"), docs.select(listOf("*")))) assertEquals("get docs", all.toFennecQL().text)
+    }
+
+    /**
+     * Inside a value there is no text for it to be, nor as a filter's: each
+     * is refused by the word a caller wrote, by the builder and by a run's
+     * parameters, and nothing is written.
+     */
+    @Test
+    fun whatIsTheStatementsTextIsNoValue() = runBlocking {
+        val db = Fennec.memory()
+        db.execute("create collection docs (n int, at timestamp, meta json)")
+        val docs = db.from("docs")
+        assertEquals(1, docs.insert(mapOf("id" to 1, "n" to 1)))
+        val kept = db.query("get docs")
+        for ((v, what) in listOf(
+            Computed.expr("now()") to "an expr() where a plain value goes",
+            Computed.countDistinct("n").alias("c") to "an expr() where a plain value goes",
+            Computed.inc(1) to "an inc() where a plain value goes",
+            Cond.raw("n = 1") to "a condition where a plain value goes",
+            param(1) to "a param() inside a value",
+            Query.from("docs") to "a query is one only as an `in`'s list",
+        )) {
+            val made = listOf<suspend () -> Any?>(
+                { docs.toInsert(mapOf("meta" to listOf(v))) },
+                { docs.where("id", 1).toUpdate(mapOf("meta" to mapOf("at" to v))) },
+                { docs.where("at", "=", listOf(v)).toDelete() },
+                { Call.of("stamp", mapOf("at" to listOf(v))) },
+                { db.run("put docs {id: 1, meta: \$1}", v) },
+                { db.run("put docs \$1", listOf(mapOf("id" to 1, "meta" to v))) },
+            )
+            for ((i, make) in made.withIndex()) {
+                val e = kotlin.test.assertFailsWith<FennecException>("$what $i") { make() }
+                assertEquals("this object cannot be used as a fennecdb value ($what)", e.message)
+            }
+        }
+        assertEquals(kept, db.query("get docs"))
+        assertEquals(1, docs.where("id", 1).update(mapOf("n" to Computed.inc(1), "at" to Computed.expr("now()"))))
+        db.close()
     }
 
     @Test

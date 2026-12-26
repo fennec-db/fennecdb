@@ -309,24 +309,68 @@ private struct Reader {
 // ----------------------------------------------------------------- writing
 
 extension Value {
-    /// The value as JSON, keys in their order.
+    /// The value as JSON, keys in their order; a NaN and an infinity, which
+    /// JSON has no word for, `null`. A parameter holding one is refused.
     public var json: String {
         var out = ""
         write(into: &out)
         return out
     }
 
+    /// The value as JSON, to be sent: a NaN or an infinity in it is refused,
+    /// by the name of the member holding it. Sent as `null` it was a null
+    /// nobody wrote, over the value it was stored on, and in a filter the
+    /// rows whose field is null. So is what is no value (`noValue`), which a
+    /// text's parameters meet here alone.
+    func sent() throws -> String {
+        var out = ""
+        var bad: FennecError?
+        write(into: &out, "value", &bad)
+        if let bad { throw bad }
+        return out
+    }
+
+    /// The NaN or the infinity this number is, or this vector holds.
+    var unsendable: Double? {
+        switch self {
+        case .double(let d): return d.isFinite ? nil : d
+        case .floats(let f):
+            // The greatest magnitude's bits, an infinity's or, past them, a
+            // NaN's: read several at once, as a vector is at each statement.
+            let top = f.reduce(0) { max($0, $1.magnitude.bitPattern) }
+            return top < Float.infinity.bitPattern ? nil : f.first { !$0.isFinite }.map(Double.init)
+        default: return nil
+        }
+    }
+
+    /// Every builder's words for it.
+    static func refusal(_ what: String, _ n: Double) -> FennecError {
+        let shown = n.isNaN ? "NaN" : n > 0 ? "Infinity" : "-Infinity"
+        return .builder("\(what) is \(shown), a number JSON cannot carry -- did you mean 'null'?")
+    }
+
     func write(into out: inout String) {
+        var bad: FennecError?
+        write(into: &out, "", &bad)
+    }
+
+    /// Writes the value, noting the refusal of the first thing in it that is
+    /// not to be sent, a number by the member it stands in, or `what`: one
+    /// walk, as each value meets it.
+    private func write(into out: inout String, _ what: String, _ bad: inout FennecError?) {
         switch self {
         case .null: out += "null"
         case .bool(let b): out += b ? "true" : "false"
         case .int(let n): out += String(n)
-        case .double(let d): out += Value.number(d)
+        case .double(let d):
+            if !d.isFinite { bad = bad ?? Value.refusal(what, d) }
+            out += Value.number(d)
         case .string(let s): Value.quote(s, into: &out)
         case .floats(let f):
             out += "["
             for (i, x) in f.enumerated() {
                 if i > 0 { out += "," }
+                if !x.isFinite { bad = bad ?? Value.refusal(what, Double(x)) }
                 out += Value.number(x)
             }
             out += "]"
@@ -334,24 +378,24 @@ extension Value {
             out += "["
             for (i, v) in a.enumerated() {
                 if i > 0 { out += "," }
-                v.write(into: &out)
+                v.write(into: &out, what, &bad)
             }
             out += "]"
         case .object(let r):
+            if bad == nil, let no = noValue { bad = no }
             out += "{"
             for (i, (k, v)) in zip(r.keys, r.values).enumerated() {
                 if i > 0 { out += "," }
                 Value.quote(k, into: &out)
                 out += ":"
-                v.write(into: &out)
+                v.write(into: &out, k, &bad)
             }
             out += "}"
         }
     }
 
-    /// A `Double` as the shortest text that reads back as it; JSON has no
-    /// word for a NaN or an infinity, and the engine would refuse one, so
-    /// it goes as `null`, which a typed field refuses.
+    /// A `Double` as the shortest text that reads back as it; `null` for a
+    /// NaN or an infinity, which `sent` refuses.
     static func number(_ d: Double) -> String {
         guard d.isFinite else { return "null" }
         if d == d.rounded(), abs(d) < 1e15 { return String(Int64(d)) }

@@ -153,7 +153,9 @@ where <code>insert</code> refuses the statement: the others are written,
 and the answer counts those alone. That is Redis's <code>SET NX</code> in
 one statement, and it neither aborts a <code>/batch</code> nor makes an
 error a client has to catch. A row past its <code>@ttl</code> holds
-nothing — it is out of every read — so a write takes its place.</p>
+nothing — it is out of every read — so a write takes its place. From a
+synced replica the answer that counts is the server's, which its write's
+promise waits for (<a href="sync.html#if-absent">Sync</a>).</p>
 
 <div class="note">
   <p><b>What it costs, measured</b> (<code>make counters-bench</code>, in

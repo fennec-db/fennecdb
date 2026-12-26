@@ -59,7 +59,7 @@ which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (584.6 KB, 203.1 brotli, against 884.5 and 303.9 with
+module with none (584.6 KB, 203.1 brotli, against 884.5 and 304.1 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 22.3 and 19.5, `sorted` 8.9 and 23.2 (with `composite`), `composite` 11.1 and 10.5
 (beside it), `collate` 8.6 and 8.0, `text` 18.9 and 18.9
@@ -119,7 +119,7 @@ schema check, search -- `match`, `highlight` and `snippet`, facets,
 `near` with its graph, `fuse` -- and the standard query features. A
 plugin is an extra one kind of app needs: geo, sparse vectors, a
 language's collation, `bucket` and the HLL sketches. Held to that rule
-the core is about 284 KB brotli and the extras about 20 together (`geo`
+the core is about 285 KB brotli and the extras about 20 together (`geo`
 5.6, `collate` 8.0, `sparse` 1.0, `bucket` and the sketches 4.9), 6% of
 the full module's 304: too little to pay for modules built ahead
 for sets of features and a choice of one per page (a Durable Object, which

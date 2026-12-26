@@ -34,7 +34,9 @@ curl -X POST replica:8081/_replication/promote -H "Authorization: Bearer $REPL"
   <li><b>Every read works on a replica,</b> subscriptions included, and a
     call of a <a href="/docs/fennecql#named-statements">named statement</a>
     whose body only reads.</li>
-  <li><b>Writes are refused</b> until it is promoted, by hand.</li>
+  <li><b>Writes are refused</b> until it is promoted, by hand. The promotion
+    takes no body and no query string: one that asks for a dry run, or names
+    a lineage, is refused (<code>400</code>) and promotes nothing.</li>
   <li><b>A failover can lose</b> only what the primary's <code>--sync</code>
     had not yet put on disk.</li>
   <li><b>The stream can run over HTTPS.</b> Give the replica
@@ -637,7 +639,11 @@ fennec restore /backups/archive before.fennec --to-change 41873
 
 <ul>
   <li><b><code>--to</code></b> stops at a moment; <b><code>--to-change</code></b>
-    after a change number.</li>
+    after a change number: one of the two, given once. A time names its zone,
+    <code>Z</code> for UTC or an offset such as <code>+03:00</code>, and one
+    that names none is refused, since the clock it was read from may be hours
+    off UTC. They choose a moment of an archive: a backup is one moment, and
+    <code>fennec restore</code> of one with either is refused.</li>
   <li><b><code>--keep</code></b> (or <code>fennec prune</code>) deletes what no
     restore within that window needs.</li>
   <li><b><code>fennec verify</code></b> says from when to when the archive can
@@ -646,6 +652,15 @@ fennec restore /backups/archive before.fennec --to-change 41873
     writes after it as the primary did, from an image taken before it too: a
     compact keeps every field's place (<a href="#upgrading-from-0-2-0">from
     0.2.0</a>).</li>
+  <li><b>An archive holds one database.</b> A backup into an archive's
+    directory is a base image that goes on from the archive's end: one of
+    another database, of this one restored to an earlier moment and written
+    since, or of a replica promoted without the archive's last changes is
+    refused, the archive as it was. An archiver refuses another database too,
+    and the other two while they are at or before the archive's end; past it
+    they go on from an image. Make a directory of its own (<code>mkdir</code>)
+    for what is refused: <code>fennec backup</code> to a name with nothing at
+    it writes one file.</li>
   <li><b>A backup is written to its file as it arrives</b>, sealed as it
     goes, and every record's checksum is checked on the way: a database
     damaged in transit is refused, its file never put in place, and a
@@ -676,8 +691,10 @@ fennec restore /backups/archive before.fennec --to-change 41873
     run again writes it anew and says so (<code>out.fennec.restoring: a
     restore's file, cut before it was done (… bytes): written anew</code>),
     with no <code>--force</code> where nothing else is beside the name. A
-    backup's file is written as <code>&lt;stem&gt;.tmp</code> and renamed:
-    cut there, run the backup again, or rename the <code>.tmp</code>.</li>
+    backup's file is written as <code>&lt;file&gt;.copying</code> and renamed:
+    cut there, run the backup again, or rename it yourself. A file at either
+    name with a lock file beside it is a database of its own: it stays, and
+    the backup or the restore is refused, naming it.</li>
   <li>On Linux and macOS a <b>backup, a restore and an archive</b> are their
     owner's alone: each file mode <code>0600</code>, an archive's directory
     <code>0700</code>, whatever the umask. A file replaced with
@@ -711,9 +728,10 @@ of ten documents is ten changes.</p>
 disk, so none a crash took back, and a <code>compact</code> on the primary
 loses it nothing — the writes were archived before a compact folded them into
 an image. An archiver that falls further behind than the primary keeps writes
-for takes a new image and goes on from there; the archive then holds no write
-between the two images, and a restore to a point in that gap says so rather
-than inventing one. Restoring the 100 000 × 128 load above from an image and
+for takes a new image and goes on from there, and the archive then lacks the
+writes between: <code>--to-change</code> with a change in that gap is refused,
+naming it, and <code>--to</code> a moment in it gives the database at the last
+write before it. Restoring the 100 000 × 128 load above from an image and
 its 100 000 writes took 19.9 s, most of it building the graph for them, and the
 file then opened in 63 ms; to the load's middle, 7.8 s. A base image a day
 keeps a restore to a day of writes.</p>
@@ -743,14 +761,16 @@ records matches its checksum, the segments run on from the oldest image
 with no change missing, only the last segment may end in a record cut
 short or one failing its checksum with nothing whole after it saying the
 segment was synced past it, and a restore to the end opens. It prints from when
-to when the archive can restore, names any gap — changes in no segment
-between two images, where a restore to the end passes but a restore to a
-moment inside cannot — and exits 1 when no restore can be made, a path
+to when the archive can restore, names any gap — changes in no segment, an
+image taken after them — and exits 1 when no restore can be made, a path
 with nothing at it among them: <code>verify</code>, <code>prune</code> and a
 restore read an archive where it is and never make one at the name.
 <code>fennec verify data.fennec</code> holds every record of a database
 file to its checksum, the ones an open trusts as synced too, with what the
-sync log beside it holds put back first, as an open would.</p>
+sync log beside it holds put back first, as an open would. A <a
+href="#sealed">sealed</a> backup is no database file until it is restored:
+<code>verify</code> says so and exits 1, its key given or not, and what the
+restore wrote is the file to verify.</p>
 
 <p>Replicas and archivers keep following a primary of a newer version
 through an upgrade: a follower that does not say it reads record checksums
@@ -871,11 +891,21 @@ fennec-server --dir /data/n1 --replication-token "$REPL" ...
     tenant is archived on.</li>
   <li><b><code>--key-file</code>, <code>--image-every</code> and
     <code>--keep</code></b> apply to each tenant's archive.</li>
+  <li><b>A check of nothing fails.</b> <code>verify</code>,
+    <code>prune</code> and <code>restore --tenants</code> of a directory no
+    node was archived into — a disk not mounted, a path mistyped, one
+    database's archive — exit 1 and say so, and so does a restore to a moment
+    before the tenants' archives began. The root of a node with no tenant yet
+    passes, and so does a restore of one whose tenants had all left by then:
+    it held none.</li>
+  <li><b>A root holds nothing but its tenants' archives.</b> One database's
+    archive or backup is refused in it, and a root is begun in no directory
+    that holds one database's archive.</li>
   <li><b>A root follows one node.</b> An archiver given another address
     than the one the root's archiver followed archives nothing and exits 2,
-    naming both: another node's tenant of a name the root holds, further on
-    than its archive, would be taken as that archive going on, two
-    databases in one line. Where the node itself now answers at another
+    naming both: another node's tenants would take the place of those the
+    root holds, whose archives would be ended or noted gone. Where the node
+    itself now answers at another
     address — moved to another machine, a new name or IP, a load balancer
     in front — stop every archiver of the node, give each the new address,
     and start one of them with <code>--node-moved</code> until it says
@@ -1221,7 +1251,8 @@ key is there — is refused before anything is written to it.
 <code>fennec archive</code> into a bucket is a standby: it holds the line
 once the writer before it ended or was silent 33 s, and while another holds
 it — a second archiver, or a server archiving itself — it waits, asking
-nothing. Interrupted, it puts what it took and ends its hold, so the next
+nothing. Given a key the line does not open with, it is refused before it
+takes the line. Interrupted, it puts what it took and ends its hold, so the next
 writer takes the line at once. Its writes are put every
 <code>--archive-every</code> (1 s unless given; a busy database's PUT a
 second is about $13 a month on S3, $1.34 at <code>10s</code>), one object
@@ -1231,8 +1262,9 @@ bucket's: an archive into a directory syncs its writes every 250 ms, and
 refuses the flag. An object is never written over: a
 backup into a name there already fails, and <code>--force</code> is refused
 for a bucket. <code>verify</code> fetches the line's oldest image, its
-newest, and every write after the oldest, into the system's temporary
-directory, and checks them as it checks a directory; <code>prune</code>
+newest, every write after the oldest and the image each gap among them ends
+at, into the system's temporary directory, and checks them as it checks a
+directory; <code>prune</code>
 deletes what no restore within <code>--keep</code> needs and the lease's
 records of writers that are over, and holds no lease to do it.</p>
 
@@ -1425,8 +1457,16 @@ age. A backup names no database, so one backup file put in another's place
 opens as itself. Keep archives and backups in a bucket that keeps versions
 or locks objects for as long as you keep them.</p>
 
-<p>An archive is sealed or it is not; a file of the other kind in
-it is refused. <code>FENNEC_KEY_FILE</code> names the key file too. Sealing
+<p>An archive is sealed or it is not: a file of the other kind in it is
+refused, and so is an archiver or a backup that would write one — a sealed
+archive written to with no key, one in the clear with a key — before it writes
+anything. Make a directory of its own for the other kind. A node's root is
+held to its key as a whole: an archiver with no key for a sealed root, or with
+a key that opens none of its archives, is refused before it asks the node.
+<code>FENNEC_KEY_FILE</code> names the key file too. <code>--key-file</code>
+beside one file that is not sealed, given to <code>fennec verify</code> or
+<code>fennec restore</code>, is refused: a backup meant to be sealed was not. The
+variable, which a machine sets for its archives, is passed over there. Sealing
 and opening run at about 400 MB/s on one core, where writing the archive
 waits on the network and the disk. The database file itself stays plain:
 it is mapped and read where it lies, which encryption would take away —

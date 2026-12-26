@@ -36,17 +36,20 @@ source
                                        the process list
 
 options
-  -t, --table <name>      source table (required)
+  -t, --table <name>      source table (required), one an import
   --into <name>           target collection (default: the --table value)
   -f, --file <path>       target fennec file (default: <into>.fennec)
-  --vector <field>:<N>    take a bytes or array field as vector<N>
+  --vector <field>:<N>    take a bytes or array column as vector<N>
   --index <field>@hnsw(metric, m=.., ef_construction=.., ef_search=.., quant=int8|bit)
   --index <field>@hash    builds the index once the load finishes
   --cast <field>=<type>   force the type mapping (int, float, text, bytes,
-                          bool, timestamp, vector<N>, [type])
-  --id <column>|none      source of the document id (default: automatic)
-  --where <expr>          FennecQL filter; applied on both sources before the
-                          row is written. Field names are the target schema's.
+                          bool, timestamp, vector<N>, [type]). A column
+                          takes one type, by --cast or by --vector
+  --id <column>|none      source of the document id (default: automatic):
+                          whole numbers from 1, none twice
+  --where <expr>          FennecQL filter, a condition alone and given once;
+                          applied on both sources before the row is written.
+                          Field names are the target schema's.
   --source-where <SQL>    postgres: applies the filter on the server, so the
                           rows never stream. It is SQL, not FennecQL.
   --limit <N>             at most N rows
@@ -106,8 +109,19 @@ pub fn main(args: &[String]) -> Code {
     };
     while i < args.len() {
         match args[i].as_str() {
+            // The last of two was copied, and the first said nowhere.
+            "--table" | "-t" if table.is_some() => {
+                fail("--table a second time: one import copies one table")
+            }
             "--table" | "-t" => table = Some(next(&mut i, "--table")),
-            "--into" => into = Some(next(&mut i, "--into")),
+            "--into" => {
+                let name = next(&mut i, "--into");
+                // Taken, it named a collection no `get` can say, in a file
+                // named `.fennec`. Any other the engine takes is taken: a
+                // table is named `_prisma_migrations`.
+                given::filled("--into", &name).unwrap_or_else(|e| fail(&e));
+                into = Some(name);
+            }
             "--file" | "-f" => {
                 let path = next(&mut i, "--file");
                 given::filled("--file", &path)
@@ -122,6 +136,10 @@ pub fn main(args: &[String]) -> Code {
                 if let Some(Err(e)) = args::option(&mut opts, flag, &v) {
                     fail(&e);
                 }
+            }
+            // Of two the last alone reached the source, as `--where`'s did.
+            "--source-where" if source_where.is_some() => {
+                fail("--source-where a second time: join the conditions with `and`")
             }
             "--source-where" => source_where = Some(next(&mut i, "--source-where")),
             "--limit" => opts.limit = Some(number(&next(&mut i, "--limit"), "--limit")),
@@ -157,6 +175,8 @@ pub fn main(args: &[String]) -> Code {
         fail("--table is required");
     };
     opts.into = into.unwrap_or_else(|| table.clone());
+    // A dry run's plan is refused in a follower's words too.
+    opts.follows = following;
     let target = file.unwrap_or_else(|| format!("{}.fennec", opts.into));
     // A PostgreSQL's address, libpq's variables it leaves to read with it: a
     // port that is no number, a PGPASSWORD that is not text, is the line's
@@ -327,11 +347,7 @@ fn run(
         Box::new(sqlite::Reader::open_sampled(source, table, sample)?)
     };
 
-    let columns = src.columns()?;
-    let mut plan = map::plan(&columns, opts)?;
-    // What the source left out -- a SQLite table's VIRTUAL generated
-    // columns -- is a warning line of the plan and of the import.
-    plan.warnings.extend(src.left_out());
+    let (columns, plan) = map::plan_of(&mut *src, opts)?;
 
     if dry_run {
         print_plan(&plan, &columns, target, total.or_else(|| src.row_count()));
@@ -357,6 +373,7 @@ fn run(
         let mut db = fennec_core::fs::open(target)?;
         said_beside(&db, target);
         let existed = there_before(&db, existed);
+        let had = db.collection(&opts.into).is_ok();
         let mut tick = |n: u64| {
             if interactive {
                 print!("\r{n} records...");
@@ -366,17 +383,21 @@ fn run(
         match load::run_with_progress(&mut *src, &mut db, opts, &mut tick) {
             Ok(s) => s,
             Err(e) => {
+                // Made by this load, it is in the way of the next one: one
+                // there before was refused with nothing of it written.
+                let left = !had && db.collection(&opts.into).is_ok();
                 drop(db);
                 if interactive {
                     println!();
                 }
-                if existed {
+                if !existed {
+                    let _ = std::fs::remove_file(target);
+                } else if left {
                     eprintln!(
-                        "note: the `{}` collection in `{target}` may be half written",
+                        "note: `{target}` holds the `{}` collection as far as it was copied: \
+                         drop it before another import",
                         opts.into
                     );
-                } else {
-                    let _ = std::fs::remove_file(target);
                 }
                 return Err(e);
             }

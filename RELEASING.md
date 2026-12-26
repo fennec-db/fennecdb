@@ -309,25 +309,30 @@ nothing reaches a registry before the notes have had a read.
    it.
 
    **Two releases beside each other.** Every release needs `compat.yml`
-   green on the release commit: the commit's `fennec-server`, `fennec` and
-   `fennec-shard` beside the last published release's -- its own Linux
-   tarball, checked against its `SHA256SUMS` by `site/install.sh`, and its
-   router built from its tag's sources with the tag's `Cargo.lock`
-   (`--locked`) by this tree's toolchain, a debug build, since no release
-   ships one -- driven through replication both ways, archives and backups
-   plain and sealed, the values 0.2.0 wrote that 1.x does not read whole, a
-   router over nodes of the other release and a node at `https://`, a
-   `github` hook kept with `key delivery`, a rolling upgrade of a router
-   and a node pair under durable writes, every acknowledged write read back
-   from both nodes and none the router said it did not send landed, and a
-   field dropped and a compact with a copy of the other release, both ways
-   round (`make compat-check`,
-   `docs/design/compatibility.md#the-compatibility-matrix`).
-   The tag's push runs it on the tag; read it before the draft is published
-   (step 4): `gh run list --workflow compat.yml --commit <sha>`, or run it
-   beforehand, `gh workflow run compat.yml --ref main`. A case that fails
-   is a break or a bug until this file or the compatibility contract
-   promises what it found, and the release waits for that decision.
+   green on the release commit: the commit's `fennec-server`, `fennec`
+   and `fennec-shard` beside the last published release's, which a fleet
+   upgrades from, and beside v0.2.0's, whose files and copies every 1.x
+   reads -- once, where the last release is v0.2.0, as it is for 1.0.0's
+   own tag -- each release's own Linux tarball, checked against its
+   `SHA256SUMS` by `site/install.sh`, and its router built from its
+   tag's sources with the tag's `Cargo.lock` (`--locked`) by this tree's
+   toolchain, a debug build, since no release ships one -- driven
+   through replication both ways, archives and backups plain and sealed,
+   the values 0.2.0 wrote that 1.x does not read whole, a router over
+   nodes of the other release and a node at `https://`, a `github` hook
+   kept with `key delivery`, a rolling upgrade of a router and a node
+   pair under durable writes, every acknowledged write read back from
+   both nodes and none the router said it did not send landed, and a
+   field dropped and a compact with a copy of the other release, both
+   ways round (`make compat-check`, `OLD=v0.2.0` or the last release's
+   tag; `docs/design/compatibility.md#the-compatibility-matrix`, which
+   says what each part holds of 0.2.0 and what of a later release). The
+   tag's push runs it on the tag; read it before the draft is published
+   (step 4): `gh run list --workflow compat.yml --commit <sha>`, or run
+   it beforehand, `gh workflow run compat.yml --ref main`, `-f
+   old=<tag>` for one release alone. A case that fails is a break or a
+   bug until this file or the compatibility contract promises what it
+   found, and the release waits for that decision.
 
    **Windows.** The zip is unsigned (SmartScreen warns of a program a
    browser downloaded; `install.ps1` takes the mark off what it checked),
@@ -874,12 +879,13 @@ kept. Three things that order cannot say alone:
   code, built by this tree's toolchain.
 
 `compat.yml` (`make compat-check`) drives the order with the last
-published release's server and `fennec` and its tag's router, weekly and
-on every release tag, and every line of the upgrade lists below against
-those binaries (`tools/compat-matrix.sh`; docs/design/compatibility.md
-says which part holds which); `make upgrade-check` drives them by hand
-against the commits before a kind, an op or the checksums, readers from
-before 0.2.0. More than one release back is not driven in CI.
+published release's server and `fennec` and its tag's router, and with
+v0.2.0's, weekly and on every release tag, and every line of the upgrade
+lists below against those binaries (`tools/compat-matrix.sh`;
+docs/design/compatibility.md says which part holds which); `make
+upgrade-check` drives them by hand against the commits before a kind, an
+op or the checksums, readers from before 0.2.0. A release between v0.2.0
+and the last one is not driven in CI.
 
 **A release whose first use moves the format says so in its notes.** The
 first release with named statements is one: installing it changes nothing
@@ -1261,25 +1267,25 @@ Before a 1.x tag, check:
    `tests/statements.fennec`; and
    `compat.yml` is green on the release commit: `make compat-check`'s
    matrix against the previous release's server and `fennec` and its
-   tag's router (*Two releases beside each other*, under A release) -- a
-   replica, an archiver, `fennec`, a router and a node of either release
-   beside the other's, each working or stopping in words, never reading
-   wrong, and a rolling upgrade under writes losing no acknowledged one --
-   every line of *Every reader upgrades before any primary* driven against
-   the previous release's binaries: its replica, of an `https://` primary
-   too, its node's standby and tenant replica and its archiver following
-   this tree's primary, its `fennec` and server reading what they kept, its
-   router reading a tenant's schema and its node taking a tenant moved onto
-   it or placed on it, running its schedule and answering its hook from the
-   secrets the router copied, each reading what it knows and stopping in
-   words, changing nothing, at what it does not (a sealed file of a later
-   version), and this tree naming what that release writes into an archive
-   it cannot read. `make upgrade-check` (by hand) still passes against the
-   commits before kind 13, its ops and the checksums: what only a reader from
-   before 0.2.0 shows, an older replica stopping by name on a record kind
-   or tag it does not know. The notes name any feature whose first use
-   moves the file format, and say that every reader upgrades before any
-   primary.
+   tag's router, and against v0.2.0's (*Two releases beside each other*,
+   under A release) -- a replica, an archiver, `fennec`, a router and a
+   node of either release beside the other's, each working or stopping in
+   words, never reading wrong, and a rolling upgrade under writes losing
+   no acknowledged one -- every line of *Every reader upgrades before
+   any primary* driven against the binaries of each: its replica, of an
+   `https://` primary too, its node's standby and tenant replica and its
+   archiver following this tree's primary, its `fennec` and server
+   reading what they kept, its router reading a tenant's schema and its
+   node taking a tenant moved onto it or placed on it, running its
+   schedule and answering its hook from the secrets the router copied,
+   each reading what it knows and stopping in words, changing nothing,
+   at what it does not (v0.2.0's, a file this tree sealed), and this
+   tree naming what v0.2.0 writes into an archive it cannot read. `make
+   upgrade-check` (by hand) still passes against the commits before kind
+   13, its ops and the checksums: what only a reader from before 0.2.0
+   shows, an older replica stopping by name on a record kind or tag it
+   does not know. The notes name any feature whose first use moves the
+   file format, and say that every reader upgrades before any primary.
 5. No asset of the table above is renamed or dropped, nor a target
    archive's format changed: it is `.tar.gz` for all of 1.x
    (docs/design/integrations.md#the-binary-archives-format).
