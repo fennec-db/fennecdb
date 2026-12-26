@@ -78,8 +78,13 @@ reserve was given up it is refused at its next row, group or value
 (`room::holds_more`), and its lists are asked before they are made
 (`room::holding`, `ordering`, `counts`; [what still stops
 it](../../../../docs/design/js-client.md#an-objects-own-module)), and a block
-that adds is refused where what is held leaves no room to open the database
-again in that memory (`opens_again`). `web/fennec.sync.test.js` holds a
+that adds is refused where what is held, or what is stored in the place of the
+records held (`stored_and_held`), leaves no room to open the database again in
+that memory (`opens_again`), or its text's words none (`readable`, which builds
+them there): what a write answered is in opens again and is searched. An
+opening makes nothing beside itself (`links`, a vector a time), and a compact
+lets go of what it builds again before it copies a record (`room_in_place`), the
+way back from a refusal. `web/fennec.sync.test.js` holds a
 seed and a write past a capped memory, `web/fennec.test.js` a statement
 read past it, a module at 4 GiB, and an answer, a compact, a table and a
 graph a `put` or a `set` grows, a graph's compact, a snapshot's graph
