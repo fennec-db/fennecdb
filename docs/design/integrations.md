@@ -322,10 +322,20 @@ these, one rule each in every language it touches.
   reads as that midnight UTC and a text or a json field keeps as the day.
   NumPy lists a `datetime64` of nanoseconds as integers, which a timestamp
   reads as milliseconds: it is asked in milliseconds first, the builder's
-  too. What neither takes, a `Decimal` or a `UUID`, is `json`'s own error,
-  which names its type. One encoder is kept (`_json`), since `json.dumps`
-  given a `default` makes one a call: a statement of five values costs 7.9%
-  fewer instructions to write than by `json.dumps`, one of 20 documents 2.9%.
+  too.
+- **What a program taught `json` it goes on writing.** `query` and `batch`
+  wrote with `json.dumps`, so a program that gave `json.JSONEncoder.default` a
+  function of its own, as the recipe for a `UUID` and a `Decimal` has it, sent
+  those; an encoder with a `default` of ours hid it, and each was refused.
+  `_plain` asks it (`_JSON.default`), and asks it first for a `datetime`,
+  whose rows in a text or a json field are found by the text it wrote them as;
+  the builder's insert never asked it. What no one writes is `json`'s own
+  error, which names the type, with the parameter's place before it and what
+  to hand over after (`$2: Object of type Decimal is not JSON serializable:
+  hand over what it has, ...`), the place looked for once it was refused. One
+  encoder is kept (`_encode`), since `json.dumps` given a `default` makes one a
+  call: a statement of five values costs 8.6% fewer instructions to write
+  than by `json.dumps`, one of 20 documents 2.3%.
 - **A token is read without the white space around it.** One read whole from a
   file ends in a line break, and each client had its own word for it. Python's
   `http.client`, Node's `fetch`, the JVM's `HttpURLConnection` and Dart's

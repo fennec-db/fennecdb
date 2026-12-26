@@ -91,7 +91,11 @@ write once however often it is sent (<code>db.replayed</code>), and
 take the same values: a <code>datetime</code> as its ISO text, UTC where it
 names no zone, a <code>date</code> as its day, which a timestamp reads as
 that midnight UTC, an <code>array.array</code> or a NumPy array as its
-numbers, and any mapping as an object.
+numbers, and any mapping as an object. A type your program taught
+<code>json</code> to write (<code>json.JSONEncoder.default</code>), a
+<code>UUID</code> or a <code>Decimal</code>, goes through <code>query</code>
+and <code>batch</code> as it taught it; any other is a <code>TypeError</code>
+that names the parameter.
 A request goes again only where that is safe: one the server says ran
 nothing -- a 503, or a 429 naming its wait -- after that wait, and one whose
 connection was refused; a read the builder made or sent near, or a write

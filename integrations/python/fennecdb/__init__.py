@@ -1685,6 +1685,20 @@ from .builder import (  # noqa: E402
     raw,
 )
 
-# A statement and its parameters as JSON. One encoder kept: a `default` given
-# to `json.dumps` makes one a call.
-_json = json.JSONEncoder(default=_plain).encode
+# One encoder kept: a `default` given to `json.dumps` makes one a call.
+_encode = json.JSONEncoder(default=_plain).encode
+
+
+def _json(body: dict) -> str:
+    """A statement and its parameters as JSON. One JSON has no form for is
+    `json`'s error, which names its type, with the place of it before."""
+    try:
+        return _encode(body)
+    except TypeError as e:
+        for i, v in enumerate(body["params"], 1):
+            try:
+                _encode(v)
+            except TypeError:
+                e.args = (f"${i}: {e}",)
+                break
+        raise

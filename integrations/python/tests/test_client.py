@@ -5,6 +5,7 @@ import asyncio
 import json
 import re
 import urllib.request
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import MappingProxyType
@@ -401,18 +402,65 @@ def test_a_statement_takes_the_values_the_builder_takes(client, make):
         db.call(f"add_{name}", {"d": deep})
         assert db.query(f"get {name} where t = 'call' select j") == [{"j": want["j"]}]
         # What stands for a part of the text is refused in the builder's
-        # words, and what neither takes in `json`'s, which name its type.
+        # words, and what neither takes in `json`'s, which name its type,
+        # and by its place.
         for given, what in ((param(5), r"a param\(\) inside a value"), (expr("now()"), r"an expr\(\) where a plain value goes")):
             for send in (lambda v: db.query(f"put {name} {{at: $1}}", [v]), lambda v: db.batch([(f"put {name} {{j: $1}}", [[v]])])):
                 with pytest.raises(FennecError, match=what) as e:
                     send(given)
                 assert e.value.status == 0
-        with pytest.raises(TypeError, match="^Object of type Decimal is not JSON serializable$"):
-            db.query(f"put {name} {{t: $1}}", [Decimal("1.5")])
+        hand = "is not JSON serializable: hand over what it has, `str(v)`, `float(v)` or `list(v)`"
+        for params, what in (
+            (["a", Decimal("1.5")], f"$2: Object of type Decimal {hand}"),
+            ([{"n": [1, uuid.UUID(int=5)]}], f"$1: Object of type UUID {hand}"),
+            ([1, 2, {3}], f"$3: Object of type set {hand}"),
+            ([{(1, 2): 3}], "$1: keys must be str, int, float, bool or None, not tuple"),
+        ):
+            for send in (lambda: db.query(f"put {name} $1", params), lambda: db.batch([(f"put {name} $1", params)])):
+                with pytest.raises(TypeError) as e:
+                    send()
+                assert str(e.value) == what
         assert client.query(f"get {name} count") == [{"count": 4}]
     finally:
         close()
         client.query(f"drop statement add_{name}")
+        client.query(f"drop collection if exists {name}")
+
+
+@pytest.mark.parametrize("make", [Client, AsyncClient])
+def test_a_type_the_program_taught_json_goes_as_it_taught_it(client, make, monkeypatch):
+    """`json.JSONEncoder.default` given another function is how a program
+    teaches `json` its UUIDs and Decimals, which `query` and `batch` heard
+    while they wrote with `json.dumps`. A datetime it taught too is found in
+    a text by the text it wrote."""
+    before = json.JSONEncoder.default
+
+    def default(self, v):
+        if isinstance(v, uuid.UUID):
+            return str(v)
+        if isinstance(v, datetime):
+            return v.isoformat()
+        return float(v) if isinstance(v, Decimal) else before(self, v)
+
+    name = fresh("taught")
+    client.query(f"create collection {name} (k text, f float, j json, at timestamp)")
+    db, close = _awaited(make(URL, TOKEN))
+    k, f = uuid.UUID(int=5), Decimal("1.5")
+    at = datetime(2026, 12, 25, 7, tzinfo=timezone(timedelta(hours=3)))
+    monkeypatch.setattr(json.JSONEncoder, "default", default)
+    try:
+        db.query(f"put {name} {{k: $1, f: $2, at: $3}}", [k, f, at])
+        db.query(f"put {name} $1", [[{"k": k, "f": f, "j": {"ids": [k], "at": at, "day": date(2026, 12, 25)}}]])
+        db.batch([(f"put {name} {{k: $1, f: $2}}", (k, f))])
+        assert db.query(f"get {name} where k = $1 and f = $2 count", [k, f]) == [{"count": 3}]
+        assert db.query(f"get {name} where at = $1 or j.at = $1 select j, at order id", [at]) == [
+            {"j": None, "at": "2026-12-25T04:00:00Z"},
+            {"j": {"ids": [str(k)], "at": "2026-12-25T07:00:00+03:00", "day": "2026-12-25"}, "at": None},
+        ]
+        with pytest.raises(TypeError, match=r"^\$1: Object of type set is not JSON serializable: hand over "):
+            db.query(f"put {name} {{k: $1}}", [{k}])
+    finally:
+        close()
         client.query(f"drop collection if exists {name}")
 
 
