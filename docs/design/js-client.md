@@ -1439,7 +1439,7 @@ taking an instance already made), 372 bytes of 346 768, 89 under brotli. In the
 crates it is `cfg(all(target_arch = "wasm32", feature = "statements"))`,
 which no other build is, and the page's module holds none of it: built from
 one path before and after, the two are one file but for the line numbers of the
-panics below what the shared sources gained, 365 of them in 927 001 bytes: the
+panics below what the shared sources gained, 372 of them in 927 001 bytes: the
 code and every other section are the same to the byte.
 
 *Why the body goes in and the answer comes out.* An object that parsed a
@@ -1455,7 +1455,7 @@ order is asked of (`Database::kinds_held`), each called where a server calls it;
 buffers under a server's locks, with its headers, spans and counts, on paths
 held to instructions an op. So `object.rs` writes the envelope again, and
 `parity.test.js` sends one list of requests to a real `fennec-server` and to
-the module and compares every status and every byte: 1 111 requests by hand, and
+the module and compares every status and every byte: 1 117 requests by hand, and
 statements written by a seed (`SEED`, `ROUNDS`; 24 seeds of 600 before it was
 committed). An answer, a refusal or a limit either side gains is a case there.
 
@@ -1737,12 +1737,12 @@ A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 336 993 bytes, 584 131 as gzip and 484 451 as brotli,
-against 927 001, 386 412 and 319 176 of the page's: named statements, a
+*What it weighs.* 1 342 198 bytes, 586 632 as gzip and 486 406 as brotli,
+against 927 001, 386 412 and 319 339 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its
-host makes, the page's at 1.2. Compiled in 1.7 ms and opened in 1.1, the page's
-in 1.5 and 0.9, the least of 25 processes in Node 26 on a laptop. Asking a text's
+host makes, the page's at 1.2. Compiled in 1.7 ms and opened in 1.2, the page's
+in 1.5 and 0.8, the least of 25 processes in Node 26 on a laptop. Asking a text's
 places and an order's kinds is 0.2 to 0.4 us of a request of 4.6 to 7.5, a row by
 its key to ten in an order, and 2 of the 57 a batch of ten reads takes.
 
