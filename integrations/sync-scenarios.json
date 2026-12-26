@@ -2560,6 +2560,35 @@
       ]
     },
     {
+      "name": "a type, a collation and an index of no text are a later server's, and a name no field can have stops its collection alone",
+      "covers": "sync.html#later-server: a field of a type listed in a form of its own is held as json, its rows and its writes going on, an indexes that is no list is passed over, and order-date is told as the reason its collection stands still, its rows kept",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": [
+          {"name": "tasks", "indexes": {"a": 1}, "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "span", "type": {"kind": "interval"}, "index": null, "required": false},
+            {"name": "cost", "type": null, "index": false, "required": false},
+            {"name": "seen", "index": "sorted", "required": false},
+            {"name": "title", "type": "text", "collate": {"locale": "de"}, "index": {"kind": "trigram"}, "required": false}]}, "@notes"]},
+        {"do": "start", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}, {"path": "/notes/changes"}], "waits": [],
+          "status_error": "`tasks` is kept without what this client does not read of its server's schema: the type `{\"kind\":\"interval\"}` of `span`, held as json, the type `null` of `cost`, held as json, the type `null` of `seen`, held as json, the collation `{\"locale\":\"de\"}` of `title`, the index `{\"kind\":\"trigram\"}` of `title`; a release of the app with a later client reads it"}},
+        {"do": "seed", "seq": 3, "rows": [{"cost": "12.50", "id": 1, "key": "a", "seen": [1, 2], "span": {"days": 3}, "title": "one"}], "expect": {
+          "rows": {"tasks": [{"id": 1, "cost": "12.50", "seen": [1, 2], "span": {"days": 3}, "title": "one"}]}}},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [], "expect": {"ready": true}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "order-date", "type": "text", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [[250, 325]],
+          "status_error": "invalid field name: \"order-date\"", "rows": {"tasks": [{"id": 1, "title": "one"}]}}},
+        {"do": "change", "shape": 1, "seq": 4, "puts": [{"body": "red fox", "id": 1, "key": "n"}], "dels": [], "expect": {
+          "rows": {"notes": [{"id": 1, "body": "red fox"}]}, "status_error": "invalid field name: \"order-date\""}}
+      ]
+    },
+    {
       "name": "a required field the server gives a default is asked of no insert here",
       "covers": "compatibility.html, a replica of one release syncs with a server of another: an app written before the field inserts as it did, its replica not refusing what the server fills itself; a field with no default is asked for as before",
       "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],

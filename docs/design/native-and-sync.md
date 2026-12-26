@@ -683,14 +683,16 @@ line reads with it:
 
 | listed, and not read | made |
 | --- | --- |
-| a type, `decimal(12, 2)` | `json`, which holds a value as it came |
-| a collation, `de` | `und`; none in a module built without collations |
+| a type, `decimal(12, 2)`, one of no text, or none | `json`, which holds a value as it came |
+| a collation, `de`, or one of no text | `und`; none in a module built without collations |
 | a setting of an index, or its value: `stem=en`, `quant=int4` | the index with those that read, so `match` and `near` go on |
 | an index's kind, `trigram` | no index: its rows are found by a scan |
 | a vector index's metric, `hamming` | no index: by another metric `near` ranks wrong |
 | a setting of an expiry, `ttl(1h, grace=5m)`, or a second one in the collection | `@sorted`: read without it, it may hide a row the server still has, and the server's deletes come all the same |
 | an index over several fields, its kind, a part or a second one over the same | no index |
 | a `required` field listed with a `default` | asked for by no write here, the server filling it: an app written before the field had its own insert refused by its own replica |
+| an `indexes` that is no list | passed over |
+| a field's name that is no identifier, `order-date` | nothing: the collection stands still, its rows kept and the reason said, since the rows would name the field at every seed and no text of the app's could |
 
 The core asks its parser (`fennec_ql::parse_listed`, which holds a create to
 every rule the engine does); the page makes the line in a block put back,
@@ -742,6 +744,8 @@ device answered an error from the day the server's gained `stem=en`.
 - A field the server fills when a write leaves it out is listed with a
   `default`, whatever fills it: that member, and not `required`, is what an
   older replica reads.
+- A field's name is letters, digits and `_`, whatever a later parser takes:
+  a replica of an earlier release stands still over any other.
 - A type's values go out as JSON an older replica holds as they are: a
   decimal as a text, `"12.50"`, since a JSON number is a double where it is
   read, and 12345678901234567.89 came as 12345678901234568.

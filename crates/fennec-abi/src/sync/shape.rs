@@ -408,19 +408,18 @@ fn ddl(schema: &Value, asked: Option<&Asked>, unread: &mut Vec<String>) -> Resul
     let alone = &|l: &str| asked.is_none_or(|a| !(two && l.contains("@ttl")) && a.reads("a ", l));
     let mut lines: Vec<String> = Vec::new();
     for f in list("fields") {
-        let (Some(Value::Text(n)), Some(Value::Text(ty))) = (member(f, "name"), member(f, "type"))
-        else {
-            return Err(Error::Query(format!(
-                "a field of `{name}` with no name or type"
-            )));
+        let Some(Value::Text(n)) = member(f, "name") else {
+            return Err(Error::Query(format!("a field of `{name}` with no name")));
         };
         let n = ident(n, "field")?;
+        // One of no text is a form a later server gives it, held as json too.
+        let ty = word(f, "type").unwrap_or("null".into());
         let mut line = ty.clone();
         if !alone(&line) {
             unread.push(format!("the type `{ty}` of `{n}`, held as json"));
             line = "json".into();
         }
-        if let Some(Value::Text(c)) = member(f, "collate") {
+        if let Some(c) = word(f, "collate") {
             if !add(&mut line, &format!("collate {c}"), alone) {
                 unread.push(format!("the collation `{c}` of `{n}`"));
                 add(&mut line, "collate und", alone);
@@ -436,14 +435,8 @@ fn ddl(schema: &Value, asked: Option<&Asked>, unread: &mut Vec<String>) -> Resul
         }
         // Its own, and the `@text` beside it: a replica's `match` finds
         // what the server's does.
-        for ix in [member(f, "index"), member(f, "also")]
-            .into_iter()
-            .flatten()
-        {
-            let ix = index_text(ix);
-            if ix != "null" && ix != "none" {
-                index(&mut line, &n, &ix, alone, unread);
-            }
+        for ix in [word(f, "index"), word(f, "also")].iter().flatten() {
+            index(&mut line, &n, ix, alone, unread);
         }
         lines.push(format!("{n} {line}"));
     }
@@ -486,6 +479,16 @@ fn index_text(ix: &Value) -> String {
     match ix {
         Value::Text(ix) => ix.clone(),
         ix => json::to_string(ix),
+    }
+}
+
+/// What a server lists of a field under `name`, in the same two forms; none
+/// where it says there is none.
+fn word(f: &Value, name: &str) -> Option<String> {
+    match member(f, name)? {
+        Value::Null | Value::Bool(false) => None,
+        Value::Text(t) if t.is_empty() || t == "none" => None,
+        v => Some(index_text(v)),
     }
 }
 

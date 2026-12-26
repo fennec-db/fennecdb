@@ -2409,7 +2409,7 @@ const TRIES = 1000;
 const TOLD = 20;
 
 /** Whether a write here is asked for the server's field `f`: a `required` one, but not one listed with a `default`, which the server fills. */
-const required = (f) => f.required && (f.default ?? null) === null;
+const required = (f) => f.required === true && (f.default ?? null) === null;
 
 /**
  * `create collection` text from a schema: field name, type, collation,
@@ -2441,12 +2441,16 @@ function schemaDDL(schema, takes, left = []) {
       .replace(/^unique/, 'hash')
       .replace(/\bb=(?:[2-9]|1[\d.])[\d.]*/, 'b=1')
       .replace(/, prefix=(\d+)(?:, prefix_min=(\d+))?/, (all, most, least = 3) => (+most < +least ? '' : all));
+  // What a server lists: a text, or a form a later one gives it; none where it says there is none.
   const indexText = (ix) => (typeof ix === 'string' ? ix : JSON.stringify(ix));
+  const word = (w) => ([null, undefined, false, '', 'none'].includes(w) ? null : indexText(w));
+  const list = (l) => (Array.isArray(l) ? l : []);
   // Two expiries in one collection: each an ordered index, as one that does not read whole.
-  const two = schema.fields.filter((f) => /^ttl/.test(f.index)).length > 1 && !reads('a timestamp @ttl(1h), b timestamp @ttl(1h)');
-  const lines = schema.fields.map((f) => {
-    const n = ident(f.name);
-    let line = f.type;
+  const two = list(schema.fields).filter((f) => /^ttl/.test(f?.index)).length > 1 && !reads('a timestamp @ttl(1h), b timestamp @ttl(1h)');
+  const lines = list(schema.fields).map((f) => {
+    const n = ident(f?.name);
+    const [type, collate] = [word(f.type) ?? 'null', word(f.collate)];
+    let line = type;
     const alone = (more) => reads(`a ${line}${more}`);
     const add = (more) => {
       const read = !(two && more.startsWith('@ttl')) && alone(` ${more}`);
@@ -2454,16 +2458,16 @@ function schemaDDL(schema, takes, left = []) {
       return read;
     };
     if (!alone('')) {
-      left.push(`the type \`${f.type}\` of \`${n}\`, held as json`);
+      left.push(`the type \`${type}\` of \`${n}\`, held as json`);
       line = 'json';
     }
-    if (f.collate && !add(`collate ${f.collate}`)) {
-      left.push(`the collation \`${f.collate}\` of \`${n}\``);
+    if (collate && !add(`collate ${collate}`)) {
+      left.push(`the collation \`${collate}\` of \`${n}\``);
       add('collate und');
     }
-    if (f.nocase && !add('nocase')) left.push(`the \`nocase\` of \`${n}\``);
+    if (f.nocase === true && !add('nocase')) left.push(`the \`nocase\` of \`${n}\``);
     if (required(f)) add('required');
-    for (const ix of [f.index, f.also].filter(Boolean).map(indexText)) {
+    for (const ix of [f.index, f.also].map(word).filter(Boolean)) {
       if (add(`@${settled(ix)}`)) continue;
       const [, kind, given] = /^([^(]*)\((.*)\)$/.exec(settled(ix)) ?? [, settled(ix), ''];
       const words = given.split(', ').filter(Boolean);
@@ -2480,7 +2484,7 @@ function schemaDDL(schema, takes, left = []) {
   // An index over several fields is asked with the indexes before it, and the fields they name.
   const named = new Map(lines.map((l) => [l.split(' ')[0], l]));
   const over = [];
-  for (const ix of (schema.indexes ?? []).map(indexText)) {
+  for (const ix of list(schema.indexes).map(indexText)) {
     const line = `@${ix.replace(/^unique\(/, 'sorted(')}`;
     const beside = () => [...new Set(`${over}${line}`.match(/[\p{L}\p{N}_]+/gu))].flatMap((n) => named.get(n) ?? []);
     if (!takes || (asked.size < TRIES && reads([...beside(), ...over, line].join(', ')))) over.push(line);
