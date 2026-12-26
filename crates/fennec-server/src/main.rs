@@ -1527,6 +1527,16 @@ fn main() {
         b.check(std::path::Path::new(path))
             .unwrap_or_else(|refused| fail(&refused.0));
     }
+    if let Some(to) = &archive_to {
+        let to = std::path::Path::new(to);
+        if let Some(at) = fennec_server::archive_self::in_the_way(to) {
+            fail(&format!(
+                "--archive-to {}: {} is there, and is no directory",
+                to.display(),
+                at.display()
+            ));
+        }
+    }
     let archive = archive_to.map(|to| fennec_server::archive_self::ArchiveTo {
         dir: to.into(),
         key: archive_key,
