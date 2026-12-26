@@ -728,7 +728,7 @@ mod tests {
             let last = h.0.rotate_left(5) ^ 1;
             [i, !i, last].map(u64::to_le_bytes).concat()
         };
-        fn all(keys: &impl BuildHasher, of: impl Fn(u64) -> Vec<u8>) -> Vec<u64> {
+        fn all(keys: &impl std::hash::BuildHasher, of: impl Fn(u64) -> Vec<u8>) -> Vec<u64> {
             (0..1000).map(|i| keys.hash_one(of(i))).collect()
         }
         let few = |mut hashes: Vec<u64>| {
