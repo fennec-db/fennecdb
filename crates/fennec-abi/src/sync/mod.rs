@@ -2947,8 +2947,10 @@ impl Sync {
             db.rollback();
             return Ok(last);
         }
+        // A text of several is a batch though one line is left of it: its
+        // list is the text's, and may hold what the others alone name.
         let (path, body) = match lines.as_slice() {
-            [(t, p)] => ("/query".to_string(), query_body(t, p)),
+            [(t, p)] if spans.len() == 1 => ("/query".to_string(), query_body(t, p)),
             _ => (
                 "/batch".to_string(),
                 lines

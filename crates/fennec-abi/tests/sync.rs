@@ -83,7 +83,9 @@ impl Server {
         s
     }
 
-    fn statement(line: &str) -> Result<(Statement, Vec<Value>)> {
+    /// A line's parameters are counted as fennec-http counts them: `/query`'s
+    /// list is its text's own, and a `/batch`'s may be shared.
+    fn statement(path: &str, line: &str) -> Result<(Statement, Vec<Value>)> {
         let obj = json::parse_object_listing(line, "params")?;
         let get = |k: &str| obj.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         let Some(Value::Text(q)) = get("query") else {
@@ -93,7 +95,12 @@ impl Server {
             Some(Value::List(l)) => l,
             _ => vec![],
         };
-        Ok((fennec_ql::parse_one(&q)?, params))
+        let (stmt, named) = fennec_ql::parse_one_naming(&q)?;
+        match path {
+            "/batch" => named.found(params.len())?,
+            _ => named.held(params.len(), std::slice::from_ref(&stmt))?,
+        }
+        Ok((stmt, params))
     }
 
     /// `POST /query` and `/batch`, a block each, under their key.
@@ -113,7 +120,7 @@ impl Server {
         let r = (|| -> Result<Vec<usize>> {
             let stmts = lines
                 .iter()
-                .map(|l| Self::statement(l))
+                .map(|l| Self::statement(path, l))
                 .collect::<Result<Vec<_>>>()?;
             self.db.begin()?;
             let mut each = Vec::new();
@@ -824,6 +831,14 @@ fn a_write_of_no_documents_sends_nothing() {
     let row = w.server.rows("get tasks select title where id = 1");
     assert_eq!(row[0].values, [Value::Text("u".into())]);
     assert!(w.refused.is_empty(), "{:?}", w.refused);
+    // The text's list goes with it, and holds what the other alone names: a
+    // `/query` refuses that, and a batch's line does not.
+    let named = "insert tasks $1 if absent; set tasks {title: $3} where id = $2";
+    w.write(named, r#"[[], 1, "v"]"#).unwrap();
+    assert_eq!(writes(&w), 2);
+    assert!(w.refused.is_empty(), "{:?}", w.refused);
+    let row = w.server.rows("get tasks select title where id = 1");
+    assert_eq!(row[0].values, [Value::Text("v".into())]);
 }
 
 #[test]
