@@ -39,9 +39,14 @@ is the release's number, from the workspace's `Cargo.toml` -- the one place
 banner moves with a release instead of being found and edited; `{{latest}}`
 is GitHub's Latest, which the scripts, Homebrew and the package managers
 give: the same number, but at a release candidate the release before it
-(`APP_RELEASE`, whose app the `{{app_...}}` ones name), so what a script
-prints is shown as it prints it, and `{{install_note}}` says on the install
-page which command gives which;
+(`LATEST` in `build.py`), so what a script prints, and the files it takes,
+are shown as they are; `{{app_version}}` is the release whose app the
+download page links (`APP_RELEASE`: the same number too, but until the
+version's app is attached a release before it), its card's install lines
+naming that release where it is not Latest (`{{app_pin}}`; `{{app_pin_ps}}`,
+which `{{app_unpin_ps}}` takes back at the line's end); and `{{app_note}}`,
+`{{install_note}}`, `{{app_sums}}` and `{{latest_sums}}` say which command
+and which file give which;
 `{{docs_map}}` is every page of `NAV` by group, for the docs index;
 `{{language_tabs}}` is the first example of each HTTP language's tab on
 `languages.html` as the tabs of the HTTP endpoint page, so the two cannot say
@@ -611,7 +616,9 @@ tabs (`data-detect` picks macOS, Linux or Windows from the user agent,
 macOS where it says nothing; without script all four systems show), and
 every version in it is a placeholder, `{{version}}`, the app's
 `{{app_version}}` or the scene's `{{latest}}`, so the page is right for the
-release or the candidate the build was made from and says no date. The scene `install` is the
+release or the candidate the build was made from, with its own app or an
+earlier release's, and says no date (`tools/test_version.py` reads it at
+each). The scene `install` is the
 install script run: its terminal lines are `install.sh`'s `say` lines for a
 first install on an Apple silicon Mac, the release is the figure's
 `data-version`, and the checksum is a bar the width of 64 hex digits, never

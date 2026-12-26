@@ -6,9 +6,11 @@ nothing reaches a registry before the notes have had a read.
 
 ## A release
 
-1. `make version V=X.Y.Z` (it does not move `APP_RELEASE` in
-   `site/build.py`: move it to X.Y.Z by hand, a release's own, or the site's
-   build refuses) refuses while the release it moves on from has
+1. `make version V=X.Y.Z` (it moves neither of the two releases
+   `site/build.py` names: at a release move `LATEST` to X.Y.Z by hand, or the
+   site's build refuses, and at a candidate leave it; leave `APP_RELEASE` at
+   both, step 5 moving it once the app is attached) refuses while the release
+   it moves on from has
    no whole fixture set in the working tree: the workspace's version, from
    v0.2.0 on, needs `crates/fennec-core/tests/compat/v<that version>/`
    (step 7 writes it), every file the bytes its `SHA256SUMS` names and the
@@ -45,7 +47,7 @@ nothing reaches a registry before the notes have had a read.
    file -- `>=0.1.5` alone holds no pre-release, and npm would not install
    the candidate's web client beside them -- which the next version takes
    off again. The XCFramework's bundles carry a candidate's three numbers
-   alone (`CFBundleShortVersionString` takes no more;
+   alone (App Store Connect takes no more of the apps they go into;
    `integrations/swift/build-xcframework.sh`). The site needs
    nothing more: `site/build.py` writes the workspace's version into every
    `{{version}}` of the docs (Install's lines and the image's tag among them),
@@ -448,7 +450,7 @@ nothing reaches a registry before the notes have had a read.
    next version. The app's five downloads are held by
    `desktop.yml`'s build jobs before they are kept (step 5): a job that
    fails there attaches nothing, the ceiling or the app is fixed on `main`,
-   and the workflow is dispatched again.
+   and the half that is missing is dispatched again (step 5).
 
    To see the job stop a release without making one, once a tag has been
    built by its own run: a branch off `main` with one `"measured"` under
@@ -630,10 +632,9 @@ nothing reaches a registry before the notes have had a read.
      proxy answers `@latest` with the highest `integrations/go/v*` tag.
      vX.Y.Z's module stays fetchable: the next version replaces it.
 5. Once the release is published and `packages.yml`'s run is done, attach the
-   app: `gh workflow run desktop.yml --ref main -f release=vX.Y.Z`. A
-   candidate has no app: `desktop.yml` takes `X.Y.Z` alone (its `app`,
-   `other-systems` and attach jobs refuse `vX.Y.Z-rc.N`), so this step is
-   skipped for one. Its
+   app: `gh workflow run desktop.yml --ref main -f release=vX.Y.Z`, a
+   candidate's the same way (`-f release=vX.Y.Z-rc.N`, the `v` always:
+   every job holds the tag to `release.yml`'s form). Its
    `app` job builds the Mac app with the release's own `fennec-server` and
    shell (the tarball checked against the release's `SHA256SUMS`; a draft's
    downloads are not public, so not before step 4), makes the DMG and runs
@@ -643,42 +644,86 @@ nothing reaches a registry before the notes have had a read.
    the app, installed through `install.ps1 -App` or `install.sh --app` and
    started. Where the `desktop-signing` Environment holds its secrets the
    `sign` job signs and notarizes and `attach` attaches that DMG (after its
-   reviewer approves). `attach-unsigned` attaches what nothing signs: the
+   reviewer approves) -- which is [not ready for a
+   release](#once-the-desktop-apps-signing-environment): put no secret there
+   yet, or this release gets no DMG. A reviewer set there is asked with no
+   secrets there
+   too: approve it, since the job then signs nothing and the ad hoc DMG
+   waits for it -- rejected, the run attaches the other four alone.
+   `attach-unsigned` attaches what nothing signs: the
    ad hoc DMG where the Environment holds no secrets, as
    `fennec-studio-vX.Y.Z-macos-arm64.dmg`, and, where all four of their jobs
    passed, `fennec-studio-vX.Y.Z-windows-x64.zip`, `-windows-arm64.zip`,
    `-linux-x64.tar.xz` and `-linux-arm64.tar.xz`. It appends their lines to
    the release's `SHA256SUMS` in one write, every line before them kept byte
    for byte -- which is how `install.sh --app` and `install.ps1 -App` find and
-   check them. A download's name is never replaced (a re-run of the job finds
-   its own there and goes on, and a failed job's download is attached by
-   re-running it), and `SHA256SUMS` is missing for the moment `--clobber`
-   replaces it, so not while `packages.yml` is reading it. A DMG built again
-   is another file, so a release whose DMG is attached already and whose
-   Windows and Linux downloads are not (a release from before they shipped)
-   takes them with `-f systems=windows-linux`: the Mac's job does not run and
-   the release keeps its DMG. Then, once each:
+   check them. `SHA256SUMS` is missing for the moment `--clobber`
+   replaces it, so not while `packages.yml` is reading it.
+
+   **When a job of it fails**, the other half may be attached all the same --
+   the DMG, or the other four together -- and what is attached stays: a
+   download built again is another file, and a release's are never replaced.
+   So look at what is there (`gh release view vX.Y.Z --json assets -q
+   '.assets[].name'`), then:
+   - *No fault of the tree*, or no runner -- GitHub often has no Mac to give
+     the `app` job, or `sign` after it, which the DMG waits for with no secrets
+     there too; the job's annotation says so (`The job was not acquired by
+     Runner of type hosted`): `gh run rerun <run-id> --failed`. The attach job
+     runs again after it, finds what it attached before and adds the rest.
+   - *The app, a check or a ceiling had to be fixed on `main`*: dispatch the
+     half that is missing alone, `-f systems=macos` or `-f
+     systems=windows-linux`. A dispatch of all five fails at the first that is
+     there and attaches nothing.
+   - *`SHA256SUMS of vX.Y.Z was not uploaded`*: the release may have none
+     now, and then no script installs from it. That step's log holds the new
+     file whole. Put it back, then run the job again; step 6 holds its first
+     lines to the ones `release.yml` attested:
+
+     ```
+     gh run view <run-id> --log-failed | grep -oE '[0-9a-f]{64} +[^ ]+$' > SHA256SUMS
+     gh release upload vX.Y.Z SHA256SUMS
+     gh run rerun <run-id> --failed
+     ```
+
+   Then, once each:
    `curl -fsSL https://fennecdb.com/install.sh | sh -s -- --app` on a Mac
    with Apple silicon and on a Linux desktop, and `& ([scriptblock]::Create((irm
-   https://fennecdb.com/install.ps1))) -App` on Windows; open the DMG from the
+   https://fennecdb.com/install.ps1))) -App` on Windows -- a candidate's named,
+   `FENNEC_VERSION=X.Y.Z-rc.N` before `sh` and `$env:FENNEC_VERSION =
+   'X.Y.Z-rc.N'` before the PowerShell line, which give Latest's otherwise --
+   and see each say the version, at the foot of the main window's side and in
+   the Mac's About panel; open the DMG from the
    release page, downloaded by a browser: its first open is refused and *Open
    Anyway* in System Settings, Privacy & Security opens it; and start the
    Windows zip's `bin\launcher.exe` downloaded by a browser, which SmartScreen
    holds to *More info*, *Run anyway* -- neither of which a check here can
    click through. `attach` and `attach-unsigned` attest each download before
    they attach it, as `publish` does.
-6. Verify the release, once step 5 has attached the app's downloads (a
-   candidate's at once): `tools/release-verify.sh vX.Y.Z`, with `gh` logged
+
+   **The download page, last.** Until now the page's app was an earlier
+   release's, and said so, at a release as at a candidate: the page's first
+   button would have been a 404. Once step 6 has found the five, a pull
+   request of its own moves the page to this one's: `APP_RELEASE = "X.Y.Z"`
+   (a candidate's `"X.Y.Z-rc.N"`) in `site/build.py`, and the five
+   `"measured"` under `desktop` in `tools/size-budgets.json`, the files' own
+   bytes, which the build then holds the sizes on the page to. Step 6's script
+   prints both while the page links another release's app; nothing else says
+   that this was forgotten.
+6. Verify the release, once `packages.yml`'s run is done and again once
+   step 5 has attached the app's downloads:
+   `tools/release-verify.sh vX.Y.Z`, with `gh` logged
    in, `npm`, `curl` and `jq`. It holds the release to what the workflows
    publish and attest ([docs/design/integrations.md](docs/design/integrations.md#provenance)),
    one line an asset, and stops non-zero at the first thing missing or
    wrong, its last lines (`not checked: ...`) naming every check it did
-   not make:
+   not make. While it is the app's downloads alone that are missing it makes
+   every other check first, and then fails naming them (`every other check
+   passed`), so a public release's other files wait for no Mac:
    - the assets are exactly `release.yml`'s 23 -- its own 20, six of them
      the binaries' symbols, and `swift-binary.yml`'s three XCFramework
-     files -- `SHA256SUMS`, and for an X.Y.Z the app's 5: 29, none missing
-     and none beside them; a candidate's are 24, no app
-     (`tools/release-verify.sh --assets
+     files -- `SHA256SUMS` and the app's 5: 29, none missing and none
+     beside them, a candidate's too but `v1.0.0-rc.1`'s, 24, published
+     before a candidate carried the app (`tools/release-verify.sh --assets
      vX.Y.Z` lists them, held to the workflows by
      `tools/test_release_verify.py`);
    - a candidate is a pre-release, an X.Y.Z is not, and GitHub's Latest is
@@ -723,32 +768,18 @@ nothing reaches a registry before the notes have had a read.
    What each check proves, and what none does, is in
    [the design file](docs/design/integrations.md#provenance).
 
-   **The app's attest step before 1.0.0.** A candidate has no app files,
-   so `attach` and `attach-unsigned` first attest at 1.0.0. Once this is
-   merged the owner runs the step for real on a release that has its app
-   already: `gh workflow run desktop.yml --ref main -f release=v0.2.0`.
-   Its build jobs rebuild the app with 0.2.0's server, `attach-unsigned`
-   attests what they made (Sigstore's public log and GitHub's attestations
-   API take a record of each, naming the run), and `attach.sh` then holds
-   each rebuilt file to the asset of its name, finds other bytes and fails
-   before it writes anything: v0.2.0's assets and `SHA256SUMS` are left as
-   they are. Nothing else is written: the build jobs read alone, `sign`
-   signs nothing without its secrets (with a reviewer on
-   `desktop-signing` it waits for one), and `attach`, the signed DMG's,
-   runs only after a signing. **Approve nothing there: reject the
-   `desktop-signing` review the run asks for.** Were its signing secrets
-   set and the review approved, `sign` would sign the rebuilt DMG and
-   `attach` would run `gh release upload v0.2.0 ... --clobber`: a published
-   release's DMG replaced (or one added beside it, as the signed DMG's
-   name falls), its bytes in no line of v0.2.0's `SHA256SUMS`, so
-   `install.sh --app` would refuse v0.2.0's app from then on, and nothing
-   puts the first DMG back. The run's red `attach-unsigned` is the
-   expected end; what it proves is the attest step's log, and an artifact
-   of the run verifying: `gh run download <run-id> -R fennec-db/fennecdb
-   -n fennec-studio-app-Linux-X64`, then `gh attestation verify
-   fennec-studio-linux-x64.tar.xz -R fennec-db/fennecdb --signer-workflow
-   fennec-db/fennecdb/.github/workflows/desktop.yml --source-ref
-   refs/heads/main --deny-self-hosted-runners`.
+   **The app's attest step before 1.0.0.** The app's downloads are first
+   attested, and first attached to a candidate, at `v1.0.0-rc.2`: what step 5
+   does at 1.0.0 is seen there. After that run, look at `attach-unsigned`
+   (`gh run view <run-id> --log`): its *Attest the downloads' build
+   provenance* says `Attestation created for 5 subjects` and `Attestation
+   uploaded to repository`, and the step after it `SHA256SUMS of v1.0.0-rc.2
+   now ends with:` and the five lines. This step's script then finds each of
+   the five by its name, its sum and its attestation (`desktop.yml at
+   refs/heads/main`), and `release.yml`'s 22 lines above theirs as they were
+   attested. A run that fails at the attest step has attached nothing:
+   `desktop.yml` is fixed on `main` and dispatched again. `attach`, the
+   signed DMG's, is not seen so: it has run at no release.
 7. Write the release's fixture set, on macOS or Linux, from the tag alone:
    `make compat-fixtures V=X.Y.Z`. It needs rustup with the tag's
    toolchain and its wasm32 target -- the version the tag's
@@ -1163,7 +1194,7 @@ set again with `key body`.
 | `fennecdb` in the Homebrew tap `fennec-db/homebrew-tap` | `packaging/homebrew`, `tools/homebrew-formula.py` | the formula: `fennec` and `fennec-server` from the release's tarballs, by platform, each with its SHA-256 |
 | `fennecdb_X.Y.Z-1_<arch>.deb`, `fennecdb-X.Y.Z-1.<arch>.rpm` on the release | `packaging/nfpm.yaml`, `tools/linux-packages.sh` | `/usr/bin/fennec` and `/usr/bin/fennec-server` from the musl tarballs, for amd64 and arm64; no dependencies |
 | `https://fennecdb.com/install.sh` | `site/install.sh` | the installer: the release's tarball for the machine, checked against `SHA256SUMS`, into `~/.fennecdb/bin`; with `--app`, the app checked the same way: the Mac's DMG, its app into `~/Applications`, or Linux's tarball into `~/.local/share/dev.fennecdb.studio/stable/app` with a menu entry; deployed with the site, not with a release |
-| `fennec-studio-vX.Y.Z-macos-arm64.dmg` on the release | `integrations/studio-desktop` (`scripts/dist.sh`), `.github/workflows/desktop.yml` | fennec studio's Mac app (beta, Apple silicon), unpacked and signed ad hoc, attached by step 5 with its line appended to `SHA256SUMS`; unsigned until the signing Environment holds its secrets |
+| `fennec-studio-vX.Y.Z-macos-arm64.dmg` on the release | `integrations/studio-desktop` (`scripts/dist.sh`), `.github/workflows/desktop.yml` | fennec studio's Mac app (beta, Apple silicon), unpacked and signed ad hoc, attached by step 5 with its line appended to `SHA256SUMS`; unsigned until the signing job is made ready ([below](#once-the-desktop-apps-signing-environment)) |
 | `fennec-studio-vX.Y.Z-windows-x64.zip`, `-windows-arm64.zip`, `-linux-x64.tar.xz`, `-linux-arm64.tar.xz` on the release | `integrations/studio-desktop` (`scripts/dist.sh`), `.github/workflows/desktop.yml` | fennec studio for Windows and Linux (beta): the folder `fennec-studio`, the app unpacked, which runs where it is unpacked; attached by step 5 with their lines appended to `SHA256SUMS`; unsigned |
 | `fennec-vX.Y.Z-x86_64-pc-windows-msvc.zip`, `fennec-vX.Y.Z-aarch64-pc-windows-msvc.zip` on the release | `tools/windows-zip.sh` | `fennec.exe` and `fennec-server.exe`, the C runtime linked in; unsigned |
 | `fennec-ffi-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz`, `fennec-ffi-vX.Y.Z-aarch64-unknown-linux-gnu.tar.gz` on the release | `crates/fennec-ffi`, `tools/linux-ffi.sh` | the C library for Linux with glibc 2.34 or later, in the folder of the tarball's name: `include/fennec.h`, `lib/libfennec_ffi.so` (its SONAME its name, the JNI functions in it for the JVM), `lib/libfennec_ffi.a`, `lib/pkgconfig/fennec-ffi.pc` and `fennec-ffi-static.pc`, `LICENSE`, `README.md`; in `SHA256SUMS` |
@@ -1179,8 +1210,9 @@ form a candidate's tag takes, `vX.Y.Z-rc.N`, which every job of
 every tag. A candidate goes through [A release](#a-release) as its steps
 say for one: drafted and published as a pre-release, never GitHub's
 Latest (step 4, where Maven Central's `<release>`, which a candidate
-becomes while it is the highest version, is said too), no app (step 5),
-and verified as 24 assets (step 6), its XCFramework built from `main`
+becomes while it is the highest version, is said too), its app attached
+as a release's is (step 5; `v1.0.0-rc.1` went out without one) and its 29
+assets verified (step 6), its XCFramework built from `main`
 (step 2), and no fixture set (step 7): a candidate's files carry no
 promise, a candidate being tried on copies, so a change to a file format
 between two candidates is named in the later candidate's notes, and the
@@ -1201,24 +1233,26 @@ a page is the candidate's, and a visitor reads:
 - on the download page, `release 1.0.0-rc.N` as its heading, and links to
   the candidate's own binaries, `.deb` and `.rpm`, `SHA256SUMS` and image
   tag, which are there once the candidate is published (step 4);
-- the same page's links to the app, and its sizes, naming the newest
-  release that carries it (`APP_RELEASE` in `site/build.py`, 0.2.0), since
-  no candidate has one (step 5), with a line saying so under the heading:
-  the app's buttons are that release's files, and the tarballs, packages
-  and image tag below them the candidate's (the page's install commands and
-  Homebrew give Latest, that release). The app's checksum is that release's
-  `SHA256SUMS`, which the page names. The install and studio pages' app file
-  names are that release's too. The pull request that writes a release's
-  version moves `APP_RELEASE` to it by hand (`make version` does not), or
-  the build refuses;
+- the same page's app, an earlier release's until the candidate's own is
+  attached and the candidate's from then on: `APP_RELEASE` in
+  `site/build.py`, which a pull request of its own moves (step 5), a
+  release's too. The card's label, its links, the install lines on it and the
+  app's `SHA256SUMS` are that one release's, and while it is not the candidate
+  a line under the heading says so. Its sizes are held to `"measured"` in
+  `tools/size-budgets.json`, which that pull request writes from the files;
 - on the install page, which of its commands give which: the scripts,
   Homebrew and the package managers GitHub's Latest, the release before the
-  candidate (step 4), and the `.deb`, `.rpm`, tarball and image lines
+  candidate (step 4; `LATEST` in `site/build.py`, moved by a patch released
+  meanwhile, [A security release](#a-security-release), step 5, and by the
+  pull request that writes a release's version, or the build refuses: from it
+  to step 4 the page says of the commands what is true once the release is
+  published, as its links are), and the `.deb`, `.rpm`, tarball and image lines
   `1.0.0-rc.N`, which `FENNEC_VERSION=1.0.0-rc.N`, named on both pages, has
   a script install (`{{install_note}}` in `site/build.py`). What the
-  scripts and the programs they install print, in the Quickstart, the
-  download page's scene, the shell page's first step and the home page's SQL
-  session, says that release's number (`{{latest}}`);
+  scripts take and what the programs they install print, in the Quickstart,
+  the download page's scene, the shell page's first step, the home page's SQL
+  session and the app's file names on the install and studio pages, says that
+  release's number (`{{latest}}`);
 - on the comparison pages, that fennecdb is at version `1.0.0-rc.N`.
 
 The site's build reads those pages at a candidate's version as at a
@@ -1429,6 +1463,14 @@ tag, a setting or a secret.
    the newest minor's own) and the desktop app -- gets the patch; check
    each by installing it.
 
+   The site is deployed from `main`, and its pages link the files of `main`'s
+   version: a patch to the newest minor goes into `main` too, or they go on
+   giving the release it mends. Once the patch is published, `main` takes the
+   branch's version and `Package.swift` with it, `LATEST` in `site/build.py`
+   moved (the build refuses a `LATEST` past `main`'s version), and
+   `APP_RELEASE` once the app is attached (step 5 there). Where `main` is at a
+   candidate of the next minor already, those two alone move.
+
    **A patch to a minor that is not the newest** moves none of the
    pointers that mean "the newest"; each is kept there by the pipeline,
    by version order (`sort -V`), never by which release was published
@@ -1537,7 +1579,21 @@ and the image's to theirs, and the draft's notes name it.
 
 The Mac app (`integrations/studio-desktop`) is signed and notarized by
 `desktop.yml`, by hand and from `main` only, in a GitHub Environment that holds
-the certificate. **Make the Environment, with its rules, before any secret goes
+the certificate.
+
+**Not yet: put no secret there before the `sign` job is made ready.** What it
+signs today is Electrobun's own DMG, the self-extractor a release never ships
+(`scripts/dist.sh` says why), under the name Electrobun gives it,
+`macos-arm64-fennecstudio.dmg`, where `install.sh --app`, the download page and
+step 6 look for `fennec-studio-vX.Y.Z-macos-arm64.dmg`. `attach` refuses that
+file, so a release dispatched with the secrets in place gets no DMG, signed or
+not. First have the job sign, notarize and staple the DMG `scripts/dist.sh`
+makes, as `fennec-studio-macos-arm64.dmg`, and hold it with
+`scripts/checks/dist.mjs`. Secrets that are there already are taken out
+(`gh secret delete <name> --env desktop-signing`) and the DMG dispatched alone,
+`-f systems=macos`.
+
+**Make the Environment, with its rules, before any secret goes
 into it**: a secret in an Environment that has no rules yet is readable by a
 job from any branch that names it.
 
@@ -1563,9 +1619,8 @@ pasting each when asked (the `.p12` and the `.p8` as base64):
       gh secret set "$s" --env desktop-signing -R fennec-db/fennecdb
     done
 
-A release after 0.2.0 is then signed and its DMG attached with `gh workflow
-run desktop.yml --ref main -f release=vX.Y.Z` (step 5 above), instead of the
-unsigned DMG the same dispatch attaches while the Environment has no secrets. The job's first step reads the Environment's rules back and
+The dispatch of step 5 above then signs, and attaches no unsigned DMG. The
+job's first step reads the Environment's rules back and
 stops unless they are the above, where GitHub lets its token read them; it
 may not be able to (the Environments API asks for administration rights, which
 a workflow's token is not given), so the order above is what stands behind it.

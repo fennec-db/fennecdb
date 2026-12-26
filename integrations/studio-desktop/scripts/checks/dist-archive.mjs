@@ -9,9 +9,10 @@
 //   - it is one folder, fennec-studio, the app unpacked: its launcher and its
 //     main process, no payload left, and a launcher that is not Electrobun's
 //     extractor (the build folder's own is, and must be found to be: the
-//     control); it holds none of the test hooks (release.mjs); on Windows
-//     bun.exe and launcher.exe carry the app's icon at 16, 32, 48 and 256
-//     pixels, each image the size its entry says (icons.mjs);
+//     control); it holds none of the test hooks (release.mjs) and its version
+//     is its bundled server's; on Windows bun.exe and launcher.exe carry the
+//     app's icon at 16, 32, 48 and 256 pixels, each image the size its entry
+//     says (icons.mjs);
 //   - unpacked anywhere, as a browser's download is, it starts from there:
 //     its processes up and a window of theirs on screen; it is then stopped,
 //     leaves nothing running, and not a file of it changed;
@@ -49,7 +50,6 @@ const IDENTIFIER = 'dev.fennecdb.studio';
 const REPO = resolve(HERE, '..', '..');
 const ROOT = join(R, 'dist');
 const EXE = WIN ? '.exe' : '';
-const { version: VERSION } = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8'));
 
 function archive() {
   if (process.argv[2]) return resolve(process.argv[2]);
@@ -325,6 +325,10 @@ const digest = treeDigest(app);
 log(`${ARCHIVE}: ${sizeMB} MB, ${digest.files} files; the launcher is the app's (the build's extractor holds ${holds(extractor).join(', ')})`);
 const hooks = spawnSync(process.execPath, [join(HERE, 'scripts', 'checks', 'release.mjs'), app], { stdio: 'inherit' });
 assert.equal(hooks.status, 0, 'the app in the archive holds none of the test hooks');
+// Whole, a candidate's too: the release laid out below is named as the one this is attached to.
+const VERSION = said(join(app, 'Resources', 'app', 'bin', `fennec-server${EXE}`), ['--version']).trim().replace(/^fennec-server /, '');
+assert.equal(JSON.parse(readFileSync(join(app, 'Resources', 'version.json'), 'utf8')).version, VERSION, "the app's version is its bundled server's");
+log(`version ${VERSION}, its server's`);
 if (WIN) {
   const icons = spawnSync(process.execPath, [join(HERE, 'scripts', 'checks', 'icons.mjs'), app], { stdio: 'inherit' });
   assert.equal(icons.status, 0, "the app's exes carry its icon at every size (checks/icons.mjs)");

@@ -11,7 +11,7 @@
 // and unpacks it under $HUTCH_HOME. Left alone it would use ~/.hutch, and,
 // were that download to fail, fall back to Hutch's install.sh, which installs
 // Hutch globally and appends a PATH line to the user's shell rc file. So this
-// does five things its bin does not:
+// does six things its bin does not:
 //   - HUTCH_HOME is .hutch-home/ here (gitignored; the Hutch binary, its Bun
 //     and the Electrobun runtime all go in it) unless the caller set one;
 //   - it hands the resolver an installer that refuses, so no path ends in
@@ -31,7 +31,12 @@
 //     and only then is the command run;
 //   - it never lets the resolver run a Hutch it did not unpack from the
 //     pinned archive: the resolver's fallback to "a compatible Hutch already
-//     at $HUTCH_HOME/bin" is switched off, and so is ELECTROBUN_HUTCH_BINARY.
+//     at $HUTCH_HOME/bin" is switched off, and so is ELECTROBUN_HUTCH_BINARY;
+//   - it asks the server in bin/ which release it is of, and hands that to
+//     electrobun.config.ts as the app's version (FENNEC_DESKTOP_VERSION): the
+//     app is of the release whose server it carries, and no file is moved here
+//     at a release.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -124,6 +129,17 @@ function runtimeProblems() {
 	}
 	return problems;
 }
+
+/** The version of the server scripts/get-server.sh put in bin/ (`fennec-server <version>`); '' where there is none yet, and Hutch stops a build at the missing file. */
+function serverVersion() {
+	const server = join(here, "bin", process.platform === "win32" ? "fennec-server.exe" : "fennec-server");
+	if (!existsSync(server)) return "";
+	const said = spawnSync(server, ["--version"], { encoding: "utf8", timeout: 60000 });
+	const version = /^fennec-server (\S+)\s*$/.exec(said.stdout ?? "")?.[1];
+	if (said.status !== 0 || !version) die(`${server} --version says no release's version: ${said.error?.message ?? `exit ${said.status}, ${JSON.stringify(said.stdout + said.stderr)}`}`);
+	return version;
+}
+environment.FENNEC_DESKTOP_VERSION = serverVersion();
 
 const args = process.argv.slice(2);
 

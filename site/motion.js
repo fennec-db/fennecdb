@@ -1438,7 +1438,10 @@ const SCENES = [
       };
       const chrome = (pane, title, tone, on) => {
         dot(c, pane.x + 20, pane.y + 18, 4.5, P.ember); dot(c, pane.x + 35, pane.y + 18, 4.5, P.sun); dot(c, pane.x + 50, pane.y + 18, 4.5, P.oasis);
-        mono(c, title, pane.x + 68, pane.y + 22.5, { size: n ? 13.5 : 12.5, alpha: on, color: tone });
+        // A candidate's file name is a few letters more than its pane holds at
+        // this size: set to fit, a letter 0.6 of its size wide.
+        const size = Math.min(n ? 13.5 : 12.5, (pane.w - 68 - 16) / (0.6 * title.length));
+        mono(c, title, pane.x + 68, pane.y + 22.5, { size, alpha: on, color: tone });
         wire(c, [[pane.x, pane.y + 36], [pane.x + pane.w, pane.y + 36]], P.rule, 1);
       };
 

@@ -20,8 +20,9 @@
 # launcher) into LOCALAPPDATA with a Start-menu shortcut in APPDATA, each the
 # test's own, again over it keeping the app's own files beside it, from a
 # folder whose marked zip leaves no mark, and through the scriptblock the
-# docs give; and refuses a tampered zip, a release with no app and an app
-# running from its place, each installing nothing. It prints what Windows does with the mark: whether
+# docs give, a candidate's where FENNEC_VERSION names it; and refuses a
+# tampered zip, a candidate with no app and an app running from its place,
+# each installing nothing. It prints what Windows does with the mark: whether
 # Invoke-WebRequest marks what it downloads, and whether Expand-Archive
 # carries a zip's mark onto what it unpacks.
 
@@ -161,10 +162,19 @@ try {
     $from = Join-Path $work 'from'
     New-Item -ItemType Directory -Path $from | Out-Null
     Copy-Item -LiteralPath (Join-Path $rel $name), (Join-Path $rel $appName), (Join-Path $rel 'SHA256SUMS') -Destination $from
-    # A release with the programs and no app.
-    $noApp = Join-Path $site 'download\v0.0.1'
-    New-Item -ItemType Directory -Path $noApp | Out-Null
-    [IO.File]::WriteAllText((Join-Path $noApp 'SHA256SUMS'), "$sum  fennec-v0.0.1-$target.zip`n")
+    # Two candidates newer than the latest release: one with an app of its
+    # own, as desktop.yml attaches it, and the one before it with the
+    # programs and no app, as 1.0.0-rc.1 was published.
+    $candidate = '99.0.0-rc.2'
+    $candidateName = "fennec-studio-v$candidate-windows-$appArch.zip"
+    $candidateRel = Join-Path $site "download\v$candidate"
+    $bare = '99.0.0-rc.1'
+    $noApp = Join-Path $site "download\v$bare"
+    New-Item -ItemType Directory -Path $candidateRel, $noApp | Out-Null
+    [IO.File]::WriteAllText((Join-Path $standIn 'Resources\app\bun\index.js'), "// the stand-in app of $candidate")
+    Compress-Archive -Path $standIn -DestinationPath (Join-Path $candidateRel $candidateName)
+    [IO.File]::WriteAllText((Join-Path $candidateRel 'SHA256SUMS'), "$(Sha256 (Join-Path $candidateRel $candidateName))  $candidateName`n")
+    [IO.File]::WriteAllText((Join-Path $noApp 'SHA256SUMS'), "$sum  fennec-v$bare-$target.zip`n")
     # A release with no Windows build, as every one before it.
     $old = Join-Path $work 'oldsite'
     New-Item -ItemType Directory -Path (Join-Path $old 'latest\download') | Out-Null
@@ -421,6 +431,13 @@ server.serve_forever()
         $rc = AppInstall appflag @{} @('--app')
         Expect "$tag --app, spelled so: exit 0" ($rc -eq 0) (Out appflag)
 
+        # A candidate's, where it is named: the lines above, which name none,
+        # gave the latest release's, older than it.
+        $rc = AppInstall appcand @{ FENNEC_VERSION = $candidate }
+        Expect "$tag -App, a candidate named: exit 0" ($rc -eq 0) (Out appcand)
+        Expect "$tag -App, a candidate named: its app" ((Text (Join-Path (AppDir appcand) 'Resources\app\bun\index.js')) -eq "// the stand-in app of $candidate")
+        Expect "$tag -App, a candidate named: says which it installed" ((Out appcand).Contains("Installed fennec studio $candidate (beta) in $(AppDir appcand).")) (Out appcand)
+
         # The app running from its place is not replaced under it.
         $runningApp = Start-Process -FilePath $launcher -ArgumentList '-n', '120', '127.0.0.1' -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $work "$tag-ping.out") -RedirectStandardError (Join-Path $work "$tag-ping.err")
@@ -437,7 +454,7 @@ server.serve_forever()
             $runningApp.WaitForExit()
         }
 
-        # A zip that is not the one the sums name, a release with no app, and
+        # A zip that is not the one the sums name, a candidate with no app, and
         # a latest release with no Windows build.
         $servedApp = Join-Path $rel $appName
         Copy-Item -LiteralPath $servedApp -Destination "$servedApp.good"
@@ -448,10 +465,10 @@ server.serve_forever()
         Expect "$tag -App, a tampered zip: refused" ($rc -ne 0)
         Expect "$tag -App, a tampered zip: names the checksum" ((Out apptampered).Contains('checksum')) (Out apptampered)
         Expect "$tag -App, a tampered zip: installs nothing" (-not (Test-Path (Stable apptampered)) -and -not (Test-Path (Lnk apptampered)))
-        $rc = AppInstall appnone @{ FENNEC_VERSION = '0.0.1' }
-        Expect "$tag -App, a release with no app: refused" ($rc -ne 0)
-        Expect "$tag -App, a release with no app: says so" ((Out appnone).Contains("release v0.0.1 lists no fennec-studio-v0.0.1-windows-$appArch.zip")) (Out appnone)
-        Expect "$tag -App, a release with no app: installs nothing" (-not (Test-Path (Stable appnone)))
+        $rc = AppInstall appnone @{ FENNEC_VERSION = $bare }
+        Expect "$tag -App, a candidate with no app: refused" ($rc -ne 0)
+        Expect "$tag -App, a candidate with no app: says so" ((Out appnone).Contains("release v$bare lists no fennec-studio-v$bare-windows-$appArch.zip: it has no Windows app")) (Out appnone)
+        Expect "$tag -App, a candidate with no app: installs nothing" (-not (Test-Path (Stable appnone)))
         $rc = AppInstall appold @{ FENNEC_BASE_URL = $oldBase }
         Expect "$tag -App, a latest release with no Windows build: refused" ($rc -ne 0)
         Expect "$tag -App, a latest release with no Windows build: installs nothing" (-not (Test-Path (Stable appold)))

@@ -1,7 +1,10 @@
 import type { ElectrobunConfig } from "electrobun";
-import { readFileSync } from "node:fs";
 
-const { version } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string };
+// The app ships with a release and says that release's version, whole, a
+// candidate's too (`1.0.0-rc.2`): its bundled server's, which
+// scripts/electrobun.mjs asks it for. There is none before
+// scripts/get-server.sh has put a server in bin/, and no build then either.
+const version = process.env["FENNEC_DESKTOP_VERSION"] || "0.0.0";
 
 // A variable set empty is unset (a CI secret that does not exist reaches a
 // step as an empty string).
@@ -110,6 +113,9 @@ export default {
 			icon: "icon/icon.ico",
 		},
 	},
+	// macOS: the version as its About panel and Finder read it, written into the
+	// app and the wrapper around it before each is signed.
+	scripts: process.platform === "darwin" ? { postBuild: "scripts/bundle-version.mjs", postWrap: "scripts/bundle-version.mjs" } : {},
 	// No update feed yet: Electrobun makes bsdiff patches only against a
 	// release it can download, and nothing is published (README, "Updates").
 	release: { generatePatch: false },
