@@ -626,7 +626,7 @@ pub fn parse_naming(src: &str) -> Result<(Vec<Statement>, Params)> {
 
 /// [`parse_one`], and the places it names as [`parse_naming`] counts them:
 /// what a server keeps of a text.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub fn parse_one_naming(src: &str) -> Result<(Statement, Params)> {
     let (stmts, named) = parse_naming(src)?;
     Ok((one(stmts)?, named))

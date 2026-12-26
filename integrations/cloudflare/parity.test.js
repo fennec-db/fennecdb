@@ -425,6 +425,242 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
     assert.deepEqual([...met].sort(), [200, 400, 403, 404, 409, 412], 'the statuses this list is for');
   });
 
+  // A text's own list holds a value for each place it names and none besides
+  // (`query::Params::held`), counted before anything else is asked of it: a
+  // `del` whose `'$1'` was a text took every row, and a list of documents
+  // handed as many parameters wrote the first of them.
+  test('a value for each place a text names, and none besides', async () => {
+    const rows = await p.q('get docs order id');
+    const keyed = { key: 'miscounted' };
+    for (const [query, params, opts] of [
+      ['put docs $1', '[{"title": "a"}, {"title": "b"}]'],
+      ['put docs $1', '[{"title": "a"}, {"title": "b"}]', keyed],
+      ['insert docs $1', '[{"title": "a"}, {"title": "b"}, {"title": "c"}]'],
+      ["del docs where lang != '$1'", '["en"]'],
+      ["del docs where lang != '$1'", '["en"]', keyed],
+      ["del docs where lang != '$1' and n > $2", '["en", 0]'],
+      ['insert docs {title: $1, n: $3}', '["a", 1, 2]'],
+      ['set docs {n: $1} where lang = "none"', '[1, 2]'],
+      ['get docs where n > $1 limit 1', '[1, 2]'],
+      ['get docs where n > $1 limit 1', '[]'],
+      ['get docs where n > $1 limit 1', 'null'],
+      ['get docs where n > $1 limit 1', '{}'],
+      ['get docs where n > $1 limit 1'],
+      // Over no row that asks for it.
+      ['del docs where lang = "none" and n > $1', '[]'],
+      ['del docs where lang = $1 and n > $2', '["none"]'],
+      ['get docs limit 1', '[1]'],
+      ['get docs limit 1 -- $1', '[1]'],
+      ['get docs limit $1 offset $3', '[1, 2, 0]'],
+      ['get docs where id = $0', '[1]'],
+      // Whatever the statement, and before what it would be refused for.
+      ['collections', '[1]'],
+      ['describe docs', '[1]'],
+      ['statements', '[1]'],
+      ['explain get docs', '[1]'],
+      ['create collection x (a int)', '[1]'],
+      ['create collection docs (a int)', '[1]'],
+      ['create index on docs (n) @sorted', '[1]'],
+      ['create statement s($a int) as get docs select id where n = $a', '[1]'],
+      ['drop collection docs', '[1]'],
+      ['compact', '[1]'],
+      ['compact', '[1]', keyed],
+      ['get nope where a = $1', '[1, 2]'],
+      ['insert _mine {a: $1}', '[1, 2]'],
+      ['call nope', '[{}]'],
+      ['call nope $1', '[{}, {}]'],
+      ['call nope $1', '[]'],
+      ['gett docs', '[1]'],
+    ]) {
+      const a = await p.q(query, params, opts);
+      assert.equal(a.status, 400, `${query}: ${a.text}`);
+      assert.equal(a.wrote, false, query);
+    }
+    assert.equal((await p.q('get docs order id')).text, rows.text);
+    for (const [query, params] of [
+      ['get docs select id where id = $2 and n = $1', '[0, 1]'],
+      ['get docs select id where id = $1 and n < $1', '[1]'],
+      ['get docs limit 1', '[]'],
+      ['get docs limit 1', '{}'],
+      ['put docs $1', '[[]]'],
+      ["get docs select id where lang = '$1' or n = $1", '[3]'],
+    ]) {
+      assert.equal((await p.q(query, params)).status, 200, query);
+    }
+  });
+
+  // Two sides never of one kind have no order between them but by their
+  // kinds, every row on one side or none (`Database::kinds_held`): `del docs
+  // where n < $1` handed `"5"`, as a form sends it, took them all.
+  test('an order asked of another kind, wherever a statement asks one', async () => {
+    const rows = await p.q('get docs order id');
+    const keyed = { key: 'kinds' };
+    for (const [query, params, opts] of [
+      ['get docs select id where n < "5"'],
+      ['get docs select id where n < "5"', undefined, keyed],
+      ['get docs select id where title > 5'],
+      ['get docs select id where 5 < title'],
+      ['get docs select id where id < $1', '["5"]'],
+      ['get docs select id where n < true'],
+      ['get docs select id where n between $1 and 5', '["1"]'],
+      ['get docs select id where n between 1 and $1', '["5"]'],
+      ['get docs select id where tags < "a"'],
+      ['get notes select id where ok < 1'],
+      ['get notes select id where ratio >= "1"'],
+      ['get notes select id where raw < 5'],
+      ['get notes select id where days < 5'],
+      ['get notes select id where spot < 5'],
+      // A text beside a time is the time it names, or no time.
+      ['get docs select id where at > "yesterday"'],
+      ['get docs select id where at < $1', '["soon"]'],
+      ['get docs select id where at < $1', '["1735689600000"]'],
+      ['get docs select id where at < $1', '["2035-01-01T00:00:00+99:00"]'],
+      ['get docs select id where at < $1', '["28-02-26"]'],
+      ['get docs select id where at < $1', '["-000001-01-01T00:00:00Z"]'],
+      ['del docs where at < "soon"'],
+      // What is worked out of a field, and two fields.
+      ['get docs select id where n * 2 < $1', '["5"]'],
+      ['get docs select id where n < coalesce($1, 5)', '["5"]'],
+      ['get docs select id where greatest(n, 3) < "5"'],
+      ['get docs select id where len(title) < "5"'],
+      ['get docs select id where n < title'],
+      // In each place that holds a condition, and in what only explains one.
+      ['get docs select id, case when n < "5" then 1 else 2 end as c limit 2'],
+      ['get docs select n < "5" as b limit 1'],
+      ['get docs select id order n < "5"'],
+      ['get docs select lang, count(*) as c group lang having c > "5"'],
+      ['get docs select code lookup notes on doc where stars < "5"'],
+      ['get docs select id where id in (get notes select doc where stars < "5")'],
+      ['explain get docs where n < "5"'],
+      // Writes, alone and under a key.
+      ['del docs where n < $1', '["5"]'],
+      ['del docs where n < $1', '["5"]', keyed],
+      ['set docs {lang: "x"} where n >= $1', '["5"]'],
+      ['set docs {lang: "x"} where n >= $1 require 1', '["5"]'],
+      ['set docs {n: case when n < "5" then 1 else 2 end} where id = 1'],
+      ['set docs {n: 1} where title > 5 order id limit 1 returning id'],
+    ]) {
+      const a = await p.q(query, params, opts);
+      assert.equal(a.status, 400, `${query}: ${a.text}`);
+      assert.match(a.text, /between them holds for every row or for none|names no time/, query);
+      assert.equal(a.wrote, false, query);
+    }
+    assert.equal((await p.q('get docs order id')).text, rows.text);
+    // Its own kind, a `null`, equality, a json field's any kind, and what is
+    // refused for something else.
+    for (const [query, params, status] of [
+      ['get docs select id where n < 2.5', undefined, 200],
+      ['get docs select id where n < $1', '[null]', 200],
+      ['get docs select id where n = "5"', undefined, 200],
+      ['get docs select id where n in $1', '[["5"]]', 200],
+      ['get docs select id where at < $1', '["2035-01-01T05:00:00Z"]', 200],
+      ['get docs select id where at < $1', '["2035-01-01 05:00:00 +0000 UTC"]', 200],
+      ['get docs select id where at < $1', '["2035-01-01T05:00:00+03:00[Europe/Istanbul]"]', 200],
+      ['get docs select id where at < $1', '[2051240400000]', 200],
+      ['get docs select id where meta.src < 5', undefined, 200],
+      ['get docs select id where meta < $1', '["5"]', 200],
+      ['get notes select id where raw < $1', '[[104, 200]]', 200],
+      ['get docs select id where nope < "5"', undefined, 404],
+      ['get nope where a < "5"', undefined, 404],
+    ]) {
+      assert.equal((await p.q(query, params)).status, status, query);
+    }
+    // A key a refused write was sent under runs its next.
+    assert.equal((await p.q('set docs {n: n} where id = 1', undefined, keyed)).replayed, false);
+  });
+
+  // What the parser and the engine refuse where they took the nearest thing
+  // a text held: one code, read here by a 32-bit build of it.
+  test('what a text is not taken for', async () => {
+    await p.q('create collection w (k text @unique, n int, at timestamp)');
+    await p.q('insert w {k: "one", n: 1, at: 0}');
+    const new_ = 'insert w {k: "new"} if absent else set';
+    for (const query of [
+      // A value where a test stands, and a key that reads no field.
+      "get docs where \"lang = 'en'\"",
+      "del docs where 'n > 5'",
+      'del docs where 5',
+      'del docs order 1 desc limit 1',
+      'get docs select id order 1',
+      'get docs select id order 1 + 1',
+      'get docs select id order "n"',
+      // Escapes, PostgreSQL's operators over json, and a date with no quotes.
+      "get docs select id where title like '50\\%'",
+      "get docs select id where lang = 'C:\\Users'",
+      "set docs {meta: meta #- '{src}'} where id = 1",
+      "get docs select id where meta #>> '{src}' = 'web'",
+      'del docs where at < 2035-01-01',
+      // A `set` over no row, of a field, a function or a value there is none of.
+      'set w {nope: 1} where n > 1000',
+      'set w {n: nope} where n > 1000',
+      'set w {n: nope(n)} where n > 1000',
+      'set w {n: "x"} where n > 1000',
+      'set w {at: "2035-02-30"} where n > 1000',
+      `${new_} {n: nope(1)}`,
+      `${new_} {n: "x"}`,
+      `${new_} {k: nope}`,
+      'insert w {k: x}',
+      // A page beside one row, a `distinct`'s order, and every column of a json field.
+      'select count(*) from docs limit 1',
+      'select distinct lang from docs order by n',
+      'get docs select id where id in (select distinct doc from notes order by stars limit 2)',
+      'get docs select meta.* limit 1',
+      // Types, terms and settings.
+      'create table x (a nope)',
+      'create table x (id int primary key, a int identity(1,1))',
+      'create collection x (at timestamp @ttl(1M))',
+      'create collection x (s text @text(b=4))',
+      'create collection x (s text @text(prefix=1))',
+      'create collection "" (a int)',
+      // An index that stands and answers otherwise.
+      'create index if not exists on docs (lang) @unique',
+      'create index if not exists on docs (emb) @hnsw(l2)',
+      'create index if not exists on docs (title) @text(prefix=3)',
+      'create index if not exists on notes (doc, stars desc) @unique',
+      // Definitions of any of it.
+      'create statement s() as get docs select id where n < "5"',
+      'create statement s($n int) as get docs select id where lang < $n',
+      'create statement s() claims (sub text) as get docs select id where n < $jwt.sub',
+      "create statement s($n int) public check $n < '100' as set docs {n: $n} where id = 1",
+      'create statement s() public as set docs {n: nope} where id = 1',
+      'create statement s() as get docs select id where "n"',
+      'create statement s() as get docs select id where at > 2035-01-01',
+    ]) {
+      const a = await p.q(query);
+      assert.ok(a.status >= 400 && a.status < 500, `${query}: ${a.text}`);
+      assert.equal(a.wrote, false, query);
+    }
+    for (const t of ['2035-01-01T00:00:00+99:00', '28-02-26', '2035-02-30', '2035-01-01T25:00:00Z', 'now', '20350101', '1735689600000', '-000001-01-01T00:00:00Z', '']) {
+      assert.equal((await p.q('insert w {at: $1}', JSON.stringify([t]))).status, 400, t);
+    }
+    for (const t of ['2035-01-01 05:00:00 +0000 UTC', '2035-01-01T05:00:00+03:00[Europe/Istanbul]', '2035-1-8', '2035-01-01T05:00', '2035-01-01 05:00:00.123456789', '+012035-01-01T05:00:00Z', ' 2035-01-01 ']) {
+      assert.equal((await p.q('insert w {at: $1} returning at', JSON.stringify([t]))).status, 200, t);
+    }
+    // And what stays.
+    for (const query of [
+      'get docs where false',
+      'get docs select id where n > 25 and lang',
+      'get notes select id where not ok',
+      'get docs select id where title like "50!%" escape "!"',
+      "insert w {k: '\\ud83d\\ude00\\b\\f\\/caf\\u00e9'} returning k",
+      'get docs select id limit 1 #- a note',
+      'select id, n from docs order by 2 desc limit 2',
+      'get docs select id where n > 2026 - 1 - 1',
+      'select d.*, n.body from docs d join notes n on n.doc = d.id',
+      'create index if not exists on docs (lang) @hash',
+      'create index if not exists on docs (emb) @hnsw(cosine, m=20)',
+      'create table wide (id int identity(1,1) primary key, a varchar2(80 byte), b varchar(max), c nchar varying(80))',
+      'describe wide',
+      'drop collection wide',
+      'create statement unmade() public scans as set w {n: nope(1)} where n > 1000',
+      'get w order id',
+    ]) {
+      assert.equal((await p.q(query)).status, 200, query);
+    }
+    assert.equal((await p.q('call unmade')).status, 400);
+    for (const query of ['drop statement unmade', 'drop collection w']) assert.equal((await p.q(query)).status, 200, query);
+  });
+
   test('a body that is no query, and one that holds more', async () => {
     const bytes = (...b) => new Uint8Array(b);
     for (const body of [
@@ -531,6 +767,50 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
     assert.equal((await p.q('get bb')).status, 404);
   });
 
+  // A batch's lines may share one list: each is held to the places it names
+  // (`query::Params::found`), every line before the first runs, whose writes
+  // one holding a compact would leave.
+  test('a batch: a value missing in any line, and an order of another kind', async () => {
+    const list = '["a", 7, "b"]';
+    const b = async (status, at, lines, opts) => {
+      const a = await p.batch(lines, opts);
+      const said = `${JSON.stringify(lines)}: ${a.text}`;
+      assert.equal(a.status, status, said);
+      if (status >= 300) assert.deepEqual([a.json().completed, a.json().at, a.wrote], [0, at, false], said);
+      return a;
+    };
+    await b(200, null, [['set b {v: $2} where k = $1', list], ['set b {v: $2} where k = $3', list], ['get b', list]]);
+    const missing = ['get b where v > $1'];
+    const put = ['insert b {k: $1, v: $2}', '["m", 1]'];
+    await b(400, 1, [put, missing]);
+    await b(400, 1, [put, ['get b where v > $1', '[]']], { key: 'missing' });
+    await b(400, 2, [put, 'compact', missing]);
+    await b(400, 1, ['compact', ['insert b {k: $1, v: $2}', '["m"]']]);
+    await b(400, 0, [missing, 'get b']);
+    await b(400, 1, ['get b', missing]);
+    // Before what another line would be refused for, but one that is no line.
+    await b(400, 1, ['get nope', missing]);
+    await b(400, 1, ['insert _mine {a: 1}', missing]);
+    await b(400, 0, [missing, 'insert _mine {a: 1}']);
+    await b(400, 1, [put, missing, missing], { key: '' });
+    assert.equal((await p.batch([missing, 'gett b'])).json().at, undefined);
+    // A batch of reads is asked every line's orders before the first runs, one
+    // that writes each line's as it comes to it.
+    const kinds = ['get b select k where v < $1', '["5"]'];
+    await b(400, 1, ['get b', kinds]);
+    await b(400, 0, [kinds, 'get b']);
+    await b(400, 1, ['get nope', kinds]);
+    await b(400, 1, ['get b where nope = 1', kinds]);
+    await b(400, 1, ['call nope', kinds]);
+    await b(400, 1, [put, ['del b where v < $1', '["5"]'], 'get b']);
+    await b(400, 1, [put, kinds], { key: 'missing' });
+    await b(404, 1, [put, 'get nope', kinds]);
+    await b(400, 1, ['create collection bk (a int)', 'get bk where a < "5"']);
+    await b(400, 1, ['alter collection b add field w text', 'get b where w < 5']);
+    await b(200, null, [['get b select k where v < $1', '[5]'], ['get b select k where v = $1', '["5"]']]);
+    assert.equal((await p.q('get b select k order k')).text, '[{"k":"a"},{"k":"b"}]');
+  });
+
   test('a compact is no block: the statements before one stay', async () => {
     // Its message says how many bytes a file gave back, which a database in
     // memory has none of: held by its form.
@@ -559,6 +839,8 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       'create statement pay($n int) claims (sub text) check $n > 0 as set accounts {balance: balance + $n} where owner = $jwt.sub returning owner, balance',
       "create statement take($n int) claims (sub text) as begin get accounts select id where owner = $jwt.sub limit 1 require 1 else 'no account'; set accounts {balance: balance - $n} where owner = $jwt.sub and balance >= $n require 1 else 'insufficient funds' returning balance end",
       'create statement add($owner text) public as insert accounts {owner: $owner, balance: 0}',
+      'create statement under($v json) as get accounts select owner where balance < $v',
+      'create statement lower($v json) public scans as set accounts {balance: 0} where balance < $v returning owner',
       'create statement mine() claims (sub text) as get accounts',
       'create or replace statement rich($min int = 2) as get accounts select owner, balance where owner = "u2" and balance >= $min',
       'create statement unread($n int) as set accounts {balance: 0} where owner = "x"',
@@ -596,9 +878,17 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       ['call rich $1', '[5]'],
       ['call rich $1', '[]'],
       ['call pay $1 as $2', '[{"n": 9007199254740993}, {"sub": "u1", "org": 7}]'],
+      // An order its body asks, of the kind it is handed.
+      ['call under $1', '[{"v": 1000}]'],
+      ['call under $1', '[{"v": "1000"}]'],
+      ['call lower $1', '[{"v": "1000"}]'],
+      ['call lower $1', '[{"v": -1}]'],
     ]) {
       await p.q(query, params);
     }
+    assert.equal((await p.q('call lower $1', '[{"v": "1000"}]', { key: 'lower' })).status, 400);
+    assert.equal((await p.batch(['get accounts', ['call under $1', '[{"v": "1000"}]']])).json().at, 1);
+    assert.equal((await p.batch(['insert accounts {owner: "u8"}', ['call lower $1', '[{"v": "1000"}]']])).json().at, 1);
     // In a batch, beside other statements, read and written.
     await p.batch(['call rich', "call mine as {sub: 'u1'}"]);
     await p.batch(["call pay {n: 1} as {sub: 'u1'}", 'call rich', 'get accounts']);
@@ -669,9 +959,10 @@ const STATEMENTS = [
   'create statement signup($email text) claims (sub text) as insert profiles {email: $email, owner: $jwt.sub} returning id',
   'create statement wrong($n int) claims (sub text) as get accounts select id, substring(owner, 1, $n) as o where owner = $jwt.sub',
   'create statement rich($min int) as get accounts select owner where owner = "u2" and balance >= $min',
+  'create statement under($v json) claims (sub text) as get accounts select id where owner = $jwt.sub and balance < $v',
 ];
 const POLICY = `accounts  read
-mine, ours, take, give, guarded, signup, wrong, rich, nothing  call
+mine, ours, take, give, guarded, signup, wrong, rich, under, nothing  call
 `;
 
 describe('a caller with claims', { skip }, () => {
@@ -708,6 +999,16 @@ describe('a caller with claims', { skip }, () => {
       [u1, 'call take $1', '[]'],
       [u1, 'call take $1'],
       [u1, 'call take'],
+      // A list that is not one value for each place, and an order of another
+      // kind within the body, which is the owner's to hear of.
+      [u1, 'call mine', '[{}]'],
+      [u1, 'call mine $1', '[{}, {}]'],
+      [u1, 'call take $2', '[{"n": 1}, {"n": 5}]'],
+      [u1, "call take '$1'", '[{"n": 5}]'],
+      [u1, 'get accounts', '[1]'],
+      [u1, 'del accounts where owner = $1', '["u1", "u2"]'],
+      [u1, 'call under $1', '[{"v": 1000}]'],
+      [u1, 'call under $1', '[{"v": "1000"}]'],
       [u1, 'call guarded'],
       [u1, 'call signup $1', '[{"email": "a@x.io"}]'],
       [u1, 'call signup $1', '[{"email": "a@x.io"}]'],
@@ -763,7 +1064,6 @@ describe('a caller with claims', { skip }, () => {
       ['call mine $1 as $2', '[{}, {"sub": "u2"}]'],
       ["call mine -- mine\nas {sub: 'u2'}"],
       ['call take {n: 5}'],
-      ['call take $2', '[{"n": 1}, {"n": 5}]'],
       ['CALL take(5)'],
       ['CALL take($1)', '[5]'],
       ['CALL take(n => 5)'],
@@ -817,6 +1117,9 @@ describe('a caller with claims', { skip }, () => {
     // Refused, it keeps none.
     assert.equal((await as(u1, line('call take $1', '[{"n": 100000}]'), { key: 'r' })).status, 412);
     assert.equal((await as(u1, take, { key: 'r' })).replayed, false);
+    // Nor does one whose list is miscounted, whose key runs what is sent next.
+    assert.equal((await as(u1, line('call take $1', '[{"n": 1}, 2]'), { key: 'm' })).status, 400);
+    assert.equal((await as(u1, take, { key: 'm' })).replayed, false);
     // A call that reads keeps none.
     for (let i = 0; i < 2; i++) assert.equal((await as(u1, line('call mine'), { key: 'read' })).replayed, false);
     // Kept apart whatever their claims hold: no two callers' names run together.
@@ -1538,6 +1841,11 @@ test("a schema compared as the server's follow compares it", { skip }, async () 
       '{"format":1,"collections":[],"collections":[]}',
       `{"format":1,"collections":[{"name":"docs","fields":[{"name":"n","type":"int","index":{"kind":"nope"}}]}]}`,
       `{"format":1,"collections":[{"name":"_mine","fields":[]}]}`,
+      // What no text may declare, none may describe; and an index of other settings than the one that stands.
+      ...['"kind":"text","prefix":2', '"kind":"text","b":4', '"kind":"text","prefix":6', '"kind":"text"', '"kind":"hash"'].map((index) => `{"format":1,"collections":[{"name":"docs","fields":[{"name":"title","type":"text","required":true,"index":{${index}}}]}]}`),
+      '{"format":1,"collections":[{"name":"","fields":[]}]}',
+      { format: 1, fennecql: "create collection docs (title text required @text(b=4))" },
+      { format: 1, fennecql: 'create collection docs (title text required @text(prefix=3))' },
     ]) {
       const body = typeof description === 'string' ? description : JSON.stringify(description);
       const res = await fetch(`${p.server.url}/_schema/plan?mode=follow`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body });
@@ -1580,10 +1888,12 @@ test('statements put together at random', { skip }, async (t) => {
   const plain = () => one('a', 'b', 'c', 'd', 'u');
   // A value written in the text, or handed in a parameter.
   const bound = (params, v) => (below(2) && !/^[[{]/.test(v) ? v : `$${params.push(v)}`);
+  // A field's own value, and now and then another's, which an order refuses.
+  const beside = (f) => value(below(12) ? f : one('a', 'c', 'd', 'e'));
   const condition = (params) => {
     const f = one('a', 'b', 'c', 'd', 'u', 'a', 'b', 'nope');
     return one(
-      () => `${f} ${one('=', '!=', '<', '<=', '>', '>=')} ${bound(params, value(f))}`,
+      () => `${f} ${one('=', '!=', '<', '<=', '>', '>=')} ${bound(params, beside(f))}`,
       () => `${f} in $${params.push(`[${some(() => value(f)).join(', ')}]`)}`,
       () => `${f} ${one('=', '!=')} null`,
       () => `e.k = ${one('1', 'null')}`,
@@ -1614,7 +1924,9 @@ test('statements put together at random', { skip }, async (t) => {
       () => `set r {${plain()}: ${bound(params, one(int(), word(), float()))}, b: b + 1}${where(params, true)}${one('', ' order id limit 2')}${returning()}${guard()}`,
       () => `del r${where(params, true)}${one('', ' order id limit 1', ' order b, id limit 2')}${returning()}${guard()}`,
     )();
-    return [query, params.length || below(2) ? `[${params.join(', ')}]` : undefined];
+    // One of them left out now and then, or one more than the text names.
+    const given = below(25) ? params : one(params.slice(1), [...params, '1']);
+    return [query, given.length || below(2) ? `[${given.join(', ')}]` : undefined];
   };
   const statuses = new Map();
   const note = (a) => statuses.set(a.status, (statuses.get(a.status) ?? 0) + 1);

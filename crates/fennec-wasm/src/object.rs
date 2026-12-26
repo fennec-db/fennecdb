@@ -20,7 +20,7 @@
 use super::*;
 use fennec_core::engine::{self, CallRead, Callee, Landing, Limit};
 use fennec_core::named::{Args, Call};
-use fennec_core::query::Expr;
+use fennec_core::query::{Expr, Params};
 use fennec_core::schema::IndexKind;
 use std::sync::atomic::AtomicU64;
 
@@ -567,6 +567,8 @@ struct Asked<'a> {
     text: String,
     stmt: Statement,
     params: Vec<Value>,
+    /// The places its text names of a list handed with it.
+    named: Params,
 }
 
 /// A parse's refusal as a server words it, its kind said twice.
@@ -586,7 +588,7 @@ impl<'a> Asked<'a> {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Object(none)) if none.is_empty() => Vec::new(),
             Some(Value::List(items)) => items,
-            Some(_) => return Err(Error::Query("`params` is a list: [2024, \"rust\"]".into())),
+            Some(_) => return Err(Error::Query(json::PARAMS_LIST.into())),
         };
         let unread = |(k, _): &&(String, Value)| !matches!(k.as_str(), "query" | "sql");
         if let Some((name, _)) = members.iter().find(unread) {
@@ -610,7 +612,7 @@ impl<'a> Asked<'a> {
             Some(_) => return Err(Error::Query("`query` must be text".into())),
             None => return Err(Error::Query("`query` is required".into())),
         };
-        let stmt = fennec_ql::parse_one(&text).map_err(unparsed)?;
+        let (stmt, named) = fennec_ql::parser::parse_one_naming(&text).map_err(unparsed)?;
         // As `fennec_abi::prepare`: refused where reading it gave the
         // reserve up, the statement never run.
         #[cfg(target_arch = "wasm32")]
@@ -620,7 +622,18 @@ impl<'a> Asked<'a> {
             text,
             stmt,
             params,
+            named,
         })
+    }
+
+    /// `fennec_http::api::alone`: a text sent alone, its list its own, a value
+    /// for each place it names and none besides.
+    fn alone(db: &Database, body: &'a str) -> Result<Asked<'a>> {
+        let mut a = Asked::read(body)?;
+        let text = std::slice::from_ref(&a.stmt);
+        a.named.held(a.params.len(), text)?;
+        a.exactly(db)?;
+        Ok(a)
     }
 
     /// The lists of numbers a json field is handed read again as they were
@@ -679,6 +692,13 @@ impl<'a> Asked<'a> {
         }
     }
 
+    /// Each field it orders beside a value of its own kind, or its refusal:
+    /// asked as it comes to run, where a server asks it, of the statement as
+    /// it was sent. A call is asked by the engine, as its body runs.
+    fn kinds_held(&self, db: &Database) -> Result<()> {
+        db.kinds_held(&self.stmt, &self.params)
+    }
+
     /// Whether it only reads, a call by its statement -- one no statement
     /// here can run too, which is refused as it is judged.
     fn reads(&self, db: &Database) -> bool {
@@ -697,7 +717,7 @@ impl<'a> Asked<'a> {
 /// `POST /query` over `db`: what `fennec_http`'s `run_query` answers the
 /// server's own token, or a caller of `claims`, and whether a compact ran.
 fn query(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bool) {
-    let mut asked = match Asked::read(body).and_then(|mut a| a.exactly(db).map(|_| a)) {
+    let mut asked = match Asked::alone(db, body) {
         Ok(a) => a,
         Err(e) => return (refusal(&e), false),
     };
@@ -737,8 +757,9 @@ fn query(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
         }
     }
     if asked.stmt.is_read_only() {
-        let a = read(db, &asked, held.most()).unwrap_or_else(|e| refusal(&e));
-        return (a, false);
+        let kinds = asked.kinds_held(db);
+        let a = kinds.and_then(|_| read(db, &asked, held.most()));
+        return (a.unwrap_or_else(|e| refusal(&e)), false);
     }
     if let Some(a) = key.as_ref().and_then(|k| k.answered(db)) {
         return (a, false);
@@ -753,6 +774,7 @@ fn query(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
         if let (Statement::Call(c), true) = (&asked.stmt, caller.is_some()) {
             judged(db, c, &asked.params, true)?;
         }
+        asked.kinds_held(db)?;
         let r = db.execute_with(&asked.stmt, &asked.params);
         let r = match (&asked.stmt, r) {
             (Statement::Call(c), Err(e)) => return Err(told(e, c, caller.is_some())),
@@ -851,7 +873,7 @@ fn no_room() -> Error {
 fn batch(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bool) {
     let lines = match lines(db, body) {
         Ok(l) => l,
-        Err(e) => return (refusal(&e), false),
+        Err(a) => return (a, false),
     };
     let reads = lines.iter().all(|l| l.reads(db));
     // A batch of reads makes nothing to make once: its key is not asked.
@@ -873,6 +895,13 @@ fn batch(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
     let _rows = engine::examined_at_most(held.rows);
     let mut out = Lines::begun(lines.len(), held.most());
     if reads {
+        // Every line's before the first runs; one that writes is asked each
+        // as it comes to it, what a line before it declares among them.
+        for (at, l) in lines.iter().enumerate() {
+            if let Err(e) = l.kinds_held(db) {
+                return (stopped(&e, 0, at), false);
+            }
+        }
         for (at, l) in lines.iter().enumerate() {
             match l.query(db) {
                 Ok(r) => out.push(at, &r, true),
@@ -888,8 +917,8 @@ fn batch(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
     }
     let mut compacted = false;
     for (at, l) in lines.iter().enumerate() {
-        let r = db.execute_with(&l.stmt, &l.params);
-        match r {
+        let kinds = l.kinds_held(db);
+        match kinds.and_then(|_| db.execute_with(&l.stmt, &l.params)) {
             Ok(r) => {
                 compacted |= !l.stmt.fits_block();
                 // A line that reads is held to the ceiling, a call by the
@@ -931,11 +960,12 @@ fn batch(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
     (a.at_change(), compacted)
 }
 
-/// A `/batch`'s lines, each a `/query`'s body, read whole before any runs.
-/// Each in a box: a list of them doubled whole asked the memory for 20 MB at
-/// 16 384 lines, and trapped where it had none, while a line read past its
-/// end is refused in words (`read_on`).
-fn lines<'a>(db: &Database, body: &'a str) -> Result<Vec<Box<Asked<'a>>>> {
+/// A `/batch`'s lines, each a `/query`'s body, read whole before any runs,
+/// and none missing a value it names: the list may be the batch's, and hold
+/// what another line names. Each in a box: a list of them doubled whole asked
+/// the memory for 20 MB at 16 384 lines, and trapped where it had none, while
+/// a line read past its end is refused in words (`read_on`).
+fn lines<'a>(db: &Database, body: &'a str) -> std::result::Result<Vec<Box<Asked<'a>>>, Answer> {
     let mut out = Vec::new();
     for (i, line) in body.lines().enumerate() {
         if line.trim().is_empty() {
@@ -945,20 +975,24 @@ fn lines<'a>(db: &Database, body: &'a str) -> Result<Vec<Box<Asked<'a>>>> {
             let why = match e {
                 Error::Query(m) => m,
                 // The memory's own refusal, told as one.
-                e @ Error::Quota(_) => return e,
+                e @ Error::Quota(_) => return refusal(&e),
                 e => e.to_string(),
             };
-            Error::Query(format!("batch line {}: {why}", i + 1))
+            Answer::refused(400, &format!("batch line {}: {why}", i + 1))
         })?));
     }
     if out.is_empty() {
-        return Err(Error::Query("empty batch".into()));
+        return Err(Answer::refused(400, "empty batch"));
+    }
+    for (at, l) in out.iter().enumerate() {
+        let found = l.named.found(l.params.len());
+        found.map_err(|e| stopped(&e, 0, at))?;
     }
     for l in &mut out {
-        l.exactly(db)?;
+        l.exactly(db).map_err(|e| refusal(&e))?;
     }
     for l in &out {
-        l.own_refused()?;
+        l.own_refused().map_err(|e| refusal(&e))?;
     }
     Ok(out)
 }
