@@ -223,9 +223,9 @@ Durable Object's binding is asked for no token: `front` is the door.
 
 | `limits` | unless set | past it |
 | --- | ---: | --- |
-| `memory` | 64 MiB | what the module's memory may grow to, 24 MiB at least: a write it has no room for is refused, 8 MiB short of the end so that the database opens again in it, and reads go on |
+| `memory` | 64 MiB | what the module's memory may grow to, 24 MiB at least: a write it has no room for is refused (507) so that the database opens again in it and its text can be searched, 8 MiB short of the end, and reads and deletes go on |
 | `data` | 10 000 000 bytes of live records, a collection counted 1 KiB and 128 bytes a field, a statement 1 KiB and its text five times | a write that adds is a 507; reads, deletes and drops go on |
-| a quarter of `data`, beside it | 2 500 000 bytes of `Idempotency-Key`s, each kept a day: some 19 000 | a write under a key is a 507; without one it is made |
+| a quarter of `data`, beside it | 2 500 000 bytes of `Idempotency-Key`s, each kept a day with its answer: half the token's own, some 15 600, half its users', some 9 300, of which one user has a tenth, some 1 000 | a write under a key is a 507 for whoever is past their share; without a key it is made |
 | `answer` | 1 000 000 bytes | 413 |
 | `body` | 1 000 000 bytes | 413 |
 | `rows` | 1 000 000 examined by one request | 400 |
@@ -458,7 +458,21 @@ above at the most, and asked for a reload: the module restored from it held
 
 Keep a database in an object to about 10 MB: 10 000 rows with a vector of 128
 dimensions, 3 000 of 768, or 60 000 of an application's table with four
-indexes. An isolate has 128 MB, the module's memory in it, and objects of one
+indexes. The limits above hold more, filled until a write was refused: 19 200
+rows of 128 dimensions, 3 240 of 768, 89 000 of an application's table with four
+indexes, 32 200 texts of 60 words under `@text`, each the 10 MB of `data`, and
+314 000 rows of two integers and a word under a `@hash` and a `@sorted`, 6.5 MB,
+which the memory ends. The first write after an opening may build a text index,
+1.3 s at 10 MB of text.
+
+`near` needs its field declared `@hnsw`, but at this size not the graph's
+quality: `near e $1 exact limit 10` reads every vector, in the module 0.9 ms over
+18 000 x 128 and 0.7 over 3 000 x 768 on a laptop, against 0.3 and 0.7 by the graph,
+which may miss some. Asked so, declare the least graph, `@hnsw(cosine, m=4,
+ef_construction=8)`: 18 000 vectors were written in 1.0 s of the module's time for
+20, and opened from their writes in 0.6 s for 16.
+
+An isolate has 128 MB, the module's memory in it, and objects of one
 class share one: 2.4 on average on Cloudflare with 1 000 awake, nine at most.
 Where it overflows, every database in it is opened again, no answered write
 lost. The module's memory grows and never gives back, so what counts is the
