@@ -1044,7 +1044,9 @@ which `JSON.parse` reads as numbers, so a write's `id` and its shape's key
 are made numbers first (`numbered`), and one no number holds is refused
 before anything is applied: left a BigInt, the row stood in the replica when
 the undo's `JSON.stringify` threw. What an answer holds is JavaScript's
-number still, an int past 2^53 rounded. Counted (a call less a run doing
+number still, an int past 2^53 rounded, though the replica it is read from
+holds every digit ([js-client.md](js-client.md#every-digit)): a row is asked
+for by the BigInt, not by the number a row showed. Counted (a call less a run doing
 nothing, `node --predictable`, the median of seven): a request's body of 100
 documents of nine fields -0.9%, a small one -1.9%, `sent` asking for a text
 before what JSON lacks, the builder's insert of the documents +0.3%, inside

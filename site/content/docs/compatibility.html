@@ -316,6 +316,13 @@ as a break:</p>
     total, where it counted one row. <code>run</code> and
     <code>batch</code> take <code>RunOptions</code>, and no more a builder's
     <code>require</code>, in TypeScript too.</li>
+  <li><b>A JavaScript replica holds its server's ints whole.</b> Of an int
+    past 2<sup>53</sup> it held the nearest number JavaScript has: a filter by
+    the int found its row on the server and not on the replica, and one within
+    512 of an int64's end stopped the replica's stream. A row there is found
+    by the <code>bigint</code> now, as on the server, and no more by the
+    rounded number a row showed (<a
+    href="javascript.html">JavaScript client</a>).</li>
   <li><b>The JavaScript types say what an answer holds.</b> They promised
     what none did: <code>schemas()</code> over HTTP answers
     <code>{ rows }</code>, a raw <code>run()</code> there names no

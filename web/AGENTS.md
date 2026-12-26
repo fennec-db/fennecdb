@@ -244,7 +244,11 @@ digits, by `jsonOf`, or as a `toJSON` the app gave the type writes it, whose
 rows are found by that; to the module with a space ahead, which says that
 every int in the text is written so (`#run`, fennec-wasm's `run`). A
 replica's id or key given as one is the number its rows are read back with
-(`numbered`). Kotlin's `Json.write`
+(`numbered`). [A replica holds every digit of its server's
+ints](../docs/design/js-client.md#every-digit), an int64's ends among them:
+rows holding a number from 2^53 on (`longIn`) go into the module by the text
+they came in (`exactly`), a stream's, an undo's and a new tab's, never by
+what `JSON.parse` made of it, nor by that `toJSON`. Kotlin's `Json.write`
 and Swift's `ValueEncoder` write an integer as every digit too, or refuse
 one past an `i64` before anything is sent, never rounding it -- Kotlin a
 `Number` of a kind it does not name by its text (`Json.other`), never by

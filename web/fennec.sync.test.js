@@ -4224,6 +4224,106 @@ test('a seed and a change land in the replica as the server holds them, a vector
   }
 });
 
+// An int no JavaScript number holds was the nearest one in a replica, which
+// a filter by the int its server holds passed over, and an end of an int64,
+// read as a number past it, was refused by the replica's own field, its
+// stream opened again at each backoff for good.
+test("a replica holds every digit of its server's ints, whichever way a row reaches it", opts, async (t) => {
+  const s = await server();
+  await s.run('create collection w (key text @unique, n int @hash, l [int], m json, t text)');
+  await s.run('create collection e (key text @unique, n int, v vector<2>)');
+  const ints = [2n ** 53n + 1n, 1234567890123456789n, -1234567890123456789n, 2n ** 63n - 1n, -(2n ** 63n), 2n ** 60n];
+  // A text of the row's own holds its like, where a list's or a member's int stands.
+  const like = '[1234567890123456789,1234567890123456789],"n":1234567890123456789,"';
+  const write = async (as) => {
+    for (const [i, n] of ints.entries()) {
+      await s.run(`put w {key: "${as}${i}", n: ${n}, l: [1, ${n}], m: {id: ${n}, of: [${n}, 0.5]}, t: $1}`, [like]);
+      await s.run(`put e {key: "${as}${i}", n: ${n}, v: [0.1, ${i}]}`);
+    }
+  };
+  const held = (db, as) => {
+    for (const [i, n] of ints.entries()) {
+      // `has` reads no literal of the lowest int64, whose digits alone are past one.
+      const has = n === ints[4] ? [] : [`l has ${n}`, `m.of has ${n}`];
+      for (const cond of [`n = ${n}`, `m.id = ${n}`, ...has]) {
+        assert.equal(db.local.rows(`get w where key = "${as}${i}" and t = $1 and ${cond} count`, [like])[0].count, 1, `${as}${i}: ${cond}`);
+      }
+      assert.equal(db.local.rows(`get e where key = "${as}${i}" and n = ${n} count`)[0].count, 1, `${as}${i} beside a vector`);
+    }
+  };
+  const told = [];
+  let refuse = false;
+  const locks = fakeLocks();
+  const tab = async () =>
+    sync({
+      url: s.url,
+      local: await Fennec.open(wasm),
+      locks,
+      shapes: ['w', 'e'].map((collection) => ({ collection, key: 'key' })),
+      onError: (e) => told.push(e.message),
+      fetch: async (u, init) => (refuse && init?.method === 'POST' ? new Response('{"error":"nope"}', { status: 403 }) : fetch(u, init)),
+    });
+  const count = (db, c) => db.local.rows(`get ${c} count`)[0].count;
+  const seeded = (db) => until(() => db.status().every((x) => x.seeded), 'the seeds landed');
+  const both = [];
+  try {
+    await write('seed');
+    const a = await tab();
+    both.push(a);
+    await seeded(a);
+    held(a, 'seed');
+    // The tab that follows is handed the rows the leader holds, and each change.
+    const b = await tab();
+    both.push(b);
+    await seeded(b);
+    held(b, 'seed');
+    // The stream's ints go as digits, however the app has its own written.
+    t.after(() => delete BigInt.prototype.toJSON);
+    BigInt.prototype.toJSON = function () {
+      return this.toString();
+    };
+    await write('change');
+    for (const db of both) {
+      await until(() => count(db, 'w') === 12 && count(db, 'e') === 12, 'the changes in both tabs');
+      held(db, 'change');
+    }
+    // What a refused write puts back is what stood there.
+    refuse = true;
+    for (const c of ['w', 'e']) {
+      await assert.rejects(a.from(c).where('key', 'seed0').update({ n: 5 }), /nope/);
+      await assert.rejects(a.from(c).upsert({ key: 'seed1' }, { n: 5 }), /nope/);
+      await assert.rejects(a.from(c).where('key', 'like', 'seed%').delete(), /nope/);
+      const [row] = await a.from(c).where('key', 'seed3').rows();
+      await assert.rejects(a.from(c).insert({ id: row.id, key: 'seed3', n: 5 }), /nope/);
+      // One waiting behind the refused one is put back to it too.
+      const two = [1, 2].map((n) => a.from(c).where('key', 'seed4').update({ n }));
+      for (const p of two) await assert.rejects(p, /nope/);
+    }
+    refuse = false;
+    held(a, 'seed');
+    // Their rows are kept as the collection is made again, till its next seed.
+    for (const c of ['w', 'e']) await s.run(`alter collection ${c} add field z int`);
+    for (const db of both) {
+      await until(() => ['w', 'e'].every((c) => db.local.schemas().find((x) => x.name === c).fields.some((f) => f.name === 'z')), 'the field in both tabs', 30_000);
+      await until(() => count(db, 'w') === 12 && count(db, 'e') === 12, 'the rows in both tabs', 30_000);
+      held(db, 'seed');
+      held(db, 'change');
+    }
+    // An id is the number a replica reads its row back with, as it was.
+    await s.run('put w {id: 1234567890123456789, key: "wide", n: 1}');
+    await s.run('put w {id: 9223372036854775807, key: "last", n: 1}');
+    for (const db of both) await until(() => count(db, 'w') === 14, 'two rows of ids no number holds');
+    const [{ id }] = await a.from('w').where('key', 'wide').rows();
+    assert.deepEqual((await a.from('w').where('id', id).rows()).map((r) => r.key), ['wide']);
+    await s.run('del w where key = "wide"');
+    for (const db of both) await until(() => count(db, 'w') === 13, 'the row gone');
+    assert.deepEqual(told, []);
+  } finally {
+    for (const db of both) db.close();
+    s.close();
+  }
+});
+
 // `@fennecdb/web/client`: no module at all, the queries run on the server
 // and a live query follows its subscriptions.
 test("a live query over HTTP follows the server's writes, with no module", { skip: bin ? false : 'no fennec-server binary (cargo build)', concurrency: false }, async () => {

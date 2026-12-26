@@ -269,10 +269,10 @@ that says how it is written, by a `toJSON` of its own, goes as that answers
 (`itself`), asked once as `JSON.stringify` asks: dinero.js's money is a
 literal of functions, refused for one of them over HTTP and stored by the
 page. What answers `null` there, as a library's invalid day does, is
-refused. A stream's rows, which `JSON.parse` made, are walked by no one
-(`PARSED`). A BigInt, which `JSON.stringify` throws at, is a number where
-one holds it and its digits past 2^53, or what a `toJSON` the app gave the
-type answers (`unsent`, [indexes.md](indexes.md#sorted)).
+refused. A stream's rows go to the module as their JSON, which holds nothing
+`written` looks for (`PARSED`). A BigInt, which `JSON.stringify` throws at,
+is a number where one holds it and its digits past 2^53, or what a `toJSON`
+the app gave the type answers (`unsent`, [indexes.md](indexes.md#sorted)).
 
 **What it costs.** An app that connects and reads a query's rows went 37 578
 -> 42 168 bytes minified through the client entry, 12 389 -> 13 827 brotli,
@@ -2356,7 +2356,7 @@ image's counter may be the cursor's. The client grew 1.9 KB gzip.
 
 Not an invariant, but what a change to how a replica writes rows keeps: a
 sync's replica writes the rows its streams hand it -- a seed's, a change's,
-and its own rows again when the server's schema changed (`#putRows` in
+and its own rows again when the server's schema changed (`#puts` in
 `web/fennec.js`) -- as `put <c> $1`, a chunk of the rows the one parameter,
 where it wrote the builder's `insert`, a text of `{f: $n, ...}` documents, a
 parameter a value. Both are `put`, which writes over a held id -- the
@@ -2377,14 +2377,56 @@ the two images to the byte, and the refusals of a held unique value, a
 vector of another dimension, an int past 64 bits, a field not there and a
 byte past 255 to their words.
 
-A whole number past 2^53 is the double `JSON.parse` read from the stream's
-line; `JSON.stringify` writes its shortest digits (2^60 as
-1152921504606847000), and the module reads such an int, at any depth of a
-parameter, as the double JavaScript held (`as_double` walks lists and
-objects, [indexes.md](indexes.md#sorted)), so the replica holds 2^60
-either way, as `web/fennec.sync.test.js` checks with every digit of it in a
-filter, a seed's and a change's, beside a vector's `f32`s read back as the
-server holds them.
+<a id="every-digit"></a>**A replica holds every digit of its server's ints.**
+`JSON.parse` keeps the nearest a double is of an int past 2^53, and the module
+read that, so a replica held 9007199254740992 where its server held
+9007199254740993: a filter by the BigInt found the row on the server and not
+here, and an update by it changed the server's row and answered 0. An int
+within 512 of an int64's end rounds to 2^63 or -2^63, whose shortest digits are
+past an int64: the replica's own field refused the row, and its stream ended at
+it and opened again at each backoff for good. So a part of a seed, or a change,
+one of whose rows holds a number from 2^53 on is read a second time for the
+module (`exactly`): each int of 16 digits or more, where a value stands in the
+text, is marked as a text of its digits behind half a surrogate pair, which no
+UTF-8 holds and so no text of a server's, the text is parsed, and the chunk's
+JSON loses the marks again (`AS_DIGITS`), a space ahead of it telling the
+module that every int is written in full. Where a row's own text holds such
+digits between commas or brackets, as one holding JSON does, the mark's quote
+ends that text and the parse fails, always; the texts are then passed over one
+by one. All else in the page reads the rows `JSON.parse` made, by whose numbers
+a replica finds its own: an id past 2^53 is still the number it rounds to, in
+every digit of that number, one past an int64 the end itself.
+
+*What writes rows it read back does so by their text.* What a refused write
+puts back, what a second refusal leaves for the write behind it (`#rebase`),
+the rows kept while a collection is made again and the parts a new tab is
+handed were read out of the module and written as JavaScript held them. Each
+goes by the text the module answered (`TEXT`): rounded there, a refused
+write left its rows with other digits than the server's until their next
+change. A change relayed to another tab carries its text beside its rows,
+which a tab of an earlier release reads as it did.
+
+*What it costs.* Only the ids and the fields that hold ints are looked at
+(`longIn`), the id by its name: read with the others by a computed one, it made
+the look eight times as dear. Counted over a seed of 50 000 rows of a text key,
+a text, a time, an int, a float and a bool, kept from a server and replayed
+into a replica in Node (`--predictable --single-threaded`, whole process less
+the same with an empty seed, medians of seven alternated): 3 639.8 M
+instructions before and 3 638.6 M after with no wide int; one in the 50 000
+rows +2.4%, its part of the seven read again; one in every row +17.7%; none,
+beside a json field of nine values looked through, +2.4%.
+
+*Weighed.* A reviver, which newer browsers hand each number's source
+(`context.source`), reads the same digits: 21 ms a MiB of a seed against 4
+marked and parsed, +75.4% on the seed wide in every row, and nothing in a
+browser without it. Asked of every text with 16 digits in a row, it was
++11.1% on the seed with no wide int, dates, times in milliseconds and
+fractions being such runs or nearly. BigInts in the rows would be written by
+an app's own `toJSON`, a text to an int field, and are what a tab of an
+earlier release cannot write.
+
+Held by `web/fennec.sync.test.js`, with each way a row reaches a replica, by
+a filter with every digit, and an app's `toJSON` given half way.
 
 A collection with a `vector<N>` or `bytes` field keeps the builder's text
 (`APART`). The text hands a list of numbers that is a parameter of its own

@@ -508,20 +508,21 @@ function counted(v, seen, what, at) {
 const wide = (x) => (x = Math.abs(x)) >= 2 ** 53 && x < 2 ** 63;
 
 /**
- * Whether `v`, an array or an object, holds a `wide` number or a BigInt: a
- * loop each, as `some` cost a sync line 12%.
+ * Whether `v`, an array or an object, holds a number from 2^53 on, a `wide`
+ * one or one past it, or a BigInt: a loop each, as `some` cost a sync line
+ * 12%.
  */
-function holdsWide(v) {
+export function holdsWide(v) {
   if (Array.isArray(v)) {
     for (let i = 0; i < v.length; i++) {
       const x = v[i];
-      if (typeof x === 'number' ? wide(x) : typeof x === 'object' ? x !== null && holdsWide(x) : typeof x === 'bigint') return true;
+      if (typeof x === 'number' ? Math.abs(x) >= 2 ** 53 : typeof x === 'object' ? x !== null && holdsWide(x) : typeof x === 'bigint') return true;
     }
     return false;
   }
   for (const k in v) {
     const x = v[k];
-    if (typeof x === 'number' ? wide(x) : typeof x === 'object' ? x !== null && holdsWide(x) : typeof x === 'bigint') return true;
+    if (typeof x === 'number' ? Math.abs(x) >= 2 ** 53 : typeof x === 'object' ? x !== null && holdsWide(x) : typeof x === 'bigint') return true;
   }
   return false;
 }

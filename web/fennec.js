@@ -35,6 +35,7 @@ import {
   fieldsOf,
   flag,
   from,
+  holdsWide,
   ident,
   isSpec,
   itself,
@@ -485,37 +486,42 @@ export class Fennec {
    */
   run(sql, params = [], opts) {
     here(opts, 'run');
-    return this.#run(sql, params, null, false, opts === PARSED);
+    return this.#run(sql, params, null, false, opts);
   }
 
   /**
    * `run`, the parameters at `asJson` sent as JSON rather than apart; a
-   * live query's own run `quiet`, which has nothing to tell them; `parsed`,
-   * its parameters looked at no more (`PARSED`).
+   * live query's own run `quiet`, which has nothing to tell them; `how`,
+   * the sync's: `params` a text already (`PARSED`), or the rows answered
+   * with theirs (`TEXT`).
    */
-  #run(sql, params, asJson, quiet = false, parsed = false) {
-    // A typed array sent as JSON goes as the numbers it holds.
-    if (asJson) params = params.map((p, i) => (asJson.includes(i) && ArrayBuffer.isView(p) ? Array.from(p) : p));
-    // A module from before vectors went over as f32s takes five arguments,
-    // and would read the JSON's `null` where each vector goes.
-    const [json, vectors] = this.#wasm.fennec_query.length > 5 ? vectorsApart(params, asJson) : [params, null];
-    // A text whose lists the module asked for as JSON before sends them so
-    // at once: sent apart, they were refused and sent again, the text and
-    // its parameters read twice each run. Looked up only where a list of
-    // numbers is among the parameters, so a run with none pays nothing.
-    const known = vectors && !asJson ? this.#asked?.get(sql) : null;
-    if (known) return this.#run(sql, params, known, quiet, parsed);
-    // First: it refuses a cycle in words, which `written` would follow.
-    // Not `jsonOf`: the module reads an int no double holds as the double
-    // it rounds to (`as_double`), and a look here cost every `run`. Beside
-    // a BigInt each goes as every digit, which a space ahead tells it.
-    let text;
-    try {
-      text = JSON.stringify(json);
-    } catch {
-      text = ` ${jsonOf(json, true)}`;
+  #run(sql, params, asJson, quiet = false, how) {
+    let text = params;
+    let vectors = null;
+    if (how !== PARSED) {
+      // A typed array sent as JSON goes as the numbers it holds.
+      if (asJson) params = params.map((p, i) => (asJson.includes(i) && ArrayBuffer.isView(p) ? Array.from(p) : p));
+      let json = params;
+      // A module from before vectors went over as f32s takes five arguments,
+      // and would read the JSON's `null` where each vector goes.
+      if (this.#wasm.fennec_query.length > 5) [json, vectors] = vectorsApart(params, asJson);
+      // A text whose lists the module asked for as JSON before sends them so
+      // at once: sent apart, they were refused and sent again, the text and
+      // its parameters read twice each run. Looked up only where a list of
+      // numbers is among the parameters, so a run with none pays nothing.
+      const known = vectors && !asJson ? this.#asked?.get(sql) : null;
+      if (known) return this.#run(sql, params, known, quiet, how);
+      // First: it refuses a cycle in words, which `written` would follow.
+      // Not `jsonOf`: the module reads an int no double holds as the double
+      // it rounds to (`as_double`), and a look here cost every `run`. Beside
+      // a BigInt each goes as every digit, which a space ahead tells it.
+      try {
+        text = JSON.stringify(json);
+      } catch {
+        text = ` ${jsonOf(json, true)}`;
+      }
+      written(json, 'value');
     }
-    if (!parsed) written(json, 'value');
     const [sp, sl] = this.#write(sql);
     let pp = 0;
     let pl = 0;
@@ -551,7 +557,7 @@ export class Fennec {
       this.#asked ??= new Map();
       if (this.#asked.size >= 256) this.#asked.clear();
       this.#asked.set(sql, places);
-      return this.#run(sql, params, places, quiet, parsed);
+      return this.#run(sql, params, places, quiet, how);
     }
     if (res.kind === 'error') {
       // On a sync's replica a named statement is the sync's refusal,
@@ -568,6 +574,8 @@ export class Fennec {
       if (res.chunks) Object.assign(e, { collation: res.chunks, ran: res.ran ?? 0 });
       throw e;
     }
+    // Between `"rows":`, which no column's name holds, and the two braces after.
+    if (how === TEXT) res.result.text = out.slice(out.indexOf('"rows":') + 7, -2);
     return res.kind === 'rows' ? res.result : res;
   }
 
@@ -581,13 +589,13 @@ export class Fennec {
    */
   async query(sql, params = [], opts) {
     here(opts, 'query');
-    return this.#fetching(sql, params, false, opts === PARSED);
+    return this.#fetching(sql, params, false, opts);
   }
 
-  async #fetching(sql, params, quiet, parsed) {
+  async #fetching(sql, params, quiet, how) {
     for (;;) {
       try {
-        return this.#run(sql, params, null, quiet, parsed);
+        return this.#run(sql, params, null, quiet, how);
       } catch (e) {
         if (!e.collation || e.ran || !(await this.#fetched(e.collation))) throw e;
       }
@@ -1240,8 +1248,10 @@ function odd(x, what, at) {
   }
 }
 
-/** The options of a run whose parameters `JSON.parse` made: a stream's rows, which hold nothing `written` looks for. */
+/** The options of a run handed its parameters as their JSON: a stream's rows, which hold nothing `written` looks for. */
 const PARSED = Object.freeze({});
+/** Of a read whose rows are answered with their JSON as the module wrote it, `text`: every digit of an int that `rows` rounds. */
+const TEXT = Object.freeze({});
 
 /**
  * A page's `call`, held to the options a server's client takes and refused
@@ -1250,7 +1260,7 @@ const PARSED = Object.freeze({});
  * read is not asked.
  */
 function here(opts, call, takes = RUN) {
-  if (opts === undefined || opts === PARSED || opts?.[BUILT]) return;
+  if (opts === undefined || opts === PARSED || opts === TEXT || opts?.[BUILT]) return;
   servers(only(opts, call, takes, SAID));
 }
 
@@ -2616,6 +2626,52 @@ const LANDING = -1;
 const APART = /^(vector<|bytes$)/;
 /** Whether a field of `schema` is `APART`'s. */
 const apartIn = (schema) => !!schema?.fields.some((f) => APART.test(f.type));
+/** The fields of `schema` that hold ints: an `int`, a list of them, a json's. */
+const intsIn = (schema) => (schema?.fields ?? []).filter((f) => /int|json/.test(f.type)).map((f) => f.name);
+/**
+ * Whether one of `rows` holds a number from 2^53 on, its id or a field of
+ * `ints`: of an int there `JSON.parse` keeps the nearest a double is. Every
+ * seed and change is asked, so those alone, and the id by its name: read as
+ * the others are, it cost eight times the look.
+ */
+function longIn(ints, rows = []) {
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.id >= 2 ** 53) return true;
+    for (let k = 0; k < ints.length; k++) {
+      const x = r[ints[k]];
+      if (typeof x === 'number' ? Math.abs(x) >= 2 ** 53 : typeof x === 'object' && x !== null && holdsWide(x)) return true;
+    }
+  }
+  return false;
+}
+/** An int of 16 digits or more, as the JSON of a server's or the module's writes a value; the second passes over a text, which may hold its like. */
+const LONG = /([:,[])(-?\d{16,})(?=[,\]}])/g;
+const LONG_BUT_IN_TEXT = /"[^"\\]*(?:\\.[^"\\]*)*"|([:,[])(-?\d{16,})(?=[,\]}])/g;
+/** What stands ahead of such an int's digits in `exactly`'s rows: half a surrogate pair, which no text of a server's or the module's holds. */
+const DIGITS = '\\ud800';
+/** `DIGITS`' texts in the JSON of such rows, `$1` the digits. */
+const AS_DIGITS = /"\\ud800(-?\d+)"/g;
+/**
+ * The rows `text` holds -- a seed's part, a change, a list of them -- with
+ * each int a number may round as a text of its digits, `DIGITS` ahead:
+ * `#puts` writes them as those digits. An id is the number a replica finds
+ * its row by. Marked by a pattern and parsed, at a fifth of a reviver's
+ * time, which some browsers give no digits: where a text of a row's holds
+ * its like the mark's quote ends that text, the parse fails, and the texts
+ * are passed over one by one.
+ */
+function exactly(text) {
+  let v;
+  try {
+    v = JSON.parse(text.replace(LONG, `$1"${DIGITS}$2"`));
+  } catch {
+    v = JSON.parse(text.replace(LONG_BUT_IN_TEXT, (m, before, digits) => (digits ? `${before}"${DIGITS}${digits}"` : m)));
+  }
+  const rows = v.rows ?? v.puts ?? v;
+  for (const r of rows) if (typeof r.id === 'string') r.id = Number(r.id.slice(1));
+  return rows;
+}
 /** Whether a field of `schema` compares by a collation: the server's schema and `describe()` name it, `schemas()` does not. */
 const collatedIn = (schema) => !!schema?.fields.some((f) => f.collate);
 /** An answer with no `Fennec-Seq`: no stream is known to be past it. */
@@ -3271,8 +3327,8 @@ export class FennecSync {
       if (!key && named.length < docs.length) {
         return { lines: [line], undo: { c, del: [], put: '[]' }, temps: [], count: docs.length };
       }
-      const before = named.length ? this.#local.run(...from(c).where('id', 'in', named).toFennecQL()).rows ?? [] : [];
-      const held = new Set(before.map((r) => r.id));
+      const before = named.length ? this.#held(...from(c).where('id', 'in', named).toFennecQL()) : { rows: [], text: '[]' };
+      const held = new Set(before.rows.map((r) => r.id));
       const temps = [];
       const fresh = [];
       let next = this.#nextTemp;
@@ -3289,14 +3345,14 @@ export class FennecSync {
       });
       this.#local.run(...from(c)[write](local, opts));
       this.#nextTemp = next;
-      return { lines: [line], undo: { c, del: fresh, put: JSON.stringify(before) }, temps: temps.map(([k, t]) => [c, k, t]), count: docs.length, ran: true };
+      return { lines: [line], undo: { c, del: fresh, put: before.text }, temps: temps.map(([k, t]) => [c, k, t]), count: docs.length, ran: true };
     }
     if (verb === 'upsert') return this.#applyUpsert(c, base, key, arg, opts);
     const stmt = verb === 'update' ? base.toUpdate(arg, opts) : base.toDelete(opts);
     // `select()` drops the projection: writing back needs every field.
     const [read, held] = base.select().toFennecQL();
-    const before = this.#local.run(read, held).rows ?? [];
-    const ids = new Set(before.map((r) => r.id));
+    const before = this.#held(read, held);
+    const ids = new Set(before.rows.map((r) => r.id));
     const waiting = key ? this.#temps.filter((t) => t.collection === c && ids.has(t.temp)) : [];
     // Those of the batch being gathered are not in `#temps` yet: one block
     // with their insert, reached as every write of it is but by such an id.
@@ -3316,7 +3372,7 @@ export class FennecSync {
       const k = from(c).where(key, 'in', keys);
       lines.push(verb === 'update' ? k.toUpdate(arg) : k.toDelete());
     }
-    return { lines, undo: { c, del: [], put: JSON.stringify(before) }, temps: [], count, ran: true };
+    return { lines, undo: { c, del: [], put: before.text }, temps: [], count, ran: true };
   }
 
   /**
@@ -3337,10 +3393,10 @@ export class FennecSync {
       return { lines: [line], undo: { c, del: [], put: '[]' }, temps: [], count: list.length };
     }
     const { local, held, made, temps, next } = this.#placed(c, key, list);
-    const before = held.size ? this.#local.run(...from(c).where('id', 'in', [...held]).toFennecQL()).rows ?? [] : [];
+    const before = held.size ? this.#held(...from(c).where('id', 'in', [...held]).toFennecQL()) : { rows: [], text: '[]' };
     const count = this.#local.run(...from(c).toUpsert(local, patch, opts)).count ?? 0;
     this.#nextTemp = next;
-    return { lines: [line], undo: { c, del: made.flat(), put: JSON.stringify(before) }, temps, count, ran: true };
+    return { lines: [line], undo: { c, del: made.flat(), put: before.text }, temps, count, ran: true };
   }
 
   /**
@@ -3449,6 +3505,11 @@ export class FennecSync {
     return p;
   }
 
+  /** The rows a read of the replica's answers, and their JSON, which holds every digit of their ints: what an undo keeps, and another tab is handed. */
+  #held(sql, params) {
+    return this.#local.run(sql, params, TEXT);
+  }
+
   #keep(op) {
     this.#local.run(PUT_OP, [op.n, op.path, op.body, op.key, op.undo, op.label]);
   }
@@ -3467,8 +3528,9 @@ export class FennecSync {
       try {
         const kept = new Set(s.kept);
         this.#deleteLocal(s.c, s.del.filter((id) => !kept.has(id)));
-        const rows = JSON.parse(s.put).filter((r) => !kept.has(r.id));
-        if (rows.length) this.#local.run(...from(s.c).toInsert(rows));
+        const exact = s.put.search(LONG) >= 0;
+        const rows = (exact ? exactly(s.put) : JSON.parse(s.put)).filter((r) => !kept.has(r.id));
+        this.#writeRows(this.#shapes.get(s.c) ?? { collection: s.c }, rows, exact);
       } catch (e) {
         this.#told(e);
       }
@@ -3847,7 +3909,7 @@ export class FennecSync {
       if (told) check();
       return false;
     }
-    const held = had ? this.#local.run(`get ${c}`).rows ?? [] : [];
+    const held = had ? this.#held(`get ${c}`) : null;
     s.text = this.#create(s, schema, !!had, news);
     if (had) {
       this.#cancel(s);
@@ -3859,15 +3921,17 @@ export class FennecSync {
     const has = made();
     const is = types(has);
     s.apart = apartIn(has);
+    s.ints = intsIn(has);
     s.collated = s.text.includes(' collate ');
     s.fields = new Set(is.keys());
     if (had) {
       const was = types(had);
       const needed = schema.fields.filter(required).map((f) => f.name);
-      const rows = held
+      const exact = held.text.search(LONG) >= 0;
+      const rows = (exact ? exactly(held.text) : held.rows)
         .map((r) => Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== null && (k === 'id' || was.get(k) === is.get(k)))))
         .filter((r) => needed.every((k) => k in r));
-      await this.#putRows(s, rows);
+      await this.#putRows(s, rows, exact);
       check();
     }
     s.made = true;
@@ -4284,7 +4348,8 @@ export class FennecSync {
         begun = true;
         for (const r of rows) came.add(r.id);
         this.#reconcile(s, rows);
-        this.#writeRows(s, rows);
+        const exact = longIn(s.ints, rows);
+        this.#writeRows(s, exact ? exactly(text) : rows, exact);
       }
       const keep = new Set(this.#temps.filter((t) => t.collection === c && (t.op !== 0 || t.until > seq)).map((t) => t.temp));
       this.#deleteLocal(c, held.filter((id) => !came.has(id) && !keep.has(id)));
@@ -4328,14 +4393,14 @@ export class FennecSync {
     this.#local.run(PUT_SHAPE, [s.row, s.collection, s.fingerprint, 0, false]);
   }
 
-  /** A change: the rows that changed as they are now, and the ids that left the shape. */
+  /** A change: the rows that changed as they are now, and the ids that left the shape; its text, `data`, where a number may round an int of theirs. */
   async #applyChange(s, msg) {
     const puts = msg.puts ?? [];
     const unlisted = this.#unlisted(s, puts);
     if (msg.schema || unlisted !== null) return this.#refresh(s, unlisted);
     this.#reconcile(s, puts);
     this.#deleteLocal(s.collection, msg.dels ?? []);
-    await this.#putRows(s, puts);
+    await this.#putRows(s, msg.data ? exactly(msg.data) : puts, !!msg.data);
     if (this.#queue.length) this.#heard(s.collection, [...puts.map((r) => r.id), ...(msg.dels ?? [])]);
     const seq = msg.seq ?? s.cursor;
     this.#dropPassed(s.collection, seq);
@@ -4390,9 +4455,9 @@ export class FennecSync {
         const both = [...ids].filter((id) => mine.has(id));
         if (!both.length) continue;
         for (const id of both) ids.delete(id);
-        const rows = this.#local.run(...from(c).where('id', 'in', both).toFennecQL()).rows ?? [];
+        const { rows, text } = this.#held(...from(c).where('id', 'in', both).toFennecQL());
         const here = new Set(rows.map((r) => r.id));
-        steps.push({ c, del: both.filter((id) => !here.has(id)), put: JSON.stringify(rows) });
+        steps.push({ c, del: both.filter((id) => !here.has(id)), put: text });
       }
       if (!steps.length) continue;
       op.undo = JSON.stringify([...steps, ...JSON.parse(op.undo)]);
@@ -4437,25 +4502,33 @@ export class FennecSync {
    * collection with a vector or bytes field keeps the builder's text,
    * which hands their lists apart as `f32`s (`APART`).
    */
-  async #putRows(s, rows) {
-    const c = ident(s.collection, 'collection');
-    for (let i = 0; i < rows.length; i += PUT_ROWS) {
-      const chunk = rows.slice(i, i + PUT_ROWS);
-      if (s.apart) await from(c).bind(this.#localExec).insert(chunk);
-      else await this.#local.query(`put ${c} $1`, [chunk], PARSED);
-    }
+  async #putRows(s, rows, exact) {
+    for (const put of this.#puts(s, rows, exact)) await this.#local.query(...put);
   }
 
   /**
    * `#putRows` in this task, for a block: a statement refused for collation
    * data throws, for the block's owner to fetch it and run the block again.
    */
-  #writeRows(s, rows) {
+  #writeRows(s, rows, exact) {
+    for (const put of this.#puts(s, rows, exact)) this.#local.run(...put);
+  }
+
+  /**
+   * The statements that write them, and each its parameters. `exact`, they
+   * are `exactly`'s: their ints go as the digits they were read with, an id
+   * past 2^53 as every digit of its number, which a delete of it writes, a
+   * space ahead telling the module so (`#run`).
+   */
+  *#puts(s, rows, exact) {
     const c = ident(s.collection, 'collection');
     for (let i = 0; i < rows.length; i += PUT_ROWS) {
-      const chunk = rows.slice(i, i + PUT_ROWS);
-      if (s.apart) this.#local.run(...from(c).toInsert(chunk));
-      else this.#local.run(`put ${c} $1`, [chunk], PARSED);
+      let chunk = rows.slice(i, i + PUT_ROWS);
+      if (exact) {
+        chunk = chunk.map((r) => (r.id >= 2 ** 53 ? { ...r, id: `\ud800${r.id < 2 ** 63 ? BigInt(r.id) : '9223372036854775807'}` } : r));
+        yield [`put ${c} $1`, ` [${JSON.stringify(chunk).replace(AS_DIGITS, '$1')}]`, PARSED];
+      } else if (s.apart) yield from(c).toInsert(chunk);
+      else yield [`put ${c} $1`, JSON.stringify([chunk]), PARSED];
     }
   }
 
@@ -4566,6 +4639,7 @@ export class FennecSync {
       s.made = !!schema;
       s.fields = new Set(schema?.fields.map((f) => f.name));
       s.apart = apartIn(schema);
+      s.ints = intsIn(schema);
       s.collated = collatedIn(described.find((x) => x.name === s.collection));
     }
     this.#flushing = this.#queue.length > 0;
@@ -5049,6 +5123,7 @@ export class FennecSync {
       if (this.#unsure) this.#kick();
     } else if (ev.name === 'change') {
       const msg = ev.data ? JSON.parse(ev.data) : {};
+      if (longIn(s.ints, msg.puts)) msg.data = ev.data;
       if (s.seeded && (await this.#applyChange(s, msg))) this.#relay({ t: 'change', c: s.collection, ...msg });
     } else if (ev.name === 'error') {
       let msg = {};
@@ -5124,10 +5199,11 @@ export class FennecSync {
           if (!s.seeded || (msg.c && !msg.c.includes(s.collection))) continue;
           const get = `get ${s.collection} where id > $1 and id < $2 limit $3`;
           for (let part = 0, after = -1; ; part++) {
-            const rows = this.#local.run(get, [after, TEMP_BASE, HELLO_ROWS]).rows ?? [];
+            const { rows, text } = this.#held(get, [after, TEMP_BASE, HELLO_ROWS]);
             const more = rows.length === HELLO_ROWS;
-            const data = JSON.stringify({ seq: s.cursor, ...(part && { part }), rows, ...(more ? { more } : s.history && { history: s.history }) });
-            this.#chan.postMessage({ t: 'seed', c: s.collection, data });
+            const head = JSON.stringify({ seq: s.cursor, ...(part && { part }) }).slice(0, -1);
+            const tail = more ? ',"more":true' : s.history ? `,"history":${JSON.stringify(s.history)}` : '';
+            this.#chan.postMessage({ t: 'seed', c: s.collection, data: `${head},"rows":${text}${tail}}` });
             if (!more) break;
             after = rows.at(-1).id;
           }
@@ -5379,8 +5455,10 @@ function normalizeShape(spec, url) {
     attempt: 0,
     made: false,
     fields: new Set(),
-    // Whether its rows go by the builder's text (`#putRows`).
+    // Whether its rows go by the builder's text (`#puts`).
     apart: false,
+    // The fields a number may round an int of (`longIn`).
+    ints: [],
     // Whether a field compares by a collation, whose data the module may
     // lack (`#landSeed`).
     collated: false,
