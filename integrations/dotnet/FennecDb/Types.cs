@@ -184,8 +184,8 @@ public sealed record Event(
 
 /// <summary>One write on the server's disk: its number, when the primary wrote it (ms since the epoch), the
 /// collection, <c>put</c>, <c>del</c>, <c>create</c>, <c>alter</c> or <c>drop</c>, the document's id, and a put's
-/// document as written. <see cref="Op"/> is a string later releases may add to: pass over one you do not
-/// know.</summary>
+/// document as written. <see cref="Op"/> is a string later releases may add to. An <c>alter</c> changes rows and
+/// names none: at it, and at an <see cref="Op"/> it does not know, a copy reads that collection again.</summary>
 public sealed record Change(long Seq, long At, string Collection, string Op, long? Id, JsonElement? Doc);
 
 /// <summary>What <see cref="FennecClient.ChangesAsync"/> hands over, and <see cref="Next"/> the last write it

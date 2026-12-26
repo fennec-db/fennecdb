@@ -734,8 +734,9 @@ class Client:
         `consumer` stands, or from now with neither -- at most `limit`, each
         `{"seq", "at", "collection", "op", "id", "doc"}`. `op` is "put",
         "del", "create", "alter" or "drop", a string that later releases may
-        add to: pass over one you do not know. With `wait`, an answer with
-        nothing in it waits that many seconds for a write."""
+        add to. An "alter" changes rows and names none: at it, and at an `op`
+        it does not know, a copy reads that collection again. With `wait`, an
+        answer with nothing in it waits that many seconds for a write."""
         query = {"since": since, "consumer": consumer, "limit": limit}
         if wait is not None:
             query["wait"] = int(wait * 1000)
