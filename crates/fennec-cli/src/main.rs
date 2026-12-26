@@ -1110,7 +1110,7 @@ fn run(db: &mut Database, src: &str) -> bool {
     // parameters over: a `$1` was an answer where no row was asked it.
     let read = fennec_ql::parse_for(db, src).and_then(|stmts| {
         if src.contains('$') {
-            fennec_ql::parse_naming(src)?.1.held(0, &stmts)?;
+            fennec_ql::parse_naming(src)?.1.found(0)?;
         }
         Ok(stmts)
     });

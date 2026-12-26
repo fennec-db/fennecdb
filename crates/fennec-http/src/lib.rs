@@ -4605,7 +4605,7 @@ fn handle_query(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
         Ok(b) => b,
         Err(_) => return Response::error(400, "the body is not UTF-8"),
     };
-    let read = api::alone(db, body);
+    let read = api::alone(db, body, || idempotent::a_replicas(req));
     timing::lap(timing::Phase::Exactly);
     match read {
         Ok(read) => run_query(db, cfg, req, who, body, read),

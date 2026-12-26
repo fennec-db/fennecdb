@@ -17,7 +17,7 @@ mod lines;
 pub mod parser;
 pub mod sqltypes;
 
-pub use lines::{unnamed, Line};
+pub use lines::{held, to_spare, unnamed, Line};
 #[cfg(not(target_arch = "wasm32"))]
 pub use parser::{named, parse_one_listing, parse_one_naming, read_listed, Listing};
 pub use parser::{

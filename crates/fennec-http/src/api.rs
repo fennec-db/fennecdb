@@ -917,7 +917,7 @@ fn parse_expr(schema: &Schema, raw: &str) -> Result<Expr> {
     match lone_condition(schema, raw) {
         Ok(Some(e)) => {
             if raw.contains('$') {
-                fennec_ql::named(raw)?.held(0, &[])?;
+                fennec_ql::named(raw)?.found(0)?;
             }
             Ok(e)
         }
@@ -1873,8 +1873,8 @@ impl Query {
     }
 
     /// Whether its list holds a value for each place its text names and none
-    /// besides, as `/query`'s does ([`alone`]): what a `/batch`'s lines are
-    /// asked before the first runs, and all that nearly every batch pays.
+    /// besides: what `/query`'s is asked ([`alone`]) and a `/batch`'s lines
+    /// before the first runs, and all that nearly every request pays.
     #[inline]
     pub fn counted(&self) -> bool {
         self.seen.said.named.all(self.params.len())
@@ -1906,15 +1906,23 @@ pub fn miscounted(body: &str, lines: &[Query], replicas: bool) -> Option<(usize,
             params: &q.params,
         })
         .collect();
-    let (at, i) = fennec_ql::unnamed(&held)?;
+    // As [`parse_batch`] takes them, each with its place in the body.
+    let bodies: Vec<(usize, &str)> = (body.lines().enumerate())
+        .filter(|(_, l)| !l.trim().is_empty())
+        .collect();
+    // A line's list as written, a moment beside the one the request keeps, so
+    // into a budget of values of its own; one past that is told from another
+    // by its `f32`s.
+    let written = |at: usize| {
+        let _own = fennec_core::engine::Values::budget(crate::MAX_VALUES);
+        let (_, line) = bodies.get(at)?;
+        listed_params(&mut json::parse_object_listing_exact(line, "params").ok()?).ok()?
+    };
+    let (at, i) = fennec_ql::unnamed(&held, &written)?;
     let l = held.get(at)?;
     let why = fennec_core::query::spare(l.params.len(), i, std::slice::from_ref(l.stmt), true);
-    // Told by the line of the body, from 1, as one that does not parse is
-    // ([`parse_batch`]).
-    let line = (body.lines().enumerate())
-        .filter(|(_, l)| !l.trim().is_empty())
-        .nth(at)
-        .map_or(at, |(n, _)| n);
+    // Told by the line of the body, from 1, as one that does not parse is.
+    let line = bodies.get(at).map_or(at, |(n, _)| *n);
     let why = format!("batch line {}: {why}", line.saturating_add(1));
     Some((at, Error::Query(why)))
 }
@@ -2176,18 +2184,42 @@ pub struct Alone {
 
 /// A `POST /query` body, or the one MCP's tools make of theirs, read as a
 /// json field needs it ([`exactly`]), its list the text's own, a value for
-/// each place it names and none besides (`Params::held`).
+/// each place it names and none besides (`fennec_ql::held`) -- or, `replicas`,
+/// where it is a write a replica queued, asked only of a list that does not
+/// fit, none missing.
 #[inline]
-pub fn alone(db: &std::sync::RwLock<Database>, body: &str) -> Result<Alone> {
+pub fn alone(
+    db: &std::sync::RwLock<Database>,
+    body: &str,
+    replicas: impl FnOnce() -> bool,
+) -> Result<Alone> {
     let q = parse_query(body)?;
-    let Said { named, orders } = q.seen.said;
-    named.held(q.params.len(), std::slice::from_ref(&*q.stmt))?;
+    if !q.counted() {
+        own_list(&q, replicas())?;
+    }
+    let orders = q.orders();
     let (stmt, params) = exactly(db, body, q)?;
     Ok(Alone {
         stmt,
         params,
         orders,
     })
+}
+
+/// [`alone`]'s list where it is not a value for each place and none besides.
+#[cold]
+#[inline(never)]
+fn own_list(q: &Query, replicas: bool) -> Result<()> {
+    let named = q.seen.said.named;
+    match replicas {
+        true => named.found(q.params.len()),
+        false => fennec_ql::held(
+            &q.seen.text,
+            std::slice::from_ref(&*q.stmt),
+            named,
+            &q.params,
+        ),
+    }
 }
 
 /// The statement and parameters of a `POST /query` body as a json field

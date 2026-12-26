@@ -1,9 +1,70 @@
-//! The lists a `/batch`'s lines are handed, held to what its texts name.
+//! The lists texts are handed, held to what the texts name: a text's own, and
+//! those of a `/batch`'s lines.
 
-use fennec_core::query::{Params, Statement};
+use fennec_core::error::{Error, Result};
+use fennec_core::query::{holds_rounded, spare, Params, Statement};
 use fennec_core::value::Value;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
+
+/// A list of a text's own, held to a value for each place the text `named` and
+/// none besides. `insert docs $1` handed `[a, b]` wrote `a` and said nothing of
+/// `b`; `del docs where s != '$1'`, whose `$1` is a text, took every row, and
+/// counted by the highest `$n` alone the `$2` of `s != '$1' and a > $2` hid it;
+/// and one too few was an error at the first row that asked for it, and an
+/// answer over none. Asked of a whole text, by each way in that is handed one
+/// with a list of its own -- `/query`, MCP, a page's and an app's run -- and
+/// never of one of its statements, which name each a part of it.
+///
+/// An empty list to spare is taken: it holds no row and no value to pass over
+/// in silence, and an app that always hands its text a list, of nothing too,
+/// wrote what it meant before.
+#[inline]
+pub fn held(text: &str, stmts: &[Statement], named: Params, params: &[Value]) -> Result<()> {
+    match named.all(params.len()) {
+        true => Ok(()),
+        false => miscounted(text, stmts, named, params),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn miscounted(text: &str, stmts: &[Statement], named: Params, params: &[Value]) -> Result<()> {
+    match to_spare(text, stmts, named, params) {
+        Some(at) => Err(Error::Query(spare(params.len(), at, stmts, false))),
+        None => named.found(params.len()),
+    }
+}
+
+/// The first value of a text's own list the text does not name, from 0, but an
+/// empty list ([`held`]).
+pub fn to_spare(text: &str, stmts: &[Statement], named: Params, params: &[Value]) -> Option<usize> {
+    let mut of = vec![false; params.len()];
+    name_in(&mut of, text, stmts, named);
+    first(params, &of)
+}
+
+/// Marks in `of`, the places of a list, those `text` names.
+fn name_in(of: &mut [bool], text: &str, stmts: &[Statement], named: Params) {
+    if let Some(places) = named.places() {
+        for (i, n) in (0..u32::BITS).zip(of) {
+            *n |= places >> i & 1 == 1;
+        }
+        return;
+    }
+    // Kept nowhere, of a text parsed before: its tokens are read.
+    for i in crate::parser::places(text, stmts).unwrap_or_default() {
+        if let Some(n) = of.get_mut(i) {
+            *n = true;
+        }
+    }
+}
+
+/// The first of `params` that is not `named` and is no empty list.
+fn first(params: &[Value], named: &[bool]) -> Option<usize> {
+    let mut values = params.iter().zip(named);
+    values.position(|(v, named)| !named && !none(v))
+}
 
 /// A line of a batch, as [`unnamed`] looks at it: its text and statement, the
 /// places the text names and the list it is handed.
@@ -21,8 +82,7 @@ pub struct Line<'a> {
 /// A line may be handed more than its own text names in two ways. Another
 /// line was handed an equal list and names the rest: a text of several
 /// statements sent a line each, its list beside every one of them. Or the rest
-/// is an empty list: what is left of such a text once its `put` of no documents
-/// was left out.
+/// is an empty list, as a text's own may hold ([`held`]).
 ///
 /// Asked only of a batch one of whose lines holds a value to spare
 /// (`Params::all`), none of its lines missing one (`Params::found`). An equal
@@ -30,44 +90,40 @@ pub struct Line<'a> {
 /// can be made to meet: each is read once, where a batch of many lists alike
 /// but for their last value, each held to every other, would be read as many
 /// times over as it has lines.
+///
+/// `written` reads a line's list again as its body writes it, asked of one
+/// holding numbers as the `f32`s they round to (`holds_rounded`): by those
+/// `[16777216]` was `[16777217]`, and a value nothing names went by. One at a
+/// time and none kept: so read, a number takes eight times what it does in a
+/// vector.
 #[cold]
 #[inline(never)]
-pub fn unnamed(lines: &[Line<'_>]) -> Option<(usize, usize)> {
+pub fn unnamed(
+    lines: &[Line<'_>],
+    written: &dyn Fn(usize) -> Option<Vec<Value>>,
+) -> Option<(usize, usize)> {
     // Each list, and which of its places some line it was handed to names.
     let mut lists: HashMap<u64, Vec<bool>> = HashMap::new();
     let mut each = Vec::with_capacity(lines.len());
-    for l in lines {
+    for (at, l) in lines.iter().enumerate() {
+        let again = match l.params.iter().any(holds_rounded) {
+            true => written(at),
+            false => None,
+        };
         let mut h = lists.hasher().build_hasher();
-        list_into(&mut h, l.params);
+        list_into(&mut h, again.as_deref().unwrap_or(l.params));
         let list = h.finish();
         let named = lists
             .entry(list)
             .or_insert_with(|| vec![false; l.params.len()]);
-        if l.named.all(l.params.len()) {
-            named.fill(true);
-        } else if let Some(places) = l.named.places() {
-            for (i, n) in (0..u32::BITS).zip(named) {
-                *n |= places >> i & 1 == 1;
-            }
-        } else {
-            // Kept nowhere, of a text parsed before: its tokens are read.
-            let places = crate::parser::places(l.text, std::slice::from_ref(l.stmt));
-            for i in places.unwrap_or_default() {
-                if let Some(n) = named.get_mut(i) {
-                    *n = true;
-                }
-            }
+        match l.named.all(l.params.len()) {
+            true => named.fill(true),
+            false => name_in(named, l.text, std::slice::from_ref(l.stmt), l.named),
         }
         each.push(list);
     }
-    lines
-        .iter()
-        .zip(each)
-        .enumerate()
-        .find_map(|(at, (l, list))| {
-            let mut values = l.params.iter().zip(lists.get(&list)?);
-            Some((at, values.position(|(v, named)| !named && !none(v))?))
-        })
+    let mut each = lines.iter().zip(each).enumerate();
+    each.find_map(|(at, (l, list))| Some((at, first(l.params, lists.get(&list)?)?)))
 }
 
 /// A list of nothing, as JSON's `[]` is read.
@@ -84,27 +140,32 @@ fn list_into(h: &mut impl Hasher, list: &[Value]) {
     list.iter().for_each(|v| value_into(h, v));
 }
 
-/// `v` as its list is told from another by. The numbers of a list by their
-/// `f32`s: one text's list is read into a vector's and the same list, beside
-/// another text, as written (`api::Seen::hint`).
+/// `v` as its list is told from another by. A number by its value, a whole one
+/// the int it is however it is held, as JavaScript writes it: ints written
+/// alone are read into a vector's `f32`s, and as written beside a text whose
+/// last request asked it (`api::Seen::hint`).
 fn value_into(h: &mut impl Hasher, v: &Value) {
-    let number = |h: &mut _, f: f32| Hasher::write_u32(h, f.to_bits());
+    fn float_into(h: &mut impl Hasher, f: f64) {
+        // Under 2^53, whose every int an `f64` is.
+        if f.abs() < 9_007_199_254_740_992.0 && f as i64 as f64 == f {
+            return int_into(h, f as i64);
+        }
+        h.write_u8(5);
+        h.write_u64(f.to_bits());
+    }
+    fn int_into(h: &mut impl Hasher, n: i64) {
+        h.write_u8(4);
+        h.write_i64(n);
+    }
     match v {
         Value::Vector(l) => {
             h.write_u8(1);
             h.write_usize(l.len());
-            l.iter().for_each(|f| number(h, *f));
+            l.iter().for_each(|f| float_into(h, f64::from(*f)));
         }
         Value::List(l) => {
             h.write_u8(1);
-            h.write_usize(l.len());
-            for v in l {
-                match v {
-                    Value::Int(n) => number(h, *n as f32),
-                    Value::Float(f) => number(h, *f as f32),
-                    v => value_into(h, v),
-                }
-            }
+            list_into(h, l);
         }
         Value::Object(members) => {
             h.write_u8(2);
@@ -118,14 +179,8 @@ fn value_into(h: &mut impl Hasher, v: &Value) {
             h.write_u8(3);
             text_into(h, t);
         }
-        Value::Int(n) => {
-            h.write_u8(4);
-            h.write_i64(*n);
-        }
-        Value::Float(f) => {
-            h.write_u8(5);
-            h.write_u64(f.to_bits());
-        }
+        Value::Int(n) => int_into(h, *n),
+        Value::Float(f) => float_into(h, *f),
         Value::Null => h.write_u8(6),
         Value::Bool(b) => h.write(&[7, u8::from(*b)]),
         // What no JSON is read into, by hand too: written with `Debug`, it was
@@ -145,7 +200,7 @@ fn value_into(h: &mut impl Hasher, v: &Value) {
             h.write_usize(at.len());
             for (i, f) in at {
                 h.write_u32(*i);
-                number(h, *f);
+                h.write_u32(f.to_bits());
             }
         }
     }
@@ -183,7 +238,8 @@ mod tests {
                     params,
                 })
                 .collect();
-            unnamed(&lines)
+            let written = |at: usize| json::parse_params_exact(batch.get(at)?.1).ok();
+            unnamed(&lines, &written)
         };
         let quick = read(false);
         assert_eq!(read(true), quick, "{batch:?}, as written");
@@ -252,8 +308,7 @@ mod tests {
         }
     }
 
-    /// What a `put` of no documents leaves behind once its line was left
-    /// out: its empty list, and no other value of nothing.
+    /// An empty list, and no other value of nothing.
     #[test]
     fn an_empty_list_is_no_one_s_to_name() {
         let set = "set t {a: $3} where id = $2";
@@ -266,6 +321,52 @@ mod tests {
                 "{nothing}"
             );
         }
+    }
+
+    /// A text's own list is held to its places in the same way, the refusal
+    /// naming the first value that is one too many and what is missing told
+    /// once none is.
+    #[test]
+    fn a_text_s_own_list_may_hold_an_empty_list_to_spare() {
+        let says = |text: &str, params: &str| {
+            let (stmts, named) = crate::parse_naming(text).unwrap();
+            let params = json::parse_params(params).unwrap();
+            match held(text, &stmts, named, &params) {
+                Ok(()) => String::new(),
+                Err(e) => e.to_string(),
+            }
+        };
+        let set = "set t {n: n + $3} where id = $2";
+        let both = "set t {n: n + $3} where id = $2; del u where id = $2";
+        for text in [set, both] {
+            for taken in ["[[], 7, 1]", "[[], 7, 1, []]"] {
+                assert_eq!(says(text, taken), "", "{text}: {taken}");
+            }
+            for (list, spare) in [
+                ("[0, 7, 1]", 1),
+                ("[[], 7, 1, null]", 4),
+                ("[[], 7, 1, [], [[]]]", 5),
+            ] {
+                let why = format!("given and the text does not name `${spare}`: in quotes");
+                let said = says(text, list);
+                assert!(said.contains(&why), "{text}: {list}: {said}");
+            }
+            let said = says(text, "[[], 7]");
+            assert!(said.contains("parameter $3 is not bound"), "{said}");
+        }
+        assert_eq!(says("get t", "[[]]"), "");
+        assert_eq!(says("insert t $1", r#"[[{"a": 1}], []]"#), "");
+        let two = says("insert t $1", r#"[{"a": 1}, [], {"a": 2}]"#);
+        assert!(
+            two.contains("does not name `$3`: a list of documents"),
+            "{two}"
+        );
+        // Past the places kept beside a text (`Params::places`) too.
+        let wide: Vec<String> = (2..=40).map(|i| format!("${i}")).collect();
+        let wide = format!("get t where a in [{}]", wide.join(", "));
+        let list = |first: &str| format!("[{first}{}]", ", 1".repeat(39));
+        assert_eq!(says(&wide, &list("[]")), "");
+        assert!(says(&wide, &list("0")).contains("does not name `$1`"));
     }
 
     /// Two lists are one where each value is, however deep, and a list of
@@ -284,6 +385,25 @@ mod tests {
             r#"[[0.1, 2, 16777216], {"k": [1, {"z": null}], "m": "v"}, 1]"#,
         ] {
             assert_eq!(told(&[(a, one), (b, other)]), Some((0, 1)), "{other}");
+        }
+        // By its numbers as written, which two lists read into `f32`s share.
+        for (one, other) in [
+            ("16777216", "16777217"),
+            ("1234567890123", "1234567890124"),
+            ("0.1", "0.10000000000000002"),
+            ("1", "1.00000001"),
+            ("9007199254740992", "9007199254740993"),
+        ] {
+            for nest in ["[N]", "[[N, 1]]", r#"[{"k": [N, 0.5]}]"#] {
+                let [x, y] = [one, other].map(|n| format!("[{}, 7]", nest.replace('N', n)));
+                assert_eq!(told(&[(a, &x), (b, &x)]), None, "{x}");
+                assert_eq!(told(&[(a, &x), (b, &y)]), Some((0, 1)), "{x}, {y}");
+            }
+        }
+        // And one number however it is spelled.
+        for (one, other) in [("[1, 2.5]", "[1.0, 2.50]"), ("[0, 3]", "[-0.0, 3e0]")] {
+            let (x, y) = (format!("[{one}, 7]"), format!("[{other}, 7.0]"));
+            assert_eq!(told(&[(a, &x), (b, &y)]), None, "{x}, {y}");
         }
         // The same quick read of two lists, one of them as written.
         let (quick, written) = (json::parse_params(one), json::parse_params_exact(one));
@@ -305,7 +425,9 @@ mod tests {
             }
         }
         let both = [line(a, &sa, na, &quick), line(b, &sb, nb, &written)];
-        assert_eq!(unnamed(&both), None);
+        let again = |_: usize| Some(written.clone());
+        assert_eq!(unnamed(&both, &again), None);
+        let unnamed = |lines: &[Line<'_>]| unnamed(lines, &|_| None);
         // And of what no JSON is read into, by what it holds.
         for (one, other) in [
             (Value::Timestamp(1), Value::Timestamp(2)),

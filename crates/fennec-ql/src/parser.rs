@@ -610,7 +610,7 @@ pub fn parse(src: &str) -> Result<Vec<Statement>> {
 }
 
 /// [`parse`], and the places the text names of a list handed over with it,
-/// which the list is held to ([`Params::held`]). A definition's are its calls',
+/// which the list is held to ([`crate::held`]). A definition's are its calls',
 /// numbered in its own body, and none of them the text's.
 pub fn parse_naming(src: &str) -> Result<(Vec<Statement>, Params)> {
     let toks = tokenize(src)?;

@@ -72,7 +72,7 @@ impl From<Error> for Refused {
 
 /// Reads the text and its parameters, with no database at hand: a caller
 /// behind a lock does it before taking one. The list is the text's own, and
-/// holds a value for each place it names and none besides (`Params::held`),
+/// holds a value for each place it names and none besides (`fennec_ql::held`),
 /// asked here, before any way a text goes on from: a lone `compact`, which
 /// the native library runs beside the database, was handed any.
 #[inline(always)]
@@ -89,7 +89,7 @@ pub fn prepare_of(sql: &str, params_src: &str, vectors: &[u8], shared: bool) -> 
     let (stmts, named) = fennec_ql::parse_naming(sql)?;
     match shared {
         true => named.found(params.len())?,
-        false => named.held(params.len(), &stmts)?,
+        false => fennec_ql::held(sql, &stmts, named, &params)?,
     }
     // In the browser module, refused where the reading gave the reserve up
     // after the readers' last look: the call asks it back before it runs

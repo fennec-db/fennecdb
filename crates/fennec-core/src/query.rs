@@ -4872,9 +4872,9 @@ impl Params {
     }
 
     /// The places it names, a bit each from `$1`'s, which the two counts do
-    /// not say of a text that leaves one out: for a batch whose lines share a
-    /// list (`fennec_ql::unnamed`). `None` where one is past the 32 kept, and
-    /// in a page, which keeps its texts' itself.
+    /// not say of a text that leaves one out: for a list holding a value to
+    /// spare (`fennec_ql::held`, `fennec_ql::unnamed`). `None` where one is past
+    /// the 32 kept, and in a page, which keeps its texts' itself.
     pub fn places(self) -> Option<u32> {
         #[cfg(not(target_arch = "wasm32"))]
         if self.highest <= u32::BITS {
@@ -4883,42 +4883,15 @@ impl Params {
         None
     }
 
-    /// A list of the text's own, `given` values, held to one for each place
-    /// it names and none besides. `insert docs $1` handed `[a, b]` wrote `a`
-    /// and said nothing of `b`; `del docs where s != '$1'`, whose `$1` is a
-    /// text, took every row, and counted by the highest `$n` alone the `$2` of
-    /// `s != '$1' and a > $2` hid it; and one too few was an error at the
-    /// first row that asked for it, and an answer over none. Asked of a whole
-    /// text, by each way in that is handed one with a list of its own --
-    /// `/query`, a page's and an app's run -- and never of one of its
-    /// statements, which name each a part of it. `text` is them, for the
-    /// refusal's words.
-    #[inline]
-    pub fn held(self, given: usize, text: &[Statement]) -> Result<()> {
-        match self.all(given) {
-            true => Ok(()),
-            false => Err(self.miscounted(given, text)),
-        }
-    }
-
-    /// A list the statements of a batch may share, `given` values, held to
-    /// what one of them names. What it leaves out is asked beside the other
-    /// lines (`fennec_ql::unnamed`).
+    /// A list of `given` values held to those the text names, and not asked
+    /// what is to spare: a text's own list is, beside its count
+    /// (`fennec_ql::held`), and what a batch's statement leaves out of one its
+    /// lines may share, beside the others (`fennec_ql::unnamed`).
     #[inline]
     pub fn found(self, given: usize) -> Result<()> {
         match self.highest as usize <= given {
             true => Ok(()),
             false => Err(self.missing(given)),
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn miscounted(self, given: usize, text: &[Statement]) -> Error {
-        let run = self.run as usize;
-        match given <= run {
-            true => self.missing(given),
-            false => Error::Query(spare(given, run, text, false)),
         }
     }
 

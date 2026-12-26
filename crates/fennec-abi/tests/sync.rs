@@ -86,10 +86,9 @@ impl Server {
         s
     }
 
-    /// A line's parameters are counted as fennec-http counts them: `/query`'s
-    /// list is its text's own, and a line of a replica's `/batch` may be
-    /// handed what no line names (`fennec_http::idempotent::a_replicas`).
-    fn statement(path: &str, line: &str) -> Result<(Statement, Vec<Value>)> {
+    /// A line's parameters are counted as fennec-http counts a replica's, which
+    /// may be handed what no line names (`fennec_http::idempotent::a_replicas`).
+    fn statement(line: &str) -> Result<(Statement, Vec<Value>)> {
         let obj = json::parse_object_listing(line, "params")?;
         let get = |k: &str| obj.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         let Some(Value::Text(q)) = get("query") else {
@@ -100,10 +99,7 @@ impl Server {
             _ => vec![],
         };
         let (stmt, named) = fennec_ql::parse_one_naming(&q)?;
-        match path {
-            "/batch" => named.found(params.len())?,
-            _ => named.held(params.len(), std::slice::from_ref(&stmt))?,
-        }
+        named.found(params.len())?;
         Ok((stmt, params))
     }
 
@@ -125,7 +121,7 @@ impl Server {
         let r = (|| -> Result<Vec<usize>> {
             let stmts = lines
                 .iter()
-                .map(|l| Self::statement(path, l))
+                .map(|l| Self::statement(l))
                 .collect::<Result<Vec<_>>>()?;
             self.db.begin()?;
             let mut each = Vec::new();
@@ -888,7 +884,7 @@ fn a_set_goes_with_its_text_s_whole_list() {
             params,
         })
         .collect();
-    assert_eq!(fennec_ql::unnamed(&lines), Some((1, 0)));
+    assert_eq!(fennec_ql::unnamed(&lines, &|_| None), Some((1, 0)));
 }
 
 #[test]

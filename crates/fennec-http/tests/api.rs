@@ -3571,6 +3571,30 @@ fn a_batch_s_value_no_line_names_is_refused() {
     assert!(r.body.contains(r#""at":1"#), "{}", r.body);
     assert_eq!(rows(), before);
 
+    // A list is another's by its numbers as written, whichever way they were
+    // read: 1234567890124 is the `f32` 1234567890123 is.
+    let apart = |a: &str, b: &str| {
+        let ids = line("get articles where id in $1 count", &format!("[[{a}], 7]"));
+        let year = line("get articles where year = $2 count", &format!("[[{b}], 7]"));
+        format!("{ids}\n{year}")
+    };
+    for (a, b) in [
+        ("1234567890123", "1234567890124"),
+        ("0.1", "0.10000000000000002"),
+    ] {
+        // Twice, the first line's list read as written at once from then on.
+        for _ in 0..2 {
+            let r = post(&apart(a, b));
+            assert_eq!(r.status, 400, "{a}, {b}: {}", r.body);
+            let says = format!(
+                "batch line 1: 2 parameters were given and the text does not name `$2`, {nor}"
+            );
+            assert!(r.body.contains(&says), "{}", r.body);
+            let r = post(&apart(a, a));
+            assert_eq!(r.status, 200, "{a}: {}", r.body);
+        }
+    }
+
     // A list shared, one of its values a list of numbers: the line that names
     // it reads it as written from its second request, the other as before.
     let list = "[[1, 2], 1990]";
@@ -3582,12 +3606,82 @@ fn a_batch_s_value_no_line_names_is_refused() {
     let first = post(&shared);
     assert_eq!(first.status, 200, "{}", first.body);
     assert_eq!(post(&shared).body, first.body);
-    // What a `put` of no documents left behind.
+    // An empty list to spare.
     let left = line(
         "set articles {year: $3} where title = $2",
         r#"[[], "nobody", 1]"#,
     );
     assert_eq!(post(&left).status, 200);
+}
+
+/// An empty list is no value too many of a text's own list, wherever it stands
+/// in it: it holds no document and no value to pass over in silence, and every
+/// release before took it. Any other is refused as it was, nothing written.
+#[test]
+fn an_empty_list_to_spare_is_taken_at_query() {
+    let h = start(Config::default());
+    let set = "set articles {year: year + $3} where id = $2";
+    let send = |params: &str| {
+        let body = format!(r#"{{"query":"{set}","params":{params}}}"#);
+        call(h.port, "POST", "/query", Some(&body))
+    };
+    let year = || get(h.port, "/articles?id=1&select=year").body;
+    for (n, params) in [(1, "[[], 1, 1]"), (2, "[[], 1, 1, [], []]")] {
+        let r = send(params);
+        assert_eq!((r.status, r.body.as_str()), (200, r#"{"affected":1}"#));
+        assert_eq!(year(), format!(r#"[{{"year":{}}}]"#, 2024 + n));
+    }
+    for (params, spare) in [
+        ("[0, 1, 1]", 1),
+        ("[null, 1, 1]", 1),
+        ("[[[]], 1, 1]", 1),
+        (r#"[[], 1, 1, "memo"]"#, 4),
+        ("[[], 1, 1, {}]", 4),
+    ] {
+        let why = why(send(params));
+        let says = format!("given and the text does not name `${spare}`: in quotes");
+        assert!(why.contains(&says), "{params}: {why}");
+    }
+    let why = why(send("[[], 1]"));
+    assert!(why.contains("parameter $3 is not bound"), "{why}");
+    assert_eq!(year(), r#"[{"year":2026}]"#);
+}
+
+/// A native replica of 0.2.0 or 1.0.0-rc.1 sends one statement to `/query` with
+/// the list its app made, which its own release took whatever it held past the
+/// text's places. Told by the key a replica makes, it is held to what the text
+/// names and no more: refused, the write was put back on the device and lost.
+#[test]
+fn a_replica_s_statement_is_taken_with_the_list_its_app_made() {
+    let h = start(Config::default());
+    let send = |key: &str, query: &str, params: &str| {
+        let body = format!(r#"{{"query":"{query}","params":{params}}}"#);
+        let key = [("Idempotency-Key", key)];
+        call_with(h.port, "POST", "/query", Some(&body), &key)
+    };
+    let set = "set articles {year: year + $2} where id = $1";
+    for (n, params) in [
+        r#"[1, 1, "spare"]"#,
+        "[1, 1, null]",
+        "[1, 1, []]",
+        "[1, 1, 2, 3]",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("fennec-9b2f6c1e-0f7a-4b52-8a51-3f2d7c1e01{n:02}");
+        let r = send(&key, set, params);
+        assert_eq!((r.status, r.body.as_str()), (200, r#"{"affected":1}"#));
+        let row = get(h.port, "/articles?id=1&select=year").body;
+        assert_eq!(row, format!(r#"[{{"year":{}}}]"#, 2025 + n));
+    }
+    // Any other key's is counted, and none may miss a value.
+    let r = send("order-7", set, r#"[1, 1, "spare"]"#);
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(r.body.contains("the text does not name `$3`"), "{}", r.body);
+    let r = send("fennec-9b2f6c1e-0f7a-4b52-8a51-3f2d7c1e0199", set, "[1]");
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(r.body.contains("parameter $2 is not bound"), "{}", r.body);
 }
 
 /// A native replica, 0.2.0's and 1.0.0-rc.1's as today's, sends a text's `set`
