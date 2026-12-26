@@ -777,7 +777,10 @@ from the app's own database alike. A
 retry after a timeout cannot tell whether the write ran, so a write that
 must not run twice goes under an idempotency key: the second answer is the
 first one kept (<code>replayed</code>), and the key sent with another
-request is refused (422).</p>
+request is refused (422). A server keeps 64 KB of an answer: past them the
+second batch has no results and a <code>note</code> saying so, and a
+statement that asked for rows is an error whose <code>status</code> is 200,
+since the write landed; read the rows again.</p>
 
 <pre data-lang="swift">let accounts = try db.from("accounts")
 let done = try await db.batch([

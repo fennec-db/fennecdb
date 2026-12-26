@@ -545,6 +545,56 @@
             #expect(try await tasks.count() == 7)
         }
 
+        /// The server keeps 64 KB of an answer with its key, and past them a
+        /// note in its place: it was a write of no rows and a batch of no
+        /// results, nothing saying so.
+        @Test func aWriteSentAgainWhoseAnswerWasNotKeptSaysThatItLanded() async throws {
+            let s = try await Server("kept")
+            defer { s.stop() }
+            let db = Fennec.connect(url: s.url)
+            _ = try await db.run("create collection docs (n int, body text)")
+            let body = String(repeating: "x", count: 500)
+            let docs = Value.array((0..<200).map { ["n": .int($0), "body": .string(body)] as Value })
+            let isNote = { (s: String?) in
+                s?.hasPrefix("the first answer was 1") == true && s?.hasSuffix(" bytes, more than is kept") == true
+            }
+
+            let stmts: [(text: String, params: [Value])] = [("put docs {n: -1}", []), ("put docs $1 returning *", [docs])]
+            let first = try await db.batch(stmts, idempotencyKey: "load")
+            #expect(first.results.count == 2 && first.results[1].rows.count == 200)
+            #expect(!first.replayed && first.note == nil)
+            // A bulk load that never reads its answer goes on, told all the same.
+            let again = try await db.batch(stmts, idempotencyKey: "load")
+            #expect(again.results.isEmpty && again.replayed && again.seq == first.seq)
+            #expect(isNote(again.note), "\(again)")
+            #expect(try await db.from("docs").count() == 201)
+
+            // Asked for rows, a statement has none to give: an error whose
+            // words and status say that the write landed.
+            let words = "the write landed the first time, and its rows are not kept: "
+            let writes: [(String, (FennecRemote) async throws -> Int)] = [
+                ("run", { try await $0.run("set docs {n: 7} where true returning *").rows.count }),
+                ("the builder", { try await $0.from("docs").where("n", ">=", -1).updateReturning(["n": 8] as Value).count }),
+            ]
+            for (what, write) in writes {
+                let keyed = db.withIdempotencyKey(what)
+                #expect(try await write(keyed) == 201, "\(what)")
+                do {
+                    let n = try await write(keyed)
+                    Issue.record("\(what), sent again, answered \(n) rows")
+                } catch let e as FennecError {
+                    #expect(e.status == 200 && e.message.hasPrefix(words), "\(what): \(e)")
+                    #expect(isNote(String(e.message.dropFirst(words.count))), "\(what): \(e)")
+                }
+            }
+            #expect(try await db.from("docs").where("n", 8).count() == 201)
+            // One whose answer was kept is answered as it was.
+            for _ in 0..<2 {
+                let r = try await db.run("set docs {n: 1} where id = 1 returning n", params: [], idempotencyKey: "small")
+                #expect(r.rows.map { $0["n"]?.int } == [1])
+            }
+        }
+
         /// A NaN or an infinity is refused before a request is made, where
         /// `null` went in its place.
         @Test func connectSendsNoNumberJSONCannotCarry() async throws {

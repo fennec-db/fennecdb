@@ -163,7 +163,11 @@ class FennecRemote private constructor(
      * A copy whose writes -- [run], [batch] and the builder's -- carry [key]
      * as their `Idempotency-Key`: sent again after a timeout, a write is
      * answered as it was the first time and not made twice. One key a write:
-     * the same key with another request is refused (status 422).
+     * the same key with another request is refused (status 422). The server
+     * keeps an answer of 64 KB: past them a statement sent again throws, its
+     * [FennecException.status] 200 -- it landed, and the rows its `returning`
+     * asked for, or a call's, are to be read again -- and a batch has no
+     * results ([BatchAnswer.note]).
      *
      * ```kotlin
      * db.withIdempotencyKey(orderId).from("orders").insert(order)
@@ -214,7 +218,7 @@ class FennecRemote private constructor(
     /** [run], its parameters as a list. With [idempotencyKey] a write runs once however often it is sent. */
     suspend fun runList(text: String, params: List<Any?>, idempotencyKey: String? = null): Answer {
         val body = Json.write(mapOf("query" to text, "params" to params.map { Values.normalize(it) }))
-        return answer(posting("/query", "application/json", body, idempotencyKey).first)
+        return had(posting("/query", "application/json", body, idempotencyKey))
     }
 
     /** The rows a statement answers. */
@@ -314,10 +318,18 @@ class FennecRemote private constructor(
 
     /**
      * What [batch] answers: each statement's answer in order, the change the
-     * batch left the database at, and whether the answer is the one kept for
-     * its idempotency key ([replayed]) -- a replayed answer carries no [seq].
+     * batch left the database at, whether the answer is the one kept for its
+     * idempotency key ([replayed]), and [note]: the server's words where a
+     * batch sent again under its key landed the first time, and its answer
+     * was more than the 64 KB kept -- [results] is empty then, however many
+     * statements ran -- null otherwise.
      */
-    data class BatchAnswer(val results: List<Answer>, val seq: Long?, val replayed: Boolean)
+    data class BatchAnswer(
+        val results: List<Answer>,
+        val seq: Long?,
+        val replayed: Boolean,
+        val note: String? = null,
+    )
 
     /**
      * `POST /batch`: the statements in order under one write lock, as one
@@ -337,7 +349,7 @@ class FennecRemote private constructor(
         }
         val (v, seq, replayed) = posting("/batch", "application/x-ndjson", lines, idempotencyKey)
         val results = ((v as? Row)?.list("results") ?: emptyList()).map { answer(it ?: Row(emptyMap())) }
-        return BatchAnswer(results, seq, replayed)
+        return BatchAnswer(results, seq, replayed, if (replayed) note(v) else null)
     }
 
     /**
@@ -360,8 +372,25 @@ class FennecRemote private constructor(
 
     private fun send(text: String, params: List<Any?>, key: String?): Answer {
         val body = Json.write(mapOf("query" to text, "params" to params.map { Values.normalize(it) }))
-        return answer(post("/query", "application/json", body, key).first)
+        return had(post("/query", "application/json", body, key))
     }
+
+    /** A statement's answer. Asked for rows, a replayed one the server did not keep has none. */
+    private fun had(reply: Triple<Any, Long?, Boolean>): Answer {
+        val (v, _, replayed) = reply
+        if (replayed) {
+            note(v)?.let {
+                throw FennecException(
+                    FennecException.Code.IO, "the write landed the first time, and its rows are not kept: $it",
+                    status = 200,
+                )
+            }
+        }
+        return answer(v)
+    }
+
+    /** What the server kept in the place of an answer past its 64 KB, `{"idempotent": "..."}`: its words, or null. */
+    private fun note(v: Any): String? = (v as? Row)?.string("idempotent")
 
     /**
      * A POST's JSON answer, its `Fennec-Seq` and whether it was replayed; a

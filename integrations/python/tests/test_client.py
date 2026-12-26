@@ -1,12 +1,14 @@
 """The client alone: a statement, a batch, and a refusal with its status."""
 
+import asyncio
 import json
+import re
 import urllib.request
 
 import pytest
 
 from conftest import TOKEN, URL, fresh
-from fennecdb import Client, FennecError, expr, raw
+from fennecdb import AsyncClient, Client, FennecError, expr, raw
 
 
 def test_a_statement_and_a_batch(client):
@@ -301,6 +303,58 @@ def test_an_idempotency_key_makes_a_write_once(client):
             assert client.query(f"get {name} count") == [{"count": 4}]
         assert client.query(put, ["d"], idempotency_key=None) == {"affected": 1}
     finally:
+        client.query(f"drop collection if exists {name}")
+
+
+def _awaited(db):
+    """`db`'s calls, or an `AsyncClient`'s each run to its end on one loop."""
+    if isinstance(db, Client):
+        return db, lambda: None
+    loop = asyncio.new_event_loop()
+
+    class Awaited:
+        def __getattr__(self, name):
+            value = getattr(db, name)
+            if not callable(value):
+                return value
+            return lambda *a, **k: loop.run_until_complete(value(*a, **k))
+
+    return Awaited(), lambda: (loop.run_until_complete(db.close()), loop.close())
+
+
+@pytest.mark.parametrize("make", [Client, AsyncClient])
+def test_a_write_sent_again_whose_answer_was_not_kept_says_that_it_landed(client, make):
+    """The server keeps 64 KB of an answer with its key, and past them a note
+    in its place, which was a retry's answer as it stood: a dict of no rows
+    for a `returning`, and for a batch no `results` to look into."""
+    name = fresh("kept")
+    client.query(f"create collection {name} (n int, body text)")
+    db, close = _awaited(make(URL, TOKEN))
+    note = r"the first answer was \d{6} bytes, more than is kept"
+    try:
+        docs = [{"n": i, "body": "x" * 500} for i in range(200)]
+        stmts = [(f"put {name} {{n: -1}}", []), (f"put {name} $1 returning *", [docs])]
+        first = db.batch(stmts, idempotency_key=f"{name}-load")
+        assert (first["ok"], len(first["results"][1]["rows"]), "note" in first) == (2, 200, False)
+        seq = db.seq
+        # A bulk load that never reads its answer goes on, told all the same.
+        again = db.batch(stmts, idempotency_key=f"{name}-load")
+        assert (again["ok"], again["results"], db.replayed, db.seq) == (2, [], True, seq)
+        assert re.fullmatch(note, again["note"])
+        assert client.query(f"get {name} count") == [{"count": 201}]
+        # Asked for rows, a statement has none to give: an error whose words
+        # and status say that the write landed.
+        text = f"set {name} {{n: 7}} where true returning *"
+        assert len(db.query(text, idempotency_key=f"{name}-text")) == 201
+        with pytest.raises(FennecError, match=f"^the write landed the first time, and its rows are not kept: {note}$") as e:
+            db.query(text, idempotency_key=f"{name}-text")
+        assert e.value.status == 200 and db.replayed
+        assert client.query(f"get {name} where n = 7 count") == [{"count": 201}]
+        # One whose answer was kept is answered as it was.
+        for _ in range(2):
+            assert db.query(f"set {name} {{n: 1}} where id = 1 returning n", idempotency_key=f"{name}-small") == [{"n": 1}]
+    finally:
+        close()
         client.query(f"drop collection if exists {name}")
 
 

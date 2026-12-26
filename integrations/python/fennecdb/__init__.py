@@ -686,7 +686,10 @@ class Client(_Keyholder):
         """Runs one FennecQL statement. Values go in as `$1`, `$2`, ... and
         never into the text. With `after` -- a primary's `seq` -- a replica
         answers once it holds that write. With `idempotency_key` a write
-        runs once however often it is sent (`replayed`). With `wait` a
+        runs once however often it is sent (`replayed`), and is answered as
+        the first time; one whose answer was more than the 64 KB the server
+        keeps is a `FennecError` of `status` 200 then: it landed, and its
+        rows are to be read again. With `wait` a
         `set` or `del` that writes nothing is held at the server until it
         can, or that many seconds -- a claim waiting for a job. `read=True`
         says the statement only reads: on a client with `reads="nearest"`,
@@ -722,7 +725,9 @@ class Client(_Keyholder):
         error stays (`completed`). Answers `{"ok": n, "results": [...]}`,
         a statement's `{"affected": n}` or `{"rows": [...]}` each, and
         leaves the change it wrote at in `seq`. With `idempotency_key` it
-        lands once however often it is sent (`replayed`); a batch of reads
+        lands once however often it is sent (`replayed`), its `results`
+        those of the first time, or none and a `note` saying so where they
+        were more than the 64 KB the server keeps; a batch of reads
         alone takes no key. With `wait` one whose `set`s and `del`s write
         nothing is held until they can, as `query`'s; `read=True`, a batch
         of reads alone, goes near as `query`'s does."""
@@ -881,13 +886,13 @@ class Client(_Keyholder):
             near = False
             status, got, raw = self._send("POST", self._base + path, body, headers, timeout, twice)
         if 200 <= status < 300:
-            # A replayed batch's answer carries no `Fennec-Seq`: `seq` stays
-            # where the last write that sent one left it. A read near's
-            # answer may be a replica's: it moves nothing.
+            # A read near's answer may be a replica's: it moves nothing.
             seq = got.get("Fennec-Seq")
             if seq is not None and not near:
                 self._shared.answered(int(seq), got.get("Fennec-History"))
-            self._shared.replayed = got.get("Idempotent-Replayed") == "true"
+            self._shared.replayed = replayed = got.get("Idempotent-Replayed") == "true"
+            if replayed:
+                return _kept(path, body, _answer(status, raw))
         # An answer that is no error: a schema's plan, refused (409).
         if status == accept and (plan := _refused_plan(raw)):
             return plan
@@ -1130,6 +1135,19 @@ def _faceted(answer: Any) -> Any:
     if isinstance(answer, dict) and "rows" in answer and isinstance(answer["rows"], list):
         return _rows(answer)
     return answer
+
+
+def _kept(path: str, body: bytes, answer: Any) -> Any:
+    """A replayed answer, or what stands for one of more than the 64 KB the
+    server keeps with a key, which it says in a note (`idempotent`). A batch
+    is handed the note beside no results, all it was sent having run: a bulk
+    load reads none. A statement was asked for rows, and there are none to
+    give: an error that says the write landed, of the status it had."""
+    if not isinstance(answer, dict) or not isinstance(note := answer.get("idempotent"), str):
+        return answer
+    if path == "/batch":
+        return {"ok": body.count(b"\n") + 1, "results": [], "note": note}
+    raise FennecError(f"the write landed the first time, and its rows are not kept: {note}", 200)
 
 
 def _refused_plan(raw: bytes) -> dict | None:
@@ -1393,7 +1411,9 @@ class AsyncClient(_Keyholder):
                         if 200 <= status < 300:
                             if "fennec-seq" in headers and not near:
                                 self._s.answered(int(headers["fennec-seq"]), headers.get("fennec-history"))
-                            self._s.replayed = headers.get("idempotent-replayed") == "true"
+                            self._s.replayed = replayed = headers.get("idempotent-replayed") == "true"
+                            if replayed:
+                                return _kept(path, body, _answer(status, raw))
                         return _answer(status, raw)
                 except (TimeoutError, asyncio.TimeoutError):
                     # The client's own, as `Client._send`'s: never again.

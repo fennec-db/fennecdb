@@ -671,6 +671,12 @@ export interface BatchResult {
   history: string | null;
   /** Whether the answer is the one kept for its `idempotencyKey`. */
   replayed: boolean;
+  /**
+   * The server's words where a batch sent again under its key landed the
+   * first time, and its answer was more than the 64 KB kept: `results` is
+   * empty then, however many statements ran. Absent otherwise.
+   */
+  note?: string;
 }
 
 /**
@@ -1463,7 +1469,9 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * its `idempotencyKey`. A read sent near (`{ read: true }` on a client
    * reading near) answers `seq` too: where the copy that answered stood as
    * it read -- maybe a read replica behind home -- which moves nothing of
-   * the client's.
+   * the client's. A write sent again under its key whose first answer was
+   * more than the 64 KB the server keeps throws, its `status` 200: it
+   * landed, and the rows it answered are to be read again.
    */
   run(sql: string, params?: unknown[], opts?: RunOptions): Promise<any>;
   rows(sql: string, params?: unknown[]): Promise<any[]>;
@@ -1498,7 +1506,8 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * `POST /batch`: the statements in order as one block -- every write
    * lands or none does -- and each one's answer. A statement that stops
    * it throws a `FennecError` with its place (`at`) and the refusal's
-   * `status`: 412 for a `require` not met.
+   * `status`: 412 for a `require` not met. One sent again under its key whose
+   * first answer the server did not keep has none, and says so (`note`).
    */
   batch(statements: readonly BatchStatement[], opts?: RunOptions): Promise<BatchResult>;
   /**

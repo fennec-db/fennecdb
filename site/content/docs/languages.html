@@ -579,6 +579,16 @@ back no error, so there it is every request's, with nothing sent. A letter
 outside ASCII goes from Python and Go in UTF-8, as the server reads it; the
 HTTP clients of the other five cannot send one, so they refuse it.</p>
 
+<p id="kept-answer">A write sent again under its idempotency key is answered
+as it was the first time, up to the 64 KB of an answer a server keeps
+(<a href="http.html#idempotency">Retrying a write</a>). Past them every SDK
+says that the write landed and that its answer is gone. A batch has no
+results and a note in the server's words, <code>out["note"]</code> in
+Python, <code>Note</code> in Go and .NET and <code>note</code> in the other
+four, so a bulk load that reads no answer goes on. A statement that asked
+for rows, with <code>returning</code> or as a call, is an error whose status
+is 200: read the rows again.</p>
+
 <h2 id="builder">The builder</h2>
 
 <p>Python, JavaScript, Go, .NET, Swift, Kotlin and Dart each have a query

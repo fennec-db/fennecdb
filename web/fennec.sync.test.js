@@ -4526,6 +4526,54 @@ test('a batch over HTTP lands whole, once a key, and names the statement that st
   }
 });
 
+// The server keeps 64 KB of an answer with its key: past them a retry is
+// answered by a note in its place. `batch` made empty results of it in
+// silence, so `results[1].rows` broke on the retry alone, and `run` handed
+// the note on, an answer of neither rows nor a count.
+test('a write sent again whose first answer was past the 64 KB kept says that it landed', { skip: bin ? false : 'no fennec-server binary (cargo build)', concurrency: false }, async () => {
+  const s = await server();
+  const db = client.connect(s.url);
+  const docs = Array.from({ length: 200 }, (_, i) => ({ n: i, body: 'x'.repeat(500) }));
+  const note = /^the first answer was \d{6} bytes, more than is kept$/;
+  try {
+    await db.run('create collection docs (n int, body text)');
+    const insert = db.from('docs').toInsert(docs, { returning: true });
+    const batch = () => db.batch([db.from('docs').toInsert({ n: -1 }), insert], { idempotencyKey: 'load' });
+    const first = await batch();
+    assert.deepEqual([first.results.length, first.results[1].rows.length, first.replayed, 'note' in first], [2, 200, false, false]);
+    // A bulk load that never reads its answer goes on, told all the same.
+    const again = await batch();
+    assert.deepEqual([again.results, again.replayed, again.seq], [[], true, first.seq]);
+    assert.match(again.note, note);
+    assert.equal(await db.from('docs').count(), 201);
+
+    // Asked for rows, a statement has none to give: an error, and its words
+    // and its status say that the write landed.
+    await db.run('create statement loaded($n int) public scans as begin set docs {n: 0} where n = $n; get docs select n, body end');
+    const writes = {
+      text: () => db.run('set docs {n: 7} where true returning *', [], { idempotencyKey: 'text' }),
+      builder: () => db.from('docs').where('n', 7).update({ n: 8 }, { returning: true, idempotencyKey: 'builder' }),
+      call: () => db.call('loaded', { n: 8 }, { idempotencyKey: 'call' }),
+    };
+    for (const [name, write] of Object.entries(writes)) {
+      const got = await write();
+      assert.equal((got.rows ?? got).length, 201, name);
+      const e = await write().catch((e) => e);
+      assert.ok(e instanceof client.FennecError, name);
+      assert.equal(e.status, 200, name);
+      const [, said] = /^the write landed the first time, and its rows are not kept: (.*)$/.exec(e.message);
+      assert.match(said, note, name);
+    }
+    assert.equal(await db.from('docs').where('n', 0).count(), 201, 'each landed, once');
+    // One whose answer was kept is answered as it was.
+    const small = () => db.run('set docs {n: 1} where id = 1 returning n', [], { idempotencyKey: 'small' });
+    assert.deepEqual((await small()).rows, [{ n: 1 }]);
+    assert.deepEqual((await small()).rows, [{ n: 1 }]);
+  } finally {
+    s.close();
+  }
+});
+
 // A statement bound to a write that refuses it is named in the error, to
 // the server's token: `binding` beside the guard's `reason`, a lone
 // statement's and a batch's, and none where no binding refused.

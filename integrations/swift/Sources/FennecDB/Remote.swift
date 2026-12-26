@@ -177,6 +177,10 @@ public final class FennecRemote: @unchecked Sendable {
     /// `key` as their `Idempotency-Key`: sent again after a timeout, a write
     /// is answered as it was the first time and not made twice. One key a
     /// write: the same key with another request is refused (status 422).
+    /// The server keeps an answer of 64 KB: past them a statement sent again
+    /// throws, its `status` 200 -- it landed, and the rows its `returning`
+    /// asked for, or a call's, are to be read again -- and a batch has no
+    /// results (`BatchAnswer.note`).
     ///
     ///     try await db.withIdempotencyKey(orderID).from("orders").insert(order)
     public func withIdempotencyKey(_ key: String) -> FennecRemote {
@@ -218,9 +222,15 @@ public final class FennecRemote: @unchecked Sendable {
     /// `run`, its parameters as values. With `idempotencyKey` a write runs
     /// once however often it is sent.
     public func run(_ text: String, params: [Value], idempotencyKey: String? = nil) async throws -> Answer {
-        let (v, _, _) = try await post(
+        let (v, _, replayed) = try await post(
             "/query", type: "application/json", body: Data(try FennecRemote.statement(text, params).utf8),
             key: idempotencyKey)
+        // Asked for rows, a replayed answer the server did not keep has none.
+        if replayed, let note = v["idempotent"]?.string {
+            throw FennecError(
+                code: .io, message: "the write landed the first time, and its rows are not kept: \(note)", status: 200,
+                at: nil, completed: nil)
+        }
         return FennecRemote.answer(v)
     }
 
@@ -231,12 +241,16 @@ public final class FennecRemote: @unchecked Sendable {
 
     /// What `batch` answers: each statement's answer in order, the change
     /// the batch left the database at, and whether the answer is the one
-    /// kept for its idempotency key (`replayed`) -- a replayed answer
-    /// carries no `seq`.
+    /// kept for its idempotency key (`replayed`).
     public struct BatchAnswer: Sendable, Equatable {
         public let results: [Answer]
         public let seq: Int?
         public let replayed: Bool
+        /// The server's words where a batch sent again under its key landed
+        /// the first time, and its answer was more than the 64 KB kept:
+        /// `results` is empty then, however many statements ran. nil
+        /// otherwise.
+        public let note: String?
     }
 
     /// `POST /batch`: the statements in order under one write lock, as one
@@ -257,7 +271,8 @@ public final class FennecRemote: @unchecked Sendable {
             "/batch", type: "application/x-ndjson", body: Data(lines.joined(separator: "\n").utf8),
             key: idempotencyKey)
         let results = (v["results"]?.array ?? []).map(FennecRemote.answer)
-        return BatchAnswer(results: results, seq: seq, replayed: replayed)
+        return BatchAnswer(
+            results: results, seq: seq, replayed: replayed, note: replayed ? v["idempotent"]?.string : nil)
     }
 
     /// A POST's JSON answer, its `Fennec-Seq` and whether it was replayed;

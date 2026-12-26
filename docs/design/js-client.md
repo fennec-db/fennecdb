@@ -124,7 +124,20 @@ throws `FennecError` with `at`, `status` and `completed`; `run` takes a key,
 `withIdempotencyKey` makes a copy sharing `seq`, and every SDK has the same
 (Go's `Error.At`, .NET's `FennecException.At`, Python's `idempotency_key=`,
 the Swift, Kotlin and Dart remotes' `batch`). A replayed answer carries the
-database's change as its `Fennec-Seq`, which holds the write. `Rows<P, {}>`
+database's change as its `Fennec-Seq`, which holds the write. One whose
+first was past the 64 KB a server keeps is a note in its place
+(`{"idempotent": "the first answer was N bytes, more than is kept"}`,
+fennec-http's `idempotent.rs`), and each SDK told it as an answer:
+JavaScript's and Go's `batch` as no results, .NET's as a
+`KeyNotFoundException` for the `ok` it lacks, a `returning` as one row
+holding the note (Python, Go, .NET) or as no rows. So a caller reading
+`results[1].rows` broke on the retry alone, the one time nobody tests.
+Every SDK's batch hands the note over now, `note` beside its empty results
+-- a bulk load reads no answer, and one that landed must not fail for one --
+and a statement's is an error of status 200 whose words say that the write
+landed, since the rows it was sent for are not there. Read where the answer
+says it is a replay (`Idempotent-Replayed`), so no other answer is looked
+at. `Rows<P, {}>`
 carries `facets?: Facets`: a `let` keeps its declared type, so a facet
 asked after it was lost to the type. The client grew 6 -> 7.4 KB brotli in
 an app's bundle. `FennecHttp` calls `fetch` on its

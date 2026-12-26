@@ -16,6 +16,10 @@ Fixed:
   letter outside ASCII, throws a `FennecException` of `FennecCode.misuse`
   where it is given, which names the token and never shows it; a
   `tokenProvider`'s is an ask that failed.
+- A write sent again under its idempotency key whose first answer was more
+  than the 64 KB the server keeps says so: a `batch` in `BatchAnswer.note`,
+  beside its empty results, and a statement by an exception whose `status`
+  is 200, as it landed and its rows are not kept. Both were silent.
 
 ## 1.0.0-rc.1
 

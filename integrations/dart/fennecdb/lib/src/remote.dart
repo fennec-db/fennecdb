@@ -9,14 +9,18 @@ import 'values.dart';
 
 /// What [FennecRemote.batch] answers: each statement's answer in order, the
 /// change the batch left the database at, and whether the answer is the one
-/// kept for its idempotency key ([replayed]) -- a replayed answer carries
-/// no [seq].
+/// kept for its idempotency key ([replayed]).
 class BatchAnswer {
   final List<Answer> results;
   final int? seq;
   final bool replayed;
 
-  const BatchAnswer(this.results, this.seq, this.replayed);
+  /// The server's words where a batch sent again under its key landed the
+  /// first time, and its answer was more than the 64 KB kept: [results] is
+  /// empty then, however many statements ran. Null otherwise.
+  final String? note;
+
+  const BatchAnswer(this.results, this.seq, this.replayed, {this.note});
 }
 
 /// Where a connection's reads go. [home], the default: every request to the
@@ -241,8 +245,12 @@ class FennecRemote {
   /// A copy whose writes -- [run], [batch] and the builder's -- carry [key]
   /// as their `Idempotency-Key`: sent again after a timeout, a write is
   /// answered as it was the first time and not made twice. One key a write:
-  /// the same key with another request is refused (status 422). It shares
-  /// this connection's token, `seq` and connections.
+  /// the same key with another request is refused (status 422). The server
+  /// keeps an answer of 64 KB: past them a statement sent again throws, its
+  /// [FennecException.status] 200 -- it landed, and the rows its `returning`
+  /// asked for, or a call's, are to be read again -- and a batch has no
+  /// results ([BatchAnswer.note]). It shares this connection's token, `seq`
+  /// and connections.
   ///
   /// ```dart
   /// await db.withIdempotencyKey(orderId).from('orders').insert(order);
@@ -299,8 +307,14 @@ class FennecRemote {
   /// one write is [withIdempotencyKey]'s: Dart takes no named parameter
   /// beside the optional [params].
   Future<Answer> run(String text, [List<Object?> params = const []]) async {
-    final (v, _, _) = await _post(
+    final (v, _, replayed) = await _post(
         '/query', 'application/json', writeJson({'query': text, 'params': params.map(normalize).toList()}), null);
+    // Asked for rows, a replayed answer the server did not keep has none.
+    if (replayed && v is Map && v['idempotent'] is String) {
+      throw FennecException.http(
+          FennecCode.io, 'the write landed the first time, and its rows are not kept: ${v['idempotent']}',
+          status: 200);
+    }
     return _answer(v);
   }
 
@@ -320,7 +334,8 @@ class FennecRemote {
     ];
     final (v, seq, replayed) = await _post('/batch', 'application/x-ndjson', lines.join('\n'), idempotencyKey);
     final results = v is Map && v['results'] is List ? (v['results'] as List).map(_answer).toList() : <Answer>[];
-    return BatchAnswer(results, seq, replayed);
+    final note = replayed && v is Map ? v['idempotent'] : null;
+    return BatchAnswer(results, seq, replayed, note: note is String ? note : null);
   }
 
   /// A POST's JSON answer, its `Fennec-Seq` and whether it was replayed; a

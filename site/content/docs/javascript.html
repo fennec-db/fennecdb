@@ -265,6 +265,12 @@ const stop = db.live(stock.select('available').where('sku', 'TENT-1'), (rows) =>
     one, as an unset variable gives it, and the <code>false</code> of
     <code>ready &amp;&amp; key</code> are refused: sent bare, the write was
     made at every try.</li>
+  <li><b>A server keeps 64 KB of an answer with its key.</b> Past them a
+    <code>batch</code> sent again has no <code>results</code> and a
+    <code>note</code> saying so, and a <code>run</code>, a <code>call</code>
+    or a builder's write that asked for rows throws a
+    <code>FennecError</code> whose <code>status</code> is 200: the write
+    landed the first time, and its rows are to be read again.</li>
   <li><b>A write answers where it left the database,</b>
     <code>seq</code>, and the client keeps the last as <code>db.seq</code>.</li>
   <li><b>A request goes again only where that is safe.</b> One the server

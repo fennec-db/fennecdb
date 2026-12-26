@@ -160,6 +160,10 @@ export class FennecHttp {
    * `{ after: { seq, history } }`: a read answered from no earlier than
    * that position -- one another client's write answered, handed here --
    * home or near (`Fennec-After`, `Fennec-History`).
+   *
+   * A write sent again under its key whose first answer was more than the
+   * 64 KB the server keeps throws, its `status` 200: it landed, and the rows
+   * its `returning` asked for, or a call's, are to be read again.
    */
   async run(sql, params = [], opts = {}) {
     // The builder's own reads say theirs, by a mark no caller has.
@@ -178,6 +182,10 @@ export class FennecHttp {
     // A list of rows is the answer, whatever a later server says beside it.
     if (typeof body?.affected === 'number' && !Array.isArray(body.rows)) {
       return { kind: 'affected', count: body.affected, seq, history, replayed };
+    }
+    // The server's note in the place of an answer it did not keep.
+    if (replayed && body?.idempotent) {
+      throw refused({ status: 200 }, null, `the write landed the first time, and its rows are not kept: ${body.idempotent}`);
     }
     return body;
   }
@@ -225,7 +233,8 @@ export class FennecHttp {
    * and `replayed`: a reader elsewhere handed `{ seq, history }` reads
    * after the batch with `{ after }`. With `{ idempotencyKey }` a retry
    * after a timeout is answered as the first try was and writes nothing
-   * twice.
+   * twice; where the first answer was more than the 64 KB the server keeps,
+   * `results` is empty and `note` says so in its words.
    *
    * A statement that stops it throws a `FennecError` whose `at` is that
    * statement's place (from 0), `status` the refusal's kind -- 412 a
@@ -253,7 +262,10 @@ export class FennecHttp {
       [],
       { ...opts, read: opts.read ?? built, [BUILT]: built },
     );
-    return { results: body?.results ?? [], seq, history, replayed };
+    const got = { results: body?.results ?? [], seq, history, replayed };
+    // Said nothing, `results[1].rows` broke on the retry alone.
+    if (replayed && body?.idempotent) got.note = body.idempotent;
+    return got;
   }
 
   /**

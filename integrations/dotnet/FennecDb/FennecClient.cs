@@ -188,7 +188,10 @@ public sealed partial class FennecClient : IDisposable
 
     /// <summary>A copy whose writes carry the key: sent again after a timeout, a write is answered as the first
     /// time and not made twice (<see cref="ExecResult.Replayed"/>). One key per write; the same key with another
-    /// request is a 422, and an empty one a 400.</summary>
+    /// request is a 422, and an empty one a 400. The server keeps an answer of 64 KB: past them a statement sent
+    /// again is a <see cref="FennecException"/> whose <see cref="FennecException.Status"/> is 200 -- it landed, and
+    /// the rows its <c>returning</c> asked for, or a call's, are to be read again -- and a batch has no results
+    /// (<see cref="BatchResult.Note"/>).</summary>
     public FennecClient WithIdempotencyKey(string key) => new(this, _after, key, _wait, _read);
 
     /// <summary>A copy whose <c>set</c> and <c>del</c> statements -- <see cref="ExecAsync"/>, a batch's, the
@@ -330,21 +333,38 @@ public sealed partial class FennecClient : IDisposable
         IEnumerable<Statement> statements, CancellationToken cancellationToken = default)
     {
         using var buf = new MemoryStream();
-        var first = true;
+        var sent = 0;
         foreach (var s in statements)
         {
-            if (!first) buf.WriteByte((byte)'\n');
-            first = false;
+            if (sent++ > 0) buf.WriteByte((byte)'\n');
             Params.WriteBody(buf, s.Query, s.Parameters);
         }
         var (body, head) = await SendAsync(HttpMethod.Post, "/batch", "application/x-ndjson", buf.ToArray(),
             TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(body);
         var r = doc.RootElement;
+        // No `ok` beside the note, and none needed: every statement ran.
+        if (head.Replayed && Note(r) is { } note)
+            return new BatchResult(sent, [], head.Seq, true) { Note = note };
         var results = r.TryGetProperty("results", out var rs)
             ? rs.EnumerateArray().Select(e => e.Clone()).ToList()
             : new List<JsonElement>();
         return new BatchResult(r.GetProperty("ok").GetInt32(), results, head.Seq, head.Replayed);
+    }
+
+    // What the server kept in the place of an answer past its 64 KB, `{"idempotent": "the first answer was ..."}`:
+    // its words, or null for an answer.
+    static string? Note(JsonElement body) =>
+        body.ValueKind == JsonValueKind.Object && body.TryGetProperty("idempotent"u8, out var n)
+        && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
+
+    // A statement's: asked for rows, there are none to give. A list is the rows.
+    static void HaveRows(byte[] raw)
+    {
+        if (raw is not [(byte)'{', ..]) return;
+        using var doc = JsonDocument.Parse(raw);
+        if (Note(doc.RootElement) is { } note)
+            throw new FennecException(200, "the write landed the first time, and its rows are not kept: " + note);
     }
 
     /// <summary>
@@ -608,7 +628,9 @@ public sealed partial class FennecClient : IDisposable
             if (!near) _seq.Note(n, Header(res, "Fennec-History"));
         }
         long? next = Header(res, "Fennec-Next") is { } x && long.TryParse(x, out var m) ? m : null;
-        return (raw, new Head(seq, Header(res, "Idempotent-Replayed") == "true", next));
+        var replayed = Header(res, "Idempotent-Replayed") == "true";
+        if (replayed && path == "/query") HaveRows(raw);
+        return (raw, new Head(seq, replayed, next));
     }
 
     // Whether an answer is a 504 to a request near sent after the client's position: no copy the router reached
