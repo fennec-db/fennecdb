@@ -225,10 +225,11 @@ get orders order case when customer = "bo" then 0 else 1 end asc, id asc
     (<a href="/docs/geo#nearest">Nearest first</a>).</li>
   <li><b>A key reads the row.</b> A value alone and an expression that names
     no field, <code>order 1 + 1</code>, <code>order lower('x')</code>, are the
-    same in every row and order nothing: refused, where <code>del jobs order 1
-    desc limit 1</code> would delete the row of the lowest <code>id</code>.
-    After <code>by</code> a whole number is an item of the
-    <code>select</code>'s list, <code>order by 2 desc</code> its second.</li>
+    same in every row and order nothing: refused, where
+    <code>del jobs order 1 desc limit 1</code> would delete the row of the
+    lowest <code>id</code>. After <code>by</code> a whole number is an item of
+    the <code>select</code>'s list, <code>order by 2 desc</code> its
+    second.</li>
   <li><b>Not in every place an order goes:</b> over groups a key names a
     column of the list (give the expression a name with <code>as</code>);
     a <code>lookup</code> level orders its children by fields; a key holds

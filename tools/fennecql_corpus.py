@@ -284,7 +284,6 @@ ACCEPTED = [
     {"text": "select a, b from t order 2", "base": ["ok ca4f9680e59502d09", "ok ca4f9680e59502d09", "-"], "head": ["err", "err", "-"], "pr": "#PR", "why": "a number with no `by` as a key, the same in every row, ordered nothing: refused now, naming `by` where the list has such an item"},
     {"text": "get t select count(*) as n order 1", "base": ["ok c94f43fb7cc34e70e", "ok c94f43fb7cc34e70e", "-"], "head": ["err", "err", "-"], "pr": "#PR", "why": "a number with no `by` as a key, the same in every row, ordered nothing: refused now, naming `by` where the list has such an item"},
     {"text": "del jobs order 1 desc limit 1", "base": ["ok c281cd0e771027400", "ok c281cd0e771027400", "-"], "head": ["err", "err", "-"], "pr": "#PR", "why": "a number with no `by` as a key, the same in every row, ordered nothing: refused now, naming `by` where the list has such an item"},
-    {"text": "del jobs order 1\n    desc limit 1", "base": ["ok c281cd0e771027400", "ok c281cd0e771027400", "-"], "head": ["err", "err", "-"], "pr": "#PR", "why": "a number with no `by` as a key, the same in every row, ordered nothing: refused now, naming `by` where the list has such an item"},
     {"text": "get tw order 1 + 1 limit 3", "base": ["ok cae67ced4bdd121af", "ok cae67ced4bdd121af", "-"], "head": ["err", "err", "-"], "pr": "#PR", "why": "an expression that reads no field as a key, the same in every row, ordered nothing: refused now"},
 ]
 
