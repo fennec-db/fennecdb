@@ -1441,7 +1441,10 @@ class AsyncClient:
                         break
                     parts.append(await _exactly(reader, size + 2, idle))
                 idle.tick()
-                await reader.readuntil(b"\r\n")
+                # Up to the empty line: a trailer's, one read alone, left the
+                # rest for the next request's answer, which had run.
+                while await reader.readuntil(b"\r\n") != b"\r\n":
+                    idle.tick()
                 raw = b"".join(p[:-2] for p in parts)
             else:
                 parts = []

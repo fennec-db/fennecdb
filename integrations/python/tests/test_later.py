@@ -93,3 +93,30 @@ def test_a_refused_apply_naming_no_difference_is_a_refusal_as_any_other(body):
 def test_a_refused_apply_naming_its_differences_is_the_plan_whatever_stands_beside(beside):
     e = _applied({**PLAN, **beside})
     assert isinstance(e, SchemaError) and e.refusals == REFUSALS
+
+
+@pytest.mark.parametrize("trailer", [b"", b"X-Rows: 2\r\n", b"X-Rows: 2\r\nX-Took: 3\r\n"])
+def test_an_answer_in_chunks_is_read_past_its_trailer(trailer):
+    """The async client read one line after the last chunk, so what was left
+    of a trailer was the next request's status line: a request the server had
+    run raised. The server frames its answers by their length; a proxy before
+    it may not."""
+    rows = b'[{"n": 1}, {"n": 2}]'
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+    pieces = b"".join(b"%x\r\n%s\r\n" % (len(p), p) for p in (rows[:7], rows[7:]))
+    plan = [head + pieces + b"0\r\n" + trailer + b"\r\n", (200, [{"n": 3}], {})]
+    server = Server(*plan)
+    try:
+        db = Client(server.url)
+        assert [db.query("get t"), db.query("get t")] == [ROWS, [{"n": 3}]]
+        db.close()
+
+        async def go():
+            async with AsyncClient(server.url) as db:
+                assert [await db.query("get t"), await db.query("get t")] == [ROWS, [{"n": 3}]]
+
+        server.plan += plan
+        asyncio.run(go())
+        assert len(server.seen) == 4
+    finally:
+        server.close()
