@@ -195,7 +195,7 @@ fn a_require_s_reason_comes_back_in_the_412_beside_at() {
     );
     // The transfer, each guard saying why: it stops at the credit, puts
     // the debit back, and names the credit and its reason.
-    let p = r#"["a0","ghost",10,1]"#;
+    let p = r#"["a0","ghost",10]"#;
     let batch = [
         line(
             "set accounts {balance: balance - $3} where name = $1 and balance >= $3 require 1 \

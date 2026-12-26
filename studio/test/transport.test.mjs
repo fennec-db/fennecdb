@@ -157,6 +157,52 @@ test('batches: each answer, and the statement that stops one', { skip }, async (
   assert.equal(compacted.json.completed, 2);
 });
 
+test('batches: a value no line names is refused alike, naming the line and the place', { skip }, async () => {
+  await q('create collection t (k text @unique, v int, tags [float])');
+  const two = [{ k: 'a' }, { k: 'b' }];
+  const [set, del] = ['set t {v: $2} where k = $1', 'del t where k = $1'];
+  for (const [at, place, ...lines] of [
+    // The list one `[ ]` short, alone and behind another line.
+    [0, 2, ['insert t $1', two]],
+    [1, 2, ['get t count'], ['  PUT t $1 if absent', two]],
+    [0, 1, ["del t where k != '$1'", ['a']]],
+    [0, 1, ["del t where k != '$1' and v > $2", ['a', 0]]],
+    [0, 3, ['insert t {k: $1, v: $2}', ['a', 1, 2, 3]]],
+    // Named by a line of another list, of a longer one, and by none of its own.
+    [1, 2, [set, ['a', 1]], [del, ['a', 2]]],
+    [0, 2, [del, ['a', 1]], [set, ['a', 1, []]]],
+    [0, 2, [del, ['a', { x: [0.1, null] }]], [set, ['a', { x: [0.1, false] }]]],
+    [0, 2, [del, ['a', 1]], [del, ['a', 1]]],
+    // Values of nothing that are no empty list.
+    [0, 1, ['set t {v: $2} where k = "a"', [{}, 1]]],
+    [0, 1, ['set t {v: $2} where k = "a"', [null, 1]]],
+    // A batch holding a compact: none of its lines landed.
+    [2, 2, ['insert t {k: $1}', ['c']], ['compact'], [del, ['a', 1]]],
+  ]) {
+    const { status, json } = await batch(...lines);
+    assert.deepEqual([status, json.completed, json.at], [400, 0, at], JSON.stringify(lines));
+    assert.match(json.error, new RegExp(`^query error: batch line ${at + 1}: \\d parameters? w.* given and the text does not name \`\\$${place}\`, nor does another line handed an equal list: `));
+  }
+  assert.deepEqual((await q('get t count')).json, [{ count: 0 }]);
+  // One too few is told first, wherever it is.
+  assert.match((await batch([del, ['a', 1]], [set, ['a']])).json.error, /^query error: parameter \$2 is not bound$/);
+  // One list handed to every line, whatever it holds, and an empty one no line names.
+  const list = ['a', 1, [0.1, 2, 16777217], { x: [1, { y: null }] }];
+  for (const lines of [
+    [['insert t {k: $1, v: $2, tags: $3}', list], ['get t where v = $4 count', list], ['get t where k = $1 count', list]],
+    [['set t {v: $3} where k = $2', [[], 'a', 2]], ['get t select k, v, tags']],
+    [['compact'], ['get t where k = $1 count', ['a', 2]], ['get t where v = $2 count', ['a', 2]]],
+  ]) {
+    // Again, its lists of numbers read as their texts were asked them.
+    for (let i = 0; i < 2; i++) {
+      const { status, json } = await batch(...lines);
+      assert.equal(status, 200, JSON.stringify(json));
+      await q('del t where v = 1');
+    }
+    await q('put t {k: "a", v: 5} if absent');
+  }
+});
+
 test('the schema: described, as FennecQL, and the plan of a change', { skip }, async () => {
   const described = (await same('GET', '/_schema')).json;
   assert.ok(described.collections.some((c) => c.name === 'docs'));

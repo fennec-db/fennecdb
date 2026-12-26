@@ -857,6 +857,12 @@ fn fennecql(data: &[u8]) {
         let walked = read.iter().map(Statement::max_param).max().unwrap_or(0);
         assert!(walked.min(u32::MAX as usize) <= named.highest as usize);
         assert!(named.run <= named.highest);
+        // Those a server keeps beside the text are its tokens' too.
+        let mut first = 0u32;
+        for i in fennec_ql::places(&text, &read).expect("a text that parsed") {
+            first |= u32::try_from(i).map_or(0, |i| 1u32.checked_shl(i).unwrap_or(0));
+        }
+        assert_eq!(first, named.first);
     }
     // A query string's lists, each read from its first token as no
     // statement is: a `>` there was read at the place before 0

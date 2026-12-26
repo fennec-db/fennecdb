@@ -29,6 +29,8 @@ struct Server {
     refuse: Option<(u16, String)>,
     /// Writes executed: a write sent twice under one key counts once.
     runs: usize,
+    /// The body of each write asked for, sent again or not.
+    bodies: Vec<String>,
     streams: Vec<(u64, String, u64)>,
 }
 
@@ -51,6 +53,7 @@ impl Server {
             keys: HashMap::new(),
             refuse: None,
             runs: 0,
+            bodies: Vec::new(),
             streams: Vec::new(),
         }
     }
@@ -84,7 +87,8 @@ impl Server {
     }
 
     /// A line's parameters are counted as fennec-http counts them: `/query`'s
-    /// list is its text's own, and a `/batch`'s may be shared.
+    /// list is its text's own, and a line of a replica's `/batch` may be
+    /// handed what no line names (`fennec_http::idempotent::a_replicas`).
     fn statement(path: &str, line: &str) -> Result<(Statement, Vec<Value>)> {
         let obj = json::parse_object_listing(line, "params")?;
         let get = |k: &str| obj.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
@@ -105,6 +109,7 @@ impl Server {
 
     /// `POST /query` and `/batch`, a block each, under their key.
     fn post(&mut self, path: &str, key: Option<&str>, body: &str) -> (u16, u64, String) {
+        self.bodies.push(body.to_string());
         if let Some(k) = key {
             if let Some((s, q, b)) = self.keys.get(k) {
                 return (*s, *q, b.clone());
@@ -376,8 +381,10 @@ impl World {
                 let (status, seq, body) = match text(get("method")).as_str() {
                     "GET" => (200, 0, self.server.collections()),
                     _ => {
+                        // A replica's own, by which a server knows its batch.
                         let key = header("idempotency-key");
-                        assert!(key.is_some(), "a write goes with a key");
+                        let own = key.as_deref().is_some_and(|k| k.starts_with("fennec-"));
+                        assert!(own, "a write goes with a replica's key: {key:?}");
                         self.server.post(&path, key.as_deref(), &text(get("body")))
                     }
                 };
@@ -839,6 +846,49 @@ fn a_write_of_no_documents_sends_nothing() {
     assert!(w.refused.is_empty(), "{:?}", w.refused);
     let row = w.server.rows("get tasks select title where id = 1");
     assert_eq!(row[0].values, [Value::Text("v".into())]);
+}
+
+/// A text of an insert and a `set` goes a line each: the insert with a list
+/// made of its documents, the `set` with the text's whole list, which no line
+/// names all of. A server takes it by the replica's key alone
+/// (`fennec_http::idempotent::a_replicas`), 0.2.0's replicas sending the same.
+#[test]
+fn a_set_goes_with_its_text_s_whole_list() {
+    let mut w = World::new();
+    let both = "insert tasks {key: $1, title: $2, status: 'open'}; \
+                set tasks {priority: priority + $4} where id = $3";
+    w.write(both, r#"["k", "new", 1, 10]"#).unwrap();
+    assert!(w.refused.is_empty(), "{:?}", w.refused);
+    let row = w.server.rows("get tasks select priority where id = 1");
+    assert_eq!(row[0].values, [Value::Int(11)]);
+    assert_eq!(w.server.rows("get tasks where title = 'new'").len(), 1);
+    let sent: Vec<&str> = w.server.bodies.last().unwrap().lines().collect();
+    assert_eq!(
+        sent,
+        [
+            r#"{"query":"insert tasks {key: $1, title: $2, status: $3}","params":["k","new","open"]}"#,
+            r#"{"query":"set tasks {priority: priority + $4} where id = $3","params":["k","new",1,10]}"#,
+        ]
+    );
+    let lines: Vec<(Statement, fennec_core::query::Params, Vec<Value>, String)> = (sent.iter())
+        .map(|l| {
+            let body = json::parse_object_listing(l, "params").unwrap();
+            let [(_, Value::Text(text)), (_, Value::List(params))] = &body[..] else {
+                panic!("{l}")
+            };
+            let (stmt, named) = fennec_ql::parse_one_naming(text).unwrap();
+            (stmt, named, params.clone(), text.clone())
+        })
+        .collect();
+    let lines: Vec<fennec_ql::Line<'_>> = (lines.iter())
+        .map(|(stmt, named, params, text)| fennec_ql::Line {
+            text,
+            stmt,
+            named: *named,
+            params,
+        })
+        .collect();
+    assert_eq!(fennec_ql::unnamed(&lines), Some((1, 0)));
 }
 
 #[test]

@@ -194,10 +194,11 @@ answer says so.</p>
 </pre>
 
 <p>Each line brings its own <code>params</code>, and <code>$1</code> is its
-line's. A line may bring more than its text names, so every line of a
-transfer can carry the one list they all draw on (<a
-href="/docs/fennecql-writing#transfers">Transfers</a>). One that brings
-fewer stops the batch before its first line runs.</p>
+line's. A line may bring more than its text names where another line brings
+the same list and names the rest, so every line of a transfer can carry the
+one list they all draw on (<a
+href="/docs/fennecql-writing#transfers">Transfers</a>). A value no line
+names, or one too few, stops the batch before its first line runs.</p>
 
 <p>A statement that matches no row is no error, and the batch goes on. To
 make a count a condition, end the write with <code>require N</code>: unless
@@ -225,13 +226,18 @@ Dart; a batch that stops throws the client's error with the statement's
 
 <details class="deep"><summary>How a batch runs, fails and is split into lines</summary>
 <p><code>POST /batch</code> takes one query body per line as NDJSON. Its
-lines may each carry one list of parameters and name what they need of it,
-where <code>/query</code> refuses a parameter its text does not name. The
-statements run in order under a single write lock, as one block: their writes
-land in the file as one record, or none of them do. The first error puts back
-what the statements before it did, and the answer says so: <code>at</code>
-is the statement that stopped it, counted from 0, and <code>completed</code>
-how many stay applied — none of a block.</p>
+lines may each carry one list of parameters and name what they need of it. A
+value that neither its line's text nor another line with the same list names
+is refused (400), as <code>/query</code> refuses it, unless it is an empty
+list; the error says the line, the <code>$n</code> and what to write:
+<code>insert docs $1</code> takes its documents as one parameter,
+<code>[[{…}, {…}]]</code>.</p>
+
+<p>The statements run in order under a single write lock, as one block: their
+writes land in the file as one record, or none of them do. The first error
+puts back what the statements before it did, and the answer says so:
+<code>at</code> is the statement that stopped it, counted from 0, and
+<code>completed</code> how many stay applied — none of a block.</p>
 
 <p>A batch whose every statement only reads — a <code>get</code>, with or
 without <code>require</code> — is a snapshot instead: every read at the one
@@ -403,7 +409,10 @@ waits for it as after the first answer.</p>
   <li>A write that failed keeps no key: sent again, it runs again.</li>
   <li>A key is for one request: the same key with another method, path or
   body is refused (422). A key is 1 to 255 bytes and holds no control
-  character (400).</li>
+  character (400). Begin none of yours with <code>fennec-</code>: a
+  <a href="/docs/sync">synced replica</a>'s do, and a batch under one is not
+  asked for a value no line of it names (<a href="#batches">Batches</a>),
+  which a replica's lines may hold.</li>
   <li>Under a scoped token a key is its caller's: bound to the token's
   issuer (<code>iss</code>) and subject (<code>sub</code>), the claims naming
   its tenants and roles, and every claim a rule of the policy reads. A token

@@ -62,6 +62,22 @@ const SERVER: u8 = 0xff;
 /// [`crate::access::AUTHORITY_LEN`] bytes follow, then the key.
 const CALLER: u8 = 0xfe;
 
+/// Whether the request is a write a replica queued, by the key it made for it:
+/// `fennec-` and an id, as the page's and the native library's have since
+/// 0.2.0, and no other client of ours. Its lines are not held to what they name
+/// (`api::miscounted`): a native replica sends a text's `set` and `del` each
+/// with the text's whole list, beside an `insert` of a list made of its
+/// documents (`fennec_abi::sync`), so nothing in the batch may name what one
+/// is handed -- `insert notes {body: $1}; set lists {touched: $3} where id =
+/// $2`, taken by every server before this one. Refused, the write was put back
+/// on the device and lost. A replica counts a text's list as it is written
+/// (`fennec_abi::prepare`).
+#[cold]
+pub fn a_replicas(req: &Request) -> bool {
+    let key = req.header("idempotency-key");
+    key.is_some_and(|k| k.starts_with("fennec-"))
+}
+
 /// The request's key, if it has one: `None` without, a refusal for one
 /// that cannot be kept.
 pub fn key(req: &Request, who: &Who) -> std::result::Result<Option<Key>, Response> {

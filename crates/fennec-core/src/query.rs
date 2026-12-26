@@ -4856,9 +4856,32 @@ pub struct Params {
     pub run: u32,
     /// The highest it names: past `run` where it leaves one before it out.
     pub highest: u32,
+    /// Which of the first 32 it names, `$1` the lowest bit
+    /// ([`Self::places`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub first: u32,
 }
 
 impl Params {
+    /// Whether a list of `given` values holds one for each place the text
+    /// names and none besides.
+    #[inline]
+    pub fn all(self, given: usize) -> bool {
+        given == self.run as usize && self.run == self.highest
+    }
+
+    /// The places it names, a bit each from `$1`'s, which the two counts do
+    /// not say of a text that leaves one out: for a batch whose lines share a
+    /// list (`fennec_ql::unnamed`). `None` where one is past the 32 kept, and
+    /// in a page, which keeps its texts' itself.
+    pub fn places(self) -> Option<u32> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.highest <= u32::BITS {
+            return Some(self.first);
+        }
+        None
+    }
+
     /// A list of the text's own, `given` values, held to one for each place
     /// it names and none besides. `insert docs $1` handed `[a, b]` wrote `a`
     /// and said nothing of `b`; `del docs where s != '$1'`, whose `$1` is a
@@ -4871,14 +4894,15 @@ impl Params {
     /// refusal's words.
     #[inline]
     pub fn held(self, given: usize, text: &[Statement]) -> Result<()> {
-        match given == self.run as usize && self.run == self.highest {
+        match self.all(given) {
             true => Ok(()),
             false => Err(self.miscounted(given, text)),
         }
     }
 
     /// A list the statements of a batch may share, `given` values, held to
-    /// what one of them names: the rest is another's to name.
+    /// what one of them names. What it leaves out is asked beside the other
+    /// lines (`fennec_ql::unnamed`).
     #[inline]
     pub fn found(self, given: usize) -> Result<()> {
         match self.highest as usize <= given {
@@ -4891,31 +4915,10 @@ impl Params {
     #[inline(never)]
     fn miscounted(self, given: usize, text: &[Statement]) -> Error {
         let run = self.run as usize;
-        if given <= run {
-            return self.missing(given);
+        match given <= run {
+            true => self.missing(given),
+            false => Error::Query(spare(given, run, text, false)),
         }
-        // One value past the text's documents: a `get` writes none.
-        let docs = |s: &Statement| {
-            matches!(
-                s,
-                Statement::Put {
-                    docs_param: Some(i),
-                    ..
-                } if *i < run
-            )
-        };
-        let spare = run.saturating_add(1);
-        let hint = match text.iter().any(docs) {
-            true => "a list of documents is one parameter, `[docs]`".to_string(),
-            false => format!("in quotes, `'${spare}'` is a text"),
-        };
-        let given = match given {
-            1 => "1 parameter was".to_string(),
-            n => format!("{n} parameters were"),
-        };
-        Error::Query(format!(
-            "{given} given and the text does not name `${spare}`: {hint}"
-        ))
     }
 
     /// The first value missing of `given`, or past a place left out the
@@ -4928,6 +4931,39 @@ impl Params {
             false => (self.highest as usize).saturating_sub(1),
         })
     }
+}
+
+/// Why value `at` of a list of `given`, from 0, is refused: `text` does not
+/// name it, nor, where it is a `line` of a batch, does another line handed an
+/// equal list. And what to write: one value past the text's documents is
+/// theirs, the list one `[ ]` short, and a `$n` in quotes is a text.
+#[cold]
+#[inline(never)]
+pub fn spare(given: usize, at: usize, text: &[Statement], line: bool) -> String {
+    // A `get` writes no documents.
+    let docs = |s: &Statement| {
+        matches!(
+            s,
+            Statement::Put {
+                docs_param: Some(i),
+                ..
+            } if *i < at
+        )
+    };
+    let n = at.saturating_add(1);
+    let hint = match text.iter().any(docs) {
+        true => "a list of documents is one parameter, `[docs]`".to_string(),
+        false => format!("in quotes, `'${n}'` is a text"),
+    };
+    let given = match given {
+        1 => "1 parameter was".to_string(),
+        given => format!("{given} parameters were"),
+    };
+    let nor = match line {
+        true => ", nor does another line handed an equal list",
+        false => "",
+    };
+    format!("{given} given and the text does not name `${n}`{nor}: {hint}")
 }
 
 /// The documents parameter `i` holds for `put <collection> $i`: an object,

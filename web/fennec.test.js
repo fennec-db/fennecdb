@@ -1542,6 +1542,39 @@ test('a run is refused a parameter its text does not name, and a batch may share
   assert.throws(() => db.run('del accounts', [1]), /does not name `\$1`/);
 });
 
+test('a batch is refused a value no line of it names, and none of it is made', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection docs (name text @unique, n int, v vector<2> @hnsw(l2))');
+  const nor = 'nor does another line handed an equal list';
+  const first = ['insert docs {name: $1}', ['first']];
+  const two = [{ name: 'a' }, { name: 'b' }];
+  // The list one `[ ]` short: it wrote `a` and said nothing of `b`.
+  for (const [items, at, why] of [
+    [[first, ['insert docs $1', two]], 1, `query error: batch line 2: 2 parameters were given and the text does not name \`$2\`, ${nor}: a list of documents is one parameter, \`[docs]\``],
+    [[["del docs where name != '$1'", ['a']], first], 0, `query error: batch line 1: 1 parameter was given and the text does not name \`$1\`, ${nor}: in quotes, \`'$1'\` is a text`],
+    // Named by a line handed another list, and beside a compact, which opens no block.
+    [[['set docs {n: $2} where name = $1', ['a', 1]], ['del docs where name = $1', ['a', 2]]], 1, null],
+    [[first, 'compact', ['del docs where name = $1', ['a', 2]]], 2, null],
+  ]) {
+    const e = await db.batch(items).catch((x) => x);
+    if (why) assert.equal(e.message, why);
+    assert.match(e.message, /given and the text does not name `\$\d`, nor does another line/);
+    assert.deepEqual([e.at, e.completed], [at, 0]);
+  }
+  assert.equal(db.rows('get docs').length, 0);
+  // An equal list is one of equal values, a vector's however it is held, and
+  // an empty list is what a `put` of no documents left out leaves behind.
+  const near = [Float32Array.of(1, 0), 'a'];
+  const { results } = await db.batch([
+    ['insert docs {name: $2, v: $1}', near],
+    ['get docs near v $1 limit 1 select name', [[1, 0], 'a']],
+    ['set docs {n: $3} where name = $2', [[], 'a', 7]],
+  ]);
+  assert.deepEqual([results[1].rows[0].name, results[2]], ['a', { affected: 1 }]);
+  assert.deepEqual(db.rows('get docs select name, n'), [{ name: 'a', n: 7 }]);
+});
+
 test('a require that says why is refused with its reason, in the module and over HTTP', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const db = await Fennec.open(wasm);

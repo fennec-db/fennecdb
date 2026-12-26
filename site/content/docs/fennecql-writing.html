@@ -331,8 +331,9 @@ curl -s -X POST localhost:8080/batch -H "Idempotency-Key: t1" --data-binary @-
 </pre>
 
 <p>The three share one list of parameters, each naming what it needs of it.
-A batch's statements may; a text sent alone, to <code>/query</code> or as a
-page's <code>run</code>, is refused more than it names.</p>
+A batch's statements may, where one or another names each value; a text sent
+alone, to <code>/query</code> or as a page's <code>run</code>, is refused more
+than it names.</p>
 
 <ul>
   <li><b>Amounts are whole minor units</b> in an <code>int</code>, so a

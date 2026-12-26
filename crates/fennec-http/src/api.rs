@@ -1872,12 +1872,51 @@ impl Query {
         self.seen.said.orders
     }
 
-    /// A `/batch`'s line's list held to the places its text names: every one
-    /// is there, and what it does not name may be another line's, which share
-    /// a list by our own recipe.
-    pub fn found(&self) -> Result<()> {
-        self.seen.said.named.found(self.params.len())
+    /// Whether its list holds a value for each place its text names and none
+    /// besides, as `/query`'s does ([`alone`]): what a `/batch`'s lines are
+    /// asked before the first runs, and all that nearly every batch pays.
+    #[inline]
+    pub fn counted(&self) -> bool {
+        self.seen.said.named.all(self.params.len())
     }
+}
+
+/// Which line of a `/batch`, from 0, is refused for its list, where one is not
+/// [`Query::counted`], and why: it misses a value its text names, or holds one
+/// nothing names (`fennec_ql::unnamed`), which `replicas`, a batch a replica
+/// sent, is not asked. `None` where the batch runs.
+#[cold]
+#[inline(never)]
+pub fn miscounted(body: &str, lines: &[Query], replicas: bool) -> Option<(usize, Error)> {
+    let missing = |(at, q): (usize, &Query)| {
+        let found = q.seen.said.named.found(q.params.len());
+        found.err().map(|e| (at, e))
+    };
+    if let Some(refused) = lines.iter().enumerate().find_map(missing) {
+        return Some(refused);
+    }
+    if replicas {
+        return None;
+    }
+    let held: Vec<fennec_ql::Line<'_>> = (lines.iter())
+        .map(|q| fennec_ql::Line {
+            text: &q.seen.text,
+            stmt: &q.stmt,
+            named: q.seen.said.named,
+            params: &q.params,
+        })
+        .collect();
+    let (at, i) = fennec_ql::unnamed(&held)?;
+    let l = held.get(at)?;
+    let why = fennec_core::query::spare(l.params.len(), i, std::slice::from_ref(l.stmt), true);
+    // Told by the line of the body, from 1, as one that does not parse is
+    // ([`parse_batch`]).
+    let line = (body.lines().enumerate())
+        .filter(|(_, l)| !l.trim().is_empty())
+        .nth(at)
+        .map_or(at, |(n, _)| n);
+    let why = format!("batch line {}: {why}", line.saturating_add(1));
+    Some((at, Error::Query(why)))
 }
 
 /// Whether FennecQL may compare by order, which its kinds are then asked

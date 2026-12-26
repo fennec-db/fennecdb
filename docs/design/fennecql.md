@@ -1077,24 +1077,67 @@ in the engine: a text of several names a part of the list in each, and a
 call's body, a block's statement and a token's rewritten `put $1` are handed
 another's.
 
-Nor a batch, over HTTP or in a page, whose lines share one list by our own
-recipe ([Transfers](../../site/content/docs/fennecql-writing.html)): a line
-is asked that the places it names are there (`Params::found`), every line
-before the first runs, since what a batch holding a `compact` landed stays.
-What it leaves out is another's to name, or nobody's, which is not asked. Who
-runs the batch says it is one, a page to its module by `fennec_block`
-(`Lines`), never the open block, which a batch holding a `compact` has none
-of: its lines were counted as texts of their own, and a list they shared was
-refused at the first that left a value out, those before it landed. A native
-replica's text of two writes goes as a `/batch`, each line with the whole
-list, though one line is left of it (`insert tasks $1 if absent; set ...`,
-its `$1` an empty list): sent to `/query`, the list held what the line did
-not name.
+A batch's lines may share one list by our own recipe
+([Transfers](../../site/content/docs/fennecql-writing.html)), each naming a
+part of it. So **a value a line's text does not name is one that another line
+handed an equal list names, or an empty list; else the batch is refused, 400,
+before any of it runs**, the refusal saying the line, the place and what to
+write. Not asked, `{"query": "insert docs $1", "params": [{..}, {..}]}`, as
+short of its `[ ]` as the `run` above, wrote the first document and said
+nothing of the second. An empty list is what is left of a text's list where
+its `put` of no documents was left out of the lines. A line one value short is
+refused as it was (`Params::found`), every line before the first runs, since
+what a batch holding a `compact` landed stays.
+
+A batch of lines each with a list of its own pays the compare a text pays, a
+line (`Query::counted`), and the others are looked at only where a line holds
+a value to spare (`fennec_ql::unnamed`). Which of its first 32 places a text
+names is kept with the two counts below, which do not say the one it leaves out
+(`Params::places`); past those its tokens are read again (`fennec_ql::places`).
+The places are gathered by list, an equal list being one of an equal hash, by a
+key made anew each time, so each is read once: held to one another, a batch of
+`n` lists alike but for their last value would be read `n` times over. A list
+of numbers is hashed by its `f32`s, being a vector's in one line and as written
+in another whose text was asked it so before (`api::Seen`). A transfer's three
+`set`s sharing one list take 87 700 instructions in process where they took
+82 800 with no list asked, and took 130 600 with each text read again for its
+places (callgrind); with a list each, 82 260 and 82 250.
+
+A replica's batch is not looked at so, and is told by the key a replica makes
+for its write, `fennec-` and an id (`idempotent::a_replicas`), the page's and
+the native library's alike since 0.2.0. A native replica, 0.2.0's and
+1.0.0-rc.1's as today's, sends a text's `set` and `del` each with the text's
+whole list and its `insert` with one made of its documents
+(`fennec_abi::sync`): `insert notes {body: $1}; set lists {n: n + 1} where id
+= $2` goes as two lines handed `["hi"]` and `["hi", 7]`, and no line of an
+equal list names the second's `$1`. Today's sends a patch of a row the server
+has not answered a second time too, that row's key past the text's list.
+Refused, such a write is put back on the device and lost. What an app hands
+the text is counted where it is written, by the library's `run`.
+
+Who runs the batch says what its lines are, a page to its module by
+`fennec_block` (`Lines`), never the open block, which a batch holding a
+`compact` has none of. A page runs each line as a text of its own, which adds
+nothing to it; where the module refuses one for a value to spare, the block is
+put back, each text asked the places it names and none of it run, the lists
+compared (`Fennec.#shared`, `held`), and the batch run again. The places are
+kept by text, so from the second time on such a batch is looked at before it
+runs, with no call into the module. In thousands of instructions a batch, a
+transfer's three statements in Node (`/usr/bin/time -l`, 2 000 batches, an M1),
+the medians of three runs: with a list each 855 against 857 before any of
+this, with one list for the three 896 against 854, and 1 405 with the texts
+asked at every run.
+
+A native replica's text of two writes goes as a `/batch` though one line is
+left of it (`insert tasks $1 if absent; set ...`, its `$1` an empty list):
+sent to `/query`, the list held what the line did not name.
 
 The places are the text's tokens' (`fennec_ql::parse_naming`), 0.3 KB of the
 browser module where a walk of the statement is 2.6: how many from `$1` on,
 none left out, and the highest. A server works them out as it parses a text
-and keeps them beside one it keeps (`Said`), so a request pays two compares.
+and keeps them beside one it keeps (`Said`), so a request pays two compares;
+which of the first 32 they are it keeps too, and the module, 0.1 KB smaller
+without them, does not.
 A definition's are its calls', and none of the text's.
 
 ## alter collection

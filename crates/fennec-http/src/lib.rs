@@ -5517,8 +5517,8 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     };
     // Every line's parameters before the first runs, whose writes a batch
     // holding a `compact` leaves where a later line is refused.
-    for (at, line) in lines.iter().enumerate() {
-        if let Err(e) = line.found() {
+    if !lines.iter().all(api::Query::counted) {
+        if let Some((at, e)) = api::miscounted(body, &lines, idempotent::a_replicas(req)) {
             return batch_stop(api::stop_of(&e), 0, at);
         }
     }

@@ -63,11 +63,13 @@ struct Slot {
 /// `compact` has none of.
 #[derive(Clone, Copy, PartialEq)]
 enum Lines {
-    /// A text on its own, and its list with it.
+    /// A text on its own, its list a value for each place it names: a
+    /// batch's statement too, until the page looked at the batch whole.
     Alone,
-    /// A batch's statement, which may be handed the list the batch shares.
+    /// A batch's statement, which may be handed what another names.
     Shared,
-    /// One to be read, its parameters counted, and not run.
+    /// One to be read, its parameters counted and the places it names told,
+    /// and not run.
     Asked,
 }
 
@@ -682,7 +684,7 @@ fn run(handle: u32, sql: &str, params_src: &str, vectors: &[u8]) -> String {
         Err(e) => return json::error_to_string(&e),
     };
     if lines == Lines::Asked {
-        return String::from(OK);
+        return fennec_abi::names(sql, &p);
     }
     // A note left by anything before is not these statements'.
     collate::take_missing();
@@ -777,18 +779,22 @@ pub unsafe extern "C" fn fennec_schema(
 /// none of which another call comes between. A statement that fails in the
 /// block leaves it to be put back.
 ///
-/// A batch holding a `compact`, whose statements land each on its own, opens
-/// none: under 3 each text of `fennec_query` is read and its parameters
-/// counted, and nothing of it run, so that nothing has landed where one is
-/// refused so; under 4 each is run as a batch's; and 2 ends it. Returns
-/// `{"kind":"ok",..}` -- under 3 with `asks`, which a module from before
-/// does not say, and runs what it is handed -- or an error.
+/// Each statement is held to its list as a text on its own is. One refused so
+/// may be of a batch whose lines share a list, which the page then looks at
+/// whole, as a server does (`fennec_ql::unnamed`): under 3 each text of
+/// `fennec_query` is read, its parameters counted and nothing of it run, and
+/// answers the places it names, `{"kind":"ok","names":[..]}`; and after 4, in
+/// a block or out of one, each runs whatever it is handed to spare. A batch
+/// holding a `compact`, whose statements land each on its own, opens no block
+/// and is looked at so before the first; 2 ends it. Returns
+/// `{"kind":"ok",..}` -- under 3 with `asks`, which a module from before does
+/// not say, and runs what it is handed -- or an error.
 #[no_mangle]
 pub extern "C" fn fennec_block(handle: u32, op: u32) -> *mut u8 {
     let r = with_slot(handle, |s| {
         s.lines = match op {
-            0 | 4 => Lines::Shared,
             3 => Lines::Asked,
+            4 => Lines::Shared,
             _ => Lines::Alone,
         };
         match op {
