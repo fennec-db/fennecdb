@@ -785,8 +785,11 @@ was away, or between two statements of a migration. So after a seed — but the
 first of all, whose listing is milliseconds old — and after rows the replica
 could not take, it asks <code>GET /collections</code> once more, for all its
 shapes together, and makes a collection again only where the listing now says
-otherwise. No row and no write waits for it. An app that starts, or goes on
-from where it was, asks nothing more.</p>
+otherwise. No row and no write waits for it. An app that starts again, or
+comes back online, asks nothing more where its streams go on from where they
+were. Where the server answers them with a seed — a cursor fallen behind the
+ring, the server's own restart and, under a user's token, every time — it asks,
+two or three times at each start and each return.</p>
 
 <p>When the server restarts, the horizon is set to the counter: a database
 loaded from a file has no history, only its present state. A cursor standing
