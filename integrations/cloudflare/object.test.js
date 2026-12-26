@@ -178,7 +178,7 @@ test('a statement, a batch and a schema are answered in the server\'s shapes, un
     // A server says its version where a batch stopped, on no other refusal.
     assert.equal(stopped.headers['x-fennecdb-version'], '1.0.0-rc.1');
     const refused = await query('get nowhere');
-    assert.deepEqual([refused.status, refused.text, refused.headers['x-fennecdb-version']], [404, '{"error":"collection `nowhere`"}', undefined]);
+    assert.deepEqual([refused.status, refused.text, refused.headers['x-fennecdb-version']], [404, '{"error":"not found: collection `nowhere`"}', undefined]);
 
     const schema = await ask('/_schema');
     assert.equal(schema.text, '{"format":1,"collections":[{"name":"notes","fields":[{"name":"owner","type":"text","index":{"kind":"hash"}},{"name":"body","type":"text"},{"name":"n","type":"int"}]}]}');
