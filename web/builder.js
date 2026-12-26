@@ -1602,7 +1602,8 @@ export class Query {
   /**
    * The first row, or `null`: `limit 1`, but over an ungrouped aggregate,
    * which answers one row as it is, and whose `limit` picks the rows folded
-   * -- `select('count(*)').first()` counted one.
+   * -- `select('count(*)').first()` counted one. An aggregate this builder
+   * does not know, written through `expr()`, is read with `rows()`.
    */
   async first() {
     const r = await (this.#s.aggregate && !this.#s.group ? this : this.limit(1)).rows();

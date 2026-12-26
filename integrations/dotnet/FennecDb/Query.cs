@@ -1489,7 +1489,8 @@ public sealed class Query
     Query One => _s.Aggregate && _s.Group is null ? this : Limit(1);
 
     /// <summary>The first row of the query with <c>limit 1</c>, or null; an ungrouped aggregate's one row as it
-    /// is.</summary>
+    /// is. An aggregate this release does not know, written through <c>Expr</c>, is read with
+    /// <see cref="RowsAsync(CancellationToken)"/>: a limit over one picks the rows it folds.</summary>
     public async Task<JsonElement?> FirstAsync(CancellationToken cancellationToken = default)
     {
         var rows = await One.RowsAsync(cancellationToken).ConfigureAwait(false);
@@ -1497,7 +1498,8 @@ public sealed class Query
     }
 
     /// <summary>The first row of the query with <c>limit 1</c> as a <typeparamref name="T"/>, or its default; an
-    /// ungrouped aggregate's one row as it is.</summary>
+    /// ungrouped aggregate's one row as it is, but for one this release does not know, as
+    /// <see cref="FirstAsync(CancellationToken)"/> says.</summary>
     public async Task<T?> FirstAsync<T>(CancellationToken cancellationToken = default)
     {
         var rows = await One.RowsAsync<T>(cancellationToken).ConfigureAwait(false);

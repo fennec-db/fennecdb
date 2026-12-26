@@ -628,7 +628,10 @@ condition. A list of conditions goes in as the language hands one over:
 <code>or_(*conds)</code> in Python, <code>Or(conds...)</code> in Go, Swift's
 <code>.or(conds)</code>. <code>first</code> is the first row, and over a list
 that aggregates without <code>group</code> the one row it answers, every row
-folded.</p>
+folded. An aggregate your release of the SDK does not know, a later server's
+written through <code>expr</code>, is read with <code>rows</code>: a builder
+takes it for a value of each row, and <code>first</code>'s
+<code>limit 1</code> would pick the rows it folds.</p>
 
 <p>A value goes as JSON carries it: a date as its ISO text, a vector as its
 numbers, and bytes — Go's <code>[]byte</code>, .NET's <code>byte[]</code> and

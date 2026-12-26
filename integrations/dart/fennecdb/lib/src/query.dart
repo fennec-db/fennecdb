@@ -1424,7 +1424,9 @@ class Query {
   Future<Answer> answer() => _run(toFennecQL(), read: true);
 
   /// The first row with `limit 1`, or null; an ungrouped aggregate's one row
-  /// as it is.
+  /// as it is. An aggregate this release does not know, written through
+  /// [Computed.expr], is read with [rows]: a limit over one picks the rows it
+  /// folds.
   Future<Map<String, Object?>?> first() async {
     // A limit over an ungrouped aggregate picks the rows it folds --
     // `select(['count(*)'])` under `limit 1` counted one -- so its one row is
