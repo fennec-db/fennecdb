@@ -122,14 +122,17 @@ changes the store is told its dropped places (`Store::set_dropped`).
 name.](../../docs/design/fennecql.md#json-fields-and-paths)** A field name holds
 no dot, so a path is an `Expr::Field`; a list of numbers read with no
 schema is `f32`s, so `Database::exactly` must walk every place a statement
-holds a value. [The order between kinds is a json field's
-alone](../../docs/design/indexes.md#between-kinds): a typed one under `<`
-beside a value or another field never of its kind is refused, once a
-statement, by each way a statement comes in (`Database::kinds_held`), of
-the statement as sent and once a token's rules let it through, never by the
-engine's entries, which the rules' own literals pass; a new way in owes its
-line, a function its row in `ANSWERS`, a new spelling of an order its word in
-fennec-http's `api::orders`.
+holds a value. [Kinds are compared in a json field
+alone](../../docs/design/indexes.md#between-kinds): a typed one beside a value
+or another field never of its kind -- under `=`, `!=`, an order, `in`, `has`,
+`~` or `like` -- is refused, once a statement, by each way a statement comes in
+(`Database::kinds_held`; over HTTP `kinds_settled`, which keeps what it let
+through by the text, the types declared and the kinds handed over), of the
+statement as sent and once a token's rules let it through, never by the engine's
+entries, which the rules' own literals pass. Beside another in an `or`, with no
+`not` above, one that finds nothing stays an answer. A new way in owes its
+line, a function its row in `ANSWERS`, a new comparison its arm in
+`Asked::may`, a change of a type its `Retyped`.
 
 **[The shell runs a statement once nothing after it can go on with
 it](../../docs/design/fennecql.md#the-shell)** (`fennec_ql::reading`). A new

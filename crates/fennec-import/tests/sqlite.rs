@@ -1570,7 +1570,8 @@ fn a_condition_keeps_the_rows_a_get_finds_by_it() {
 
 /// A text that names no time, in a column of them, is read as it came: a
 /// condition may leave its row out, as an import of the rest has it, and kept,
-/// the row is refused.
+/// the row is refused. An order beside one is refused with the plan, every
+/// time or none being before it.
 #[test]
 fn a_text_that_names_no_time_may_be_left_out() {
     let db = fixture!(
@@ -1588,10 +1589,18 @@ fn a_text_that_names_no_time_may_be_left_out() {
             .map(|s| (s.rows, s.skipped))
             .map_err(|e| e.to_string())
     };
-    assert_eq!(import("created != '' and created != 'never'"), Ok((1, 2)));
+    for left_out in [
+        "created != '' and created != 'never'",
+        "created not in ('', 'never')",
+        "not (created = '' or created ~ 'nev')",
+    ] {
+        assert_eq!(import(left_out), Ok((1, 2)), "{left_out}");
+    }
     assert_eq!(import("id = 1"), Ok((1, 2)));
     let e = import("created != ''").unwrap_err();
     assert!(e.contains("never") && e.contains("(rows 1-2)"), "{e}");
+    let e = import("created > 'never'").unwrap_err();
+    assert!(e.contains("`never` names no time: `created` is"), "{e}");
 }
 
 /// Counting only counts the cells without decoding the record body; on a

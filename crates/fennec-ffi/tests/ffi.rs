@@ -223,7 +223,7 @@ fn an_error_is_its_code_and_its_json() {
     by_handle(fennec_close, h);
 }
 
-/// A typed field ordered beside a value of another kind is refused before
+/// A typed field compared with a value of another kind is refused before
 /// anything of the text runs past it, in a read's one statement and in a
 /// text's several, a declared schema's migration among them.
 #[test]
@@ -231,19 +231,30 @@ fn a_field_beside_another_kind_and_a_parameter_unnamed_are_refused() {
     let h = memory();
     query(h, "create collection t (a int, at timestamp)", "");
     query(h, "put t [{a: 1, at: '2026-01-01'}, {a: 2}]", "");
-    let why = "`a` is int, and $1 is text: `<` between them holds for every row or for none";
-    for (sql, at) in [
-        ("get t where a < $1", None),
-        ("del t where a < $1", None),
-        ("get t count; get t where a < $1 count", Some(1)),
-        ("put t {a: 3}; del t where a < $1", Some(1)),
-    ] {
-        let (code, said) = query_with(h, sql, r#"["5"]"#, &[]);
-        assert_eq!(code, FENNEC_QUERY, "{sql}: {said}");
-        assert!(said.contains(why), "{sql}: {said}");
-        let at = at.map(|i| format!(r#""at":{i}"#));
-        assert!(at.is_none_or(|at| said.contains(&at)), "{sql}: {said}");
+    for op in ["<", "=", "!="] {
+        let why = format!(
+            "`a` is int, and $1 is text: `{op}` between them holds for every row or for none"
+        );
+        for (sql, at) in [
+            ("get t where a < $1", None),
+            ("del t where a < $1", None),
+            ("get t count; get t where a < $1 count", Some(1)),
+            ("put t {a: 3}; del t where a < $1", Some(1)),
+        ] {
+            let sql = &sql.replace('<', op);
+            let (code, said) = query_with(h, sql, r#"["5"]"#, &[]);
+            assert_eq!(code, FENNEC_QUERY, "{sql}: {said}");
+            assert!(said.contains(&why), "{sql}: {said}");
+            let at = at.map(|i| format!(r#""at":{i}"#));
+            assert!(at.is_none_or(|at| said.contains(&at)), "{sql}: {said}");
+        }
     }
+    // Beside another in an `or`, it finds nothing.
+    let (code, said) = query_with(h, "get t where a = $1 or at = $1 count", "[2]", &[]);
+    assert!(
+        code == FENNEC_OK && said.contains(r#"[{"count":1}]"#),
+        "{said}"
+    );
     // Nor a list that is not the text's own, place for place, in a read and
     // in a write; the whole text's, its statements each naming a part. One
     // the next hides was passed over, one too few an answer over no rows, and
@@ -313,10 +324,13 @@ fn a_field_beside_another_kind_and_a_parameter_unnamed_are_refused() {
     }
     let r = query(h, "get t where a < 5 and at < '2027-01-01' count", "");
     assert!(r.contains(r#"[{"count":1}]"#), "{r}");
-    let purge = r#"{"format":1,"collections":[],"migrations":["del t where at < 'yesterday'"]}"#;
-    let (code, said) = schema(h, purge, FENNEC_SCHEMA_APPLY);
-    assert_eq!(code, FENNEC_QUERY, "{said}");
-    assert!(said.contains("`yesterday` names no time"), "{said}");
+    for op in ["<", "!="] {
+        let purge = format!("del t where at {op} 'yesterday'");
+        let purge = format!(r#"{{"format":1,"collections":[],"migrations":["{purge}"]}}"#);
+        let (code, said) = schema(h, &purge, FENNEC_SCHEMA_APPLY);
+        assert_eq!(code, FENNEC_QUERY, "{said}");
+        assert!(said.contains("`yesterday` names no time"), "{said}");
+    }
     by_handle(fennec_close, h);
 }
 

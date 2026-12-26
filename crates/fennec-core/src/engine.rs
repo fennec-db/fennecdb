@@ -72,6 +72,10 @@ pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod kinds;
 pub(crate) use kinds::answers_alike;
 pub use kinds::{compares_kinds, kinds_held_over};
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+mod settled;
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+pub use settled::Compares;
 mod maintenance;
 mod room;
 #[cfg(target_arch = "wasm32")]
@@ -4001,13 +4005,28 @@ impl HashIndex {
 /// read by id over 41 collections took 450 -> 514 ns. A name's hash is
 /// `maps::Fx`, a word at a time, and only a name of the same hash is
 /// compared.
-pub struct Names<T>(Vec<(u64, String, T)>);
+pub struct Names<T> {
+    held: Vec<(u64, String, T)>,
+    /// The number of the types they declare as they stand, 0 till it is asked
+    /// for ([`Names::typed`]).
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    typed: std::sync::atomic::AtomicU64,
+}
 
 impl<T> Default for Names<T> {
     fn default() -> Self {
-        Names(Vec::new())
+        Names {
+            held: Vec::new(),
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            typed: Default::default(),
+        }
     }
 }
+
+/// That the number of the types before is let go of ([`Names::retyped`]):
+/// what [`Collection::set_schema`] takes, so that no type changes under one a
+/// verdict was kept by (`engine/settled.rs`).
+pub struct Retyped(());
 
 /// The hash a collection's name is kept under.
 fn name_hash(name: &str) -> u64 {
@@ -4021,8 +4040,8 @@ impl<T> Names<T> {
     /// Where `name` is, or where it would go.
     fn at(&self, name: &str) -> std::result::Result<usize, usize> {
         let h = name_hash(name);
-        let mut i = self.0.partition_point(|(k, _, _)| *k < h);
-        while let Some((k, n, _)) = self.0.get(i) {
+        let mut i = self.held.partition_point(|(k, _, _)| *k < h);
+        while let Some((k, n, _)) = self.held.get(i) {
             if *k != h {
                 break;
             }
@@ -4036,12 +4055,12 @@ impl<T> Names<T> {
 
     pub fn get(&self, name: &str) -> Option<&T> {
         let i = self.at(name).ok()?;
-        self.0.get(i).map(|(_, _, v)| v)
+        self.held.get(i).map(|(_, _, v)| v)
     }
 
     pub fn get_mut(&mut self, name: &str) -> Option<&mut T> {
         let i = self.at(name).ok()?;
-        self.0.get_mut(i).map(|(_, _, v)| v)
+        self.held.get_mut(i).map(|(_, _, v)| v)
     }
 
     pub fn contains_key(&self, name: &str) -> bool {
@@ -4050,10 +4069,11 @@ impl<T> Names<T> {
 
     /// Puts `v` under `name`, handing back what was there.
     pub fn insert(&mut self, name: String, v: T) -> Option<T> {
+        self.retyped();
         match self.at(&name) {
-            Ok(i) => Some(std::mem::replace(&mut self.0[i].2, v)),
+            Ok(i) => Some(std::mem::replace(&mut self.held[i].2, v)),
             Err(i) => {
-                self.0.insert(i, (name_hash(&name), name, v));
+                self.held.insert(i, (name_hash(&name), name, v));
                 None
             }
         }
@@ -4061,19 +4081,29 @@ impl<T> Names<T> {
 
     pub fn remove(&mut self, name: &str) -> Option<T> {
         let i = self.at(name).ok()?;
-        Some(self.0.remove(i).2)
+        self.retyped();
+        Some(self.held.remove(i).2)
+    }
+
+    /// Called before one of them is declared with other types.
+    pub fn retyped(&mut self) -> Retyped {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        {
+            *self.typed.get_mut() = 0;
+        }
+        Retyped(())
     }
 
     pub fn values(&self) -> impl Iterator<Item = &T> {
-        self.0.iter().map(|(_, _, v)| v)
+        self.held.iter().map(|(_, _, v)| v)
     }
 
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.0.iter_mut().map(|(_, _, v)| v)
+        self.held.iter_mut().map(|(_, _, v)| v)
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut T)> {
-        self.0.iter_mut().map(|(_, k, v)| (&*k, v))
+        self.held.iter_mut().map(|(_, k, v)| (&*k, v))
     }
 }
 
@@ -4442,8 +4472,9 @@ impl Collection {
     }
 
     /// Its schema made `schema`, and [`Self::numbers`] with it: every
-    /// change of a collection's schema but an index's goes through here.
-    fn set_schema(&mut self, schema: SchemaCell) {
+    /// change of a collection's schema but an index's goes through here, the
+    /// number of the types it had let go of before ([`Retyped`]).
+    fn set_schema(&mut self, schema: SchemaCell, _: Retyped) {
         self.numbers = keeps_numbers(&schema);
         self.schema = schema;
     }
@@ -4655,12 +4686,12 @@ impl Collection {
     /// dropped taken off, those of one renamed moved to its name: what an
     /// `alter collection` does, and a replica's apply of one. A field added
     /// has its index built by the caller, after this, which cannot fail.
-    fn alter_fields(&mut self, ch: &FieldChange) -> Taken {
+    fn alter_fields(&mut self, ch: &FieldChange, retyped: Retyped) -> Taken {
         let taken = match ch.op {
             FIELD_ADD | FIELD_TTL => Taken::default(),
             _ => self.take_indexes(&ch.field),
         };
-        self.set_schema(SchemaCell::new(ch.schema.clone()));
+        self.set_schema(SchemaCell::new(ch.schema.clone()), retyped);
         self.store.set_dropped(&self.schema.dropped);
         // A json field's indexes on paths go with it, by the paths the
         // schema after names, and the indexes over several fields with the
@@ -9453,6 +9484,7 @@ impl Database {
             let Some(name) = by_id.get(&cid) else {
                 return Ok(());
             };
+            let retyped = self.collections.retyped();
             let Some(c) = self.collections.get_mut(name) else {
                 return Ok(());
             };
@@ -9473,7 +9505,7 @@ impl Database {
                 }
                 *f = after;
             }
-            c.set_schema(SchemaCell::new(ch.schema));
+            c.set_schema(SchemaCell::new(ch.schema), retyped);
             c.store.set_dropped(&c.schema.dropped);
             c.reset_index_structures();
             forget(restored, name, &|f| kept.iter().any(|(k, _)| k == f));
@@ -9503,6 +9535,7 @@ impl Database {
         let Some(name) = by_id.get(&cid) else {
             return Ok(());
         };
+        let retyped = self.collections.retyped();
         let Some(c) = self.collections.get_mut(name) else {
             return Ok(());
         };
@@ -9532,7 +9565,7 @@ impl Database {
                     }
                 }
             }
-            c.set_schema(SchemaCell::new(schema));
+            c.set_schema(SchemaCell::new(schema), retyped);
             c.reset_index_structures();
             forget(restored, name, &|f| kept.iter().any(|(k, _)| k == f));
             for (f, ix) in kept {
@@ -10766,12 +10799,13 @@ impl Database {
         if kind == REC_FIELDS {
             let ch = FieldChange::decode(body)?;
             let name = self.named(cid).ok_or_else(|| missing(cid))?;
+            let retyped = self.collections.retyped();
             let c = self.collections.get_mut(&name).unwrap();
             if !keeps_places(&c.schema, &ch) {
                 return Err(crate::schema::places_moved(&name));
             }
             let before = c.schema.clone();
-            let taken = c.alter_fields(&ch);
+            let taken = c.alter_fields(&ch, retyped);
             // Before the index of a field added is built, as `alter
             // collection` remembers it.
             self.spare.was.push(Undo::Altered(
@@ -10812,6 +10846,7 @@ impl Database {
             return Ok(());
         }
         let name = self.named(cid).ok_or_else(|| missing(cid))?;
+        let retyped = self.collections.retyped();
         let c = self.collections.get_mut(&name).unwrap();
         let same_layout = c.schema.fields.len() == schema.fields.len()
             && c.schema.dropped == schema.dropped
@@ -10856,7 +10891,7 @@ impl Database {
             };
             self.spare.was.push(Undo::Reindexed(cid, Box::new(undo)));
         }
-        c.set_schema(SchemaCell::new(schema));
+        c.set_schema(SchemaCell::new(schema), retyped);
         if added {
             for (i, kind) in builds {
                 build_kind(c, i, kind)?;
@@ -11656,6 +11691,7 @@ impl Database {
                 // renamed one's moved back to the name it had.
                 Undo::Altered(cid, a) => {
                     if let Some(name) = self.named(cid) {
+                        let retyped = self.collections.retyped();
                         let c = self.collections.get_mut(&name).unwrap();
                         let Altered {
                             before,
@@ -11665,7 +11701,7 @@ impl Database {
                             taken,
                         } = *a;
                         c.store.set_dropped(&before.dropped);
-                        c.set_schema(before);
+                        c.set_schema(before, retyped);
                         match op {
                             FIELD_ADD => drop(c.take_indexes(&field)),
                             FIELD_DROP => c.put_indexes(&field, taken),
@@ -11719,13 +11755,14 @@ impl Database {
                 #[cfg(not(target_arch = "wasm32"))]
                 Undo::Reindexed(cid, r) => {
                     if let Some(name) = self.named(cid) {
+                        let retyped = self.collections.retyped();
                         let c = self.collections.get_mut(&name).unwrap();
                         let Reindexed {
                             before,
                             built,
                             kept,
                         } = *r;
-                        c.set_schema(before);
+                        c.set_schema(before, retyped);
                         match kept {
                             Some(ix) => c.put_all_indexes(*ix),
                             None => {
@@ -13208,9 +13245,10 @@ impl Database {
             to,
             schema,
         };
+        let retyped = self.collections.retyped();
         let c = self.collections.get_mut(collection).unwrap();
         let (cid, before) = (c.id, c.schema.clone());
-        let taken = c.alter_fields(&ch);
+        let taken = c.alter_fields(&ch, retyped);
         // Before the index of a field added is built, which a block that
         // does not land -- or a build that fails -- puts back with it.
         if let Some(b) = &mut self.block {

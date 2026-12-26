@@ -81,19 +81,7 @@ which it reads as the time it names (<a href="#time">Time</a>), and a list
 of numbers from 0 to 255 beside a <code>bytes</code> field, which it reads
 as the bytes it writes — as JSON writes bytes out, so
 <code>where sketch = [104, 105]</code> finds the row a page read them from,
-through a <code>@hash</code> or not. The order between kinds is a json
-field's: a field of another type under <code>&lt;</code>,
-<code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code> or
-<code>between</code> beside a value never of its kind — an int beside a
-text, as <code>where a &lt; $1</code> is with a form's <code>"5"</code> in
-<code>$1</code> — would hold for every row or for none, and the statement
-is refused (400) before a row is read. So is what is worked out of a row,
-by the kind it comes to: <code>a * 2</code>, <code>len(t)</code> and
-<code>count(*)</code> are numbers, <code>at + 1000</code> and
-<code>bucket(at, 1d)</code> times, <code>t + 'x'</code> a text,
-<code>coalesce(a, 0)</code> what its values are; and so are two fields
-never of one kind, an int beside a text. <code>=</code>, <code>!=</code>
-and <code>in</code> are asked of any two. <code>greatest</code> and
+through a <code>@hash</code> or not. <code>greatest</code> and
 <code>least</code> choose as a comparison does: beside a
 <code>timestamp</code> field, <code>greatest(at, $1)</code> with
 <code>$1</code> an ISO text is the later of the two times. What the
@@ -104,6 +92,51 @@ order finds equal is one value wherever values are told apart: one
 <code>3.0</code> are one group, and so are <code>[3]</code> and
 <code>[3.0]</code>, shown as the first row holding it wrote it; a time and
 the ISO text naming it, which <code>=</code> finds equal, are two.</p>
+
+<h3 id="compared">A field beside a value of another kind</h3>
+
+<p>Two kinds meet in a <code>json</code> field, which holds any. A field of
+another type holds its own alone, so beside a value never of its kind it
+answers the same for every row, and the statement is refused
+(<code>400</code>) before a row is read, over an empty collection as over a
+full one:</p>
+
+<pre data-lang="text">get people where id = $1        -- "5", as a URL gives it: `id` is int, and $1 is text: `=` between them
+                                -- holds for every row or for none
+del docs where a != $1          -- "5", as a form sends it, over an int `a`: every row, were it run
+get events where at = 'soon'    -- `soon` names no time: `at` is compared with an ISO time,
+                                -- `2026-12-25T07:00:00Z`, or epoch milliseconds
+get docs where tags = 'a'       -- tags [text]: `tags has 'a'` looks into the list
+</pre>
+
+<p>Hand the value over as the field holds it: <code>5</code>, not
+<code>"5"</code>, <code>true</code>, not <code>1</code>.</p>
+
+<ul>
+  <li><b>What is asked</b> is <code>=</code>, <code>!=</code>,
+    <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>,
+    <code>&gt;=</code> and <code>between</code>, each value an
+    <code>in</code> or a <code>not in</code> lists, and <code>has</code>,
+    <code>~</code> and <code>like</code> over a field that is no list or no
+    text. A vector and a point are asked their lengths too, and a list its
+    items' kind.</li>
+  <li><b>What is worked out of a row</b> is of the kind it comes to:
+    <code>a * 2</code>, <code>len(t)</code> and <code>count(*)</code> are
+    numbers, <code>at + 1000</code> and <code>bucket(at, 1d)</code> times,
+    <code>t + 'x'</code> a text, <code>coalesce(a, 0)</code> what its values
+    are. Two fields are asked as a field and a value are, those a
+    <code>lookup</code> and a <code>JOIN</code> join on among them.</li>
+  <li><b>Beside another in an <code>or</code></b> a value of another kind
+    finds nothing, and the other side goes on: <code>where n = $1 or name =
+    $1</code>, one box searching two fields, takes any value, each field
+    those of its kind, and <code>n in $1 or name in $1</code> a list of both.
+    Not under a <code>not</code>, where what finds nothing takes every row,
+    nor by <code>!=</code> or an order, which would let every row by.</li>
+  <li><b>What may be of its kind stays an answer</b>: a <code>null</code>
+    (<a href="fennecql.html#null-equals">what <code>=</code> finds beside
+    one</a>), a path into a json field, an int and a float, a time and a
+    number, and what an <code>in (get …)</code> answers.</li>
+</ul>
 
 <p>Run in <a href="shell.html#quickstart">the shell</a>, answers and all; the timings are from one run.</p>
 
@@ -348,10 +381,11 @@ side either is on: a literal or a parameter, <code>t &gt;= "2026-01-01"</code>,
 field's ISO text (<code>meta.at &gt; now() - 86400000</code>, the last day,
 <code>t = meta.at</code>), a text field's in any spelling a time is read
 from. Every index answers it as the scan does, or leaves it to the scan. A
-text naming no time equals none, and <code>t &lt; "yesterday"</code> — over
-a <code>timestamp</code> field, a literal or a parameter — is refused
-(400), since it would hold of every row; a json field's own text naming
-none is above every time. An order is no comparison: <code>order
+literal or a parameter naming no time is refused beside a
+<code>timestamp</code> field, <code>t &lt; "yesterday"</code> and <code>t =
+"yesterday"</code> alike (<a href="#compared">above</a>); a json field's own
+text naming none equals none and is above every time. An order is no
+comparison: <code>order
 coalesce(t, meta.at)</code> puts every time before every text, by kind
 (<a href="#kinds">two kinds</a>), and <code>order timestamp(meta.at)</code>
 orders ISO texts as the times they name, where every one names one. A page

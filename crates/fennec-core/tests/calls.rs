@@ -294,12 +294,21 @@ fn a_definition_is_held_to_its_fields_and_its_plan() {
     assert_eq!(row[at("broken")], Value::Null);
 }
 
-/// A body's comparisons by order are held to the kinds of their fields as
-/// it is defined, an argument and a claim by the type each declares: one of
-/// an int with a text reached every row at each call, or none. So is a
-/// `check`'s, over those alone: `check $n < '100'` let every call through. A
-/// text beside a time is asked at the call, by what it holds, before
-/// anything of the body runs.
+/// The three ways a comparison is written that its fields' types alone
+/// decide, in `text` and in the refusal `why`, each of a `<`.
+fn compared(text: &str, why: &str) -> [(String, String); 3] {
+    ["<", "=", "!="].map(|op| {
+        let (text, why) = (text.replace(" < ", &format!(" {op} ")), why.to_string());
+        (text, why.replace("`<`", &format!("`{op}`")))
+    })
+}
+
+/// A body's comparisons are held to the kinds of their fields as it is
+/// defined, an argument and a claim by the type each declares: one of an int
+/// with a text reached every row at each call, or none. So is a `check`'s,
+/// over those alone: `check $n < '100'` let every call through. A text beside
+/// a time is asked at the call, by what it holds, before anything of the body
+/// runs.
 #[test]
 fn a_definition_compares_a_field_with_its_own_kind() {
     let mut db = ledger();
@@ -335,9 +344,11 @@ fn a_definition_compares_a_field_with_its_own_kind() {
             format!("`n` is int, and 'x' {every}"),
         ),
     ] {
-        let e = run(&mut db, &format!("create statement s{body}")).unwrap_err();
-        let want = format!("statement `s`, statement {at} of its body: {why}");
-        assert_eq!(e, Error::Query(want), "{body}");
+        for (body, why) in compared(body, &why) {
+            let e = run(&mut db, &format!("create statement s{body}")).unwrap_err();
+            let want = format!("statement `s`, statement {at} of its body: {why}");
+            assert_eq!(e, Error::Query(want), "{body}");
+        }
     }
     let get = "as get accounts select id where id = 1";
     for (check, why) in [
@@ -369,10 +380,49 @@ fn a_definition_compares_a_field_with_its_own_kind() {
             format!("`$jwt.level` is int, and 'x' {every}"),
         ),
     ] {
-        let e = run(&mut db, &format!("create statement s{check} {get}")).unwrap_err();
-        let want = format!("statement `s`, its `check`: {why}");
-        assert_eq!(e, Error::Query(want), "{check}");
+        for (check, why) in compared(check, &why) {
+            let e = run(&mut db, &format!("create statement s{check} {get}")).unwrap_err();
+            let want = format!("statement `s`, its `check`: {why}");
+            assert_eq!(e, Error::Query(want), "{check}");
+        }
     }
+    // Each value an `in` lists, and what looks into neither a list nor a text.
+    for (part, body, why) in [
+        (
+            "its `check`",
+            "($n int) check $n in [1, '2'] as get accounts select id where id = $n",
+            "`$n` is int, and '2' is text: `=` between them holds for every row or for none",
+        ),
+        (
+            "statement 1 of its body",
+            "($b text) public scans as del accounts where not balance in [5, $b]",
+            "`balance` is int, and $b is text: `=` between them holds for every row or for none",
+        ),
+        (
+            "statement 1 of its body",
+            "($b [text]) as get accounts select id where balance in $b",
+            "`balance` is int, and $b is [text]: `=` between them holds for every row or for none",
+        ),
+        (
+            "statement 1 of its body",
+            "($b int) as get accounts select id where balance has $b",
+            "`balance` is int, not a list: `has` finds nothing",
+        ),
+    ] {
+        let e = run(&mut db, &format!("create statement s{body}")).unwrap_err();
+        assert_eq!(
+            e,
+            Error::Query(format!("statement `s`, {part}: {why}")),
+            "{body}"
+        );
+    }
+    // An alternative finds nothing, and the other side goes on.
+    let either =
+        "create statement either($b text) as get accounts select id where balance = $b or \
+                  owner = $b";
+    run(&mut db, either).unwrap();
+    let r = run(&mut db, "call either('alice')").unwrap();
+    assert_eq!(r.rows().unwrap().rows.len(), 1);
     run(
         &mut db,
         &format!(
@@ -444,34 +494,43 @@ fn with_stored(db: &Database, stored: &[(&str, &[&str])]) -> Database {
 /// it run: the rows a purge of it took were never the ones it names.
 #[test]
 fn a_statement_stored_before_is_held_to_its_kinds_at_its_call() {
-    let mut db = with_stored(
-        &ledger(),
-        &[
-            (
-                "create statement purge() public scans as begin insert entries {src: 1}; \
-                 del accounts where balance < 'x' end",
-                &["accounts", "entries"],
-            ),
-            (
-                "create statement low() as get accounts select id where balance < 'x'",
-                &["accounts"],
-            ),
-        ],
-    );
-    for (name, at) in [("purge", 2), ("low", 1)] {
-        let e = run(&mut db, &format!("call {name}()")).unwrap_err();
-        let want = format!(
-            "statement `{name}`, statement {at} of its body: `balance` is int, and 'x' is text: \
-             `<` between them holds for every row or for none"
+    for op in ["<", "=", "!="] {
+        let mut db = with_stored(
+            &ledger(),
+            &[
+                (
+                    &format!(
+                        "create statement purge() public scans as begin insert entries {{src: 1}}; \
+                         del accounts where balance {op} 'x' end"
+                    ),
+                    &["accounts", "entries"],
+                ),
+                (
+                    &format!(
+                        "create statement low() as get accounts select id where balance {op} 'x'"
+                    ),
+                    &["accounts"],
+                ),
+            ],
         );
-        assert_eq!(e, Error::Query(want.clone()));
-        // And told to whoever opens the file.
-        assert!(db.misordered().contains(&want), "{:?}", db.misordered());
+        for (name, at) in [("purge", 2), ("low", 1)] {
+            let want = format!(
+                "statement `{name}`, statement {at} of its body: `balance` is int, and 'x' is \
+                 text: `{op}` between them holds for every row or for none"
+            );
+            // Asked anew each time: what is refused is never kept.
+            for _ in 0..2 {
+                let e = run(&mut db, &format!("call {name}()")).unwrap_err();
+                assert_eq!(e, Error::Query(want.clone()));
+            }
+            // And told to whoever opens the file.
+            assert!(db.miskinded().contains(&want), "{:?}", db.miskinded());
+        }
+        assert_eq!(db.miskinded().len(), 2);
+        assert_eq!((balances(&db).len(), entries(&db)), (2, 0));
+        run(&mut db, "drop statement purge; drop statement low").unwrap();
+        assert_eq!(db.miskinded(), [""; 0]);
     }
-    assert_eq!(db.misordered().len(), 2);
-    assert_eq!((balances(&db).len(), entries(&db)), (2, 0));
-    run(&mut db, "drop statement purge; drop statement low").unwrap();
-    assert_eq!(db.misordered(), [""; 0]);
 }
 
 /// So is a `check` stored before: `$n < '100'`, an int beside a text, let
@@ -479,32 +538,45 @@ fn a_statement_stored_before_is_held_to_its_kinds_at_its_call() {
 /// compares is of the type its parameter declares, a json one's of any.
 #[test]
 fn a_check_stored_before_is_held_to_its_kinds_at_its_call() {
-    let mut db = with_stored(
-        &ledger(),
-        &[
-            (
-                "create statement credit($n int) public check $n < '100' as insert entries \
-                 {amount: $n}",
-                &["entries"],
-            ),
-            (
-                "create statement peek($n int) check $n < '100' as get accounts select id",
-                &["accounts"],
-            ),
-        ],
-    );
-    for name in ["credit", "peek"] {
-        let want = format!(
-            "statement `{name}`, its `check`: `$n` is int, and '100' is text: `<` between them \
-             holds for every row or for none"
+    for op in ["<", "=", "!="] {
+        let mut db = with_stored(
+            &ledger(),
+            &[
+                (
+                    &format!(
+                        "create statement credit($n int) public check $n {op} '100' as insert \
+                         entries {{amount: $n}}"
+                    ),
+                    &["entries"],
+                ),
+                (
+                    &format!(
+                        "create statement peek($n int) check $n {op} '100' as get accounts select id"
+                    ),
+                    &["accounts"],
+                ),
+            ],
         );
-        for n in ["500", "5"] {
-            let e = run(&mut db, &format!("call {name}({n})")).unwrap_err();
-            assert_eq!(e, Error::Query(want.clone()), "{n}");
+        for name in ["credit", "peek"] {
+            let want = format!(
+                "statement `{name}`, its `check`: `$n` is int, and '100' is text: `{op}` between \
+                 them holds for every row or for none"
+            );
+            for n in ["500", "5"] {
+                let e = run(&mut db, &format!("call {name}({n})")).unwrap_err();
+                // One that holds for no argument is refused for that first.
+                let said = match op {
+                    "=" => {
+                        format!("statement `{name}`: its `check` does not hold for these arguments")
+                    }
+                    _ => want.clone(),
+                };
+                assert_eq!(e, Error::Query(said), "{n}");
+            }
+            assert!(db.miskinded().contains(&want), "{:?}", db.miskinded());
         }
-        assert!(db.misordered().contains(&want), "{:?}", db.misordered());
+        assert_eq!((db.miskinded().len(), entries(&db)), (2, 0));
     }
-    assert_eq!((db.misordered().len(), entries(&db)), (2, 0));
 }
 
 /// A text a `check` meets beside a time names one or none by what the call
@@ -604,7 +676,7 @@ fn a_check_is_asked_its_kinds_where_it_comes_to_them() {
     run(&mut db, "call low(6)").unwrap();
     let every = "statement `low`, its `check`: `$n` is int, and '100' is text";
     refused(&mut db, "call low(5)", every);
-    assert!(db.misordered()[0].contains(every), "{:?}", db.misordered());
+    assert!(db.miskinded()[0].contains(every), "{:?}", db.miskinded());
 }
 
 /// A body is asked at each call, whatever its definition was: its collection
@@ -612,21 +684,58 @@ fn a_check_is_asked_its_kinds_where_it_comes_to_them() {
 /// Mutation: what a body is asked known as its text is read (`Asks`).
 #[test]
 fn a_body_is_held_to_the_kinds_its_fields_have_at_the_call() {
+    for op in ["<", "!="] {
+        let mut db = ledger();
+        let low =
+            format!("create statement low($n int) as get accounts select id where balance {op} $n");
+        run(&mut db, &low).unwrap();
+        for _ in 0..2 {
+            let r = run(&mut db, "call low(100)").unwrap();
+            assert_eq!(r.rows().unwrap().rows.len(), 1);
+        }
+        let again = "drop collection accounts;
+                     create collection accounts (owner text @hash, balance text);
+                     put accounts {owner: 'alice', balance: '100'}";
+        db.begin().unwrap();
+        run(&mut db, again).unwrap();
+        db.commit().unwrap();
+        for _ in 0..2 {
+            let e = run(&mut db, "call low(100)").unwrap_err();
+            let want = format!(
+                "statement `low`, statement 1 of its body: `balance` is text, and $n is int: \
+                 `{op}` between them holds for every row or for none"
+            );
+            assert_eq!(e, Error::Query(want));
+        }
+        // A block put back gives the field its kind again.
+        let mut db = ledger();
+        run(&mut db, &low).unwrap();
+        run(&mut db, "call low(100)").unwrap();
+        db.begin().unwrap();
+        run(&mut db, again).unwrap();
+        run(&mut db, "call low(100)").unwrap_err();
+        db.rollback();
+        run(&mut db, "call low(100)").unwrap();
+    }
+}
+
+/// A json argument is of any kind, and its body is asked by the value each
+/// call hands over, whatever the call before it was let through with.
+#[test]
+fn a_json_argument_is_asked_at_each_call() {
     let mut db = ledger();
-    let low = "create statement low($n int) as get accounts select id where balance < $n";
-    run(&mut db, low).unwrap();
-    let r = run(&mut db, "call low(100)").unwrap();
-    assert_eq!(r.rows().unwrap().rows.len(), 1);
-    let again = "drop collection accounts;
-                 create collection accounts (owner text @hash, balance text);
-                 put accounts {owner: 'alice', balance: '100'}";
-    db.begin().unwrap();
-    run(&mut db, again).unwrap();
-    db.commit().unwrap();
-    let e = run(&mut db, "call low(100)").unwrap_err();
-    let want = "statement `low`, statement 1 of its body: `balance` is text, and $n is int: \
-                `<` between them holds for every row or for none";
-    assert_eq!(e, Error::Query(want.into()));
+    run(
+        &mut db,
+        "create statement at($b json) as get accounts select id where balance = $b",
+    )
+    .unwrap();
+    let why = "statement `at`, statement 1 of its body: `balance` is int, and $b is text: `=` \
+               between them holds for every row or for none";
+    for _ in 0..2 {
+        run(&mut db, "call at(100)").unwrap();
+        let e = run(&mut db, "call at('100')").unwrap_err();
+        assert_eq!(e, Error::Query(why.into()));
+    }
 }
 
 /// `near`, `match` and a `lookup`'s children are charged to a call's rows

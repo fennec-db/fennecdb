@@ -142,7 +142,7 @@ pub struct Stored {
     /// runs, and what a replacement is held to.
     #[cfg(feature = "statements")]
     pub tree: Option<Arc<crate::named::Definition>>,
-    /// What each run of `tree` is asked of what it compares by order.
+    /// What each run of `tree` is asked of what it compares.
     #[cfg(feature = "statements")]
     pub(super) asks: Asks,
     /// The tree its text reads to in this build where that is not the tree
@@ -634,7 +634,7 @@ pub(super) fn decode(body: &[u8]) -> Result<Record> {
         #[cfg(feature = "statements")]
         tree: None,
         #[cfg(feature = "statements")]
-        asks: Asks::ALL,
+        asks: Asks::UNREAD,
         #[cfg(feature = "statements")]
         misread: None,
     }))
@@ -1371,7 +1371,7 @@ impl super::Database {
             schedule,
             hook: def.hook.as_ref().map(|h| h.name.clone()),
             broken: None,
-            asks: tree.as_deref().map_or(Asks::ALL, Asks::of),
+            asks: tree.as_deref().map_or(Asks::UNREAD, Asks::of),
             tree,
             misread: None,
         };

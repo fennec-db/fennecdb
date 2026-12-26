@@ -195,12 +195,12 @@ fn in_tenant(tenant: Option<&str>) -> String {
 }
 
 /// Logs each statement `db` holds that is defined no more as it stands, for
-/// how it compares by order ([`Database::misordered`]), as the server starts
+/// what it compares ([`Database::miskinded`]), as the server starts
 /// and as a tenant (`tenant`) opens: stored before that was refused, one
 /// bound to writes runs on, a `del kids where n < new.w` taking every row
 /// where `n` is an int and `w` a text, and nothing else would say so.
-pub fn log_misordered(db: &Database, tenant: Option<&str>) {
-    for why in db.misordered() {
+pub fn log_miskinded(db: &Database, tenant: Option<&str>) {
+    for why in db.miskinded() {
         crate::log!(
             "{}{why}: it was defined before this was refused, and is to be defined again",
             in_tenant(tenant)

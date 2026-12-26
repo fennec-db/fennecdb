@@ -1704,8 +1704,8 @@ mod tests {
     const STANDARD_SIG: &str = "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=";
 
     /// A sender is told what its own event holds or lacks, and that a `check`
-    /// does not hold for it: nothing of what the statement compares by order
-    /// between kinds, whose refusal names the statement's own literals.
+    /// does not hold for it: nothing of what the statement compares between
+    /// kinds, whose refusal names the statement's own literals.
     #[test]
     fn a_sender_is_told_of_its_own_values_alone() {
         let every = "is text: `<` between them holds for every row or for none";

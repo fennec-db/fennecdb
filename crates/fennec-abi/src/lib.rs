@@ -432,7 +432,7 @@ pub fn reads(db: &Database, p: &Prepared) -> bool {
 /// What [`execute`] holds each statement to as it comes to it, for a caller
 /// running them otherwise -- [`query`], a pin, a sync's write -- whose
 /// statements change no schema, so that all are asked first: each field
-/// compared by order beside its own kind (`Database::kinds_held`).
+/// compared with its own kind (`Database::kinds_held`).
 pub fn checked(db: &Database, p: &Prepared) -> std::result::Result<(), Refused> {
     for (at, s) in p.stmts.iter().enumerate() {
         if let Err(e) = db.kinds_held(s, &p.params) {

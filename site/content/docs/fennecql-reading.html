@@ -175,8 +175,10 @@ del cart_items where cart = $1 and product not in $2
     href="fennecql-lookup.html#subqueries"><code>in (get …)</code></a>
     list does; a longer one is refused, never cut short. A parameter that
     is not a list is refused naming the form — <code>`in $1` takes a list,
-    and $1 is of type int</code> — and an empty list matches no row, as
-    <code>in []</code> does.</li>
+    and $1 is of type int</code> — and so is a list holding a value <a
+    href="fennecql-schema.html#compared">never of the field's kind</a>,
+    <code>["5"]</code> beside an <code>int</code>. An empty list matches no
+    row, as <code>in []</code> does.</li>
   <li><b>From SQL,</b> PostgreSQL's <code>x = ANY($1)</code> is <code>x in
     $1</code> and <code>x &lt;&gt; ALL($1)</code> is <code>x not in
     $1</code>; <code>x IN ($1)</code> stays SQL's list of one value, and

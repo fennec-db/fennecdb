@@ -1615,6 +1615,58 @@ test('a run is refused a parameter its text does not name, and a batch may share
   assert.deepEqual(db.rows('get accounts order name').map((r) => r.balance), [110, 0]);
 });
 
+test('a field beside a value of another kind is refused in the module, over no rows as over some', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.onError = () => {};
+  db.run('create collection people (name text, age int, done bool, at timestamp, tags [text], meta json)');
+  const age = (op, given) => new RegExp(`\`age\` is int, and ${given} is text: \`${op}\` between them holds for every row or for none`);
+  const refused = [
+    // An id as a URL gives it was no row and no word of why.
+    ['get people where id = $1', ['1'], /`id` is int, and \$1 is text: `=` between them/],
+    ['get people where age = $1', ['30'], age('=', '\\$1')],
+    ["get people where age in ('30')", [], age('=', "'30'")],
+    ['get people where age in $1', [[30, '30']], age('=', "'30' in \\$1")],
+    ['get people where done = 1', [], /`done` is bool, and 1 is int: `=` between them/],
+    ["get people where at = 'soon'", [], /`soon` names no time: `at` is compared with an ISO time/],
+    ["get people where tags = 'a'", [], /`tags` is \[text\], and 'a' is text: `=` between them/],
+    ["get people where name has 'a'", [], /`name` is text, not a list: `has` finds nothing/],
+    ["get people where age like '3%'", [], /`age` is int, not a text: `like` finds nothing/],
+    ["get people select count(*) filter (where age = '30') as n", [], age('=', "'30'")],
+    // As a form sends a number, every row.
+    ['del people where age != $1', ['30'], age('!=', '\\$1')],
+    ['del people where age < $1', ['30'], age('<', '\\$1')],
+    ['del people where not age = $1', ['30'], age('=', '\\$1')],
+    ['set people {done: true} where age not in $1', [['30']], age('=', "'30' in \\$1")],
+  ];
+  for (const rows of [0, 2]) {
+    if (rows) db.run("put people [{id: 1, name: '30', age: 30, tags: ['a'], meta: {n: 1}}, {id: 2, name: 'b'}]");
+    for (const [text, params, why] of refused) assert.throws(() => db.run(text, params), why, `${text} over ${rows} rows`);
+    assert.equal(db.rows('get people').length, rows);
+  }
+  await assert.rejects(db.from('people').where({ id: '1' }).rows(), /`id` is int, and \$1 is text/);
+  await assert.rejects(db.from('people').where('age', '!=', '30').delete(), age('!=', '\\$1'));
+  // A batch names the line, its lines before it put back.
+  const stopped = await db.batch([['set people {age: 31} where id = $1', [1]], ['del people where age != $1', ['31']]]).catch((e) => e);
+  assert.deepEqual([stopped.at, stopped.completed], [1, 0]);
+  assert.match(stopped.message, age('!=', '\\$1'));
+  assert.equal(db.rows('get people where id = 1')[0].age, 30);
+  // A live query is told of its own, and runs none.
+  const told = [];
+  const stop = db.live(['get people where age = $1', ['30']], () => assert.fail('no rows'), { onError: (e) => told.push(e.message) });
+  await new Promise((r) => setTimeout(r));
+  stop();
+  assert.equal(told.length, 1);
+  assert.match(told[0], age('=', '\\$1'));
+  // What stays an answer: one box over two columns, a null, a json path, the numbers.
+  const ids = (text, params) => db.rows(text, params).map((r) => r.id);
+  const box = 'get people where age = $1 or name = $1 order id';
+  assert.deepEqual([ids(box, [30]), ids(box, ['30']), ids(box, ['b']), ids(box, ['x'])], [[1], [1], [2], []]);
+  assert.deepEqual(ids('get people where age in $1 or name in $1 order id', [['b', 30]]), [1, 2]);
+  assert.deepEqual(ids('get people where age = $1', [null]), [2]);
+  assert.deepEqual([ids('get people where meta.n = $1', ['1']), ids('get people where meta.n = 1'), ids('get people where age = 30.0')], [[], [1], [1]]);
+});
+
 test('a batch is refused a value no line of it names, and none of it is made', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const db = await Fennec.open(wasm);

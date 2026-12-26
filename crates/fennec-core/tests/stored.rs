@@ -1922,11 +1922,18 @@ fn the_fixture_s_binding_is_read_and_runs() {
 /// A binding stored before its comparisons were asked opens unbroken and
 /// runs on as it did, nothing being asked a row: a `del kids where n <
 /// new.w`, an int beside a text, takes every one. So it is told to whoever
-/// opens the database (`Database::misordered`), and defined again it is
+/// opens the database (`Database::miskinded`), and defined again it is
 /// refused.
 #[test]
-fn a_binding_stored_before_its_order_was_refused_runs_on_and_is_told() {
-    let text = "create statement b after set docs as del kids where n < new.w";
+fn a_binding_stored_before_its_kinds_were_asked_runs_on_and_is_told() {
+    for (op, left) in [("<", 0), ("!=", 0), ("=", 2)] {
+        a_binding_runs_on(op, left);
+    }
+}
+
+/// One comparing by `op`, `left` of the two rows it is over after a write.
+fn a_binding_runs_on(op: &str, left: usize) {
+    let text = &format!("create statement b after set docs as del kids where n {op} new.w");
     let mut db = opened(&Database::new().snapshot());
     run(
         &mut db,
@@ -1934,17 +1941,19 @@ fn a_binding_stored_before_its_order_was_refused_runs_on_and_is_told() {
          put docs {w: 'a'}; put kids [{n: 1}, {n: 2}]",
     )
     .unwrap();
-    assert_eq!(db.misordered(), [""; 0]);
+    assert_eq!(db.miskinded(), [""; 0]);
     let mut file = db.snapshot();
     file.extend_from_slice(&bound_record("b", text, "docs", 2, db.change_seq() + 1));
     let mut db = opened(&file);
     let b = db.statements().get("b").expect("the binding");
     assert!(b.tree.is_some() && b.broken.is_none());
-    let why = "statement `b`, statement 1 of its body: `n` is int, and new.w is text: `<` \
-               between them holds for every row or for none";
-    assert_eq!(db.misordered(), [why]);
+    let why = format!(
+        "statement `b`, statement 1 of its body: `n` is int, and new.w is text: `{op}` between \
+         them holds for every row or for none"
+    );
+    assert_eq!(db.miskinded(), std::slice::from_ref(&why));
     run(&mut db, "set docs {w: 'b'} where id = 1").unwrap();
-    assert_eq!(db.collection("kids").unwrap().store.len(), 0);
+    assert_eq!(db.collection("kids").unwrap().store.len(), left, "{op}");
     let e = run(&mut db, &text.replace("create", "create or replace")).unwrap_err();
-    assert_eq!(e, Error::Query(why.into()));
+    assert_eq!(e, Error::Query(why));
 }

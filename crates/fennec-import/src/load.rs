@@ -925,11 +925,11 @@ mod tests {
         assert!(e.contains("field names of the target schema"), "{e}");
     }
 
-    /// Nor one ordering a column beside a value of another kind, which
-    /// holds for every row or for none: refused with the plan, `--dry-run`'s
-    /// too, before the collection is made.
+    /// Nor one comparing a column with a value of another kind, which holds
+    /// for every row or for none: refused with the plan, `--dry-run`'s too,
+    /// before the collection is made.
     #[test]
-    fn a_filter_ordering_a_column_beside_another_kind_is_an_error() {
+    fn a_filter_comparing_a_column_with_another_kind_is_an_error() {
         let mut o = Options::new("m");
         for (text, why) in [
             (
@@ -939,6 +939,14 @@ mod tests {
             (
                 "id > '7'",
                 "`id` is int, and '7' is text: `>` between them holds for every row or for none",
+            ),
+            (
+                "id = '7'",
+                "`id` is int, and '7' is text: `=` between them holds for every row or for none",
+            ),
+            (
+                "not title in [5]",
+                "`title` is text, and 5 is int: `=` between them holds for every row or for none",
             ),
         ] {
             o.filter = Some(where_expr(text));

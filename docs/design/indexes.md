@@ -1087,37 +1087,71 @@ module, 19 gzip, 44 brotli; the client 452 bytes, 139 gzip, 101 brotli.
 
 ### Between kinds
 
-**A typed field is ordered beside its own kind alone**
-(`Database::kinds_held`, `engine/kinds.rs`). Under `<`, `<=`, `>`, `>=`
-and `between`'s two, a literal or a parameter that is never of its field's
-kind is refused (400) before a row is read: ``` `a` is int, and $1 is text:
-`<` between them holds for every row or for none ```. Until 1.0 it was
-answered by the order between kinds, every number below every text, so
+**A typed field is compared with its own kind alone**
+(`Database::kinds_held`, `engine/kinds.rs`). A comparison that the types of
+its sides decide, alike for every row, is refused (400) before a row is read,
+over no row as over a million: ``` `a` is int, and $1 is text: `<` between
+them holds for every row or for none ```. Until 1.0 it was answered, by the
+order between kinds, every number below every text and none equal to one.
 `del docs where a < $1` handed `"5"`, as a form or a URL sends a number,
-deleted every row of an int `a`, `at < 'yesterday'` each row holding a
-time, and a dashboard's panel drew every row or none. A policy's own
-comparison had been closed against it already, `level <= $jwt.clearance`
-given a text having read every row
+deleted every row of an int `a`, and so did `a != $1`; `get people where id =
+$1` handed it scanned them all and was `[]`; `at < 'yesterday'` was each row
+holding a time, and a dashboard's panel drew every row or none. A policy's
+own comparison had been closed against it already, `level <=
+$jwt.clearance` given a text having read every row
 ([access.md](access.md)); REST's `?a=lt.abc` and a named statement's typed
 argument refused the same value.
 
-What is asked is the kinds a side may be of, a set of them (`Asked::kinds`):
-a declared field's, `id`'s, a column's that a `having` or an `order` names,
-`new.f`'s in an upsert's pairs, a function's (`ANSWERS`) -- one kind whatever
-it is given, `len`, `distance`, the counts, `now()`, or its arguments',
-`coalesce`, `max`, `lower`, `bucket`, a `case`'s values -- and a sum's, a
-difference's, a product's or a quotient's of such sides as `query::arith`
-works it out: `a * 2` a number, `at + 1000` a time, `t + 'x'` a text. A value
-written or handed over beside it must be of one of them (`beside`), and
-another such side share one (`meet`), by the kinds the engine orders by what
-they hold (`NEXT`, `Value::cmp_read`'s own, which `tests/kinds.rs` holds to
-it column by column): the numbers and a time, a text and bytes, every list; a
-text beside a time must name one. What stays: `=`, `!=` and `in`, which find
-a value of another kind equal to none, an answer (`a = $1 or b = $1` is
-written so); a json field and a path into one, which hold any kind and need
-an order between them; what may be of several kinds, `coalesce(n, t)`, or of
-any, a function an embedder registered; a text field beside a time, read row
-by row; a `null`, ordered beside nothing.
+What is asked is an order and `between`'s two, `=`, `!=`, each value an `in`
+lists, `has`, `~`, `like` and `ilike`, by the kinds a side may be of, a set of
+them (`Asked::kinds`): a declared field's, `id`'s, a column's that a `having`
+or an `order` names, `new.f`'s in an upsert's pairs, a function's (`ANSWERS`)
+-- one kind whatever it is given, `len`, `distance`, the counts, `now()`, or
+its arguments', `coalesce`, `max`, `lower`, `bucket`, a `case`'s values -- and
+a sum's, a difference's, a product's or a quotient's of such sides as
+`query::arith` works it out: `a * 2` a number, `at + 1000` a time, `t + 'x'` a
+text. A value written or handed over beside it must be of one of them
+(`Asked::held`), and another such side share one (`meet`), by the kinds the
+engine compares by what they hold (`NEXT`, `Value::cmp_read`'s own, which
+`tests/kinds.rs` holds to it column by column): the numbers and a time, a text
+and bytes, bytes and a list of theirs; a text beside a time must name one. A
+list, a vector and a sparse vector are three kinds, and a list is asked its
+items' too, a vector and a point how long they are (`Asked::list`): `xs =
+['5']` over `[int]` and `v = [1]` over `vector<2>` are no row's.
+
+Which is refused hangs on where it stands (`At`):
+
+- by itself, or in an `and`, each its types decide is;
+- beside another in an `or`, one that finds nothing is let by and the other
+  side goes on: `n = $1 or t = $1` is one box searching two columns, `n in $1
+  or t in $1` a list of both. Where no side finds anything the `or` is
+  refused, by its first. What holds for every row, `n != '5' or t = 'x'`, is
+  refused there too, for it lets each by, and so is a `like` over what is no
+  text, an error that stops the run at its first row whatever stands beside;
+- under a `not`, or compared itself, `(n = $1) = false` and `(n = $1) is
+  null`, what finds nothing is what takes every row: refused, an `or` there
+  too;
+- what a function is handed, a sum's sides and a `case`'s conditions and
+  values stand by themselves: `case when n = $1 then .. else ..` would answer
+  each row by its `else`.
+
+What stays: a `null` on either side; a json field and a path into one, which
+hold any kind and need an order between them; what may be of several kinds,
+`coalesce(n, t)`, or of any, a function an embedder registered; a text field
+beside a time, read row by row; two list columns, equal where both are empty; a
+statement's own two values, `$1 = '' or n = $1`; and an `in (get ...)`, whose
+values its run brings, so `not n in (get c select t)` of an int and a text is
+every row still.
+
+`=`, `!=` and `in` stayed out at first, "a value of another kind equal to none,
+an answer", since `a = $1 or b = $1` is written so. Programs written since met
+the price: `id = $1` with a URL's `"5"` was `[]`, no word of why and a full
+scan; `done = 1` over a bool and `tags = 'a'` over a list were too; and `a !=
+$1` took every row, the thing `<` is refused for. The `or` is where an answer
+of none is meant, so it is let by there and nowhere else. A 1.x lifts a refusal
+and never makes one ([compatibility.md](compatibility.md)), so what could go
+either way is refused: `n in (5, '5')`, which finds a row by its other value,
+and a vector's length.
 
 Arithmetic and `coalesce` stayed at first, as of a kind not known: `a * 2 <
 $1` handed `"5"` was every row, as `a < $1` had been, and `a < coalesce($1,
@@ -1141,48 +1175,72 @@ it (`Sent`, fennec-http's), and asked once the rules let it through: before
 them, a refusal would tell a token the type of a field they withhold. The
 scan and every index go on answering alike between kinds, which
 `tests/kinds.rs` holds through those entries, below the check. A new way in
-owes its line.
+owes its line. An importer's source holds a time as a text until it is read,
+and one that names none, an empty one, is a row `created != ''` leaves out: its
+rows are asked (`Asked::source`) with a text let by beside a time, save under
+an order.
 
-A text with no `<`, no `>` and no `between` compares nothing by order, and
-over HTTP is asked nothing (`api::orders`): its parsed statement's shard
-keeps that beside it, with the places it names (`Said`). Of a REST request
-the texts are its `where=`, `select=`, `group=` and `facet=`, a `lookup`
-level's among them (`api::holds_text`); a filter by a field, `?n=lt.5`,
-is read by the field's type, which refuses another there. The fuzz
-target `fennecql` holds it, a tree that compares by order (`compares_kinds`)
-coming of a text that says so.
+**What was let through is kept** (`engine/settled.rs`), since nearly every
+statement holds an `=` where few held a `<`. A server keeps a text's statement,
+and beside it now a number no other text has (`Compares`, none for one that
+compares nothing, as a `put` does not). A verdict is by that number, by one the
+database draws for the types it declares and lets go of before they change
+(`Names::typed`), and by the kinds of the values handed, four bits each: three
+words, looked up in a table of 1 024 places (32 KB) that a thread writes by a
+turn, and read with no lock. What hangs on more than those is asked each time
+-- a text beside a time, a list of several kinds, any beside a vector -- and so
+is what was refused. `Collection::set_schema` takes the token that the number
+was let go of (`Retyped`), so no change of a type compiles without it; a build
+with its assertions on asks again whatever it finds kept, and the fuzz target
+`fennecql` holds the two to one answer over several lists of values. The module,
+the native library and the shell read their text at each run, and walk it: there
+a field beside a value of its own kind is let by at once (`Asked::plain`), for
+less than half of what the rest take.
+
+Over REST a filter by a field, `?n=lt.5`, is read by the field's type, which
+refuses another there, and only what a request says in FennecQL is asked: its
+`where=`, `select=`, `group=` and `facet=`, a `lookup` level's among them
+(`api::holds_text`), and of those one that is more than names (`api::compares`).
 
 Counted single-stepped on an M1 (`tools/instr/trace.py`), the thirtieth
-request, fennecdb's own code: a `get ... where n < $1 order n limit 10` over
-`/query` 19 235 -> 19 685 instructions, some 460 of them the walk's, and
-through the native library's `run`, which reads its text anew each time and
-so walks what it says, 25 153 -> 25 849. Two copies of the statement went
-from every read with it ([http.md](http.md#row-tags)), 324 and 308
-instructions of the system's. A `set` by id over `/query` went
-13 065 -> 13 042 and a `put` of one document 12 231 -> 12 266, asking the
-names a `set` reads of its collection
-([writes.md](writes.md#arithmetic-in-set)) and counting the parameters
-([fennecql.md](fennecql.md#parameters-counted)). In the browser module the
-check is 5.5 KB of code, 1.1 of it since it works out what an expression
-comes to; written with an `==` between two expressions, to tell `-a` from `a
-* b`, it was 4 KB more.
+request, fennecdb's own code. Over `/query`, by what was kept: `get t where id =
+$1` 11 441 -> 11 471 instructions, a scoped token's `set` by id 23 207 ->
+23 319. Walked, through the native library's `run`: the same `get` 11 976 ->
+12 058, one of two comparisons 20 456 -> 20 794, `get .. where n < $1 order n
+limit 10`, walked before too, 26 003 -> 25 842; and a REST `where=`, read anew
+each time, 18 512 -> 18 899. A filter by a field, `?id=eq.7`, and a `put` are
+asked nothing. The first walk, of orders alone, was some 460 of a `/query`'s
+19 685, and a text with no `<`, no `>` and no `between` was asked nothing, a scan
+of its bytes that went with what is kept. In the browser module the check is
+7.8 KB of code where it was 5.6, and this added 2.6 KB to the module: 6.7 as it was
+first written, each refusal then carried up through every call of the walk and
+its sides worked out a second time to say it. Written with an `==` between two
+expressions, to tell `-a` from `a * b`, it was 4 KB more.
+
+Weighed for the cost and not taken: asking after a run that found nothing, as one
+that matched a row could not have been refused. An `or`, a mixed `in`, a
+`lookup`'s level, a facet, an aggregate and a `case` each match or not on their
+own, and the refusal would come after the scan of every row that it saves.
+And the pairs of a field and a value kept beside the text, asked at each call:
+their kinds change with the schema, so the same number is owed, and one key is
+less to read than the pairs.
 
 A definition is asked as it is made (`definition_kinds`), by the type of
 each parameter, claim and place of a row it reads (`Declared`): its body,
 what an `insert` of it writes among it, a binding's condition, a hook's and a
 `check`. There such a place beside a literal is asked as a field is
-(`Asked::declared`) -- `case when new.a < 'x'` writes one value for every
-row, and `check $n < '100'` lets every call through -- where a statement's
+(`Asked::declared`) -- `case when new.a = 'x'` writes one value for every
+row, and `check $n != '100'` lets every call through -- where a statement's
 own two values are one answer whatever row is read, and are asked nothing. It
 is asked again at each call, scheduled run and webhook event
 (`callee_kinds`), its body with the values handed and its `check` by the
 types it declares and those: a text argument names a time or none by what it
-holds, and a json one is of any kind, as a path into a json field is. A hook's
-condition is asked before it is asked of the event, since one that holds for
-none passes every event over with a 200.
+holds, and a json one is of any kind, as a path into a json field is, its value
+asked where a body compares it. A hook's condition is asked before it is asked
+of the event, since one that holds for none passes every event over with a 200.
 
 A `check` and a hook's condition read no row, and are asked at a run where they
-come to a comparison (`Asked::reached`), what stands before it in an `or`, an
+come to a comparison (`Asked::holds`), what stands before it in an `or`, an
 `and` or a `case` deciding first, as it does when they are worked out. `$s text =
 ''` with `check $s = '' or $s > now()` was refused its own default, a text that
 names no time, at the call that left the argument out; the `check $s > now()`
@@ -1194,8 +1252,10 @@ refuses the condition above to its author.
 What no run changes is known once, as the text is read (`Asks`). A condition
 beside the body reads no collection, so its types answer for every run, but
 where they refuse it or a text stands beside a time; a body reads fields, which
-a collection made again under it gives another type, and is walked where it
-compares by order at all. Walked at every call, `check $n >= 0 and $id > 0` was
+a collection made again under it gives another type: it is asked by its types
+once and that kept (`Database::body_settled`), or, where a text stands beside a
+time or a json argument beside anything, by its values at each call. Walked at
+every call, `check $n >= 0 and $id > 0` was
 543 instructions; with this its call takes 30 698 where it took 30 619 before a
 `check` was asked, a call that compares nothing by order 25 455 where it took
 25 579, and an event 21 more of the engine's own (callgrind, in process). A
@@ -1217,15 +1277,15 @@ defined.
 One bound to writes, stored before, runs as it did, nothing being asked a
 row; defined again, it is refused. So the server says each stored statement
 it would now refuse as it opens the file, and a node as it opens the tenant
-(`Database::misordered`, `calls::log_misordered`), by its name and its
-refusal: a `del kids where n < new.w` went on taking every row at each
-write, and nothing told of it. Marking it broken was the other way, and
-refuses every write that would wake it: an upgrade that stops an app's writes
-over a definition that ran as its author last saw it.
+(`Database::miskinded`, `calls::log_miskinded`), by its name and its
+refusal: a `del kids where n < new.w`, or `n != new.w`, went on taking every
+row at each write, and nothing told of it. Marking it broken was the other
+way, and refuses every write that would wake it: an upgrade that stops an
+app's writes over a definition that ran as its author last saw it.
 
 Rejected: reading a text as the number it writes, as SQL types a literal
-of no type by what it meets -- a value would then be a number under `<` and
-a text under `=`, in a key and in a write, which refuses it; being refused,
+of no type by what it meets -- a value would then be a number in a comparison
+and a text in a key, a group and a write, which refuses it; being refused,
 it can still be given that meaning in any 1.x. Refusing in `Filter::bind`,
 which every filter passes: it meets a rule's literals, and says so of a row
 the first one read. Refusing the parameter alone, the first cut: `?where=at

@@ -30,7 +30,8 @@ answer; the docs are at https://fennecdb.com/docs/grafana.
   `$__max_data_points`.
 - **A dashboard variable** is `$sym` or `${sym}`; `${n:int}` reads it as a type:
   `text` (the default), `number`, `int`, `float`, `bool`, `timestamp`
-  (milliseconds, or a time as text), `json`. A name used twice is one
+  (milliseconds, or a time as text), `json`. A text beside an `int` field is
+  refused by the server: `n = ${n:int}`. A name used twice is one
   parameter. The browser sends each variable's value beside the query; the
   backend gives the name a slot. A value is a value whatever it holds: a
   quote, a comment, a statement.

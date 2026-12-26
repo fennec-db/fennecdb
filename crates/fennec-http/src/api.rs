@@ -30,6 +30,7 @@
 //! endpoint.
 
 use crate::http::{Method, Request, Response};
+use fennec_core::engine::Compares;
 use fennec_core::json;
 use fennec_core::prelude::*;
 use fennec_core::query::{too_deep, AndChain, Params, Pick, MAX_EXPR_DEPTH};
@@ -1861,15 +1862,15 @@ struct Seen {
 struct Said {
     /// The places it names of the list it is sent with.
     named: Params,
-    /// Whether it may compare by order ([`orders`]): one too long to keep is
-    /// asked its kinds.
-    orders: bool,
+    /// What it compares, which its kinds are then asked of.
+    compares: Compares,
 }
 
 impl Query {
-    /// Whether its text may compare by order, and so is asked its kinds.
-    pub fn orders(&self) -> bool {
-        self.seen.said.orders
+    /// What its text compares, which its kinds are then asked of
+    /// (`Database::kinds_settled`).
+    pub fn compares(&self) -> Compares {
+        self.seen.said.compares
     }
 
     /// Whether its list holds a value for each place its text names and none
@@ -1930,27 +1931,25 @@ pub fn miscounted(body: &str, lines: &[Query], replicas: bool) -> Option<(usize,
     Some((at, Error::Query(why)))
 }
 
-/// Whether FennecQL may compare by order, which its kinds are then asked
-/// (`Database::kinds_held`): what holds no `<`, no `>` and no `between` does
-/// not, and nearly no text holds one.
-pub fn orders(text: &str) -> bool {
-    let b = text.as_bytes();
-    b.iter().enumerate().any(|(i, c)| match c {
-        b'<' | b'>' => true,
-        b'b' | b'B' => (b.get(i..).and_then(|b| b.get(..7)))
-            .is_some_and(|w| w.eq_ignore_ascii_case(b"between")),
-        _ => false,
-    })
+/// Whether a clause of FennecQL may compare: a list of names alone, `n,s` or
+/// `a.b`, does not, whatever words they are, as an operator stands apart from
+/// what it compares or is no letter.
+pub fn compares(text: &str) -> bool {
+    !(text.bytes()).all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b','))
 }
 
-/// [`orders`] of what a REST request holds of FennecQL ([`holds_text`]), and
-/// of what `POST /<name>/near` reads of its body, which its statement alone
-/// tells. `?n=lt.5` reads its value by the field's type, and refuses another
-/// there.
+/// Whether `stmt` may compare something a REST request says in FennecQL
+/// ([`holds_text`]), or `POST /<name>/near` in its body, which its statement
+/// alone tells. `?n=lt.5` reads its value by the field's type, and refuses
+/// another there.
 #[inline]
-pub fn routed_orders(req: &Request, stmt: &Statement) -> bool {
-    matches!(stmt, Statement::Select(s) if s.near.is_some())
-        || req.query.iter().any(|(k, v)| holds_text(k) && orders(v))
+pub fn routed_compares(req: &Request, stmt: &Statement) -> Compares {
+    match matches!(stmt, Statement::Select(s) if s.near.is_some())
+        || req.query.iter().any(|(k, v)| holds_text(k) && compares(v))
+    {
+        true => Compares::ASKED,
+        false => Compares::default(),
+    }
 }
 
 /// Whether the parameter `k` is one FennecQL's parser reads, a `where=` or a
@@ -2042,7 +2041,7 @@ pub fn parse_query(body: &str) -> Result<Query> {
                 .map(|(stmt, listing)| {
                     seen.said = Said {
                         named: listing.named,
-                        orders: true,
+                        compares: Compares::once(&stmt),
                     };
                     seen.listing = Some(Box::new(listing));
                     Arc::new(stmt)
@@ -2181,8 +2180,8 @@ struct Hit {
 pub struct Alone {
     pub stmt: Arc<Statement>,
     pub params: Vec<Value>,
-    /// [`Query::orders`].
-    pub orders: bool,
+    /// [`Query::compares`].
+    pub compares: Compares,
 }
 
 /// A `POST /query` body, or the one MCP's tools make of theirs, read as a
@@ -2200,12 +2199,12 @@ pub fn alone(
     if !q.counted() {
         own_list(&q, replicas())?;
     }
-    let orders = q.orders();
+    let compares = q.compares();
     let (stmt, params) = exactly(db, body, q)?;
     Ok(Alone {
         stmt,
         params,
-        orders,
+        compares,
     })
 }
 
@@ -2701,7 +2700,7 @@ fn parsed_by(text: &str, hash: u64) -> Result<(Arc<Statement>, Said)> {
     let stmt = Arc::new(stmt);
     let said = Said {
         named,
-        orders: orders(text),
+        compares: Compares::kept(std::slice::from_ref(&*stmt)),
     };
     let mut shard = PARSED[shard_of(hash)]
         .lock()
@@ -3244,39 +3243,33 @@ mod tests {
             .map_err(|e| e.to_string())
     }
 
-    /// A text that compares by order says so, however it is spelled: one
-    /// missed would run with its kinds unasked.
+    /// What a query string compares in FennecQL is asked, however it is
+    /// spelled: a clause taken for a list of names would run with its kinds
+    /// unasked.
     #[test]
-    fn a_text_that_compares_by_order_says_so() {
-        let compares = |text: &str| {
-            let stmt = fennec_ql::parse_one(text).unwrap();
-            fennec_core::engine::compares_kinds(&stmt)
-        };
-        for text in [
-            "get t where a<1",
-            "get t where 1 > a",
-            "del t where a <= $1",
-            "set t {b: 1} where a = 1 or not a >= $1",
-            "get t where a between 1 and 2",
-            "SELECT a FROM t WHERE a NOT BETWEEN 1 AND $2",
-            "get t select sum(case when len(b) < $1 then 1 else 0 end) as k",
-            "get t select b, count(*) as k group b having k > 5",
-            "get t where id in (get c select t where n < 5)",
-            "put t {id: 1} if absent else set {a: case when new.a > 1 then 1 else 0 end}",
+    fn a_clause_that_compares_is_asked() {
+        for clause in [
+            "a<1",
+            "1 > a",
+            "a=$1",
+            "a != 1",
+            "not a >= 5",
+            "a between 1 and 2",
+            "a in [1, 2]",
+            "xs has 5",
+            "b ~ 'x'",
+            "like(b, 'x%')",
+            "(a = 5) as k",
+            "sum(case when a > 5 then 1 end) as s",
         ] {
-            assert!(compares(text) && orders(text), "{text}");
+            assert!(compares(clause), "{clause}");
         }
-        for text in [
-            "get t where id = $1",
-            "set t {b: b + $2} where id = $1",
-            "put t {a: $1, b: $2}",
-            "get t where a != 1 and b in ['b', 'be'] and c is not null order betwee desc limit 5",
-        ] {
-            assert!(!compares(text) && !orders(text), "{text}");
+        for clause in ["a", "a,b", "id,meta.at", "_score", "b1.c_2"] {
+            assert!(!compares(clause), "{clause}");
         }
-        // Over REST, each clause FennecQL's parser reads, the query's and a
-        // level's; a filter by order is held to its field's type as it is
-        // read, and asked nothing.
+        // Each clause FennecQL's parser reads, the query's and a level's; a
+        // filter is held to its field's type as it is read, and asked nothing,
+        // as what compares nothing is.
         let mut db = Database::new();
         for text in [
             "create collection t (a int, b text)",
@@ -3287,9 +3280,13 @@ mod tests {
         let level = "/t?lookup=u&u.on=t&u";
         for (target, asked) in [
             ("/t?where=a%20%3C%205".to_string(), true),
+            ("/t?where=a%3D5".into(), true),
+            ("/t?where=a%20in%20[5]".into(), true),
             ("/t?select=(a%20%3C%205)%20as%20k".into(), true),
+            ("/t?select=(a%20=%205)%20as%20k".into(), true),
             ("/t?select=count(*)&group=(a%20%3C%205)".into(), true),
             (format!("{level}.where=a%20%3E%205"), true),
+            (format!("{level}.where=a%3D5"), true),
             (
                 format!("{level}.select=sum(case%20when%20a%20%3E%205%20then%201%20end)%20as%20s"),
                 true,
@@ -3300,6 +3297,8 @@ mod tests {
             ),
             ("/t?a=lt.5".into(), false),
             ("/t?a=eq.5&b=eq.%3C".into(), false),
+            ("/t?select=a,b&order=a".into(), false),
+            ("/t?where=a".into(), false),
         ] {
             let head = format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n");
             let mut r = std::io::BufReader::new(head.as_bytes());
@@ -3307,11 +3306,7 @@ mod tests {
             let req = req.unwrap_or_else(|| panic!("{target}"));
             let stmt = route(&db, &req).map(|r| r.statement);
             let stmt = stmt.unwrap_or_else(|e| panic!("{target}: {e}"));
-            assert_eq!(routed_orders(&req, &stmt), asked, "{target}");
-            assert!(
-                !asked || fennec_core::engine::compares_kinds(&stmt),
-                "{target}"
-            );
+            assert_eq!(routed_compares(&req, &stmt).any(), asked, "{target}");
         }
     }
 

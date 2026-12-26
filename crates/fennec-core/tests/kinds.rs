@@ -10,7 +10,7 @@
 //! and every index alike. And a group, a distinct count, a facet and a
 //! sketch tell apart only what `cmp_value` does: a json field's `3` and
 //! `3.0` were two groups. The order between kinds is a json field's: a
-//! typed one is ordered beside its own kind alone (`Database::kinds_held`),
+//! typed one is compared with its own kind alone (`Database::kinds_held`),
 //! which each way a statement comes in asks, and these tests' own runs,
 //! below it, do not.
 
@@ -32,9 +32,16 @@ fn with(db: &mut Database, text: &str, params: &[Value]) -> Result<Response> {
 
 fn answer(db: &Database, text: &str, params: &[Value]) -> ResultSet {
     let s = fennec_ql::parse_one(text).unwrap_or_else(|e| panic!("{text}: {e}"));
-    let r = db
-        .query(&s, params)
-        .unwrap_or_else(|e| panic!("{text}: {e}"));
+    let r = match db.query(&s, params) {
+        // A list of numbers beside a field that keeps them as written, read
+        // so as a server reads it again.
+        Err(e) if e.to_string().contains("hand it over as written") => {
+            let exact = fennec_ql::parse_exact(text).unwrap().remove(0);
+            db.query(&exact, params)
+        }
+        r => r,
+    };
+    let r = r.unwrap_or_else(|e| panic!("{text}: {e}"));
     r.rows().unwrap().clone()
 }
 
@@ -719,14 +726,15 @@ fn held(db: &Database, text: &str, params: &[Value]) -> Result<()> {
     db.kinds_held(&s, params)
 }
 
-/// Every type a field has, and what may stand beside it under `<`, `<=`,
-/// `>` and `>=`: a value of its own kind. One of another is refused, naming
-/// both, a literal and a parameter alike, on either side: `del w where n <
-/// $1` handed the text `"5"`, as a form sends it, took every row. Below the
-/// check the engine still answers, and what the refusal says of the answer
-/// holds: every row that is not null, or none.
+/// Every type a field has, and what may be compared with it: a value of its
+/// own kind. One of another is refused, naming both, a literal and a
+/// parameter alike, on either side: `del w where n < $1` and `n != $1` handed
+/// the text `"5"`, as a form sends it, took every row, and `get w where n =
+/// $1` none, without a word. Below the check the engine still answers, and
+/// what the refusal says of the answer holds: every row, or none, a null's
+/// row aside, which is before nothing and unlike everything.
 #[test]
-fn a_typed_field_is_ordered_beside_its_kind_alone() {
+fn a_typed_field_is_compared_with_its_kind_alone() {
     fennec_ql::install();
     let mut db = Database::new();
     let rows = "create collection w (b bool, n int, f float, t text, y bytes, at timestamp, \
@@ -757,6 +765,7 @@ fn a_typed_field_is_ordered_beside_its_kind_alone() {
         (ints(&[1, 256]), "", "list"),
         (Value::Vector(vec![1.0, 2.0]), "[1, 2]", "vector"),
         (object, "", "object"),
+        (Value::Sparse(8, vec![(1, 9.0)]), "", "sparse"),
     ];
     // The places above of what each type takes: a list bytes too, which the
     // engine reads one of numbers from 0 to 255 beside as the bytes it writes.
@@ -770,63 +779,493 @@ fn a_typed_field_is_ordered_beside_its_kind_alone() {
         ("at", "timestamp", &[1, 2, 3, 5]),
         ("v", "vector<2>", lists),
         ("xs", "[int]", lists),
-        ("s", "sparse<8>", lists),
+        ("s", "sparse<8>", &[11]),
         ("p", "geo", lists),
-        ("j", "json", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+        ("j", "json", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
     ];
+    let no_time = |t: &str| {
+        format!(
+            "`{t}` names no time: `at` is compared with an ISO time, `2026-12-25T07:00:00Z`, or \
+             epoch milliseconds"
+        )
+    };
+    let between = |field: &str, ty: &str, given: &str, kind: &str, op: &str| {
+        format!(
+            "`{field}` is {ty}, and {given} is {kind}: `{op}` between them holds for every row \
+             or for none"
+        )
+    };
     for (field, ty, takes) in types {
         for (i, (v, written, kind)) in values.iter().enumerate() {
             let param = [v.clone()];
             for (op, _) in OPS {
                 let mut texts = vec![
-                    (format!("{field} {op} $1"), "$1", op),
-                    (format!("$1 {op} {field}"), "$1", op),
+                    (format!("{field} {op} $1"), "$1"),
+                    (format!("$1 {op} {field}"), "$1"),
                 ];
                 if !written.is_empty() {
-                    texts.push((format!("{field} {op} {written}"), written, op));
+                    texts.push((format!("{field} {op} {written}"), written));
                 }
-                for (cond, given, op) in texts {
+                for (cond, given) in texts {
                     let sql = format!("get w where {cond}");
                     let answer = held(&db, &sql, &param);
-                    if matches!(op, "=" | "!=") || takes.contains(&i) {
+                    if takes.contains(&i) {
                         assert_eq!(answer, Ok(()), "{sql} {v:?}");
                         continue;
                     }
-                    let given = match *written {
-                        "[1, 2]" if given != "$1" => "[1,2]",
-                        _ => given,
+                    let given = match given {
+                        "[1, 2]" => "[1,2]",
+                        given => given,
                     };
                     let why = match (ty, v) {
-                        ("timestamp", Value::Text(t)) => format!(
-                            "`{t}` names no time: `at` is compared with an ISO time, \
-                             `2026-12-25T07:00:00Z`, or epoch milliseconds"
-                        ),
-                        _ => format!(
-                            "`{field}` is {ty}, and {given} is {kind}: `{op}` between them \
-                             holds for every row or for none"
-                        ),
+                        ("timestamp", Value::Text(t)) => no_time(t),
+                        _ => between(field, ty, given, kind, op),
                     };
                     assert_eq!(answer, Err(Error::Query(why)), "{sql} {v:?}");
                     let n = ids(&db, &sql, &param).len();
-                    assert!(n == 0 || n == 2, "{sql} {v:?}: {n} rows");
+                    let alike = match op {
+                        "=" => n == 0,
+                        "!=" => n == 3,
+                        _ => n == 0 || n == 2,
+                    };
+                    assert!(alike, "{sql} {v:?}: {n} rows");
+                }
+            }
+            // An `in` is an equality with each value it lists, a list handed
+            // over whole or written: one of another kind is a row not found,
+            // or not kept out.
+            let listed = [Value::List(vec![v.clone()])];
+            for not in ["", "not "] {
+                let mut texts = vec![
+                    (format!("{not}{field} in $1"), &listed),
+                    (format!("{not}{field} in [$1]"), &param),
+                ];
+                if !written.is_empty() {
+                    texts.push((format!("{not}{field} in [{written}]"), &param));
+                }
+                for (cond, params) in texts {
+                    let sql = format!("get w where {cond}");
+                    let answer = held(&db, &sql, params);
+                    if takes.contains(&i) {
+                        assert_eq!(answer, Ok(()), "{sql} {v:?}");
+                        continue;
+                    }
+                    let said = fennec_core::json::to_string(v);
+                    let given = match (cond.ends_with("in $1"), v) {
+                        (true, Value::Text(t)) => format!("'{t}' in $1"),
+                        (true, _) => format!("{said} in $1"),
+                        _ if cond.ends_with("[$1]") => "$1".to_string(),
+                        _ => written.replace(", ", ","),
+                    };
+                    let why = match (ty, v) {
+                        ("timestamp", Value::Text(t)) => no_time(t),
+                        _ => between(field, ty, &given, kind, "="),
+                    };
+                    assert_eq!(answer, Err(Error::Query(why)), "{sql} {v:?}");
+                    // A list in a list is read as written where it runs.
+                    if matches!(v, Value::Vector(_)) {
+                        continue;
+                    }
+                    let n = ids(&db, &sql, params).len();
+                    assert_eq!(n, [0, 3][usize::from(!not.is_empty())], "{sql} {v:?}");
                 }
             }
         }
-        // A null orders beside nothing, and refuses nothing.
-        let sql = format!("get w where {field} < $1");
-        assert_eq!(held(&db, &sql, &[Value::Null]), Ok(()), "{sql}");
-        // An `in` is an equality with each of its values.
-        let sql = format!("get w where {field} in [true, 5, 'x']");
+        // A null is compared with any, and refuses nothing.
+        for cond in ["< $1", "= $1", "!= $1", "in [$1]", "in $2", "in [null, $1]"] {
+            let sql = format!("get w where {field} {cond}");
+            let nulls = [Value::Null, Value::List(vec![Value::Null])];
+            assert_eq!(held(&db, &sql, &nulls), Ok(()), "{sql}");
+        }
+    }
+}
+
+/// A list is equal to one of its length whose every item may be equal to its
+/// own: of another length than a vector's or a point's, or holding a value of
+/// a kind its items never are, it is no row's. By order it goes as far as its
+/// first item.
+#[test]
+fn a_list_is_compared_with_one_of_its_own_items() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    let rows = "create collection w (v vector<2>, w vector<3>, xs [int], ts [text], ats [timestamp], \
+                p geo);
+                put w {v: [1, 2], w: [1, 2, 3], xs: [1, 2], ts: ['a'], ats: ['2026-01-01'], p: [1, 2]};
+                put w {v: [3, 4], w: [3, 4, 5], xs: [], ts: [], ats: [], p: [3, 4]}";
+    for s in fennec_ql::parse_exact(rows).unwrap() {
+        db.execute(&s).unwrap();
+    }
+    let tail = "between them holds for every row or for none";
+    let time = "names no time: `ats` is compared with an ISO time, `2026-12-25T07:00:00Z`, or \
+                epoch milliseconds";
+    for (cond, why) in [
+        (
+            "v = [1]",
+            format!("`v` is vector<2>, and [1] is vector: `=` {tail}"),
+        ),
+        (
+            "v != []",
+            format!("`v` is vector<2>, and [] is list: `!=` {tail}"),
+        ),
+        (
+            "v = ['a', 1]",
+            format!("`v` is vector<2>, and 'a' in [\"a\",1] is text: `=` {tail}"),
+        ),
+        (
+            "v = w",
+            format!("`v` is vector<2>, and `w` is vector<3>: `=` {tail}"),
+        ),
+        (
+            "p = [1, 2, 3]",
+            format!("`p` is geo, and [1,2,3] is vector: `=` {tail}"),
+        ),
+        (
+            "p = v",
+            format!("`p` is geo, and `v` is vector<2>: `=` {tail}"),
+        ),
+        (
+            "xs != v",
+            format!("`xs` is [int], and `v` is vector<2>: `!=` {tail}"),
+        ),
+        (
+            "p = w",
+            format!("`p` is geo, and `w` is vector<3>: `=` {tail}"),
+        ),
+        (
+            "xs = ['5']",
+            format!("`xs` is [int], and '5' in [\"5\"] is text: `=` {tail}"),
+        ),
+        (
+            "xs != [5, '5']",
+            format!("`xs` is [int], and '5' in [5,\"5\"] is text: `!=` {tail}"),
+        ),
+        (
+            "ts = [1, 2]",
+            format!("`ts` is [text], and [1,2] is vector: `=` {tail}"),
+        ),
+        ("ats = ['soon']", format!("`soon` {time}")),
+        (
+            "xs < ['5']",
+            format!("`xs` is [int], and '5' in [\"5\"] is text: `<` {tail}"),
+        ),
+        (
+            "v in [[1, 2], [1]]",
+            format!("`v` is vector<2>, and [1] is vector: `=` {tail}"),
+        ),
+    ] {
+        let sql = format!("get w where {cond}");
+        assert_eq!(held(&db, &sql, &[]), Err(Error::Query(why)), "{sql}");
+        let n = ids(&db, &sql, &[]).len();
+        assert!(n == 0 || n == 2 || cond.contains(" in "), "{sql}: {n} rows");
+    }
+    for cond in [
+        "v = [1, 2] and p = [1, 2] and xs = [1, 2] and ts = ['a'] and ats = ['2026-01-01']",
+        "v = v and p = p and ats = xs and xs = [] and ts = [] and ats = [0]",
+        // Two lists of kinds apart are equal where both are empty.
+        "xs = ts and ts != ats",
+        "xs < [5, '5'] and xs < [] and v < [1] and v < w",
+        "v in [[1, 2]] and xs in [[], [1]] and ts in [['a'], []]",
+    ] {
+        let sql = format!("get w where {cond}");
         assert_eq!(held(&db, &sql, &[]), Ok(()), "{sql}");
     }
+}
+
+/// Refused wherever it stands but beside another in an `or`: a value of
+/// another kind finds nothing there, and the other side goes on. So `n = $1
+/// or t = $1`, one word looked for in two columns, is an answer whichever it
+/// is handed; under a `not` it is not, where a value of another kind is each
+/// row's, nor in an `or` whose every side finds nothing. Each is refused, or
+/// answered, over no row as over two.
+#[test]
+fn a_value_of_another_kind_is_let_by_beside_another_in_an_or() {
+    fennec_ql::install();
+    let mut empty = Database::new();
+    let made = "create collection w (n int, t text, b bool, at timestamp @sorted, xs [int], \
+                ts [text], y bytes, v vector<2>, s sparse<8>, p geo, j json);
+                create collection c (w int @hash, n text)";
+    run(&mut empty, made);
+    let mut db = Database::new();
+    run(&mut db, made);
+    let rows = "put w [{n: 5, t: '5', b: true, at: '2026-01-01', xs: [5], ts: ['5'], y: '5', \
+                v: [5, 5], s: '{1:5}/8', p: [5, 5], j: {n: 5, t: '5'}}, \
+                {n: 6, t: '6', b: false, at: '2025-01-01', xs: [6], ts: ['6'], y: '6', \
+                v: [6, 6], s: '{1:6}/8', p: [6, 6], j: {n: 6, t: '6'}}]";
+    for s in fennec_ql::parse_exact(rows).unwrap() {
+        db.execute(&s).unwrap();
+    }
+    let int = "`n` is int, and '5' is text: `=` between them holds for every row or for none";
+    let not = int.replace("`=`", "`!=`");
+    let bool = "`b` is bool, and 1 is int: `=` between them holds for every row or for none";
+    let time = "`soon` names no time: `at` is compared with an ISO time, `2026-12-25T07:00:00Z`, \
+                or epoch milliseconds";
+    // What each finds below the check: every row, or none.
+    for (cond, why, every) in [
+        ("n = '5'", int, false),
+        ("'5' = n", int, false),
+        ("n = '5' and t = '5'", int, false),
+        ("t = '5' and n = '5'", int, false),
+        ("n != '5'", &not, true),
+        ("n <> '5'", &not, true),
+        ("n is distinct from '5'", &not, true),
+        ("not n = '5'", int, true),
+        ("not (n = '5' and t = 'x')", int, true),
+        ("b = 1", bool, false),
+        ("b != 1", &bool.replace("`=`", "`!=`"), true),
+        ("n is true", "`n` is int, and true is bool: `=` between them holds for every row or for none", false),
+        ("n is not true", "`n` is int, and true is bool: `=` between them holds for every row or for none", true),
+        ("at = 'soon'", time, false),
+        ("at != 'soon'", time, true),
+        ("id = '5'", &int.replace("`n`", "`id`"), false),
+        ("ts = '5'", "`ts` is [text], and '5' is text: `=` between them holds for every row or for none", false),
+        ("s = '{1:5}/8'", "`s` is sparse<8>, and '{1:5}/8' is text: `=` between them holds for every row or for none", false),
+        ("n = t", &int.replace("'5'", "`t`"), false),
+        ("n in ['5']", int, false),
+        ("n in ('5')", int, false),
+        ("n in ['5', '6']", int, false),
+        ("not n in ['5']", int, true),
+        ("n not in ('5', '6')", int, true),
+        ("t in (get w select t where n = '5')", int, false),
+        ("not t in (get w select t where n = '5')", int, true),
+        // No side of it finds a row.
+        ("n = '5' or n = '6'", int, false),
+        ("n = '5' or b = 1", int, false),
+        ("n = '5' or (b = 1 and t = '5')", int, false),
+        ("(n = '5' or b = 1) and t = '5'", int, false),
+        ("t = '5' and (n = '5' or n in ['6'])", int, false),
+        ("n = '5' or n = '6' or n = '7' or b = 1", int, false),
+        // Every row whatever stands beside it.
+        ("n != '5' or t = '9'", &not, true),
+        ("t = '9' or n != '5'", &not, true),
+        ("not n = '5' or t = '9'", int, true),
+        ("t = '9' or not n in ['5']", int, true),
+        // An `or` no answer goes on by: under a `not`, or compared itself.
+        ("not (n = '5' or t = '9')", int, true),
+        ("not (t = '9' or (n = '5' and t = '5'))", int, true),
+        ("(n = '5') = false", int, true),
+        ("(n = '5' or t = '9') is not true", int, true),
+        ("(n = '5' or t = '9') = false", int, true),
+        ("(n = '5') is null", int, false),
+        ("case when n = '5' then false else true end", int, true),
+        ("case when t = '9' then false else n = '5' end", int, false),
+        ("t = '9' or case when n = '5' then false else true end", int, true),
+        ("not case when n = '5' or t = '9' then true else false end", int, true),
+        ("coalesce(n = '5', false)", int, false),
+        ("greatest(n = '5', false)", int, false),
+    ] {
+        let sql = format!("get w where {cond}");
+        for db in [&empty, &db] {
+            let why = Err(Error::Query(why.into()));
+            assert_eq!(held(db, &sql, &[]), why, "{sql}");
+        }
+        let n = ids(&db, &sql, &[]).len();
+        assert_eq!(n, if every { 2 } else { 0 }, "{sql}");
+    }
+    // SQL's `= any($1)` is an `in $1`.
+    for (cond, n) in [("n = any($1)", 0), ("n <> all($1)", 2)] {
+        let (sql, five) = (format!("get w where {cond}"), ["5".into()]);
+        let list = [Value::List(five.map(Value::Text).to_vec())];
+        let why = int.replace("'5'", "'5' in $1");
+        assert_eq!(held(&db, &sql, &list), Err(Error::Query(why)), "{sql}");
+        assert_eq!(ids(&db, &sql, &list).len(), n, "{sql}");
+    }
+    // One of a list whose others are of its kind: found by them alone.
+    for (cond, n) in [("n in [5, '5']", 1), ("n not in (5, '5')", 1)] {
+        let sql = format!("get w where {cond}");
+        assert_eq!(held(&db, &sql, &[]), Err(Error::Query(int.into())), "{sql}");
+        assert_eq!(ids(&db, &sql, &[]).len(), n, "{sql}");
+    }
+    // One value looked for in two columns, whichever kind it is of.
+    let two = "get w where n = $1 or t = $1";
+    for (v, want) in [
+        (Value::Int(5), &[1][..]),
+        (Value::Text("5".into()), &[1]),
+        (Value::Text("x".into()), &[]),
+        (Value::Null, &[]),
+    ] {
+        assert_eq!(held(&db, two, std::slice::from_ref(&v)), Ok(()), "{v:?}");
+        assert_eq!(ids(&db, two, std::slice::from_ref(&v)), want, "{v:?}");
+    }
+    let why = "`n` is int, and $1 is bool: `=` between them holds for every row or for none";
+    let neither = held(&db, two, &[Value::Bool(true)]);
+    assert_eq!(neither, Err(Error::Query(why.into())));
+    for (cond, want) in [
+        ("n = '5' or t = '5'", &[1][..]),
+        ("t = '5' or n = '5'", &[1]),
+        ("t = '6' and (n = '5' or t = '6')", &[2]),
+        ("(n = '5' and t = '5') or t = '6'", &[2]),
+        ("n = '5' or (n = '6' or t = '6')", &[2]),
+        ("(n = '5' or n = '6') or t = '6'", &[2]),
+        ("n = '5' or b = 1 or t = '6'", &[2]),
+        ("n = '5' or n is null or t = '6'", &[2]),
+        ("n = '5' or not t = '5'", &[2]),
+        ("n = '5' or j.n = '5'", &[]),
+        ("n = '5' or coalesce(t, '') = '5'", &[1]),
+        ("n = '5' or id in (get w select id where t = '5')", &[1]),
+        ("t in (get w select t where n = '5' or t = '5')", &[1]),
+        ("not t in (get w select t where n = '5' or t = '5')", &[2]),
+        ("n in ['5'] or t in ['5']", &[1]),
+        ("n in ['5', 6] or t = 'x'", &[2]),
+        ("n in [] or b = 1", &[]),
+        ("at = 'soon' or t = '5'", &[1]),
+        (
+            "case when n = '5' or t = '5' then true else false end",
+            &[1],
+        ),
+        ("(n = '5' or t = '5') and not (n = 6 or t = 'x')", &[1]),
+    ] {
+        let sql = format!("get w where {cond}");
+        assert_eq!(held(&empty, &sql, &[]), Ok(()), "{sql}");
+        assert_eq!(held(&db, &sql, &[]), Ok(()), "{sql}");
+        assert_eq!(ids(&db, &sql, &[]), want, "{sql}");
+    }
+    // Its order says every row or none beside another side too.
+    let e = held(&db, "get w where n < '5' or t = '5'", &[]).unwrap_err();
+    assert_eq!(e, Error::Query(int.replace("`=`", "`<`")));
+}
+
+/// `has` looks into a list for a value of its items' kind, `~`, `like` and
+/// `ilike` into a text for another: over a field that holds none, or for a
+/// value none is, `has` and `~` are true of no row, and refused as `=` is.
+/// `like` is an error at the first row it meets, and so refused before one is
+/// read: over no row it answered none.
+#[test]
+fn what_a_field_never_holds_is_not_looked_for_in_it() {
+    fennec_ql::install();
+    let mut empty = Database::new();
+    let made = "create collection w (n int, t text, b bool, at timestamp, xs [int], ts [text], \
+                ats [timestamp], y bytes, v vector<2>, s sparse<8>, p geo, j json)";
+    run(&mut empty, made);
+    let mut db = Database::new();
+    run(&mut db, made);
+    let row = "put w {n: 5, t: '5', b: true, at: '2026-01-01', xs: [5], ts: ['5'], \
+               ats: ['2026-01-01'], y: '5', v: [5, 5], s: '{1:5}/8', p: [5, 5], \
+               j: {xs: [5, '5'], t: '5', n: 5}}";
+    for s in fennec_ql::parse_exact(row).unwrap() {
+        db.execute(&s).unwrap();
+    }
+    let tail = "holds for every row or for none";
+    let no = |what: &str, is: &str, wanted: &str, op: &str| {
+        format!("{what} is {is}, not {wanted}: `{op}` finds nothing")
+    };
+    for (cond, why) in [
+        ("n has 5", no("`n`", "int", "a list", "has")),
+        ("t has '5'", no("`t`", "text", "a list", "has")),
+        ("y has 53", no("`y`", "bytes", "a list", "has")),
+        ("v has 5", no("`v`", "vector<2>", "a list", "has")),
+        ("s has 5", no("`s`", "sparse<8>", "a list", "has")),
+        (
+            "lower(t) has '5'",
+            no("`lower(...)`", "a text", "a list", "has"),
+        ),
+        ("5 has n", no("5", "int", "a list", "has")),
+        ("[5, 6] has n", no("[5,6]", "vector", "a list", "has")),
+        (
+            "xs has '5'",
+            format!("`xs` is [int], and '5' is text: `has` between them {tail}"),
+        ),
+        (
+            "ts has 5",
+            format!("`ts` is [text], and 5 is int: `has` between them {tail}"),
+        ),
+        (
+            "p has '5'",
+            format!("`p` is geo, and '5' is text: `has` between them {tail}"),
+        ),
+        (
+            "xs has t",
+            format!("`xs` is [int], and `t` is text: `has` between them {tail}"),
+        ),
+        (
+            "xs has ['5']",
+            format!("`xs` is [int], and [\"5\"] is list: `has` between them {tail}"),
+        ),
+        (
+            "['a'] has n",
+            format!("`n` is int, and 'a' in [\"a\"] is text: `has` between them {tail}"),
+        ),
+        (
+            "ats has 'soon'",
+            "`soon` names no time: `ats` is compared with an ISO time, \
+                            `2026-12-25T07:00:00Z`, or epoch milliseconds"
+                .to_string(),
+        ),
+        ("n ~ '5'", no("`n`", "int", "a text", "~")),
+        ("y ~ '5'", no("`y`", "bytes", "a text", "~")),
+        ("at ~ '2026'", no("`at`", "timestamp", "a text", "~")),
+        ("ts ~ '5'", no("`ts`", "[text]", "a text", "~")),
+        ("t ~ 5", no("5", "int", "a text", "~")),
+        ("t ~ n", no("`n`", "int", "a text", "~")),
+        ("n * 2 ~ '5'", no("`n * 2`", "a number", "a text", "~")),
+    ] {
+        for (sql, n) in [
+            (format!("get w where {cond}"), 0),
+            (format!("get w where not {cond}"), 1),
+            (
+                format!("get w where t = '5' and not (b = false or {cond})"),
+                1,
+            ),
+        ] {
+            for db in [&empty, &db] {
+                assert_eq!(held(db, &sql, &[]), Err(Error::Query(why.clone())), "{sql}");
+            }
+            assert_eq!(ids(&db, &sql, &[]).len(), n, "{sql}");
+        }
+        // Beside another in an `or`, nothing found.
+        let sql = format!("get w where {cond} or t = '5'");
+        assert_eq!(held(&db, &sql, &[]), Ok(()), "{sql}");
+        assert_eq!(ids(&db, &sql, &[]), [1], "{sql}");
+    }
+    for cond in [
+        "xs has 5 and xs has 5.0 and ts has '5' and ats has '2026-01-01' and ats has 0",
+        "p has 5 and xs has n and ts has t and ats has at and ats has t",
+        "j has 5 and j.xs has '5' and j.xs has n and xs has j.n and j has 'x'",
+        "xs has null and ts has null and n has null and n ~ null and null ~ t",
+        "n has $2 and n ~ $2 and $2 ~ t and like(n, $2) and n ilike null",
+        "['5'] has t and $1 has n and $2 has n",
+        "t ~ '5' and t ~ t and j ~ '5' and j.t ~ t and j.n ~ '5' and t ~ j.t",
+        "coalesce(xs, ['a']) has 'a' and coalesce(j.t, 'a') ~ 'a'",
+    ] {
+        let sql = format!("get w where {cond}");
+        let params = [Value::List(vec![Value::Int(5), Value::Null]), Value::Null];
+        assert_eq!(held(&db, &sql, &params), Ok(()), "{sql}");
+    }
+    for (cond, what, is, op) in [
+        ("n like '5'", "`n`", "int", "like"),
+        ("y like '5%'", "`y`", "bytes", "like"),
+        ("at like '2026%'", "`at`", "timestamp", "like"),
+        ("t like 5", "5", "int", "like"),
+        ("n ilike '5'", "`n`", "int", "ilike"),
+        ("n * 2 like '5'", "`n * 2`", "a number", "like"),
+        ("t like '5%' escape 5", "5", "int", "like"),
+    ] {
+        let why = no(what, is, "a text", op);
+        for sql in [
+            format!("get w where {cond}"),
+            format!("get w where not {cond}"),
+            // It finds nothing in an `or` either: the run stops at it.
+            format!("get w where {cond} or t = '5'"),
+        ] {
+            for db in [&empty, &db] {
+                assert_eq!(held(db, &sql, &[]), Err(Error::Query(why.clone())), "{sql}");
+            }
+            assert_eq!(ids(&empty, &sql, &[]), [0; 0], "{sql}");
+            let s = fennec_ql::parse_one(&sql).unwrap();
+            let said = db.query(&s, &[]).unwrap_err().to_string();
+            assert!(said.contains("`like` takes text"), "{sql}: {said}");
+        }
+    }
+    let texts = "get w where t like '5%' and j.t like '5%' and j like '5%' and t like null and \
+                 t like t and lower(t) like '5%' and t like '5%' escape '!' and null like t";
+    assert_eq!(held(&db, texts, &[]), Ok(()));
 }
 
 /// Each place a statement compares in is asked by the fields of the
 /// collection it stands over, a function whose answers are of one kind
 /// whatever it is given as a field of that kind is, and a column by what it
 /// is worked out of, beside a value and beside another; a json path is left
-/// to order as it does. A statement over a collection that is not there is
-/// refused for that, as it runs.
+/// to compare as it does. A statement over a collection that is not there is
+/// refused for that, as it runs. Each is asked an `=` as it is a `<`.
 #[test]
 fn every_place_a_statement_compares_in_is_asked() {
     fennec_ql::install();
@@ -885,7 +1324,13 @@ fn every_place_a_statement_compares_in_is_asked() {
         ("get w select t, count(*) as k group t having k < t", format!("`k` {number}").replace("'x'", "`t`")),
         ("put w {id: 1, n: 2} if absent else set {n: case when new.n < t then 1 else n end}", int.replace("`n`", "`new.n`").replace("'x'", "`t`")),
     ] {
+        // The same places hold an `=`.
+        let equal = (text.replace(" < ", " = "), why.replace("`<`", "`=`"));
         assert_eq!(held(&db, text, &[]), Err(Error::Query(why)), "{text}");
+        if equal.0 != text {
+            let (text, why) = equal;
+            assert_eq!(held(&db, &text, &[]), Err(Error::Query(why)), "{text}");
+        }
     }
     for text in [
         "get w where n < 5 and t < 'x' and at < '2026-01-01' and at < now() and t < now()",
@@ -900,7 +1345,10 @@ fn every_place_a_statement_compares_in_is_asked() {
         "put w {id: 1, n: 2} if absent else set {t: case when j.n < 'x' then 'a' else 'b' end}",
         "del nowhere where n < 'x'",
     ] {
-        assert_eq!(held(&db, text, &[]), Ok(()), "{text}");
+        for op in [" < ", " = ", " != "] {
+            let text = text.replace(" < ", op);
+            assert_eq!(held(&db, &text, &[]), Ok(()), "{text}");
+        }
     }
     // A name that is a key's and another column's is of either's kind.
     let both = "get w select n as k, max(t) as n group k having n < true";
@@ -915,13 +1363,13 @@ fn every_place_a_statement_compares_in_is_asked() {
 
 /// What is worked out of a row is of the kind its parts tell -- a product a
 /// number, a time moved a time, two texts joined a text, a `coalesce` and a
-/// `case` one of their values' -- and is ordered beside that kind alone, as
-/// a field is: `n * 2 < $1` handed a form's `"5"` was every row. What the
+/// `case` one of their values' -- and is compared with that kind alone, as a
+/// field is: `n * 2 < $1` handed a form's `"5"` was every row. What the
 /// refusal says of the answer holds below the check. One whose parts may be
 /// of any kind, or are of two, and one that is an error whatever it meets,
 /// are left to the run.
 #[test]
-fn what_is_worked_out_of_a_row_is_ordered_beside_its_own_kind() {
+fn what_is_worked_out_of_a_row_is_compared_with_its_own_kind() {
     fennec_ql::install();
     let mut db = Database::new();
     run(
@@ -998,10 +1446,6 @@ fn what_is_worked_out_of_a_row_is_ordered_beside_its_own_kind() {
                     v => (sql, v),
                 };
                 let answer = held(&db, &sql, &param);
-                if matches!(op, "=" | "!=") {
-                    assert_eq!(answer, Ok(()), "{sql}");
-                    continue;
-                }
                 let why = match (is, v.strip_prefix('\'')) {
                     ("a time", Some(t)) => format!(
                         "`{}` names no time: `{called}` is compared with an ISO time, \
@@ -1038,28 +1482,36 @@ fn what_is_worked_out_of_a_row_is_ordered_beside_its_own_kind() {
         "get w where nope + 1 < 'x' and bucket(nope, 1d) < 'x'",
         "get w where t + 1 < 'x' and at * 2 < 5 and null + 1 < 'x'",
     ] {
-        assert_eq!(held(&db, text, &[]), Ok(()), "{text}");
+        for op in [" < ", " = ", " != "] {
+            let text = text.replace(" < ", op);
+            assert_eq!(held(&db, &text, &[]), Ok(()), "{text}");
+        }
     }
 }
 
-/// Two columns are refused an order between them where the engine answers it
-/// by their kinds, every row or none, and let stand where it reads what they
-/// hold, a text beside a time and a list of numbers beside bytes among them:
-/// the check's table of kinds is the engine's own order.
+/// Two columns are refused a comparison between them where the engine answers
+/// it by their kinds, every row or none, and let stand where it reads what
+/// they hold, a text beside a time and a list of numbers beside bytes among
+/// them: the check's table of kinds is the engine's own order.
 #[test]
-fn two_columns_are_ordered_where_the_engine_reads_what_they_hold() {
+fn two_columns_are_compared_where_the_engine_reads_what_they_hold() {
     fennec_ql::install();
     let mut db = Database::new();
     run(
         &mut db,
-        "create collection w (b bool, n int, f float, at timestamp, t text, y bytes, l [int])",
+        "create collection w (b bool, n int, f float, at timestamp, t text, y bytes, l [int], \
+         v vector<24>)",
     );
     // A lower and a higher value a column, those of two that are read beside
     // each other apart as one column's are; a row for each choice of them.
+    // The two of a column are each the others' own, or none is equal to one.
+    let bytes = "[49, 57, 55, 48, 45, 48, 49, 45, 48, 49, 84, 48, 48, 58, 48, 48, 58, 48, 48, 46, \
+                 48, 48, 49, 90]";
+    let high = "[99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]";
     let of = [
         ("b", "bool", ["false", "true"]),
         ("n", "int", ["1", "9"]),
-        ("f", "float", ["1.5", "9.5"]),
+        ("f", "float", ["1", "9.5"]),
         ("at", "timestamp", ["1", "9"]),
         (
             "t",
@@ -1071,7 +1523,8 @@ fn two_columns_are_ordered_where_the_engine_reads_what_they_hold() {
             "bytes",
             ["'1970-01-01T00:00:00.001Z'", "'1970-01-01T00:00:00.009Z'"],
         ),
-        ("l", "[int]", ["[1]", "[99]"]),
+        ("l", "[int]", [bytes, "[99]"]),
+        ("v", "vector<24>", [bytes, high]),
     ];
     let every = 1usize << of.len();
     let rows: Vec<String> = (0..every)
@@ -1083,11 +1536,14 @@ fn two_columns_are_ordered_where_the_engine_reads_what_they_hold() {
             format!("{{{}}}", fields.join(", "))
         })
         .collect();
-    run(&mut db, &format!("put w [{}]", rows.join(", ")));
+    // Its lists as written, for the `[int]`.
+    for s in fennec_ql::parse_exact(&format!("put w [{}]", rows.join(", "))).unwrap() {
+        db.execute(&s).unwrap();
+    }
     let mut refused = 0;
     for (a, is, _) in of {
         for (b, and, _) in of.iter().filter(|(b, ..)| *b != a) {
-            for op in ["<", "<=", ">", ">="] {
+            for op in ["<", "<=", ">", ">=", "=", "!="] {
                 let sql = format!("get w where {a} {op} {b} select id");
                 let n = ids(&db, &sql, &[]).len();
                 let want = match n == 0 || n == every {
@@ -1102,14 +1558,60 @@ fn two_columns_are_ordered_where_the_engine_reads_what_they_hold() {
             }
         }
     }
-    // A bool's with each, a number's with a text, bytes and a list, a time's
-    // with bytes and a list, a text's with a list: both ways, by each order.
-    assert_eq!(refused, (6 + 2 * 3 + 2 + 1) * 2 * 4);
+    // A bool's with each, a number's with a text, bytes, a list and a vector, a
+    // time's with bytes and the two, a text's with the two, a list's with a
+    // vector: both ways, by each operator.
+    assert_eq!(refused, (7 + 2 * 4 + 3 + 2 + 1) * 2 * 6);
+}
+
+/// A `lookup`'s `on` is an equality of two typed fields, and refused where
+/// they share no kind, over no row as over any: `lookup b on tn = id`, a text
+/// and an int. (A JOIN that names no column of the other table is read as `in
+/// (get ...)`, whose values a run brings.)
+#[test]
+fn a_lookup_s_on_is_of_two_fields_of_one_kind() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection a (n int, t text, b bool, at timestamp);
+         create collection b (tn text @hash, aid int @hash, x int, y text, @sorted(y, x))",
+    );
+    for (text, why) in [
+        ("get a lookup b on tn = id", "`id` is int, `b.tn` is text"),
+        ("get a lookup b on tn = n", "`n` is int, `b.tn` is text"),
+        ("get a lookup b on aid = t", "`t` is text, `b.aid` is int"),
+        ("get a lookup b on aid = b", "`b` is bool, `b.aid` is int"),
+        (
+            "get a lookup b on tn = at",
+            "`at` is timestamp, `b.tn` is text",
+        ),
+        (
+            "get a lookup b on (y, x) = (t, b)",
+            "`b` is bool, `b.x` is int",
+        ),
+        (
+            "select a.t, b.x from a join b on b.tn = a.id",
+            "`id` is int, `b.tn` is text",
+        ),
+    ] {
+        let s = fennec_ql::parse_one(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let why = format!("`lookup` key types do not match: {why}");
+        assert_eq!(db.query(&s, &[]).unwrap_err(), Error::Type(why), "{text}");
+    }
+    for text in [
+        "get a lookup b on aid = id",
+        "get a lookup b on aid = at",
+        "get a lookup b on tn = t",
+        "get a lookup b on (y, x) = (t, n)",
+    ] {
+        assert_eq!(answer(&db, text, &[]).rows.len(), 0, "{text}");
+    }
 }
 
 /// Each function the language calls answers a kind the check knows, or its
 /// arguments': one added with no row in the check's table (`ANSWERS`) would
-/// be ordered beside anything, every row or none.
+/// be compared with anything, every row or none.
 #[test]
 fn every_function_s_answer_is_of_a_kind_the_check_knows() {
     fennec_ql::install();
@@ -1132,4 +1634,105 @@ fn every_function_s_answer_is_of_a_kind_the_check_knows() {
         let e = db.kinds_held(&asked, &[]).expect_err(&name).to_string();
         assert!(e.contains("is object: `<` between them"), "{name}: {e}");
     }
+}
+
+/// What a text was let through with is kept by the text, the kinds it was
+/// handed and the types its fields have (`Database::kinds_settled`), and is
+/// what asking anew answers, whatever changes between two asks: the values,
+/// the schema, a block put back, another database.
+#[test]
+fn a_verdict_kept_is_the_one_asked_anew() {
+    use fennec_core::engine::Compares;
+    let text = |t: &str| Value::Text(t.into());
+    let list = |v: Vec<Value>| Value::List(v);
+    let handed: Vec<Vec<Value>> = [
+        Value::Null,
+        Value::Bool(true),
+        Value::Int(5),
+        Value::Float(0.5),
+        text("5"),
+        text("soon"),
+        text("2026-01-01"),
+        Value::Bytes(vec![1]),
+        Value::Vector(vec![1.0, 2.0]),
+        Value::Vector(vec![1.0]),
+        Value::Vector(vec![]),
+        list(vec![]),
+        list(vec![Value::Int(1), Value::Int(2)]),
+        list(vec![Value::Int(300)]),
+        list(vec![text("a"), text("b")]),
+        list(vec![text("a"), Value::Int(1)]),
+        list(vec![text("2026-01-01"), text("soon")]),
+        list(vec![Value::Null, Value::Int(1)]),
+        Value::Object(vec![("a".into(), Value::Int(1))]),
+    ]
+    .into_iter()
+    .flat_map(|v| [vec![v.clone()], vec![v, Value::Int(5)]])
+    .chain([vec![], vec![Value::Int(5); 15], vec![Value::Int(5); 16]])
+    .collect();
+    let read: Vec<(Compares, Statement)> = [
+        "get w where n = $1",
+        "del w where n != $1",
+        "get w where at < $1",
+        "get w where t = $1 or n = $1",
+        "get w where not (t = $1 or n = $1)",
+        "get w where v = $1",
+        "get w where h = $1",
+        "get w where xs = $1",
+        "get w where n in $1",
+        "get w where at in $1 or n in $1",
+        "get w where not t in ($1, 'x')",
+        "get w where xs has $1",
+        "get w where $1 has n",
+        "get w where t ~ $1 and n = $2",
+        "get w where j = $1",
+        "set w {n: case when n = $1 then 1 else 0 end}",
+        "put w {n: $1}",
+    ]
+    .iter()
+    .map(|t| fennec_ql::parse_one(t).unwrap())
+    .map(|s| (Compares::kept(std::slice::from_ref(&s)), s))
+    .collect();
+    let compares = |t: &str| Compares::once(&fennec_ql::parse_one(t).unwrap()).any();
+    assert!(compares("get w where n is null or n = 1") && !compares("get w where n is null"));
+    let asked = |db: &Database, after: &str| {
+        for (text, s) in &read {
+            for params in &handed {
+                // As it is first met, and as it was kept.
+                for _ in 0..2 {
+                    let kept = db.kinds_settled(*text, s, params);
+                    assert_eq!(kept, db.kinds_held(s, params), "{after}: {s:?} {params:?}");
+                }
+            }
+        }
+    };
+    let schema =
+        "create collection w (n int, t text, at timestamp, v vector<2>, h bytes, xs [int], j json)";
+    let mut db = Database::new();
+    asked(&db, "with no collection");
+    run(&mut db, schema);
+    asked(&db, "as made");
+    for change in [
+        "alter collection w rename t to s; alter collection w rename n to t",
+        "alter collection w drop j; alter collection w add j text",
+        "alter collection w add n text",
+        "create index on w (at) @sorted",
+        "drop collection w",
+        "create collection w (t int, n text)",
+    ] {
+        db.begin().unwrap();
+        run(&mut db, change);
+        asked(&db, change);
+        db.rollback();
+        asked(&db, "put back");
+        run(&mut db, change);
+        asked(&db, change);
+    }
+    let mut other = Database::new();
+    run(&mut other, schema);
+    asked(&other, "of another database");
+    let mut opened = Database::new();
+    opened.load(&other.snapshot()).unwrap();
+    asked(&opened, "as opened");
+    asked(&db, "of the first again");
 }

@@ -159,8 +159,14 @@ impl World {
     }
 
     pub(crate) fn parse(&self, text: &str) -> Result<Statement, Halt> {
-        fennec_ql::parse_one_for(&self.db, text)
-            .or_else(|e| diverged("parse", format!("{text}: {e}")))
+        let stmt = fennec_ql::parse_one_for(&self.db, text)
+            .or_else(|e| diverged("parse", format!("{text}: {e}")))?;
+        // Each literal is of the kind its field holds, so nothing of it is
+        // refused as compared with another's.
+        match self.db.kinds_held(&stmt, &[]) {
+            Ok(()) => Ok(stmt),
+            Err(e) => diverged("kinds", format!("{text}: {e}")),
+        }
     }
 
     pub(crate) fn exec(

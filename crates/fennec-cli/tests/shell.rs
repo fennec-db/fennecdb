@@ -118,24 +118,30 @@ fn a_read_written_over_lines_is_read_whole() {
     assert_eq!(tables(&text(&out.stdout)), [["4 5"]]);
 }
 
-/// A typed field ordered beside a value of another kind is refused, the
-/// statement before it run and nothing after: `where posted < '3'` took
-/// every note.
+/// A typed field compared with a value of another kind is refused, the
+/// statement before it run and nothing after: `where posted < '3'` and `!=
+/// '3'` took every note, and `= '3'` said there was none.
 #[test]
-fn a_field_ordered_beside_another_kind_is_refused() {
+fn a_field_beside_another_kind_is_refused() {
     let d = Dir::new("kinds");
     let f = d.notes();
-    let out = c(
-        &f,
-        "del notes where posted = 5; del notes where posted < '3'; del notes where id = 1",
-    );
-    assert!(!out.status.success());
-    assert_eq!(
-        text(&out.stderr).trim_end(),
-        "error: query error: `posted` is int, and '3' is text: `<` between them holds for \
-         every row or for none"
-    );
-    assert_eq!(count(&f, ""), 4);
+    for (op, left) in [("<", 4), ("!=", 4), ("=", 4)] {
+        let out = c(
+            &f,
+            &format!(
+                "del notes where posted = 5; del notes where posted {op} '3'; del notes where id = 1"
+            ),
+        );
+        assert!(!out.status.success());
+        assert_eq!(
+            text(&out.stderr).trim_end(),
+            format!(
+                "error: query error: `posted` is int, and '3' is text: `{op}` between them holds \
+                 for every row or for none"
+            )
+        );
+        assert_eq!(count(&f, ""), left);
+    }
 }
 
 /// `require <n> else '<reason>'` over lines: the `else` on the line after

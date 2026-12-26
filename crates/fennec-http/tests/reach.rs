@@ -450,23 +450,28 @@ fn a_batch_answers_the_rules_again_for_each_line() {
 }
 
 /// A statement held to its rules again under the lock it runs under is
-/// still asked its own comparisons, as it was sent: a field ordered beside
-/// a value of another kind, read and written, alone and in a `/batch`.
+/// still asked its own comparisons, as it was sent: a field compared with a
+/// value of another kind, read and written, alone and in a `/batch`.
 #[test]
 fn a_rule_that_reaches_leaves_the_statement_s_kinds_asked() {
     let n = rooms();
     let alice = n.token(r#"{"sub":"alice"}"#);
-    let why = "`text` is text, and 5 is int: `<` between them holds for every row or for none";
-    let read = "get messages select key where text < 5";
-    for sql in [read, "del messages where text < 5"] {
-        for (status, body) in [n.query(&alice, sql), n.batch(&alice, &[sql])] {
-            assert_eq!(status, 400, "{sql}: {body}");
-            assert!(body.contains(why), "{sql}: {body}");
+    for (op, sent) in [("<", "%3C"), ("=", "%3D"), ("!=", "!%3D")] {
+        let why = format!(
+            "`text` is text, and 5 is int: `{op}` between them holds for every row or for none"
+        );
+        let read = format!("get messages select key where text {op} 5");
+        for sql in [read, format!("del messages where text {op} 5")] {
+            for (status, body) in [n.query(&alice, &sql), n.batch(&alice, &[&sql])] {
+                assert_eq!(status, 400, "{sql}: {body}");
+                assert!(body.contains(&why), "{sql}: {body}");
+            }
         }
+        let target = format!("/messages?where=text+{sent}+5");
+        let (status, body) = n.call(Some(&alice), "GET", &target, "");
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains(&why), "{body}");
     }
-    let (status, body) = n.call(Some(&alice), "GET", "/messages?where=text+%3C+5", "");
-    assert_eq!(status, 400, "{body}");
-    assert!(body.contains(why), "{body}");
     let (_, body) = n.query(&alice, "get messages select key where text < 'z'");
     assert_eq!(body, r#"[{"key":"k1"}]"#);
 }

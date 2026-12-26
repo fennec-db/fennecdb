@@ -31,7 +31,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "fennecql",
-        about: "fennec_ql::parse and parse_exact, FennecQL and SQL's spellings, over the repository's corpus of texts; every tree a statement holds held to the expression limit, one comparing by order to a text that says so (api::orders), and the parameters counted off the tokens to the trees'",
+        about: "fennec_ql::parse and parse_exact, FennecQL and SQL's spellings, over the repository's corpus of texts; every tree a statement holds held to the expression limit, what its kinds are asked to one answer however often and by whatever is handed over (Database::kinds_settled), a query string's clause that compares to one that says so (api::compares), and the parameters counted off the tokens to the trees'",
         max_len: 16 << 10,
         smoke: 180_000,
         seeds: fennecql_seeds,
@@ -845,11 +845,7 @@ fn fennecql(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     for read in [fennec_ql::parse(&text), fennec_ql::parse_exact(&text)] {
         read.iter().flatten().for_each(trees_held);
-        // A server asks the kinds of a text that may compare by order alone:
-        // one that compares so and does not say it would run unasked.
-        let mut compared = read.iter().flatten();
-        let compared = compared.any(fennec_core::engine::compares_kinds);
-        assert!(!compared || fennec_http::api::orders(&text));
+        read.iter().flatten().for_each(kinds_settled);
     }
     // The tokens' count of the parameters is the trees', one past a `u32`
     // its end.
@@ -867,9 +863,62 @@ fn fennecql(data: &[u8]) {
     // A query string's lists, each read from its first token as no
     // statement is: a `>` there was read at the place before 0
     // (docs/design/conventions.md#arithmetic).
-    let _ = fennec_ql::parse_select_list(&text);
-    let _ = fennec_ql::parse_group_list(&text);
-    let _ = fennec_ql::parse_facet_list(&text);
+    //
+    // A server asks the kinds of one that may compare alone: one that does and
+    // passes for a list of names would run unasked.
+    let list = fennec_ql::parse_select_list(&text).map(|l| Select {
+        aggregate: l.aggregate,
+        computed: l.computed,
+        ..Select::default()
+    });
+    let group = fennec_ql::parse_group_list(&text).map(|group| Select {
+        group,
+        ..Select::default()
+    });
+    let facets = fennec_ql::parse_facet_list(&text).map(|facets| Select {
+        facets,
+        ..Select::default()
+    });
+    for s in [list, group, facets].into_iter().flatten() {
+        let compares = fennec_core::engine::compares_kinds(&Statement::Select(s));
+        assert!(!compares || fennec_http::api::compares(&text));
+    }
+}
+
+/// What a server is told of `s`'s comparisons by what it keeps is what the
+/// engine answers asked anew: of one that compares nothing, that no values
+/// refuse it, and of any other the same whatever was let through before it, a
+/// text beside a time naming one or none by what it holds.
+fn kinds_settled(s: &Statement) {
+    static DB: OnceLock<Database> = OnceLock::new();
+    let db = DB.get_or_init(|| {
+        let mut db = Database::new();
+        for name in ["docs", "t", "d"] {
+            let text = format!(
+                "create collection {name} (title text, n int, v vector<3>, meta json, \
+                 tags [text], at timestamp, b bool, xs [int], p geo, h bytes)"
+            );
+            db.execute(&fennec_ql::parse_one(&text).expect("a schema"))
+                .expect("a collection");
+        }
+        db
+    });
+    let texts = |t: &str| Value::Text(t.into());
+    let time = "2026-01-01T00:00:00Z";
+    let handed = |t: &str, n: i64| {
+        vec![
+            texts(t),
+            Value::Int(n),
+            Value::List(vec![texts(t), texts(time)]),
+            Value::Vector(vec![n as f32]),
+            texts(t),
+        ]
+    };
+    let text = fennec_core::engine::Compares::kept(std::slice::from_ref(s));
+    for params in [handed(time, 1), handed("soon", 2), handed(time, 1), vec![]] {
+        let held = db.kinds_held(s, &params);
+        assert_eq!(db.kinds_settled(text, s, &params), held);
+    }
 }
 
 /// The database a request is routed over: a collection of each kind of

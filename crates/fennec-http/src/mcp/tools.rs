@@ -10,7 +10,7 @@
 use super::{member, Ctx, Options};
 use crate::api::{self, Response2};
 use crate::http::{Method, Request};
-use fennec_core::engine::compares_kinds;
+use fennec_core::engine::Compares;
 use fennec_core::json;
 use fennec_core::prelude::*;
 use fennec_core::query::{Count, Select};
@@ -477,7 +477,7 @@ pub(super) fn read_served(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Check
     // A token whose rules read other collections is held to them as they
     // answer under each lock taken (`crate::scoped_under`).
     let unscoped = ctx.who.reaches_out().then(|| stmt.clone());
-    let sent = crate::as_sent(ctx.who, compares_kinds(&stmt), || stmt.clone());
+    let sent = crate::as_sent(ctx.who, Compares::once(&stmt), || stmt.clone());
     let mut mask = None;
     let stmt = crate::scoped(ctx.who, stmt, params, &mut mask).map_err(|e| refusal(&e))?;
     let mut pin = true;
@@ -619,7 +619,7 @@ fn params_into(out: &mut String, params: &[Value]) {
 /// Nothing writes beside it, so nothing is pinned.
 pub(super) fn read_local(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Checked<Response2> {
     let mut mask = None;
-    let sent = crate::as_sent(ctx.who, compares_kinds(&stmt), || stmt.clone());
+    let sent = crate::as_sent(ctx.who, Compares::once(&stmt), || stmt.clone());
     let g = crate::held::read(ctx.db);
     let (stmt, bound) =
         crate::scoped_under(ctx.who, &g, stmt, params, &mut mask).map_err(|e| refusal(&e))?;
@@ -640,13 +640,13 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
     let api::Alone {
         stmt,
         params,
-        orders,
+        compares,
     } = match api::alone(ctx.db, &body, || false) {
         Ok(v) => v,
         Err(e) => return crate::error_response(&e),
     };
     let unscoped = ctx.who.reaches_out().then(|| Arc::clone(&stmt));
-    let sent = crate::as_sent(ctx.who, orders, || Arc::clone(&stmt));
+    let sent = crate::as_sent(ctx.who, compares, || Arc::clone(&stmt));
     let mut mask = None;
     let stmt = match crate::scoped(ctx.who, Arc::unwrap_or_clone(stmt), &params, &mut mask) {
         Ok(s) => s,
@@ -679,7 +679,7 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
                 crate::access::run_as(ctx.who, &stmt, || g.execute_with(&stmt, &params))
             })
             .map(|r| crate::shown(ctx.who, mask.as_ref(), &g, r)),
-        Some(unscoped) => crate::run_bound(ctx.who, &mut g, (unscoped, orders), &params)
+        Some(unscoped) => crate::run_bound(ctx.who, &mut g, (unscoped, compares), &params)
             .map(|r| crate::visible(ctx.who, r)),
     };
     if bounded {

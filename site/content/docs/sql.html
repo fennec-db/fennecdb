@@ -319,6 +319,18 @@ the subtler trap, and FennecQL read <code>&lt;&gt;</code> as
 <code>!=</code> before it read any other SQL, so a text that used it would
 change its answer. One meaning, then, written here.</p>
 
+<h3 id="literals">A quoted number is a text</h3>
+
+<p>PostgreSQL reads a quoted literal, and a value a driver binds as text, as
+the column's type, and SQLite's columns pull a text to a number: <code>WHERE
+id = '5'</code> is the row 5 in both. Here <code>'5'</code> is a text, and an
+<code>int</code> beside it holds for no row, so the statement is <a
+href="/docs/fennecql-schema#compared">refused</a>, under <code>=</code>,
+<code>&lt;&gt;</code>, <code>IN</code> and an order alike. Write <code>id =
+5</code>, and hand a parameter over as JSON's <code>5</code>. A
+<code>boolean</code> is <code>TRUE</code> or <code>FALSE</code>, never
+<code>1</code> or <code>'t'</code>.</p>
+
 <h3 id="quotes">Double quotes are text</h3>
 
 <p>In SQL <code>"name"</code> is a column; in FennecQL it is text, as

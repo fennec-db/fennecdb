@@ -256,7 +256,7 @@ fn a_condition_over_a_nocase_field_wakes_where_a_get_finds() {
 }
 
 /// A binding's condition and its body are held to the kinds of the fields
-/// they compare by order as it is defined, `new.f` and `old.f` by the
+/// they compare as it is defined, `new.f` and `old.f` by the
 /// field's own type, beside a literal in what its body writes too:
 /// `new.total < '100'` woke it for each row, or for none.
 #[test]
@@ -295,8 +295,11 @@ fn a_binding_compares_a_field_with_its_own_kind() {
             ),
         ),
     ] {
-        let e = run(&mut db, &format!("create statement s {text}")).unwrap_err();
-        assert_eq!(e, Error::Query(why), "{text}");
+        for op in ["<", "=", "!="] {
+            let text = text.replace(" < ", &format!(" {op} "));
+            let e = run(&mut db, &format!("create statement s {text}")).unwrap_err();
+            assert_eq!(e, Error::Query(why.replace("`<`", &format!("`{op}`"))), "{text}");
+        }
     }
     run(
         &mut db,
