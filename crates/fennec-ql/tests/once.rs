@@ -379,7 +379,32 @@ fn a_wide_document_is_held_to_it_too() {
     // A text of a hundred thousand fields is read in one pass, not each
     // beside every other: hours, were it so for ten times as many.
     let many: Vec<String> = (0..100_000).map(|i| format!("g{i}")).collect();
-    parse(&of(&many)).unwrap();
+    let took = |names: &[String]| {
+        let from = std::time::Instant::now();
+        parse(&of(names)).unwrap();
+        from.elapsed()
+    };
+    let long = 10 * took(&many) + std::time::Duration::from_secs(2);
+    // And so is a path of as many keys beside twenty: each field it leads into
+    // is hashed from its start, and all of 60 000 were gigabytes. Those past
+    // the 64 a path may have are in none that is written, so a field given
+    // over what comes after them is refused by the first there is.
+    let path = |keys: usize| vec!["a"; keys].join(".");
+    let beside = |more: &[String]| [&many[..20], more].concat();
+    let took = took(&beside(&[path(60_000)]));
+    assert!(
+        took < long,
+        "{took:?}, where ten times a list's and two seconds are {long:?}"
+    );
+    for (keys, over, lost) in [
+        (65, 1, true),
+        (65, 64, true),
+        (66, 65, false),
+        (64, 63, true),
+    ] {
+        let read = parse(&of(&beside(&[path(keys), path(over)])));
+        assert_eq!(read.is_err(), lost, "{over} of {keys}: {read:?}");
+    }
 }
 
 /// An aggregate folds one value, under a `filter` too, whose `case` was

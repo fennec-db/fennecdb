@@ -389,6 +389,14 @@ impl SparseIndex {
         self.at.get(&(i as DocId)).map(|k| &self.lists[*k as usize])
     }
 
+    /// Whether the memory holds a list for each of `n` dimensions more, asked of
+    /// a Durable Object's before a document goes in: the lists of 130 000 met once
+    /// doubled past the reserve, and stopped the module.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn try_reserve(&mut self, n: usize) -> bool {
+        self.lists.try_reserve(n).is_ok() && self.at.try_reserve(n).is_ok()
+    }
+
     /// Puts a document in, counted -- where a panic unwinds ([`TORN`]) --
     /// as the first of its lists takes it, so that one a panic left in
     /// some of them is counted, as a removal finding it in any uncounts it.

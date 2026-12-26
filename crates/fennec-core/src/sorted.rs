@@ -1199,7 +1199,7 @@ fn doubled<T>(v: &mut Vec<T>) -> bool {
 #[cold]
 pub(crate) fn no_room() -> crate::error::Error {
     #[cfg(target_arch = "wasm32")]
-    return crate::engine::no_room_for_answer();
+    return crate::engine::no_room_to_read();
     #[cfg(not(target_arch = "wasm32"))]
     unreachable!("a native build always has room")
 }

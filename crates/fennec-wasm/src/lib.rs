@@ -27,15 +27,12 @@ thread_local! {
     static HANDLES: UnsafeCell<Vec<Option<Box<Slot>>>> = const { UnsafeCell::new(Vec::new()) };
 }
 
-/// The handles' table. The module runs on one thread and its exports never
-/// call one another, so no two of them hold it at once; native tests run
-/// each on a thread of its own, with a table of its own. Reached through a
-/// pointer rather than a closure handed to `LocalKey::with` and a
-/// `RefCell`'s borrow: generic over each export's closure, those were 15
-/// copies of the access and the borrow, 2.7 KB of the module and 0.7
-/// brotli, and handed
-/// the closure as `dyn` the work moved into each caller with the glue
-/// around it, 319 bytes more.
+/// The handles' table. The module runs on one thread and its exports never call one another, so
+/// no two of them hold it at once; native tests run each on a thread of its own, with a table of
+/// its own. Reached through a pointer rather than a closure handed to `LocalKey::with` and a
+/// `RefCell`'s borrow: generic over each export's closure, those were 15 copies of the access and
+/// the borrow, 2.7 KB of the module and 0.7 brotli, and handed the closure as `dyn` the work moved
+/// into each caller with the glue around it, 319 bytes more.
 fn table() -> &'static mut Vec<Option<Box<Slot>>> {
     // Every call reaching a database takes the reserve back first.
     #[cfg(target_arch = "wasm32")]
@@ -56,6 +53,9 @@ struct Slot {
     /// An image `fennec_snapshot_chunks` began, its chunks yet to be taken.
     chunks: Chunks,
     lines: Lines,
+    /// What `fennec_hold` holds the database to.
+    #[cfg(feature = "object")]
+    held: object::Held,
 }
 
 /// What the next text of `fennec_query` is, as the page last said by
@@ -96,6 +96,9 @@ struct Chunks {
     len: u64,
     /// The bytes handed out in chunks so far.
     taken: u64,
+    /// What the host held stored as the image was begun (`Database::stored`).
+    #[cfg(all(feature = "object", target_arch = "wasm32"))]
+    since: u64,
     /// The first part not taken whole, and how much of it has been.
     next: usize,
     head: usize,
@@ -150,9 +153,39 @@ impl Chunks {
     }
 }
 
+#[cfg(feature = "object")]
+impl Chunks {
+    /// One part more, its place in the list asked of the memory.
+    fn part(&mut self, part: Part) -> Result<()> {
+        if self.parts.try_reserve(1).is_err() {
+            return Err(fennec_core::engine::refused());
+        }
+        self.parts.push(part);
+        Ok(())
+    }
+}
+
 impl fennec_core::engine::ImageOut for Chunks {
     fn write(&mut self, mut bytes: &[u8]) -> fennec_core::error::Result<()> {
         self.len += bytes.len() as u64;
+        // A Durable Object's holds most records where they lie, and what is
+        // between two is a few bytes: a part of its own each, grown as it
+        // fills, where one of a mebibyte would be most of the image.
+        #[cfg(feature = "object")]
+        while !bytes.is_empty() {
+            if !matches!(self.parts.last(), Some(Part::Own(v)) if v.len() < CHUNK) {
+                self.part(Part::Own(Vec::new()))?;
+            }
+            if let Some(Part::Own(part)) = self.parts.last_mut() {
+                let n = (CHUNK - part.len()).min(bytes.len());
+                if part.try_reserve(n).is_err() {
+                    return Err(fennec_core::engine::refused());
+                }
+                part.extend_from_slice(&bytes[..n]);
+                bytes = &bytes[n..];
+            }
+        }
+        #[cfg(not(feature = "object"))]
         while !bytes.is_empty() {
             if !matches!(self.parts.last(), Some(Part::Own(v)) if v.len() < CHUNK) {
                 let mut part = Vec::new();
@@ -173,7 +206,18 @@ impl fennec_core::engine::ImageOut for Chunks {
 
     fn write_kept(&mut self, kept: Kept) -> fennec_core::error::Result<()> {
         self.len += kept.len as u64;
+        // One stretch where the last ends as this one begins.
+        #[cfg(feature = "object")]
+        if let Some(Part::Kept(k)) = self.parts.last_mut() {
+            if Arc::ptr_eq(&k.whole, &kept.whole) && k.at + k.len == kept.at {
+                k.len += kept.len;
+                return Ok(());
+            }
+        }
         if kept.len > 0 {
+            #[cfg(feature = "object")]
+            self.part(Part::Kept(kept))?;
+            #[cfg(not(feature = "object"))]
             self.parts.push(Part::Kept(kept));
         }
         Ok(())
@@ -282,6 +326,14 @@ impl ImageOut for Taking<'_> {
         Ok(())
     }
 
+    #[cfg(all(feature = "object", target_arch = "wasm32"))]
+    fn expect(&mut self, bytes: usize) -> Result<()> {
+        match self.0.try_reserve_exact(HEAD + bytes) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(fennec_core::engine::refused()),
+        }
+    }
+
     fn at(&self) -> u64 {
         self.0.len().saturating_sub(HEAD) as u64
     }
@@ -318,14 +370,32 @@ const RESERVE_LEN: usize = 4 << 20;
 
 /// The module's memory from which it holds a reserve: below, the reserve
 /// would be most of what the module takes, and no browser stops a module
-/// so small.
+/// so small. A Durable Object's takes it in the middle of a call too
+/// ([`Reserve::reach`]).
 const RESERVE_FROM: usize = 16 << 20;
 
-/// [`RESERVE_LEN`]'s layout.
-const RESERVE_LAYOUT: Layout = match Layout::from_size_align(RESERVE_LEN, 16) {
-    Ok(l) => l,
-    Err(_) => panic!("the reserve's layout"),
-};
+/// [`RESERVE_LEN`]'s layout. A Durable Object's is aligned as every piece of
+/// the module's allocator is, so that the place it gave up holds it again:
+/// aligned to 16 it was cut out of a longer piece, and with a neighbour on
+/// each side never fitted where it had lain. A module filled until it refused,
+/// 30 000 rows deleted, then refused every small write from one list of 300 KB
+/// on, that list refused, until 30 000 rows more were.
+const RESERVE_LAYOUT: Layout =
+    match Layout::from_size_align(RESERVE_LEN, if cfg!(feature = "object") { 8 } else { 16 }) {
+        Ok(l) => l,
+        Err(_) => panic!("the reserve's layout"),
+    };
+
+/// What a piece of `n` bytes takes: its length after it, in eights, sixteen at
+/// the least, as dlmalloc keeps one on wasm32.
+#[cfg(feature = "object")]
+#[inline(always)]
+fn whole(n: usize) -> usize {
+    match n {
+        0 => 0,
+        n => (n.wrapping_add(11) & !7).max(16),
+    }
+}
 
 /// The module's allocator: `A`, and a reserve of [`RESERVE_LEN`] bytes it holds
 /// once its memory is [`RESERVE_FROM`], given up for an allocation `A` has
@@ -340,6 +410,21 @@ const RESERVE_LAYOUT: Layout = match Layout::from_size_align(RESERVE_LEN, 16) {
 struct Reserve<A> {
     inner: A,
     held: AtomicPtr<u8>,
+    /// Whether the call running gave it up, or found no room to take it: not
+    /// taken again before the next.
+    #[cfg(feature = "object")]
+    given: std::sync::atomic::AtomicBool,
+    /// The most the memory may grow to, as `fennec_bound` was told, or 0.
+    #[cfg(feature = "object")]
+    bound: std::sync::atomic::AtomicUsize,
+    /// How much further it can truly grow: 0, but in the larger memory a
+    /// database that its own no longer opens is compacted in.
+    #[cfg(feature = "object")]
+    beyond: std::sync::atomic::AtomicUsize,
+    /// The bytes handed out and not given back, each piece as the module's
+    /// allocator rounds it ([`Reserve::counts`]).
+    #[cfg(feature = "object")]
+    used: std::sync::atomic::AtomicUsize,
 }
 
 #[global_allocator]
@@ -350,6 +435,14 @@ impl<A: GlobalAlloc> Reserve<A> {
         Self {
             inner,
             held: AtomicPtr::new(std::ptr::null_mut()),
+            #[cfg(feature = "object")]
+            given: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "object")]
+            bound: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "object")]
+            beyond: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "object")]
+            used: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -364,6 +457,8 @@ impl<A: GlobalAlloc> Reserve<A> {
         // SAFETY: `held` is `inner`'s allocation of the reserve's layout
         // (`take`), freed once: the reserve holds it no more.
         unsafe { self.inner.dealloc(held, RESERVE_LAYOUT) };
+        #[cfg(feature = "object")]
+        self.given.store(true, Relaxed);
         fennec_core::engine::set_short(true);
         true
     }
@@ -384,6 +479,76 @@ impl<A: GlobalAlloc> Reserve<A> {
         if !self.held.load(Relaxed).is_null() {
             fennec_core::engine::set_short(false);
         }
+        #[cfg(feature = "object")]
+        {
+            self.given.store(false, Relaxed);
+            if pages >= RESERVE_FROM >> 16 {
+                self.took();
+            }
+        }
+    }
+
+    /// The reserve taken as a call brings the memory past [`RESERVE_FROM`],
+    /// asked before each allocation of a Durable Object's module. Taken as
+    /// calls begin alone, one `group` over a database of 5.5 MB, opened under
+    /// 16 MiB, grew from there to the end of 64 with nothing held, and stopped
+    /// the module at every opening again. Held from the first call, it was 4
+    /// MiB of each small database's memory, of the 128 MB its isolate shares.
+    #[cfg(all(feature = "object", target_arch = "wasm32"))]
+    #[inline(always)]
+    fn reach(&self) {
+        if self.held.load(Relaxed).is_null()
+            && core::arch::wasm32::memory_size(0) >= RESERVE_FROM >> 16
+            && !self.given.load(Relaxed)
+        {
+            self.took();
+        }
+    }
+
+    /// The reserve held, or the module said to be short of it, though nothing
+    /// was given up: what reads is asked for a row's room at each, as after a
+    /// refusal that left none to take back.
+    #[cfg(feature = "object")]
+    #[cold]
+    #[inline(never)]
+    fn took(&self) {
+        if !self.hold() {
+            self.given.store(true, Relaxed);
+            fennec_core::engine::set_short(true);
+            fennec_core::engine::asked_back();
+        }
+    }
+
+    /// Whether what is held takes no more than `n` bytes less than the database
+    /// is to open in, `true` where no host said how much that is. What is held,
+    /// not what the memory grew to, or a piece of it free: a statement that wrote
+    /// 20 000 rows again left a memory of 64 MiB at its bound with 25 held and no
+    /// 8 in one piece, and asked so, no small write landed until the database was
+    /// opened again.
+    #[cfg(feature = "object")]
+    pub(crate) fn spares(&self, n: usize) -> bool {
+        self.within(n, 0)
+    }
+
+    /// The same of the memory as far as it can truly grow.
+    #[cfg(all(feature = "object", target_arch = "wasm32"))]
+    pub(crate) fn fits(&self, n: usize) -> bool {
+        self.within(n, self.beyond.load(Relaxed))
+    }
+
+    #[cfg(feature = "object")]
+    fn within(&self, n: usize, more: usize) -> bool {
+        let bound = self.bound.load(Relaxed);
+        bound == 0 || self.used.load(Relaxed).saturating_add(n) <= bound.saturating_add(more)
+    }
+
+    /// A piece of `size` bytes more held, or given back. Plain loads and stores
+    /// in the module, which has no threads.
+    #[cfg(feature = "object")]
+    #[inline(always)]
+    fn counts(&self, given: usize, taken: usize) {
+        let used = self.used.load(Relaxed).wrapping_add(whole(given));
+        self.used.store(used.wrapping_sub(whole(taken)), Relaxed);
     }
 
     /// Whether the reserve is held, taken now where it was not: at a call
@@ -410,10 +575,14 @@ impl<A: GlobalAlloc> Reserve<A> {
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        #[cfg(all(feature = "object", target_arch = "wasm32"))]
+        self.reach();
         loop {
             // SAFETY: the caller's layout, as `GlobalAlloc::alloc` asks.
             let p = unsafe { self.inner.alloc(layout) };
             if !p.is_null() || !self.spend() {
+                #[cfg(feature = "object")]
+                self.counts(if p.is_null() { 0 } else { layout.size() }, 0);
                 return p;
             }
         }
@@ -425,6 +594,8 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
             // SAFETY: as `alloc`'s.
             let p = unsafe { self.inner.alloc_zeroed(layout) };
             if !p.is_null() || !self.spend() {
+                #[cfg(feature = "object")]
+                self.counts(if p.is_null() { 0 } else { layout.size() }, 0);
                 return p;
             }
         }
@@ -432,17 +603,25 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
 
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        #[cfg(feature = "object")]
+        self.counts(0, layout.size());
         // SAFETY: the caller's, which this allocator -- `inner` -- made.
         unsafe { self.inner.dealloc(ptr, layout) }
     }
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        #[cfg(all(feature = "object", target_arch = "wasm32"))]
+        self.reach();
         loop {
             // SAFETY: the caller's, as `GlobalAlloc::realloc` asks; a null
             // leaves `ptr` as it was, asked again.
             let p = unsafe { self.inner.realloc(ptr, layout, new_size) };
             if !p.is_null() || !self.spend() {
+                #[cfg(feature = "object")]
+                if !p.is_null() {
+                    self.counts(new_size, layout.size());
+                }
                 return p;
             }
         }
@@ -470,7 +649,11 @@ pub extern "C" fn fennec_alloc(len: usize) -> *mut u8 {
     // reserve's: a text or an image the memory has no room for is refused
     // before anything runs (`#write`, `#room`), and a page asks whether a
     // seed has room so, the reserve kept for the write (`roomIn`).
-    unsafe { System.alloc(Layout::from_size_align_unchecked(len, 1)) }
+    let p = unsafe { System.alloc(Layout::from_size_align_unchecked(len, 1)) };
+    // Given back through the global allocator, which counts it out.
+    #[cfg(feature = "object")]
+    RESERVE.counts(if p.is_null() { 0 } else { len }, 0);
+    p
 }
 
 /// Frees a `fennec_alloc` buffer or a returned one.
@@ -588,22 +771,27 @@ fn no_handle(handle: u32) -> String {
 
 // --------------------------------------------------------- lifecycle
 
-/// Opens a new in-memory database and returns a handle: the next slot of the
-/// table, never one a closed database left. A `Fennec` closed keeps its
-/// handle, and handed out again, a call it made after its close reached the
-/// database that took its slot, a sibling in the same page (the native
-/// library never reuses one either). So a closed slot stays, boxed to cost
-/// a word: in line it kept the slot's whole size, a database's and its
-/// journal's, which a page calling `restore` in a loop never got back.
+/// Opens a new in-memory database and returns a handle: the next slot of the table, never one a
+/// closed database left. A `Fennec` closed keeps its handle, and handed out again, a call it made
+/// after its close reached the database that took its slot, a sibling in the same page (the native
+/// library never reuses one either). So a closed slot stays, boxed to cost a word: in line it kept
+/// the slot's whole size, a database's and its journal's, which a page calling `restore` in a loop
+/// never got back.
 #[no_mangle]
 pub extern "C" fn fennec_open() -> u32 {
     let h = table();
+    #[cfg_attr(not(feature = "object"), allow(unused_mut))]
+    let mut db = Database::new();
+    #[cfg(feature = "object")]
+    let held = object::opened(&mut db);
     h.push(Some(Box::new(Slot {
-        db: Database::new(),
+        db,
         journal: None,
         loaded: 0,
         chunks: Chunks::default(),
         lines: Lines::Alone,
+        #[cfg(feature = "object")]
+        held,
     })));
     (h.len() - 1) as u32
 }
@@ -715,22 +903,19 @@ pub extern "C" fn fennec_wide() -> u32 {
 
 // -------------------------------------------------------------- schema
 
-/// Compares the database with a schema declared in code -- a description,
-/// `fennec_core::declared` -- and brings it there as `mode` says: 0 plans,
-/// 1 applies (the migrations not yet recorded, then what only adds, one
-/// block). `now` is when a migration is recorded. A replica's schema is
-/// its server's, which the server compares (`POST /_schema/plan`): the
-/// module carries no comparison it would not apply.
-/// Returns `{"kind":"schema", ...}` (`fennec_abi::Outcome`) or an error,
-/// naming the collation data a migration needs as `fennec_query`'s do.
-/// Modes 3 and 4 take no request and describe the database: 3 as a
-/// description, the native library's `FENNEC_SCHEMA_DESCRIBE` and a server's
-/// `GET /_schema`, 4 as the FennecQL that makes it, `?as=fennecql` -- what
-/// fennec studio shows of a database in the page.
+/// Compares the database with a schema declared in code -- a description, `fennec_core::declared` --
+/// and brings it there as `mode` says: 0 plans, 1 applies (the migrations not yet recorded, then
+/// what only adds, one block). `now` is when a migration is recorded. A replica's schema is its
+/// server's, which the server compares (`POST /_schema/plan`): the browser module carries no
+/// comparison it would not apply, and a Durable Object's answers a server's as mode 2, `follow`.
+/// Returns `{"kind":"schema", ...}` (`fennec_abi::Outcome`) or an error, naming the collation data
+/// a migration needs as `fennec_query`'s do. Modes 3 and 4 take no request and describe the
+/// database: 3 as a description, the native library's `FENNEC_SCHEMA_DESCRIBE` and a server's
+/// `GET /_schema`, 4 as the FennecQL that makes it, `?as=fennecql` -- what fennec studio shows of a
+/// database in the page.
 ///
 /// # Safety
-/// `ptr` must be valid and `len` bytes long under modes 0 and 1; the others
-/// read it not at all.
+/// `ptr` must be valid and `len` bytes long under modes 0, 1 and 2; the others read it not at all.
 #[cfg(feature = "schema")]
 #[no_mangle]
 pub unsafe extern "C" fn fennec_schema(
@@ -746,7 +931,7 @@ pub unsafe extern "C" fn fennec_schema(
     let request = match mode {
         // SAFETY: under these modes, as the contract says, `ptr` is valid
         // for `len` bytes, which the page wrote and keeps across the call.
-        0 | 1 => unsafe { str_from(ptr, len) },
+        0..=ASKED => unsafe { str_from(ptr, len) },
         _ => "".into(),
     };
     let now = now.is_finite().then_some(now as i64);
@@ -755,6 +940,8 @@ pub unsafe extern "C" fn fennec_schema(
         db.set_clock(now);
         match mode {
             0 | 1 => fennec_abi::schema(db, &request, mode == 1, now).map(|o| o.json()),
+            #[cfg(feature = "object")]
+            2 => Ok(object::followed(db, &request)),
             3 | 4 => Ok(fennec_abi::describe(db, mode == 4)),
             _ => Err(Error::Query(
                 "the schema modes are 0, a plan, 1, an apply, 3 and 4, the database described"
@@ -936,7 +1123,13 @@ pub extern "C" fn fennec_snapshot_chunks(handle: u32) -> u32 {
     with_slot(handle, |s| {
         let mut out = Chunks::default();
         let n = match s.db.snapshot_into(&mut out) {
-            Ok(()) => (out.len as usize).div_ceil(CHUNK) as u32,
+            Ok(()) => {
+                #[cfg(all(feature = "object", target_arch = "wasm32"))]
+                {
+                    out.since = s.db.stored();
+                }
+                (out.len as usize).div_ceil(CHUNK) as u32
+            }
             Err(e) => {
                 out = Chunks::default();
                 match e {
@@ -960,6 +1153,14 @@ pub extern "C" fn fennec_snapshot_chunk(handle: u32) -> *mut u8 {
     let chunk = with_slot(handle, |s| {
         let chunk = s.chunks.take();
         if chunk.is_none() {
+            s.chunks = Chunks::default();
+        }
+        // Handed out whole, it is what the host keeps, and what was written
+        // since it was begun after it.
+        #[cfg(all(feature = "object", target_arch = "wasm32"))]
+        if s.chunks.len > 0 && s.chunks.taken == s.chunks.len {
+            let after = s.db.stored().saturating_sub(s.chunks.since);
+            s.db.stored_as(s.chunks.len + after);
             s.chunks = Chunks::default();
         }
         chunk
@@ -1090,6 +1291,9 @@ fn took(s: &mut Slot, r: Result<usize>) -> Result<u32> {
     if missing != 0 || r.is_err() {
         emptied(s);
     }
+    // The database another now, held as the one it replaced was.
+    #[cfg(feature = "object")]
+    s.held.on(&mut s.db);
     r.map(|_| missing)
 }
 
@@ -1235,6 +1439,16 @@ fn as_double(v: &mut Value) {
         _ => {}
     }
 }
+
+/// The last mode of `fennec_schema` that reads a request: a comparison as a
+/// server's, `follow`, in a Durable Object's module alone.
+#[cfg(feature = "schema")]
+const ASKED: u32 = if cfg!(feature = "object") { 2 } else { 1 };
+
+/// A Durable Object's module: the server's answers, and what its database is
+/// held to.
+#[cfg(feature = "object")]
+mod object;
 
 // A release holds no simulation: under `--cfg fennec_sim` the clocks and
 // the index maps' hasher are a simulator's (`fennec_core::time::sim`,

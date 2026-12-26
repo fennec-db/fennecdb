@@ -1258,6 +1258,12 @@ impl super::Database {
         if def.hook.is_some() && !self.hooking {
             return Err(Error::Query(HOOKED_UNTAKEN.into()));
         }
+        // A Durable Object's module runs no binding (`Database::bind`): one
+        // stored would refuse every write of its collection from then on.
+        #[cfg(target_arch = "wasm32")]
+        if def.after.is_some() {
+            return Err(Error::Query(crate::named::BOUND_UNRUN.into()));
+        }
         // Then, before a name held or the schema is asked: where no
         // scheduler runs this database's schedules, one stored would be a
         // slot no one runs without a word -- here every way in (`/query`,
@@ -1577,7 +1583,9 @@ impl super::Database {
     #[cold]
     #[inline(never)]
     pub(super) fn bound_refused(&self, collection: &str, events: u8) -> Error {
-        #[cfg(feature = "statements")]
+        // In a module, whose words are of every binding alike: one defined
+        // again there would refuse the write all the same.
+        #[cfg(all(feature = "statements", not(target_arch = "wasm32")))]
         if let Some(s) = self.statements.bound_to(collection).find(|s| {
             s.after.as_ref().is_some_and(|a| a.1 & events != 0)
                 && (s.broken.is_some() || s.tree.is_none())

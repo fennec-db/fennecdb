@@ -24,7 +24,7 @@ SCHEMA ?= 1
 STUDIO_SERVER ?=
 WASM_FEATURES = $(if $(FEATURES)$(filter 0,$(SCHEMA)),--no-default-features --features "$(if $(filter none,$(FEATURES)),,$(if $(FEATURES),$(FEATURES),full)) $(if $(filter 0,$(SCHEMA)),,schema)",)
 
-.PHONY: all test test-js sim sim-test upgrade-check compat-check openapi-lint openapi-check openapi-golden api-check api-golden bucket-layout-golden sync-scenarios-check float-test fennecql-corpus fuzz fuzz-smoke fuzz-toolchain fuzz-seeds sanitize miri miri-toolchain builder-golden docs-builder schema-golden types types-check docs-types ffi ffi-bench sync-bench swift-test kotlin-test dart-test wasm wasm-lite wasm-min wasm-sizes wasm-speed wasm-exact-speed size-report packages version agents-md studio-test browser-test studio-desktop studio-desktop-dist studio-desktop-test studio-highlight statements-bench gzip-bench replay-bench hook-bench perf-gate perf-gate-io instr-compare file-bench browser-speed web serve server node shard shard-bench schedule-bench quota-bench request-rate-bench fence-bench tls-bench tls-dial-bench policy-bench wake-bench jwt-bench replica-bench node-archive-bench node-sync-bench concurrency-bench requests-bench mcp-bench pages-bench recon-bench seed-bench roundtrip-bench load-bench maintenance-bench churn-bench compact-bench open-bench opens-bench reopen-bench quant-bench scale-bench ycsb mirror-bench counters-bench queue-bench nearest-bench geo-bench small bench sweep collate-bench subquery-bench composite-bench lookup-bench ttl-bench growth-bench search-bench fuzzy-bench text-memory nocase-bench analytics-bench lists-bench stress-test enospc-test
+.PHONY: all test test-js sim sim-test upgrade-check compat-check openapi-lint openapi-check openapi-golden api-check api-golden bucket-layout-golden sync-scenarios-check float-test fennecql-corpus fuzz fuzz-smoke fuzz-toolchain fuzz-seeds sanitize miri miri-toolchain builder-golden docs-builder schema-golden types types-check docs-types ffi ffi-bench sync-bench swift-test kotlin-test dart-test wasm wasm-lite wasm-min wasm-object wasm-sizes wasm-speed wasm-exact-speed size-report packages version agents-md studio-test browser-test studio-desktop studio-desktop-dist studio-desktop-test studio-highlight statements-bench gzip-bench replay-bench hook-bench perf-gate perf-gate-io instr-compare file-bench browser-speed web serve server node shard shard-bench schedule-bench quota-bench request-rate-bench fence-bench tls-bench tls-dial-bench policy-bench wake-bench jwt-bench replica-bench node-archive-bench node-sync-bench concurrency-bench requests-bench mcp-bench pages-bench recon-bench seed-bench roundtrip-bench load-bench maintenance-bench churn-bench compact-bench open-bench opens-bench reopen-bench quant-bench scale-bench ycsb mirror-bench counters-bench queue-bench nearest-bench geo-bench small bench sweep collate-bench subquery-bench composite-bench lookup-bench ttl-bench growth-bench search-bench fuzzy-bench text-memory nocase-bench analytics-bench lists-bench stress-test enospc-test
 	python-test go-test dotnet-test languages-test examples-test recipes-test react-test langchain-test ai-sdk-test mcp-test cloudflare-test cloudflare-bench entry-bench \
 	compare beir import-test follow-bench \
 	pgvector-up pgvector-down pgvector-tls docker docker-run docker-compact docker-down grafana-check slow-client-check deploy-check drill chaos memory clean \
@@ -324,7 +324,12 @@ types:
 # `--merge-similar-functions`, `--reorder-functions` and `--local-cse` gave
 # some of it back, and `--inlining` added 16.6 KB. opt-level "s" is 20%
 # faster (`make wasm-speed`) for 16.4 KB more brotli, 12%.
+#
+# Its output goes first, here and in the three below: they share one, and a
+# compile that failed -- its exit lost in the pipe -- left the module built
+# before to be copied under this one's name, the object's as the page's.
 wasm:
+	@rm -f $(WASM_OUT)
 	@$(CARGO) build -p fennec-wasm --target wasm32-unknown-unknown --profile wasm $(WASM_FEATURES) 2>&1 | tail -2 || \
 		(echo "the wasm32 target may be missing: rustup target add wasm32-unknown-unknown"; exit 1)
 	@cp $(WASM_OUT) web/fennec.wasm
@@ -338,6 +343,7 @@ wasm:
 ## it, since a page either runs its queries on a server (@fennecdb/web/client)
 ## or takes the full module.
 wasm-lite:
+	@rm -f $(WASM_OUT)
 	@$(CARGO) build -p fennec-wasm --target wasm32-unknown-unknown --profile wasm --no-default-features --features language 2>&1 | tail -2
 	@cp $(WASM_OUT) web/fennec-lite.wasm
 	@echo "web/fennec-lite.wasm  $$(wc -c < web/fennec-lite.wasm) bytes"
@@ -347,9 +353,24 @@ wasm-lite:
 ## one's files in it and holds it to refusing what it lacks. A test build,
 ## shipped by nothing, as wasm-lite.
 wasm-min:
+	@rm -f $(WASM_OUT)
 	@$(CARGO) build -p fennec-wasm --target wasm32-unknown-unknown --profile wasm --no-default-features 2>&1 | tail -2
 	@cp $(WASM_OUT) web/fennec-min.wasm
 	@echo "web/fennec-min.wasm  $$(wc -c < web/fennec-min.wasm) bytes"
+
+## The module a Durable Object runs (integrations/cloudflare/fennec.wasm,
+## which its package ships and no page loads): the browser's with named
+## statements, a server's answer to a request's body and what a database is
+## held to (crates/fennec-wasm/src/object.rs), its memory the host's to make
+## and to bound. The flags past `--` are this link's alone, beside the
+## config's; the linker refuses `--initial-memory`, the 32 pages
+## web/fennec.js makes that memory with, once the module's data outgrows it.
+wasm-object:
+	@rm -f $(WASM_OUT)
+	@$(CARGO) rustc -p fennec-wasm --lib --crate-type cdylib --target wasm32-unknown-unknown --profile wasm --features object -- \
+		-C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=2097152 2>&1 | tail -2
+	@cp $(WASM_OUT) integrations/cloudflare/fennec.wasm
+	@echo "integrations/cloudflare/fennec.wasm  $$(wc -c < integrations/cloudflare/fennec.wasm) bytes"
 
 ## What counting a statement by its shape costs (/_stats/statements,
 ## pg_stat_statements): a million each, by one thread and by eight.
@@ -659,11 +680,12 @@ sim:
 sim-test:
 	$(SIM_ENV) $(CARGO) test --release -p fennec-sim --lib
 
-## PyPI's fennecdb and npm's @fennecdb/web and @fennecdb/react as a release
+## PyPI's fennecdb and npm's @fennecdb/web, @fennecdb/react and
+## @fennecdb/cloudflare, whose module is its own, as a release
 ## publishes them, installed into a project and a venv of their own and
 ## used (PYTHON=... picks the interpreter; it wants 3.10 or newer), and
 ## NuGet's FennecDb where the .NET SDK is installed.
-packages: wasm
+packages: wasm wasm-object
 	@integrations/packages.sh
 	@if command -v dotnet >/dev/null 2>&1; then integrations/dotnet/package.sh; \
 	else echo "dotnet not found: FennecDb (NuGet) not checked"; fi
@@ -1150,8 +1172,12 @@ ai-sdk-test:
 ## key-value backed object; then the example Worker under `wrangler dev`,
 ## stopped and started again (needs `make wasm`); then the global entry
 ## (entry/) under `wrangler dev` in front of two regions' fennec-shard
-## routers and fennec-server nodes, and in front of stand-ins
-cloudflare-test:
+## routers and fennec-server nodes, and in front of stand-ins. The object's
+## module is built first, its export's own tests run natively and its answers
+## held to a fennec-server's (parity.test.js; SEED and ROUNDS for another
+## list of random statements)
+cloudflare-test: wasm-object
+	$(CARGO) test -p fennec-wasm --features object --lib
 	$(CARGO) build -p fennec-server -p fennec-shard
 	cd integrations/cloudflare && npm ci --no-audit --no-fund --loglevel=error && npm test
 
@@ -1800,7 +1826,7 @@ site-deploy: site
 
 clean:
 	$(CARGO) clean
-	rm -f web/fennec.wasm web/fennec-lite.wasm web/fennec-min.wasm
+	rm -f web/fennec.wasm web/fennec-lite.wasm web/fennec-min.wasm integrations/cloudflare/fennec.wasm
 	rm -rf web/collate site/dist
 
 ## The Rust and JS suites ITER (20) times in `docker run --cpus=3` beside BUSY

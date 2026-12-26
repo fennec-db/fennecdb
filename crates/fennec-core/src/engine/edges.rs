@@ -15,8 +15,8 @@
 //! change, the edge of a time cost its whole copy a request: 10 800
 //! instructions of a row's read by id.
 //!
-//! Natively alone, as `by_kind` is: the browser module holds no policy, and
-//! asks a filter as it is written.
+//! Natively alone: the browser module holds no policy, a Durable Object's
+//! neither, and each asks a filter as it is written.
 
 use super::*;
 

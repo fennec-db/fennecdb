@@ -122,7 +122,8 @@ language's collation, `bucket` and the HLL sketches. Held to that rule
 the core is about 292 KB brotli and the extras about 20 together (`geo`
 5.6, `collate` 8.0, `sparse` 1.0, `bucket` and the sketches 4.9), 6% of
 the full module's 311: too little to pay for modules built ahead
-for sets of features and a choice of one per page, let alone a module a
+for sets of features and a choice of one per page (a Durable Object, which
+no page loads, has one of its own: [js-client.md](js-client.md#an-objects-own-module)), let alone a module a
 plugin loaded beside the engine, which would carry its own copy of the
 standard library's allocator and panic machinery and reach into the write
 path, the undo, the file and replication through a boundary. So
@@ -316,7 +317,9 @@ it has to hold to the rest of one document's write, the putting back and
 the answer. Each call into a database takes the reserve back first
 (`table()`), from the memory the refused block gave back; while it cannot,
 every block that adds is refused. Only 4 MiB free in one piece takes it
-back, and what a refused block gave back may not be in one piece: under a
+back (a Durable Object's module lays them where [they lay
+before](js-client.md#an-objects-own-module)), and what a refused block gave
+back may not be in one piece: under a
 memory capped at 64 MiB and filled 500 rows at a time, the first refusal
 left the module short for good, deletes or not, before this change and
 after -- a page past its memory may have to open its database again to
@@ -494,7 +497,8 @@ the memory before it grows, and refused where the memory has no room:
   no longer spent on its inserts, from 32 where it answered from 26. What
   a build makes in one piece past the 4 MiB reserve -- a text index's table
   of words doubling -- still can: 300 000 distinct words stopped the module
-  with 20 to 26 MiB free. The guards cost the module 1 099 bytes, 365
+  with 20 to 26 MiB free, the page's; [an object's](js-client.md#an-objects-own-module)
+  asks at the write whether the words will fit. The guards cost the module 1 099 bytes, 365
   brotli, and those after the walk 1 392, 214 brotli; natively
   `keys_room` and `pushed` are `true` and a push, the builds as they were
   but for the `Result` they return.

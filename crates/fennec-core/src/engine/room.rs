@@ -52,6 +52,8 @@
 //! `u64::MAX` and is refused nothing.
 
 use super::*;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+use crate::composite::{KeyBytes, RowKey};
 use std::sync::atomic::AtomicBool;
 
 /// Whether the module's allocator spent its reserve and has not taken it
@@ -334,6 +336,298 @@ pub fn no_room_for_answer() -> Error {
     )
 }
 
+/// What a read is refused where the module's memory has no room for what it
+/// reads: the browser module's words are [`no_room_for_answer`]'s.
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
+pub use no_room_for_answer as no_room_to_read;
+
+/// What a read, or a request to a Durable Object's module, is refused where
+/// its memory has no room for what it reads or for its answer: a request
+/// refused so has written nothing (fennec-wasm's `object.rs`), so the words
+/// say nothing of what stands.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[cold]
+#[inline(never)]
+pub fn no_room_to_read() -> Error {
+    Error::Quota(format!(
+        "the module's memory, {} MiB, has no room for what the statement reads: ask for less of it",
+        core::arch::wasm32::memory_size(0) / 16
+    ))
+}
+
+/// What a statement in a Durable Object's module holds of the rows it reads,
+/// asked as it reads on (`Database::examine`, and each row, group or value a
+/// list is made of): refused once the reserve was given up. A key's children
+/// are copied for each row naming it, a few bytes at a time, from the reserve
+/// where the memory had no more, and then the copy trapped: 65 798 orders,
+/// each with its shop's 1 000 items, in a memory capped at 64 MiB or at 96.
+/// Any client that reads could stop the module so, for every request after it
+/// until the database was opened again. A module still short from a call
+/// before has no reserve to give up, and is asked for a row's room instead.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn holds_more() -> Result<()> {
+    match SPENT.load(Relaxed) || SHORT.load(Relaxed) && !holds_a_row() {
+        true => Err(no_room_to_read()),
+        false => Ok(()),
+    }
+}
+
+/// Whether a load reads on, asked at each record: refused once the module is
+/// short, what it makes next having no reserve to come from.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(super) fn reads_on() -> Result<()> {
+    match short() {
+        true => Err(refused()),
+        false => Ok(()),
+    }
+}
+
+/// What a `del` keeps of each row it takes away, asked before the row while
+/// the module is short: it goes on through the reserve, as what only takes
+/// away does, and is put back once that has no room for a row either.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn takes_away() -> Result<()> {
+    match SHORT.load(Relaxed) && !holds_a_row() {
+        true => Err(refused()),
+        false => Ok(()),
+    }
+}
+
+/// Whether the memory has 64 KiB in one piece, a row's room but for the
+/// largest: made and let go of. Looked at, or the compiler makes none.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[cold]
+#[inline(never)]
+fn holds_a_row() -> bool {
+    let mut room: Vec<u8> = Vec::new();
+    let held = room.try_reserve_exact(64 << 10).is_ok();
+    std::hint::black_box(&room);
+    held
+}
+
+/// A list for `n` of what a read makes at once, `Vec::with_capacity`: in a
+/// Durable Object's module asked of its memory, the read refused where it has
+/// no room for it. A macro, for every other build to compile what it did: by
+/// a function that never failed there the page's module was 14 bytes more.
+#[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
+macro_rules! holding {
+    ($n:expr) => {
+        Vec::with_capacity($n)
+    };
+}
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+macro_rules! holding {
+    ($n:expr) => {
+        room::held($n)?
+    };
+}
+pub(super) use holding;
+
+/// `holding!`'s list, or the read's refusal.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn held<T>(n: usize) -> Result<Vec<T>> {
+    list(n).map_err(|_| no_room_to_read())
+}
+
+/// Whether the memory holds the two lists `order_rows` and its caller put `n`
+/// rows in order with, the place of each and the id of each of the `k` kept:
+/// a read refused before they are made where it does not. A read's keys fit
+/// and these, 1.8 and 3.7 MB of 458 000 rows, went past the reserve together.
+/// Looked at, or the compiler makes neither list and asks nothing.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(never)]
+pub(super) fn ordering(n: usize, k: usize) -> Result<()> {
+    holds_more()?;
+    let lists = (held::<usize>(n)?, held::<DocId>(k.min(n))?);
+    std::hint::black_box(&lists);
+    Ok(())
+}
+
+/// Room for a facet's next value, new or not: its count, its key's slot and
+/// the row it was counted for last, each list doubled here where it is full.
+/// `false` where the memory has none.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn counts(
+    counted: &mut Vec<(Value, u64)>,
+    index: &mut crate::maps::Map<Vec<u8>, Bucket>,
+    last: &mut Vec<usize>,
+) -> bool {
+    holds_more().is_ok()
+        && counted.try_reserve(1).is_ok()
+        && index.try_reserve(1).is_ok()
+        && last.try_reserve(1).is_ok()
+}
+
+/// Room in a read's `rows`, in the ids it found or in a list of its body's
+/// (`json.rs`) for one more, doubled here where they are full, and for what it
+/// holds. 65 798 orders read for their shop's items doubled past the reserve,
+/// given up a few texts before, under 48 MiB and less.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(crate) fn one_more<T>(rows: &mut Vec<T>) -> Result<()> {
+    more(rows, 1)
+}
+
+/// The same for `n` laid down at once, a key's ids after another's.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn more<T>(rows: &mut Vec<T>, n: usize) -> Result<()> {
+    holds_more()?;
+    rows.try_reserve(n).map_err(|_| no_room_to_read())
+}
+
+/// A key's ids in a list of their own, `Bucket::to_vec`, or the read's refusal.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(super) fn ids_of(bucket: &Bucket) -> Result<Vec<DocId>> {
+    let mut ids = held(bucket.len())?;
+    for run in bucket.runs() {
+        ids.extend_from_slice(run);
+    }
+    Ok(ids)
+}
+
+/// Every id of a collection, which a read with no filter reads: listed at
+/// once, eight bytes an id, and in a Durable Object's module asked of its
+/// memory first. A module filled to its end had no such piece left, nor its
+/// reserve, and `get t count` over 200 000 rows stopped it.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(super) fn every(store: &Store) -> Result<Vec<DocId>> {
+    let mut ids = held(store.len())?;
+    ids.extend(store.iter_ids());
+    Ok(ids)
+}
+
+/// What a Durable Object's module asks of its memory by what is held of it:
+/// whether `n` bytes more fit beside the reserve and the module's own, however
+/// many pieces they are made in.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+static SPARES: std::sync::OnceLock<fn(usize) -> bool> = std::sync::OnceLock::new();
+
+/// See [`regains`].
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+static REGAINS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Hands the engine its allocator's answers to both (fennec-wasm's `Reserve`).
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub fn set_asks(spares: fn(usize) -> bool, regains: fn()) {
+    let _ = SPARES.set(spares);
+    let _ = REGAINS.set(regains);
+}
+
+/// Asks the module's allocator to take its reserve back in the middle of a
+/// call, where the memory holds it again: a compact gives up most of what it
+/// held on its way.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+fn regains() {
+    if let (true, Some(f)) = (short(), REGAINS.get()) {
+        f();
+    }
+}
+
+/// Whether `n` bytes more fit in the memory; the read or the write that would
+/// make them is refused where they do not.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(crate) fn spares(n: usize) -> bool {
+    fits(n) && !short()
+}
+
+/// The same by what is held alone, where what is let go of next takes the module
+/// out of being short.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+fn fits(n: usize) -> bool {
+    SPARES.get().is_none_or(|f| f(n))
+}
+
+/// Whether the memory has a list of `n` elements in one piece: made, looked at,
+/// or the compiler makes none, and let go of.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(super) fn in_one<T>(n: usize) -> bool {
+    let mut v: Vec<T> = Vec::new();
+    let held = v.try_reserve_exact(n).is_ok();
+    std::hint::black_box(&v);
+    held && !short()
+}
+
+/// Links the vectors of the field at `pos` that the documents `ids` hold into
+/// its graph, a row read at a time; `written` for a graph restored from its
+/// record, whose documents written since and holding no vector leave it. A list
+/// of them all was 9.2 MB of the 61 that opened 3 000 rows of 768 dimensions,
+/// their vectors written over: stored by writes each answered, they opened in 64
+/// MiB no more. Its arrays are grown as a write grows them, asked first.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(super) fn links(c: &mut Collection, pos: usize, ids: &[DocId], written: bool) -> Result<()> {
+    let Collection {
+        schema,
+        store,
+        vectors,
+        ..
+    } = c;
+    let Some(ix) = vectors.get_mut(&schema.fields[pos].name) else {
+        return Ok(());
+    };
+    // Before any is placed, as a list of them was gone through: a vector two
+    // rows share is one node.
+    if written {
+        for &id in ids {
+            if !store.has_vector(id, pos)? {
+                ix.remove(id);
+            }
+        }
+    }
+    let mut v = Vec::new();
+    for &id in ids {
+        if store.read_vector_into(id, pos, &mut v)? {
+            if short() || !ix.room_for_nodes(1) {
+                return Err(refused());
+            }
+            ix.insert(id, &v);
+        }
+    }
+    // A graph a server wrote before it had linked everything.
+    if ix.unlinked() > 0 {
+        ix.link_pending(usize::MAX, &mut |doc, out| {
+            store.read_vector_into(doc, pos, out).unwrap_or(false)
+        });
+    }
+    match short() {
+        true => Err(refused()),
+        false => Ok(()),
+    }
+}
+
+/// The engine's `build_graph` in a Durable Object's module, whose rows are read
+/// one at a time ([`links`]). The graph it replaces stands until this one is
+/// whole.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(super) fn build_graph(
+    c: &mut Collection,
+    pos: usize,
+    spec: crate::schema::VectorIndexSpec,
+) -> Result<()> {
+    let field = c.schema.fields[pos].name.clone();
+    let DataType::Vector(dim, prec) = c.schema.fields[pos].ty else {
+        return Err(Error::Type(format!("field `{field}` is not vector<N>")));
+    };
+    let mut ix = VectorIndex::with_precision(dim, spec, prec);
+    if short() || !ix.try_reserve(c.store.len()) {
+        return Err(refused());
+    }
+    let ids = c.store.ids();
+    let old = c.vectors.insert(field.clone(), ix);
+    let made = links(c, pos, &ids, false);
+    if made.is_err() {
+        match old {
+            Some(old) => c.vectors.insert(field, old),
+            None => c.vectors.remove(&field),
+        };
+    }
+    made
+}
+
 /// A block's frames grown to hold `more` bytes more, and the claim and the
 /// sum [`Block::record`] closes them with in place, as they double -- or the
 /// write refused, put back, where the memory has no room to double them.
@@ -490,6 +784,8 @@ pub(super) fn row_holds(
     if assigns.iter().any(graphed) {
         graphs_hold(c, std::slice::from_ref(doc), Some(old))?;
     }
+    #[cfg(feature = "statements")]
+    dimensions(c, std::slice::from_ref(doc))?;
     let full = (c.hashes.iter()).any(|(_, ix)| {
         ix.built()
             .is_some_and(|ix| ix.map.len() == ix.map.capacity())
@@ -497,6 +793,52 @@ pub(super) fn row_holds(
     match full {
         true => hashes_hold(c, doc, old),
         false => Ok(()),
+    }
+}
+
+/// Builds `c`'s `@unique` tables nothing has read since the database was opened,
+/// before a write asks them for a clash and for room ([`batch_holds`]): built by
+/// the first clash asked, after the room was, they doubled past the memory, and a
+/// `put` of 1 000 rows into 229 000 stopped the module at each opening again.
+/// Out of the page's module, whose bytes stay as they are.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(never)]
+pub(super) fn uniques(c: &Collection) -> Result<()> {
+    for (name, d) in c.hashes.iter() {
+        if !d.asked() && c.schema.indexed(name).is_some_and(|f| f.index.is_unique()) {
+            c.hash(name).map_err(|_| refused())?;
+        }
+    }
+    Ok(())
+}
+
+/// Room in `c`'s built sparse indexes for the lists of `docs`' dimensions, were
+/// each met for the first time.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+fn dimensions(c: &mut Collection, docs: &[Document]) -> Result<()> {
+    for (name, d) in c.sparse.iter_mut() {
+        let Some(ix) = d.get_mut() else { continue };
+        let of = |d: &Document| match d.get(name) {
+            Some(Value::Sparse(_, e)) => e.len(),
+            _ => 0,
+        };
+        if !ix.try_reserve(docs.iter().map(of).sum()) {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+
+/// Room for `docs`' ids where the id index keeps them in a map, far apart as a
+/// writer may give them. A text index asks its lengths' as its words go in
+/// (`TextIndex::insert`), and a graph's nodes' map has what an opening makes
+/// again kept free beside it (`Database::lists_again`).
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(never)]
+fn ids_hold(c: &mut Collection, docs: &[Document]) -> Result<()> {
+    match c.store.room_for(docs.iter().map(|d| d.id)) {
+        true => Ok(()),
+        false => Err(refused()),
     }
 }
 
@@ -510,6 +852,11 @@ pub(super) fn doc_holds(c: &mut Collection, doc: &Document) -> Result<()> {
         ix.built()
             .is_some_and(|ix| ix.map.len() == ix.map.capacity())
     });
+    #[cfg(feature = "statements")]
+    {
+        dimensions(c, std::slice::from_ref(doc))?;
+        ids_hold(c, std::slice::from_ref(doc))?;
+    }
     match full || c.vectors.iter().next().is_some() {
         true => batch_holds(c, std::slice::from_ref(doc)),
         false => Ok(()),
@@ -531,6 +878,11 @@ pub(super) fn doc_holds(c: &mut Collection, doc: &Document) -> Result<()> {
 #[inline(never)]
 pub(super) fn batch_holds(c: &mut Collection, docs: &[Document]) -> Result<()> {
     graphs_hold(c, docs, None)?;
+    #[cfg(feature = "statements")]
+    {
+        dimensions(c, docs)?;
+        ids_hold(c, docs)?;
+    }
     let n = docs.len();
     for (_, ix) in c.hashes.iter_mut() {
         let Some(ix) = ix.get_mut() else { continue };
@@ -541,7 +893,335 @@ pub(super) fn batch_holds(c: &mut Collection, docs: &[Document]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+impl Collection {
+    /// The most the indexes of words nothing has read since the database was
+    /// opened come to once a read builds them ([`Derived`]), near enough: 8 times
+    /// the rows' bytes, which words met once each, six letters long, come to, and
+    /// 18 where no space parts them, as two Han characters are a word of their
+    /// own; as often again for each prefix kept, and twice for words kept as
+    /// written.
+    fn unread(&self) -> usize {
+        let mut most = 0usize;
+        for (name, _) in self.texts.iter().filter(|(_, d)| !d.asked()) {
+            let Some(spec) = self.schema.field(name).and_then(|f| f.text_index()) else {
+                continue;
+            };
+            let prefixes = match spec.prefix_max {
+                0 => 0,
+                n => (n.saturating_sub(spec.prefix_min) as usize).saturating_add(1),
+            };
+            let times = (80 + self.unspaced() * (1 + spec.chars as usize))
+                .saturating_mul(1 + prefixes)
+                .saturating_mul(1 + spec.accents as usize);
+            most = most
+                .saturating_add((self.store.live_bytes() / 10).saturating_mul(times))
+                .saturating_add(self.store.len().saturating_mul(8));
+        }
+        most
+    }
+
+    /// What the first read by each index of keys takes, near enough, those a read
+    /// builds from the rows ([`Derived`]): the most those nothing has read come to
+    /// once built, and the most any holds beside what it makes as it is built, a
+    /// built one's again at the next opening. A table of ints with two `@hash`
+    /// fields and a `@sorted` one, opened again every few writes, was filled to
+    /// 565 000 rows, each answered 200, and then no `get`, `set` or `del` by a
+    /// key was, opened again or compacted: 229 000 had filled it awake.
+    fn unread_keys(&self) -> (usize, usize) {
+        use std::mem::size_of;
+        let n = self.store.len();
+        let (mut most, mut beside) = (0usize, 0usize);
+        if n == 0 {
+            return (0, 0);
+        }
+        let mut add = |asked: bool, held: usize, by: usize| {
+            if !asked {
+                most = most.saturating_add(held);
+            }
+            beside = beside.max(by);
+        };
+        // The text of the keys, no more in all than the rows hold: once for the
+        // fields' own indexes, and again for each over several.
+        let live = self.store.live_bytes();
+        let mut texts = 0usize;
+        let wide = |name: &str| {
+            let text = |f: &crate::schema::Field| matches!(f.ty, DataType::Text | DataType::Json);
+            self.schema.indexed(name).is_none_or(text)
+        };
+        // A table at most seven eighths full, of a power of two of places, each a
+        // key and its rows; the key's own bytes in a piece of 24, and four ids in one
+        // of 40. Made for as many keys as rows, one of few keys is that
+        // beside what it comes to.
+        let places = (n.saturating_mul(8) / 7 + 1)
+            .checked_next_power_of_two()
+            .unwrap_or(usize::MAX);
+        let table = places.saturating_mul(size_of::<(Vec<u8>, Bucket)>() + 1);
+        for (name, d) in self.hashes.iter() {
+            if !d.asked() && wide(name) {
+                texts = live;
+            }
+            let has = d.built().map_or(table, |ix| ix.map.table_bytes());
+            let held = table.saturating_add(n * 64);
+            add(d.asked(), held, table.saturating_sub(has));
+        }
+        // A list of the keys, then the keys again in their chunks; a text's in a
+        // piece of its own.
+        let entry = size_of::<(Box<str>, DocId)>();
+        for (name, d) in &self.sorted {
+            let mut held = n * (entry + 1);
+            if !d.asked() && wide(name) {
+                texts = live;
+                held += n * 16;
+            }
+            add(d.asked(), held, n * entry);
+        }
+        // The rows' points listed first.
+        let point = size_of::<(DocId, (f64, f64))>();
+        for (_, d) in &self.geo {
+            add(d.asked(), n * (entry + 1), n * (point + entry));
+        }
+        // Its rows' keys read first, then put in one at a time, the chunks half
+        // empty as they split.
+        let key = size_of::<(KeyBytes, DocId)>();
+        for (c, d) in &self.composites {
+            let mut held = n * (key * 2 + 16) + n.saturating_mul(c.keys.len() * 12);
+            if !d.asked() && c.keys.iter().any(|(k, _)| wide(k)) {
+                held = held.saturating_add(live);
+            }
+            add(d.asked(), held, n * size_of::<(DocId, RowKey)>());
+        }
+        // The largest list of its words, doubled once more.
+        for ix in self.texts.values().filter_map(|d| d.built()) {
+            add(true, 0, ix.memory_bytes() / 2);
+        }
+        // A dimension met once has a list of its own.
+        for (_, d) in &self.sparse {
+            let by = d.built().map_or(0, |ix| ix.memory_bytes() / 2);
+            add(d.asked(), live.saturating_mul(20), by);
+        }
+        // And what an opening leaves in pieces, 16 bytes a row at most: a list is
+        // made in one.
+        if beside > 0 {
+            beside = beside.saturating_add(n * 16);
+        }
+        (most.saturating_add(texts), beside)
+    }
+
+    /// How much of the rows is text past ASCII, in hundredths, by 32 of them
+    /// spread over the ids.
+    fn unspaced(&self) -> usize {
+        let (mut past, mut all) = (0usize, 1usize);
+        let step = (self.store.next_id() / 32).max(1);
+        for k in 0..32 {
+            if let Ok(Some(row)) = self.store.raw(1 + k * step) {
+                past += row.iter().filter(|b| **b >= 0x80).count();
+                all += row.len();
+            }
+        }
+        past * 100 / all
+    }
+
+    /// Builds every index a first read would.
+    fn read_by_all(&self) -> bool {
+        (self.unbuilt().iter()).all(|(name, kind)| self.warm(name, *kind).is_ok())
+    }
+
+    /// Lets go of what a read builds again.
+    fn unbuild(&mut self) {
+        self.hashes
+            .values_mut()
+            .for_each(|d| *d = Derived::unbuilt());
+        self.texts
+            .values_mut()
+            .for_each(|d| *d = Derived::unbuilt());
+        self.sorted
+            .iter_mut()
+            .for_each(|(_, d)| *d = Derived::unbuilt());
+        self.sparse
+            .iter_mut()
+            .for_each(|(_, d)| *d = Derived::unbuilt());
+        self.geo
+            .iter_mut()
+            .for_each(|(_, d)| *d = Derived::unbuilt());
+        self.composites
+            .iter_mut()
+            .for_each(|(_, d)| *d = Derived::unbuilt());
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
 impl Database {
+    /// Whether what is stored can be read by each of its indexes in this memory,
+    /// `aside` bytes of it kept free: true at once while the most they come to fits
+    /// ([`Collection::unread`], [`Collection::unread_keys`]), and otherwise they are
+    /// built, here at the write rather than at the first read, which had no room
+    /// for them: a table filled until it was refused by a database just opened,
+    /// whose writes keep no index up, was never searched again. Built, they count
+    /// as held, beside what the next opening takes to build one.
+    pub fn readable(&self, aside: usize) -> bool {
+        let takes = || {
+            let (mut most, mut beside) = (0usize, 0usize);
+            for c in self.collections.values() {
+                let (keys, by) = c.unread_keys();
+                most = most.saturating_add(c.unread()).saturating_add(keys);
+                beside = beside.max(by);
+            }
+            (most, beside)
+        };
+        let (most, beside) = takes();
+        most == 0 && beside == 0
+            || spares(most.saturating_add(beside).saturating_add(aside))
+            || most > 0
+                && self.collections.values().all(Collection::read_by_all)
+                && spares(takes().1.saturating_add(aside))
+    }
+
+    /// Room for a compact of `targets` in a Durable Object's module, asked before
+    /// any record of the database is touched, and refused where there is none. The
+    /// graphs it builds again -- those of `targets` holding retired vectors, and
+    /// every worn one -- are let go of here, before the live records are copied
+    /// and the graphs built, never beside them ([`Self::graphs_again`]): with the
+    /// old one standing until the new was whole, a compact of 18 000 rows of 128
+    /// dimensions, each written over, stopped the module, and that is what a
+    /// caller whose writes the memory refuses is left with. Where that is not
+    /// enough, so is everything else `targets` are searched by, which the next
+    /// read builds, and a graph the compact itself. Answers the collections whose
+    /// graphs went.
+    pub(super) fn room_in_place(
+        &mut self,
+        targets: &[String],
+        graphs: bool,
+    ) -> Result<Vec<String>> {
+        regains();
+        let floor = self.worn_floor;
+        let mut gone: Vec<(String, usize)> = Vec::new();
+        for all in [false, true] {
+            let (mut takes, mut gives) = (0usize, 0usize);
+            gone.clear();
+            for name in self.order.iter().filter(|_| graphs) {
+                let c = &self.collections[name];
+                for (pos, f) in c.schema.fields.iter().enumerate() {
+                    let goes = |ix: &&VectorIndex| match targets.contains(name) {
+                        true => ix.dead() > 0 || all && ix.nodes() > 0,
+                        false => ix.dead() > 0 && ix.worn(floor),
+                    };
+                    if let Some(ix) = c.vectors.get(&f.name).filter(goes) {
+                        gives = gives.saturating_add(ix.arena_bytes() + ix.graph_bytes());
+                        gone.push((name.clone(), pos));
+                    }
+                }
+            }
+            for name in targets {
+                let store = &self.collections[name].store;
+                if store.worth_compacting() || gone.iter().any(|(n, _)| n == name) {
+                    // The live records, the segment being filled beside itself as
+                    // it doubles, and the ids, a map of them where they are far
+                    // apart.
+                    let live = store.live_bytes();
+                    takes = takes.saturating_add(live + store.ids_room());
+                    takes = takes.saturating_add(live.min(crate::store::SEGMENT_MAX) / 2);
+                }
+            }
+            if fits(takes.saturating_sub(gives)) {
+                break;
+            }
+            if all {
+                return Err(refused());
+            }
+            for name in targets {
+                if let Some(c) = self.collections.get_mut(name) {
+                    c.unbuild();
+                }
+            }
+        }
+        // The ids are laid out first, in one piece: the memory may have that many
+        // bytes in none. Asked where nothing is let go of yet.
+        let ids = |name: &String| self.collections[name].store.ids_room();
+        let most = targets.iter().map(ids).max().unwrap_or(0);
+        if gone.is_empty() && !in_one::<u8>(most) {
+            return Err(refused());
+        }
+        for (name, pos) in &gone {
+            let Some(c) = self.collections.get_mut(name) else {
+                continue;
+            };
+            if let Some(ix) = c.vectors.get_mut(&c.schema.fields[*pos].name) {
+                *ix = VectorIndex::with_precision(ix.dim, ix.spec, ix.precision());
+            }
+        }
+        Ok(gone.into_iter().map(|(name, _)| name).collect())
+    }
+
+    /// Builds the graphs [`Self::room_in_place`] let go of, no larger than they
+    /// were. The memory in too many pieces for one stops the module: a database
+    /// that answered without its vectors would answer wrongly, and its host opens
+    /// it again as it is stored, the compact not made.
+    pub(super) fn graphs_again(&mut self, gone: &[String]) -> Result<()> {
+        // What was let go of may hold it again.
+        regains();
+        for name in gone {
+            let Some(c) = self.collections.get_mut(name) else {
+                continue;
+            };
+            for pos in 0..c.schema.fields.len() {
+                let IndexKind::Vector(spec) = c.schema.fields[pos].index else {
+                    continue;
+                };
+                let empty = |ix: &VectorIndex| ix.nodes() == 0;
+                if c.vectors.get(&c.schema.fields[pos].name).is_some_and(empty)
+                    && build_graph(c, pos, spec).is_err()
+                {
+                    std::process::abort();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The most an image of the database takes, near enough: every record its
+    /// stores hold, each graph's, and what is declared.
+    pub(super) fn image_most(&self) -> usize {
+        let mut most = self.declared_bytes() as usize + 1024;
+        for c in self.collections.values() {
+            most += c.store.image_len() + 64;
+            for (_, ix) in c.vectors.iter() {
+                most += ix.record_most();
+            }
+        }
+        most
+    }
+}
+
+impl Database {
+    /// Room for the schemas `collections` copies, and for their JSON as it
+    /// doubles, where `stmt` is one: at the memory's end, 700 collections of
+    /// 200 fields stopped the module as they were listed.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(super) fn lists(&self, stmt: &Statement) -> Result<()> {
+        if let Statement::ListCollections = stmt {
+            let room = held::<u8>((self.declared_bytes() as usize).saturating_mul(3))?;
+            std::hint::black_box(&room);
+        }
+        Ok(())
+    }
+
+    /// Room for what the block keeps of each of the `n` rows a statement in a
+    /// Durable Object's module is about to set or take away, to put it back
+    /// and to say it was written: refused where the memory has none. Grown a
+    /// row at a time those lists doubled from 4 MiB to 8 at 262 144 rows, past
+    /// the reserve, and a `del` of a full database's rows stopped the module.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(super) fn remembering(&mut self, n: usize) -> Result<()> {
+        if let Some(b) = &mut self.block {
+            let held = b.was.try_reserve(n).is_ok() && b.notes.try_reserve(n).is_ok();
+            if !held || b.heads.try_reserve(n).is_err() {
+                return Err(refused());
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the writes of `b` from its `from`th on -- those whose frames
     /// it still holds -- write a document into a collection of the app's or
     /// change a schema other than by a drop. Stops at the first that does:

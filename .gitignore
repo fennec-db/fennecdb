@@ -26,9 +26,12 @@ web/fennec-schema.d.ts
 web/fennec.wasm
 web/fennec-lite.wasm
 web/fennec-min.wasm
+integrations/cloudflare/fennec.wasm
 web/collate/
 site/dist/
 .wrangler/
+# The secrets `wrangler dev` hands a Worker.
+.dev.vars
 __pycache__/
 *.egg-info/
 integrations/python/build/

@@ -123,6 +123,8 @@ for (const page of found) {
         '@fennecdb/web/client': [up(dir, join(root, 'web/client.d.ts'))],
         '@fennecdb/react': [up(dir, join(root, 'integrations/react/index.d.ts'))],
         '@fennecdb/cloudflare': [up(dir, join(root, 'integrations/cloudflare/index.d.ts'))],
+        '@fennecdb/cloudflare/object': [up(dir, join(root, 'integrations/cloudflare/object.d.ts'))],
+        '@fennecdb/cloudflare/front': [up(dir, join(root, 'integrations/cloudflare/front.d.ts'))],
         react: [up(dir, join(modules, '@types/react/index.d.ts'))],
         'react/jsx-runtime': [up(dir, join(modules, '@types/react/jsx-runtime.d.ts'))],
       },
