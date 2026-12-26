@@ -42,7 +42,8 @@ export const CLAIMS = 'fennec-claims';
  * What a page on an allowed origin is told, as a server tells it
  * (`fennec_http::cors`): every header a client may send a server, the ones an
  * object refuses among them, so the refusal reaches the page in words rather
- * than as a preflight that failed, and `*` for one no release here knows.
+ * than as a preflight that failed -- and `*`, for one a later release sends or
+ * answers with, which takes in all but `authorization`.
  */
 const CORS = {
   'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
