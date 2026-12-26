@@ -277,6 +277,11 @@ impl Replay {
         }
     }
 
+    /// Whether the key came with another request, which is all it says.
+    pub fn of_another(&self) -> bool {
+        self.sent.status == 422
+    }
+
     /// The answer, once what it waits for ran -- with no lock held, as a
     /// write's durability runs ([`crate::await_durable`]). A failed fsync
     /// is the answer, as it is the first try's: a 500, never the success.

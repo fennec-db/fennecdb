@@ -4609,7 +4609,39 @@ fn handle_query(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     timing::lap(timing::Phase::Exactly);
     match read {
         Ok(read) => run_query(db, cfg, req, who, body, read),
-        Err(e) => error_response(&e),
+        Err(e) => refused_unread(db, cfg, (req, who), error_response(&e)),
+    }
+}
+
+/// `refused`, what a `/query` or a `/batch` is told whose body does not read --
+/// a text that does not parse, a list that does not fit what the texts name --
+/// or the answer its key kept, where it kept one of this very request. An older
+/// release read the body and landed its write, the answer was lost on the way,
+/// and the client's own retry met the server upgraded: told that it was
+/// refused, the app had a write it was never told of.
+///
+/// Asked of a refusal alone, under a read lock, since no key is kept here. A
+/// key that came with another request says nothing of this one. The answer is a
+/// write's ([`metrics::wrote`]), which a tenant's lease is asked about.
+#[cold]
+#[inline(never)]
+fn refused_unread(
+    db: &RwLock<Database>,
+    cfg: &Config,
+    (req, who): (&Request, &Who),
+    refused: Response,
+) -> Response {
+    let Ok(Some(key)) = idempotent::key(req, who) else {
+        return refused;
+    };
+    let ttl = cfg.idempotency_ttl.as_millis() as i64;
+    let kept = idempotent::replay(&held::read(db), &key, ttl, cfg.sync_on_write);
+    match kept {
+        Some(kept) if !kept.of_another() => {
+            metrics::wrote();
+            kept.answer(db)
+        }
+        _ => refused,
     }
 }
 
@@ -5511,15 +5543,16 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
         Ok(b) => b,
         Err(_) => return Response::error(400, "the body is not UTF-8"),
     };
+    let unread = |refused| refused_unread(db, cfg, (req, who), refused);
     let lines = match api::parse_batch(body) {
         Ok(lines) => lines,
-        Err(e) => return error_response(&e),
+        Err(e) => return unread(error_response(&e)),
     };
     // Every line's parameters before the first runs, whose writes a batch
     // holding a `compact` leaves where a later line is refused.
     if !lines.iter().all(api::Query::counted) {
         if let Some((at, e)) = api::miscounted(body, &lines, idempotent::a_replicas(req)) {
-            return batch_stop(api::stop_of(&e), 0, at);
+            return unread(batch_stop(api::stop_of(&e), 0, at));
         }
     }
     let kept = |q: &api::Query| q.orders().then(|| Arc::clone(&q.stmt));

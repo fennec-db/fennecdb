@@ -405,6 +405,43 @@ fn a_write_replayed_by_a_call_made_to_read_is_asked_of_the_lease() {
     assert!(one.body.contains(r#""count":1"#), "{}", one.body);
 }
 
+/// A kept answer given where its body is refused as it is read -- an older
+/// release took it -- is the write's too: asked of the lease, the kept 200 is
+/// `outcome: unknown` once it lapsed, and the answer again under the next.
+#[test]
+fn a_write_replayed_before_its_refusal_is_asked_of_the_lease() {
+    let n = Node::start("replayed-unread");
+    let mut c = Conn::open(n.port);
+    let made = c.query("create collection notes (title text)");
+    assert_eq!(made.status, 200, "{}", made.body);
+    let key = "Idempotency-Key: note-1\r\n";
+    let body = r#"{"query":"insert notes {title: 'a'}","params":["spare"]}"#;
+    let took = body.replace(r#","params":["spare"]"#, "");
+    let made = c.send_with("POST", "/t/acme/query", key, &took);
+    assert_eq!(made.status, 200, "{}", made.body);
+    // The hash of the request that release was sent.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in ["POST", "/t/acme/query", body] {
+        for b in part.bytes().chain([0xff]) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    let its = "set _idempotency {request: $1} require 1";
+    let its = fennec_ql::parse_one(its).unwrap();
+    let t = n.tenants.get("acme").unwrap();
+    let request = [Value::Int(h as i64)];
+    t.db.write().unwrap().execute_with(&its, &request).unwrap();
+    let mut sent = || c.send_with("POST", "/t/acme/query", key, body);
+    assert_eq!((sent().status, sent().body), (200, made.body.clone()));
+    assert!(n.lease.grant(0, "e1", None).is_ok());
+    let lapsed = sent();
+    assert_eq!(lapsed.status, 500, "{}", lapsed.body);
+    let unknown = r#""outcome":"unknown""#;
+    assert!(lapsed.body.contains(unknown), "{}", lapsed.body);
+    n.grant();
+    assert_eq!((sent().status, sent().body), (200, made.body));
+}
+
 /// A request is asked of its own writes alone: the schema a router applies
 /// through the admin route is answered on a path that counts no statement,
 /// which cleared what a request wrote, so the read after it on the same
