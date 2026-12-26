@@ -158,6 +158,11 @@ def test_a_write_whose_outcome_is_unknown_says_so():
     with pytest.raises(FennecError) as e:
         fennecdb._answer(500, b'{"error":"sync error: disk full"}')
     assert (e.value.outcome, e.value.seq) == (None, None)
+    # A later server's word is handed on, as a code is; what is no word is none.
+    for said, outcome, seq in (('"partly"', "partly", 9), ("7", None, None), ('""', None, None)):
+        with pytest.raises(FennecError) as e:
+            fennecdb._answer(500, b'{"error":"half of it","outcome":%s,"seq":9}' % said.encode())
+        assert (e.value.status, e.value.outcome, e.value.seq) == (500, outcome, seq)
 
 
 def test_a_require_that_refused_says_its_reason():
