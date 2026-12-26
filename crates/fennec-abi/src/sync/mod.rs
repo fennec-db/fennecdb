@@ -159,6 +159,7 @@ const STATE: &[&str] = &[
     "create collection if not exists _sync_seed (collection text, part int, rows text)",
     "create collection if not exists _sync_history (collection text, history text)",
     "create collection if not exists _sync_account (account text)",
+    "create collection if not exists _sync_schema (collection text, made text, sure bool)",
 ];
 const PUT_SHAPE: usize = 0;
 const PUT_OP: usize = 1;
@@ -170,6 +171,7 @@ const GET_PART: usize = 6;
 const DEL_PARTS: usize = 7;
 const PUT_HISTORY: usize = 8;
 const PUT_ACCOUNT: usize = 9;
+const PUT_SCHEMA: usize = 10;
 const STATEMENTS: &[&str] = &[
     "put _sync_shapes {id: $1, collection: $2, shape: $3, cursor: $4, seeded: $5}",
     "put _sync_queue {id: $1, path: $2, body: $3, key: $4, undo: $5, label: $6}",
@@ -181,16 +183,23 @@ const STATEMENTS: &[&str] = &[
     "del _sync_seed where collection = $1",
     "put _sync_history {id: $1, collection: $2, history: $3}",
     "put _sync_account {id: 1, account: $1}",
+    "put _sync_schema {id: $1, collection: $2, made: $3, sure: $4}",
 ];
 
 /// Whether a collection is the sync's own.
 fn own(name: &str) -> bool {
     use fennec_core::declared::{
-        SYNC_ACCOUNT, SYNC_HISTORY, SYNC_QUEUE, SYNC_SEED, SYNC_SHAPES, SYNC_TEMPS,
+        SYNC_ACCOUNT, SYNC_HISTORY, SYNC_QUEUE, SYNC_SCHEMA, SYNC_SEED, SYNC_SHAPES, SYNC_TEMPS,
     };
     matches!(
         name,
-        SYNC_SHAPES | SYNC_QUEUE | SYNC_TEMPS | SYNC_SEED | SYNC_HISTORY | SYNC_ACCOUNT
+        SYNC_SHAPES
+            | SYNC_QUEUE
+            | SYNC_TEMPS
+            | SYNC_SEED
+            | SYNC_HISTORY
+            | SYNC_ACCOUNT
+            | SYNC_SCHEMA
     )
 }
 
@@ -230,21 +239,26 @@ struct Shape {
     /// Opened without `since` though seeded: the whole shape again, after
     /// the collection was made anew.
     fresh: bool,
-    /// What its collection was made of ([`shape::Read`]'s text), empty for
-    /// one this sync did not make: a listing that makes the same leaves it as
-    /// it is.
+    /// What its collection was made of ([`shape::Read`]'s text), kept in
+    /// `_sync_schema`, empty for one an older sync made: a listing that makes
+    /// the same leaves it as it is.
     made: String,
-    /// A seed landed since the listing its collection was made of was read,
-    /// and a seed says nothing of the schema: the listing is asked for once
-    /// more and compared ([`Sync::look`]).
+    /// Its collection was just made, and its stream has not dropped since:
+    /// the seed that lands is taken as of the listing, milliseconds old.
+    first: bool,
+    /// Another seed landed since the listing was looked at, and a seed says
+    /// nothing of the schema: it is asked for once more and compared
+    /// ([`Sync::look`]).
     unsure: bool,
     /// Its stream ended at rows the replica refused: the listing is asked for
     /// before it opens again.
     refused: bool,
-    /// The shape wanted the listing under way as it was asked for: an answer
-    /// asked for before a change said the schema changed is from before it.
+    /// The shape wanted the listing under way as it was asked for: one asked
+    /// for before a change said the schema changed, or before a seed landed,
+    /// is from before it.
     asked: bool,
-    /// The comparisons in a row that differed ([`Sync::make`]).
+    /// The comparisons in a row that differed, each second one of them a
+    /// wait ([`Sync::make`]).
     differed: u32,
     /// A seed in parts under way: its change, and how many of its parts
     /// are in `_sync_seed`.
@@ -1070,6 +1084,7 @@ impl Sync {
                     rebuild: false,
                     fresh: false,
                     made: String::new(),
+                    first: false,
                     unsure: false,
                     refused: false,
                     asked: false,
@@ -1195,6 +1210,17 @@ impl Sync {
                     s.cursor = int_of(&r.values[2]) as u64;
                     s.seeded = matches!(r.values[3], Value::Bool(true));
                 }
+            }
+        }
+        // Written as the collection is made, before the shape has a row.
+        let rs = Self::rows(db, "get _sync_schema select collection, made, sure")?;
+        for r in &rs.rows {
+            top = top.max(r.id as i64);
+            let c = text_of(&r.values[0]);
+            if let Some(s) = self.shapes.iter_mut().find(|s| s.spec.collection == c) {
+                s.row = r.id as i64;
+                s.made = text_of(&r.values[1]);
+                s.unsure |= !matches!(r.values[2], Value::Bool(true));
             }
         }
         for s in &mut self.shapes {
@@ -1613,15 +1639,19 @@ impl Sync {
         self.schema_req = Some((self.request("GET", "/collections", &[], None), carried));
     }
 
-    /// Asks for the listing once more where a shape is unsure of its schema:
-    /// a change of it that landed after the listing its collection was made of
+    /// Asks for the listing once more where a shape is unsure of its schema.
+    /// A change of it that landed after the listing its collection was made of
     /// and before its stream opened is told by nothing, and a migration makes
-    /// several in a row -- of twelve devices beside one, five went without its
-    /// index until the next change. Once for all of them, when no seed is on
-    /// its way that would leave another unsure, and nothing waits for the
-    /// answer but the stream of a shape whose rows the replica refused, which
-    /// asks as its backoff ends: a field's type changed in that window, and
-    /// its seed was refused at every one, for good.
+    /// several in a row: of twelve devices beside one, five went without its
+    /// index until the next change. Nor is one told that a replica was away
+    /// for, where its stream is seeded again: past the server's change ring,
+    /// after its restart, under a scoped token.
+    ///
+    /// Once for all of them, when no seed is on its way that would leave
+    /// another unsure. Nothing waits for the answer but the stream of a shape
+    /// whose rows the replica refused, which asks as its backoff ends: a
+    /// field's type changed in that window, and its seed was refused at every
+    /// one, for good.
     fn look(&mut self, db: &Database) {
         let coming = |s: &Shape| s.stream.is_some() && (s.fresh || !s.seeded);
         let refused = |s: &Shape| s.refused && !s.waiting;
@@ -1728,11 +1758,10 @@ impl Sync {
                     .push(format!("{{\"do\":\"cancel\",\"id\":{id}}}"));
             }
         }
-        self.shapes[i].connected = false;
+        let s = &mut self.shapes[i];
+        (s.connected, s.first) = (false, false);
         // The seed it was sending is sent again whole: its parts go.
-        if self.shapes[i].staged.take().is_some() {
-            self.shapes[i].loose = true;
-        }
+        s.loose |= s.staged.take().is_some();
     }
 
     /// The parts of seeds whose streams dropped, deleted: a stream opened
@@ -1787,6 +1816,11 @@ impl Sync {
             self.on_answer(db, n, status, seq, body, carried);
         }
         self.kick(db);
+        // Made of a listing whose answer opened no stream -- offline, waiting
+        // for a token -- its first seed may come hours after it.
+        for s in &mut self.shapes {
+            s.first &= s.stream.is_some();
+        }
     }
 
     fn on_schemas(&mut self, db: &mut Database, status: u16, body: &str, carried: Option<u64>) {
@@ -1886,18 +1920,16 @@ impl Sync {
         let s = &mut self.shapes[i];
         if held && text == s.made {
             (s.rebuild, s.unsure, s.refused, s.differed) = (false, false, false, 0);
-            return Ok(None);
+            return self.save_schema(db, i, &text, true).map(|()| None);
         }
         let compared = held && !s.rebuild;
-        if compared {
+        if compared && s.differed % 2 == 1 {
+            self.schema_attempt = s.differed / 2;
             s.differed += 1;
-            if s.differed % 2 == 0 {
-                self.schema_attempt = s.differed / 2 - 1;
-                return Err(Error::Query(format!(
-                    "`{c}` is asked for again after a wait: the server lists its schema \
-                     otherwise from one answer to the next"
-                )));
-            }
+            return Err(Error::Query(format!(
+                "`{c}` is asked for again after a wait: the server lists its schema \
+                 otherwise from one answer to the next"
+            )));
         }
         db.begin()?;
         let made = match held {
@@ -1907,6 +1939,7 @@ impl Sync {
             true => remake(db, &c, &create).and_then(|()| self.save_shape(db, i, 0)),
             false => db.execute_with(&create, &[]).map(|_| ()),
         };
+        let made = made.and_then(|()| self.save_schema(db, i, &text, true));
         if let Err(e) = made.and_then(|()| db.commit()) {
             if db.in_block() {
                 db.rollback();
@@ -1915,11 +1948,12 @@ impl Sync {
         }
         if compared {
             self.drop_stream(i, true);
+            self.shapes[i].differed += 1;
         }
         let s = &mut self.shapes[i];
         (s.rebuild, s.unsure, s.refused) = (false, false, false);
         s.fresh |= held;
-        s.made = text;
+        (s.made, s.first) = (text, !held);
         Ok((!unread.is_empty()).then(|| {
             format!(
                 "`{c}` is kept without what this client does not read of its server's schema: \
@@ -2823,7 +2857,9 @@ impl Sync {
             let s = &mut self.shapes[i];
             s.cursor = seq;
             s.seeded = true;
-            s.unsure |= std::mem::take(&mut s.fresh);
+            s.unsure |= !std::mem::take(&mut s.first);
+            // A listing under way may be from before the seed.
+            (s.fresh, s.asked) = (false, false);
             s.history = history.map(str::to_string);
             self.save_shape(db, i, seq)?;
             let s = &self.shapes[i];
@@ -2832,7 +2868,11 @@ impl Sync {
                 Value::Text(s.spec.collection.clone()),
                 Value::Text(s.history.clone().unwrap_or_default()),
             ];
-            self.exec(db, PUT_HISTORY, &p).map(|_| None)
+            self.exec(db, PUT_HISTORY, &p)?;
+            if s.unsure {
+                self.save_schema(db, i, &s.made, false)?;
+            }
+            Ok(None)
         })();
         match r {
             Ok(Some(name)) => {
@@ -2937,6 +2977,21 @@ impl Sync {
         let why = format!("`{c}` is asked for again after a wait: {why}");
         self.fault(why, 0, true);
         self.retry_stream(i, 0);
+    }
+
+    /// What shape `i`'s collection was `made` of, and whether the server's
+    /// schema was looked at since its last seed: one that landed as the app
+    /// ended is looked at by its next start, which goes on from its cursor and
+    /// is told nothing of a change before it.
+    fn save_schema(&self, db: &mut Database, i: usize, made: &str, sure: bool) -> Result<()> {
+        let s = &self.shapes[i];
+        let p = [
+            Value::Int(s.row),
+            Value::Text(s.spec.collection.clone()),
+            Value::Text(made.to_string()),
+            Value::Bool(sure),
+        ];
+        self.exec(db, PUT_SCHEMA, &p).map(|_| ())
     }
 
     /// Shape `i` as its row keeps it, at `cursor`.

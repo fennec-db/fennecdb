@@ -2489,10 +2489,13 @@ const SYNC_STATE = [
   'create collection if not exists _sync_temps (collection text, key text, op int, until int)',
   'create collection if not exists _sync_history (collection text, history text)',
   'create collection if not exists _sync_account (account text)',
+  'create collection if not exists _sync_schema (collection text, made text, sure bool)',
 ];
 const PUT_SHAPE = 'put _sync_shapes {id: $1, collection: $2, shape: $3, cursor: $4, seeded: $5}';
 const PUT_OP = 'put _sync_queue {id: $1, path: $2, body: $3, key: $4, undo: $5, label: $6}';
 const PUT_TEMP = 'put _sync_temps {id: $1, collection: $2, key: $3, op: $4, until: $5}';
+/** What a shape's collection was made of, and whether the server's listing was looked at since its last seed (`#unsure`). */
+const PUT_SCHEMA = 'put _sync_schema {id: $1, collection: $2, made: $3, sure: $4}';
 /** Whose the replica is: the account of the first token it held (`accountOf`). */
 const PUT_ACCOUNT = 'put _sync_account {id: 1, account: $1}';
 /** The account of every token that is no JWT: the server's own (`fennec_abi::sync::account::SERVER`). */
@@ -3689,11 +3692,11 @@ export class FennecSync {
   }
 
   /**
-   * Whether the listing is asked for once more: a seed landed since a shape's
-   * collection was made of one, and says nothing of a change of the schema
-   * that came between the two. Once for every such shape, when no seed is on
-   * its way that would leave another unsure; and before the stream of a shape
-   * whose rows the replica `refused` opens again (the core's `Sync::look`).
+   * Whether the listing is asked for once more: a seed landed, but the first
+   * of a collection just made, and says nothing of a schema changed since the
+   * listing it was made of. Once for every such shape, when no other is being
+   * seeded, and before a shape whose rows were `refused` opens its stream
+   * again (the core's `Sync::look`).
    */
   get #unsure() {
     const shapes = [...this.#shapes.values()];
@@ -3704,13 +3707,13 @@ export class FennecSync {
   /**
    * The server's collections, made in the replica as it declares them --
    * field order is part of the record encoding, and rows cannot be decoded
-   * if the two drift -- and made again when its schema changed. Each answer
+   * if the two drift -- and made again when its schema changed. An answer
    * serves the shapes that wanted it as it was asked for.
    */
   async #schemas() {
     if (this.#schemaBusy || this.#schemaWaiting || this.#paused) return;
     this.#schemaBusy = true;
-    // A tab that follows compares nothing: its rows are its leader's, which asks.
+    // Its leader compares for a tab that follows.
     for (const s of this.#shapes.values()) s.asked = !s.made || s.rebuild || (s.unsure && this.#leader);
     const carried = this.#carried();
     const [status, , body] = await this.#call('GET', '/collections', null, {});
@@ -3744,6 +3747,8 @@ export class FennecSync {
     // A tab that follows can hold its rows now.
     this.#hello();
     this.#kick();
+    // Offline, or waiting for a token, a first seed may come hours after this listing.
+    if (this.#leader) for (const s of this.#shapes.values()) s.first &&= !!s.stream;
   }
 
   /** Every shape that wanted the listing held to it, each alone: the first refusal is thrown after the others are made. */
@@ -3777,21 +3782,21 @@ export class FennecSync {
    * module refuses: they come with the seed. A schema that makes what it was
    * made of leaves it as it is.
    *
-   * Where no change said so (`told`), the listing alone says the schema is
-   * another, and the shape is sent whole again. A server that lists it in two
-   * ways by turns is asked again after the backoff each second time in a row,
-   * the stream open meanwhile (the core's `Sync::make`).
+   * No change said so (`told`): the listing alone does, and the shape is sent
+   * whole again. One that says two things by turns waits the backoff each
+   * second time in a row, the stream open (the core's `Sync::make`).
    */
   async #remake(s, schema, news, told = s.rebuild) {
     const c = s.collection;
     const made = () => this.#local.schemas().find((x) => x.name === c);
     const types = (x) => new Map(x.fields.map((f) => [f.name, f.type]));
     const had = made();
-    // A listing asked for before this one came is from before it.
+    // A listing under way is from before this one.
     s.asked = false;
     const same = !!had && !!s.text && (s.text === schemaDDL(schema) || s.text === schemaDDL(schema, this.#reads));
-    if (had && !same && !told && ++s.differed % 2 === 0) {
-      this.#schemaAttempt = s.differed / 2 - 1;
+    const compared = had && !same && !told;
+    if (compared && s.differed % 2) {
+      this.#schemaAttempt = s.differed++ >> 1;
       throw new FennecError(`\`${c}\` is asked for again after a wait: the server lists its schema otherwise from one answer to the next`);
     }
     // The code's schema checked again: the server's changed under it.
@@ -3801,6 +3806,8 @@ export class FennecSync {
     };
     if (same) {
       Object.assign(s, { rebuild: false, unsure: false, refused: false, differed: 0 });
+      this.#local.run(PUT_SCHEMA, [s.row, c, s.text, true]);
+      this.#persistSoon();
       if (told) check();
       return false;
     }
@@ -3809,8 +3816,10 @@ export class FennecSync {
     if (had) {
       this.#cancel(s);
       s.rebuild = s.fresh = true;
+      if (compared) s.differed++;
     }
     s.unsure = s.refused = false;
+    s.first = !had;
     const has = made();
     const is = types(has);
     s.apart = apartIn(has);
@@ -3840,18 +3849,21 @@ export class FennecSync {
    * takes (`schemaDDL`, `#reads`). Answers the text, `news` told what it
    * leaves out.
    *
-   * Over one the replica `had`, the shape is kept as one to be sent from
-   * change 0: its rows are whole again once the next seed lands, and a page
-   * that ended before that went on from a cursor they are not of.
+   * Over one it `had`, the shape is kept at change 0 until the next seed
+   * lands: a page that ended before it went on from a cursor past the rows.
    */
   #create(s, schema, had, news) {
     const c = schema.name;
     const before = had ? [`drop collection ${c}`, [PUT_SHAPE, [s.row, c, s.fingerprint, 0, s.seeded]]] : [];
+    const make = (text) => {
+      this.#block(true, ...before, text, [PUT_SCHEMA, [s.row, c, text, true]]);
+      return text;
+    };
     try {
-      return this.#block(true, ...before, schemaDDL(schema));
+      return make(schemaDDL(schema));
     } catch {
       const left = [];
-      const text = this.#block(true, ...before, schemaDDL(schema, this.#reads, left));
+      const text = make(schemaDDL(schema, this.#reads, left));
       if (left.length) {
         news.push(
           `\`${c}\` is kept without what this client does not read of its server's schema: ` +
@@ -3862,7 +3874,7 @@ export class FennecSync {
     }
   }
 
-  /** Statements, a text or `[text, params]` each, run in a block, put back where one is refused or it is not to be `kept`; answers the last. */
+  /** Statements, a text or `[text, params]` each, run in a block, put back unless `kept`. */
   #block(kept, ...run) {
     block(this.#local, 0);
     try {
@@ -3872,17 +3884,13 @@ export class FennecSync {
       block(this.#local, 2);
       throw e;
     }
-    return run.at(-1);
   }
 
-  /**
-   * Whether the module takes a collection of `lines`, asked by making one in a
-   * block put back: a module built without a feature refuses its words only as
-   * they run.
-   */
+  /** Whether the module takes a collection of `lines`: one built without a feature refuses its words only as they run. */
   #reads = (lines) => {
     try {
-      return !!this.#block(false, `create collection _sync_reads (${lines})`);
+      this.#block(false, `create collection _sync_reads (${lines})`);
+      return true;
     } catch {
       return false;
     }
@@ -4197,8 +4205,9 @@ export class FennecSync {
     s.cursor = seq;
     s.history = seedHistory(last);
     s.seeded = true;
-    s.unsure ||= s.fresh;
-    s.fresh = false;
+    s.unsure ||= !s.first;
+    // A listing under way may be from before the seed.
+    s.fresh = s.first = s.asked = false;
     this.#afterApply(s, true);
     return true;
   }
@@ -4249,6 +4258,7 @@ export class FennecSync {
       // Every id but the temporary rows kept: a row an unanswered write
       // deleted is not held, so a seed lacking it names it too.
       if (this.#queue.length) this.#heard(c, null, keep);
+      if (!s.first) this.#local.run(PUT_SCHEMA, [s.row, c, s.text, false]);
       this.#local.run(PUT_SHAPE, [s.row, c, s.fingerprint, seq, true]);
       this.#local.run(PUT_HISTORY, [s.row, c, seedHistory(last) ?? '']);
       return null;
@@ -4415,8 +4425,7 @@ export class FennecSync {
 
   /**
    * The cursor kept beside the rows it stands for: in their block where
-   * `saved`, and as `#create` left it where the collection was made again as
-   * a change's rows waited for a collation's data.
+   * `saved`, as `#create` left it where one made again awaits its seed.
    */
   #afterApply(s, saved = false) {
     if (!saved && !s.fresh) this.#local.run(PUT_SHAPE, [s.row, s.collection, s.fingerprint, s.cursor, s.seeded]);
@@ -4553,6 +4562,12 @@ export class FennecSync {
       }
       if (r.cursor === LANDING) s.cut = true;
     }
+    // A row as the collection is made, before the shape has its own.
+    for (const r of this.#local.run('get _sync_schema').rows ?? []) {
+      top = Math.max(top, r.id);
+      const s = this.#shapes.get(r.collection);
+      if (s) Object.assign(s, { row: r.id, text: r.made, unsure: !r.sure });
+    }
     for (const s of this.#shapes.values()) if (!s.row) s.row = ++top;
     // The history of each cursor kept: its shape's row, the same shape.
     for (const r of this.#local.run('get _sync_history').rows ?? []) {
@@ -4685,7 +4700,7 @@ export class FennecSync {
     const leading = this.#leader;
     if (!leading) this.#follow();
     this.#elect(leading);
-    // Asked of a tab elected there, which says so (`leader`, `unkept`), and for no rows.
+    // Asked of a tab elected there, which says so (`leader`, `unkept`); no rows.
     if (leading) this.#chan?.postMessage({ t: 'hello', c: [] });
   }
 
@@ -4860,10 +4875,9 @@ export class FennecSync {
 
   /**
    * Asks the leader for the rows of the shapes this tab has a collection for
-   * and none of, `c`, again every 400 ms until they came: the leader may be
-   * downloading them. Nothing while there is none such: `#schemas` asks once
-   * it has made one. A tab with a collection it could not make had the leader
-   * post every shape's rows to every tab each time, for as long as it was open.
+   * and none of, every 400 ms until they came: it may be downloading them.
+   * Nothing where there is none such (`#schemas` asks once there is): the
+   * leader posts what is asked to every tab.
    */
   #hello() {
     clearTimeout(this.#asks);
@@ -4889,7 +4903,7 @@ export class FennecSync {
   #cancel(s) {
     s.stream?.abort();
     s.stream = null;
-    s.connected = false;
+    s.connected = s.first = false;
     s.parts = null;
   }
 
@@ -4966,8 +4980,8 @@ export class FennecSync {
       if (s.stream !== ctl) return;
       reason = String((c.late ?? e)?.message ?? e);
       roomless = pastMemory(e);
-      // Rows of another schema than the listing's, if a change of it came
-      // between the two: they were refused at every backoff, for good.
+      // Of another schema than the listing's, maybe: refused at every
+      // backoff for good, were it not asked for first.
       if (rows && !roomless) s.refused = s.unsure = true;
       s.error = e;
       failed = e;
@@ -5068,8 +5082,8 @@ export class FennecSync {
         // temporary id is this replica's alone.
         // In parts as a stream's seed comes, read in this task so they are
         // one moment; then the parts of a seed it is being sent, which the
-        // new tab takes the rest of as they come. Of the shapes it names:
-        // a tab of an earlier release names none, and gets them all.
+        // new tab takes the rest of as they come. Of the shapes it names,
+        // where it does: a tab of an earlier release gets them all.
         for (const s of this.#shapes.values()) {
           if (!s.seeded || (msg.c && !msg.c.includes(s.collection))) continue;
           const get = `get ${s.collection} where id > $1 and id < $2 limit $3`;
@@ -5110,9 +5124,8 @@ export class FennecSync {
       await this.#remake(s, msg.s, news, true);
       return this.#news(news);
     }
-    // The leader's rows, sent for another tab, come before the tab's own
-    // `GET /collections` does: with no collection to land in, they told
-    // `onError` "not found". It asks once it has made it (`#schemas`).
+    // Rows sent for another tab, before this one has a collection for them:
+    // they told `onError` "not found". It asks once it has (`#schemas`).
     if (!s.made) return;
     if (msg.t === 'seed') await this.#seedPart(s, msg.data, true);
     // An incremental diff cannot be applied to an unseeded copy: we would
@@ -5337,15 +5350,17 @@ function normalizeShape(spec, url) {
     collated: false,
     rebuild: false,
     fresh: false,
-    // What its collection was made of (`#create`), '' for one held as the page opened.
+    // What its collection was made of (`PUT_SCHEMA`), '' where an older client made it.
     text: '',
-    // A seed landed since the listing its collection was made of was read (`#unsure`).
+    // Its collection was just made, its stream not dropped since.
+    first: false,
+    // A seed landed since the listing was looked at (`#unsure`).
     unsure: false,
     // Its stream ended at rows the replica refused, for anything but memory.
     refused: false,
-    // It wanted the listing under way as that was asked for (`#schemas`).
+    // It wanted the listing under way as that was asked for.
     asked: false,
-    // The comparisons in a row that differed (`#remake`).
+    // The comparisons in a row that differed, each second one a wait (`#remake`).
     differed: 0,
     // A seed in parts under way: its change and its parts' texts (`#seedPart`).
     parts: null,
