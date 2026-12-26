@@ -5346,7 +5346,9 @@ refuses an answer that is two alternatives of a `oneOf` at once. Read so, 8 of
 were both every write's, a batch's and a facet's, whose `affected`, `ok` and
 `results` neither named; and with one member more, 14 of 20 answers of the
 other routes. So every object an answer holds writes `additionalProperties:
-true`, one described in words alone too; no answer has an `enum`, its words
+true`, one described in words alone too, but for one: `facets` is a map by the
+field's name, each member a list of counts, and a facet of another shape comes
+as a member of its own beside it. No answer has an `enum`, its words
 told in the description with that a later server may name others; and the
 alternatives of a `oneOf` differ by their JSON type -- `Answer` is a list or one
 object, `AnswerObject`, which lists what any of its forms holds -- or each
@@ -5594,7 +5596,7 @@ notification stood in no document. Version 5 says both. The bodies a router and
 a node send each other (`Promote`, `Follow`, `LeaseGrant`, `Reclaim`) are open
 on purpose, and say so: a router is upgraded before its nodes, and what a
 newer one adds an older one passes over. So is every answer, each of its
-objects saying so ([OpenAPI](#openapi)): a client reads
+objects but the map `facets` saying so ([OpenAPI](#openapi)): a client reads
 past a member it does not know. Seven of a node's
 26 bodies were a bare `{"type": "object"}` before, and a hook's event `{}`,
 in which a field made required or removed showed nothing. A body taking any field -- a

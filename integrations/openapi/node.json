@@ -5258,7 +5258,7 @@
    },
    "Facets": {
     "type": "object",
-    "description": "Each facet's values and how many of the rows found hold each.",
+    "description": "By the field it counts, each facet's values and how many of the rows found hold each. A map of such lists and nothing else: a facet of another shape, a later server's, comes beside facets.",
     "additionalProperties": {
      "type": "array",
      "items": {
