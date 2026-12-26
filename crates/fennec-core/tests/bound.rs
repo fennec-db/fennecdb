@@ -266,7 +266,7 @@ fn a_binding_compares_a_field_with_its_own_kind() {
     for (text, why) in [
         (
             "after set orders where old.total < '100' as insert log {n: new.id}",
-            format!("statement `s`: `old.total` is int, and '100' {every}"),
+            format!("statement `s`, its `where`: `old.total` is int, and '100' {every}"),
         ),
         (
             "after insert orders where new.status = 'paid' as set items {n: 1} where n < new.status",
@@ -274,7 +274,7 @@ fn a_binding_compares_a_field_with_its_own_kind() {
         ),
         (
             "after set orders where new.total * 2 < 'x' as insert log {n: new.id}",
-            format!("statement `s`: `new.total * 2` is a number, and 'x' {every}"),
+            format!("statement `s`, its `where`: `new.total * 2` is a number, and 'x' {every}"),
         ),
         (
             "after insert orders as insert log {n: case when new.total < 'x' then 1 else 2 end}",

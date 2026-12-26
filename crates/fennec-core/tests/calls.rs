@@ -370,7 +370,8 @@ fn a_definition_compares_a_field_with_its_own_kind() {
         ),
     ] {
         let e = run(&mut db, &format!("create statement s{check} {get}")).unwrap_err();
-        assert_eq!(e, Error::Query(format!("statement `s`: {why}")), "{check}");
+        let want = format!("statement `s`, its `check`: {why}");
+        assert_eq!(e, Error::Query(want), "{check}");
     }
     run(
         &mut db,
@@ -409,41 +410,22 @@ fn a_definition_compares_a_field_with_its_own_kind() {
     assert_eq!(count(&mut db), Value::Int(2));
 }
 
-/// A definition stored before its comparisons were asked opens as it was,
-/// and is refused at its call in the words its definition now is, nothing of
-/// it run: the rows a purge of it took were never the ones it names.
-#[test]
-fn a_statement_stored_before_is_held_to_its_kinds_at_its_call() {
+/// `db`'s file with the called statements `stored` after it, each a text and
+/// the collections it depends on, as a version that asked their definitions
+/// nothing of today's wrote them.
+fn with_stored(db: &Database, stored: &[(&str, &[&str])]) -> Database {
     use fennec_core::codec::{encode_str, put_uvarint};
-    let db = ledger();
     let mut file = db.snapshot();
-    for (i, (name, text)) in [
-        (
-            "purge",
-            "create statement purge() public scans as begin insert entries {src: 1}; \
-             del accounts where balance < 'x' end",
-        ),
-        (
-            "low",
-            "create statement low() as get accounts select id where balance < 'x'",
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let digest = fennec_ql::definition(text).unwrap().digest().unwrap();
+    for (i, (text, depends)) in stored.iter().enumerate() {
+        let def = fennec_ql::definition(text).unwrap();
         let mut body = vec![1u8];
         put_uvarint(&mut body, 0);
         put_uvarint(&mut body, db.change_seq() + 1 + i as u64);
         put_uvarint(&mut body, fennec_core::named::GRAMMAR_EPOCH as u64);
-        body.extend_from_slice(&digest.to_le_bytes());
-        encode_str(&mut body, name);
-        let depends: &[&str] = match name {
-            "purge" => &["accounts", "entries"],
-            _ => &["accounts"],
-        };
+        body.extend_from_slice(&def.digest().unwrap().to_le_bytes());
+        encode_str(&mut body, &def.name);
         put_uvarint(&mut body, depends.len() as u64);
-        for c in depends {
+        for c in *depends {
             encode_str(&mut body, c);
         }
         encode_str(&mut body, text);
@@ -451,9 +433,32 @@ fn a_statement_stored_before_is_held_to_its_kinds_at_its_call() {
     }
     let mut db = Database::new();
     db.load(&file).unwrap();
+    for s in db.statements().iter() {
+        assert_eq!(s.broken, None, "{}", s.name);
+    }
+    db
+}
+
+/// A definition stored before its comparisons were asked opens as it was,
+/// and is refused at its call in the words its definition now is, nothing of
+/// it run: the rows a purge of it took were never the ones it names.
+#[test]
+fn a_statement_stored_before_is_held_to_its_kinds_at_its_call() {
+    let mut db = with_stored(
+        &ledger(),
+        &[
+            (
+                "create statement purge() public scans as begin insert entries {src: 1}; \
+                 del accounts where balance < 'x' end",
+                &["accounts", "entries"],
+            ),
+            (
+                "create statement low() as get accounts select id where balance < 'x'",
+                &["accounts"],
+            ),
+        ],
+    );
     for (name, at) in [("purge", 2), ("low", 1)] {
-        let s = db.statements().get(name).expect("kept");
-        assert_eq!(s.broken, None, "{name}");
         let e = run(&mut db, &format!("call {name}()")).unwrap_err();
         let want = format!(
             "statement `{name}`, statement {at} of its body: `balance` is int, and 'x' is text: \
@@ -467,6 +472,71 @@ fn a_statement_stored_before_is_held_to_its_kinds_at_its_call() {
     assert_eq!((balances(&db).len(), entries(&db)), (2, 0));
     run(&mut db, "drop statement purge; drop statement low").unwrap();
     assert_eq!(db.misordered(), [""; 0]);
+}
+
+/// So is a `check` stored before: `$n < '100'`, an int beside a text, let
+/// every call through, to a body that writes and to one that reads. What it
+/// compares is of the type its parameter declares, a json one's of any.
+#[test]
+fn a_check_stored_before_is_held_to_its_kinds_at_its_call() {
+    let mut db = with_stored(
+        &ledger(),
+        &[
+            (
+                "create statement credit($n int) public check $n < '100' as insert entries \
+                 {amount: $n}",
+                &["entries"],
+            ),
+            (
+                "create statement peek($n int) check $n < '100' as get accounts select id",
+                &["accounts"],
+            ),
+        ],
+    );
+    for name in ["credit", "peek"] {
+        let want = format!(
+            "statement `{name}`, its `check`: `$n` is int, and '100' is text: `<` between them \
+             holds for every row or for none"
+        );
+        for n in ["500", "5"] {
+            let e = run(&mut db, &format!("call {name}({n})")).unwrap_err();
+            assert_eq!(e, Error::Query(want.clone()), "{n}");
+        }
+        assert!(db.misordered().contains(&want), "{:?}", db.misordered());
+    }
+    assert_eq!((db.misordered().len(), entries(&db)), (2, 0));
+}
+
+/// A text a `check` meets beside a time names one or none by what the call
+/// hands it, as one in a body does: `$s > now()` handed `forever` held.
+#[test]
+fn a_check_s_text_beside_a_time_names_one() {
+    let mut db = ledger();
+    run(
+        &mut db,
+        "create statement until($s text) public check $s > now() as insert entries {amount: 1};
+         create statement before($s text, $at timestamp) public check $at < $s as insert entries
+           {amount: 1};
+         create statement any($d json) public check $d < 'x' as insert entries {amount: 1}",
+    )
+    .unwrap();
+    for (call, beside) in [
+        ("until('forever')", "now(...)"),
+        ("before('forever', 0)", "$at"),
+    ] {
+        let e = run(&mut db, &format!("call {call}")).unwrap_err();
+        let name = call.split('(').next().unwrap();
+        let want = format!(
+            "statement `{name}`, its `check`: `forever` names no time: `{beside}` is compared \
+             with an ISO time, `2026-12-25T07:00:00Z`, or epoch milliseconds"
+        );
+        assert_eq!(e, Error::Query(want), "{call}");
+    }
+    assert_eq!(entries(&db), 0);
+    for call in ["until('2999-01-01')", "before('2999-01-01', 0)", "any(5)"] {
+        run(&mut db, &format!("call {call}")).unwrap();
+    }
+    assert_eq!(entries(&db), 3);
 }
 
 /// `near`, `match` and a `lookup`'s children are charged to a call's rows

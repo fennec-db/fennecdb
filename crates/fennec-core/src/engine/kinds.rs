@@ -28,18 +28,18 @@ impl Database {
     /// (`fennec_http::access`), and the scan and every index still answer
     /// alike between kinds, as a json field's values are met.
     pub fn kinds_held(&self, stmt: &Statement, params: &[Value]) -> Result<()> {
-        self.kinds_named(stmt, params, &placed, false)
+        self.kinds_named(stmt, params, &placed, None)
     }
 
     /// [`Self::kinds_held`], each parameter called what `named` calls it: a
-    /// definition's are its arguments and its claims. `declared` where
-    /// `params` are a value of the type of each ([`Asked::declared`]).
+    /// definition's are its arguments and its claims, `declared` the type of
+    /// each as it is defined ([`Asked::declared`]).
     pub(super) fn kinds_named(
         &self,
         stmt: &Statement,
         params: &[Value],
         named: &dyn Fn(usize) -> String,
-        declared: bool,
+        declared: Option<Declared>,
     ) -> Result<()> {
         let of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
         let asked = Asked {
@@ -55,36 +55,46 @@ impl Database {
 
 #[cfg(feature = "statements")]
 impl Database {
-    /// [`Self::kinds_held`] of the conditions `def` holds beside its body,
-    /// as it is defined, `params` a value of the type of each it declares:
-    /// its `check`, over those; a binding's, which reads the row as `new.f`
-    /// and `old.f`; a hook's, over the event, which is json.
-    pub(super) fn conditions_held(
-        &self,
-        def: &crate::named::Definition,
-        params: &[Value],
-        named: &dyn Fn(usize) -> String,
-    ) -> Result<()> {
+    /// [`Self::kinds_held`] of a binding's condition, as it is defined: it
+    /// reads the row as `new.f` and `old.f`, and no parameter.
+    pub(super) fn binding_held(&self, b: &crate::named::Binding) -> Result<()> {
+        let Some(e) = &b.condition else {
+            return Ok(());
+        };
         let of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
         let asked = Asked {
             of: &of,
-            params,
-            named,
-            declared: true,
+            params: &[],
+            named: &placed,
+            declared: None,
             met: Cell::new(false),
         };
-        let hook = def.hook.as_ref().and_then(|h| h.condition.as_ref());
-        for e in def.check.iter().chain(hook) {
-            asked.expr(&Over::row(""), e)?;
-        }
-        let after = def.after.as_ref().map(|b| (&b.collection, &b.condition));
-        if let Some((c, Some(e))) = after {
-            let rows: &[&str] = &["new.", "old."];
-            let row = Over::row(c);
-            asked.expr(&Over { rows, ..row }, e)?;
-        }
-        Ok(())
+        let rows: &[&str] = &["new.", "old."];
+        let row = Over::row(&b.collection);
+        asked.expr(&Over { rows, ..row }, e)
     }
+}
+
+/// [`Database::kinds_held`] of a condition a definition holds beside its
+/// body and asks of no row: its `check`, of its parameters and its claims,
+/// or its hook's, of the event, which is json. Each value is of the type
+/// `declared`, and `params` is what a call or an event hands it, nothing as
+/// it is defined: a text beside a time names one by what it holds.
+#[cfg(feature = "statements")]
+pub(super) fn condition_held(
+    e: &Expr,
+    params: &[Value],
+    named: &dyn Fn(usize) -> String,
+    declared: Declared,
+) -> Result<()> {
+    let asked = Asked {
+        of: &|_| None,
+        params,
+        named,
+        declared: Some(declared),
+        met: Cell::new(false),
+    };
+    asked.expr(&Over::row(""), e)
 }
 
 /// [`Database::kinds_held`] of a condition alone over a collection of
@@ -94,7 +104,7 @@ pub fn kinds_held_over(schema: &Schema, filter: &Expr) -> Result<()> {
         of: &|c| (c == schema.name).then_some(schema),
         params: &[],
         named: &placed,
-        declared: false,
+        declared: None,
         met: Cell::new(false),
     };
     asked.expr(&Over::row(&schema.name), filter)
@@ -109,7 +119,7 @@ pub fn compares_kinds(stmt: &Statement) -> bool {
         of: &|_| None,
         params: &[],
         named: &placed,
-        declared: false,
+        declared: None,
         met: Cell::new(false),
     };
     asked.statement(stmt).is_err() || asked.met.get()
@@ -207,18 +217,24 @@ pub(crate) fn answers_alike(name: &str) -> bool {
         && ANSWERS.iter().any(|(n, _)| *n == name)
 }
 
+/// The type a definition gives the `i`th value its body is handed, a
+/// parameter's, a claim's or a place's of the row it reads: none for a place
+/// that is a path into a json field, which may be of any.
+pub(super) type Declared<'a, 't> = &'a dyn Fn(usize) -> Option<&'t DataType>;
+
 /// What the walk asks a comparison by: the collections' schemas, and what
 /// the parameters hold.
-struct Asked<'a> {
+struct Asked<'a, 't> {
     of: &'a dyn Fn(&str) -> Option<&'a Schema>,
     params: &'a [Value],
     named: &'a dyn Fn(usize) -> String,
-    /// Whether a definition is asked, whose parameters, claims and places
-    /// of a row hold a value of the type of each: one beside a literal is
+    /// The types a definition gives its parameters, its claims and its
+    /// places of a row, where what is asked is its own, as it is defined, or
+    /// a condition it holds beside its body: one of them beside a literal is
     /// then a side of a known type as a field is, and so in what its
     /// `insert`s write. A statement's own two values are asked nothing, their
     /// comparison one answer for every row by any kinds.
-    declared: bool,
+    declared: Option<Declared<'a, 't>>,
     /// Whether a value was compared by order ([`compares_kinds`]).
     met: Cell<bool>,
 }
@@ -246,11 +262,16 @@ impl<'o> Over<'o> {
     }
 }
 
-impl<'a> Asked<'a> {
-    /// [`Asked::declared`], which a build without named statements never is,
-    /// and holds none of the code of.
+impl<'a, 't> Asked<'a, 't> {
+    /// [`Asked::declared`], which a build without named statements is never
+    /// told, and holds none of the code of.
     fn defines(&self) -> bool {
-        cfg!(feature = "statements") && self.declared
+        cfg!(feature = "statements") && self.declared.is_some()
+    }
+
+    /// The type a definition gives the parameter at `i`.
+    fn declares(&self, i: usize) -> Option<&'t DataType> {
+        self.declared.and_then(|of| of(i))
     }
 
     fn statement(&self, stmt: &Statement) -> Result<()> {
@@ -465,7 +486,8 @@ impl<'a> Asked<'a> {
     /// a value written or handed over is of none of the kinds the other side
     /// may be ([`beside`]), and where two sides read off a row, or worked out
     /// of what was handed over, can be of none in common ([`meet`]). A json
-    /// path, of any, orders as it does.
+    /// path, of any, orders as it does. A definition's parameter is of the
+    /// type it declares, and a text a call hands it beside a time names one.
     fn ordered(&self, over: &Over, op: CmpOp, a: &Expr, b: &Expr) -> Result<()> {
         // A declared parameter is told beside the field, as a value is.
         let handed = |e: &Expr| matches!(e, Expr::Lit(_) | Expr::Param(_));
@@ -481,10 +503,21 @@ impl<'a> Asked<'a> {
             Some(v) => beside(of, v),
             None => meet(of, self.kinds(over, other)),
         };
-        match held {
-            true => Ok(()),
-            false => Err(self.refused(over, op, side, other)),
+        if !held {
+            return Err(self.refused(over, op, side, other));
         }
+        if self.defines() {
+            for (time, text) in [(side, other), (other, side)] {
+                let v = match text {
+                    Expr::Param(_) => self.value(text),
+                    _ => None,
+                };
+                if v.is_some_and(|v| v.as_text().is_some() && !beside(self.kinds(over, time), v)) {
+                    return Err(self.refused(over, op, time, text));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The value `e` is, a literal or a parameter: none in a definition for
@@ -536,9 +569,7 @@ impl<'a> Asked<'a> {
                     (f, c) => f.unwrap_or(0) | c.unwrap_or(0),
                 }
             }
-            // A definition's json parameter, and a place that is a path into
-            // a json field, hold a null for what may be any of them.
-            Expr::Param(_) if self.defines() && matches!(self.value(e), Some(Value::Null)) => JSON,
+            Expr::Param(i) if self.defines() => self.declares(*i).map_or(JSON, of_type),
             Expr::Lit(_) | Expr::Param(_) => self.value(e).map_or(ANY, of_value),
             e => self.made(over, e),
         }
@@ -584,7 +615,7 @@ impl<'a> Asked<'a> {
         let (mut what, mut beside) = (String::new(), String::new());
         self.said(side, &mut what);
         let time = self.kinds(over, side) & TIME != 0;
-        if let (true, Some(Value::Text(t))) = (time, self.given(other)) {
+        if let (true, Some(Value::Text(t))) = (time, self.value(other)) {
             return Error::Query(format!(
                 "`{}` names no time: `{what}` is compared with an ISO time, \
                  `2026-12-25T07:00:00Z`, or epoch milliseconds",
@@ -619,6 +650,7 @@ impl<'a> Asked<'a> {
             Expr::Field(name) => (self.field(over, name))
                 .filter(|ty| of_type(ty) == of)
                 .map(DataType::name),
+            Expr::Param(i) if self.defines() => self.declares(*i).map(DataType::name),
             e => self.value(e).map(|v| v.type_name().to_string()),
         };
         ty.unwrap_or_else(|| {
