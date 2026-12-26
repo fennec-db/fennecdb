@@ -226,10 +226,9 @@ await p;                                               // the server has it
     one the replica knows nothing of, so await the promise: it is how many
     documents the server wrote, 0 for a lock another holds, and the row the
     page showed meanwhile is taken back. Several documents land as one block,
-    and a <code>require</code> beside them is all of them, or 0. The replicas
-    of Swift, Kotlin and Dart do not read the server's count: there a lock is
-    an <code>insertNew</code>, refused where a row holds its id or a
-    <code>@unique</code> value.</li>
+    and a <code>require</code> beside them is all of them, or 0. In Swift,
+    Kotlin and Dart a write answers at once, so the count is the device's
+    (<a href="mobile.html#sync">Sync with a server</a>).</li>
   <li><b>The stream brings the server's rows as they are.</b> While a write
     waits its turn in the queue, a row it changed that the stream brings from
     the server meanwhile -- another client's change to it, say -- shows the

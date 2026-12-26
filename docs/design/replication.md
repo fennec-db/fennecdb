@@ -5531,7 +5531,23 @@ one that would be passed over is refused there for both: a second
 held to one that holds a filter alone (`args::parse_where`), so that a clause
 the language gains is refused as `match` and `lookup` now are; and, as the
 plan is made, a `--cast` or a `--vector` that names no column, gives one a
-second type or names the ids' own (`map::typed_once`). What the importer
+second type or names the ids' own (`map::typed_once`). A condition keeps the
+rows a `get` finds by it in the whole table imported, in the copy and in the
+stream: what it reads of a row is what its field will hold, by the `put`'s own
+reading (`Value::coerce`), compared as its field compares
+(`load::ImportedRow`). Read as the source gave it -- PostgreSQL's three types
+of time and a SQLite `datetime` as their text, or a number -- `created >
+1640995200000` kept every row and `<` none, `created = '2022-03-04T10:00:00Z'`
+missed the row SQLite spells `2022-03-04 10:00:00`, a cast `bigint` of
+milliseconds matched no ISO time, `price / 2` divided an integer where SQLite
+stores a `real`'s whole numbers as integers, and a column compared without
+case kept its case. Only what a condition reads is worked out, a time once a
+row, the `put` taking it as it is: over 200 000 rows of a SQLite table on an M1,
+instructions a row of the whole import, `created > '2023-01-01'` over times
+kept as text 12 078 -> 13 623, the text it names read beside each row's, and
+`n > 499` 11 271 -> 11 461. A text its field cannot hold, one naming no
+time, is read as it came: PostgreSQL's `infinity` can be left out (`at !=
+'infinity'`), and a row kept with one stops the import as before. What the importer
 refuses names `fennec import`'s flags; the server's lines say its own
 (`args::follow_flags`: `--follow-cast` for `--cast`), and no refusal of a
 follower's advises `--id none`, which it does not take (`Options::follows`).

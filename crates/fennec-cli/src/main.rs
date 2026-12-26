@@ -614,9 +614,17 @@ impl Reader {
         }
         self.buf.push_str(line);
         self.gate.feed(line);
-        if !self.gate.is_open() {
-            self.read(db);
+        if self.gate.is_open() {
+            return;
         }
+        if let Held::Refused(f, len) = &mut self.held {
+            // A line of a definition's body, which goes with it.
+            if f.goes_on(&self.buf[*len..]) {
+                *len = self.buf.len();
+                return;
+            }
+        }
+        self.read(db);
     }
 
     /// `buf` read again, a line or more added to it.
@@ -633,7 +641,7 @@ impl Reader {
                     else {
                         unreachable!()
                     };
-                    self.refused(&before, &self.buf[..len]);
+                    self.refused(&before, &self.buf[..len], false);
                     self.failed = true;
                     self.keep(len);
                     if !self.settled(db) || self.gate.is_open() || self.buf.trim().is_empty() {
@@ -733,7 +741,7 @@ impl Reader {
                     ..f
                 };
                 if !self.more() && f.stands_alone(&self.buf) {
-                    self.refused(&f, &self.buf);
+                    self.refused(&f, &self.buf, true);
                     self.failed = true;
                     self.clear();
                     self.settled(db);
@@ -771,7 +779,7 @@ impl Reader {
                 Rest::Nothing => {}
                 Rest::Last(at, _) => self.failed |= !run(db, &self.buf[*at..]),
                 Rest::Refused(f) => {
-                    self.refused(f, &self.buf);
+                    self.refused(f, &self.buf, true);
                     self.failed = true;
                 }
             }
@@ -806,9 +814,13 @@ impl Reader {
 
     /// A refusal told, of `text`: and where what was refused begins no
     /// statement, the statement held back with it, or the one it may have
-    /// meant to go on with.
-    fn refused(&self, f: &Refusal, text: &str) {
+    /// meant to go on with. With no line to come (`last`), those after a
+    /// definition not come to its end went with it.
+    fn refused(&self, f: &Refusal, text: &str, last: bool) {
         eprintln!("error: {}", f.error);
+        if last && f.body.is_open() && text[f.place..].trim_end().contains('\n') {
+            eprintln!("  not run either: the lines after it, read as the rest of its definition");
+        }
         let Some(b) = f.begins else { return };
         let word = text[b..].split_whitespace().next().unwrap_or_default();
         if b > f.at {
@@ -1086,8 +1098,15 @@ fn human(n: usize) -> String {
 }
 
 fn run(db: &mut Database, src: &str) -> bool {
-    // A list of numbers for a json field read as written.
-    let stmts = match fennec_ql::parse_for(db, src) {
+    // A list of numbers for a json field read as written. The shell hands no
+    // parameters over: a `$1` was an answer where no row was asked it.
+    let read = fennec_ql::parse_for(db, src).and_then(|stmts| {
+        if src.contains('$') {
+            fennec_ql::parse_naming(src)?.1.held(0, &stmts)?;
+        }
+        Ok(stmts)
+    });
+    let stmts = match read {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: {e}");
@@ -1104,7 +1123,7 @@ fn run(db: &mut Database, src: &str) -> bool {
     }
     for s in &stmts {
         let t0 = std::time::Instant::now();
-        match db.execute(s) {
+        match db.kinds_held(s, &[]).and_then(|()| db.execute(s)) {
             // A statement bound to the writes that refused it is named, as
             // the server names it to its own token: the shell holds the
             // file's authority.

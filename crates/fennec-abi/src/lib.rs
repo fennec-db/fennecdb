@@ -71,11 +71,26 @@ impl From<Error> for Refused {
 }
 
 /// Reads the text and its parameters, with no database at hand: a caller
-/// behind a lock does it before taking one.
+/// behind a lock does it before taking one. The list is the text's own, and
+/// holds a value for each place it names and none besides (`Params::held`),
+/// asked here, before any way a text goes on from: a lone `compact`, which
+/// the native library runs beside the database, was handed any.
 #[inline(always)]
 pub fn prepare(sql: &str, params_src: &str, vectors: &[u8]) -> Result<Prepared> {
+    prepare_of(sql, params_src, vectors, false)
+}
+
+/// [`prepare`], `shared` where the text is a batch's statement: its list may
+/// be the batch's, and hold what the others name. Said by who runs the batch,
+/// never read off an open block: one holding a `compact` opens none.
+#[inline(always)]
+pub fn prepare_of(sql: &str, params_src: &str, vectors: &[u8], shared: bool) -> Result<Prepared> {
     let params = json::parse_params(params_src).and_then(|p| with_vectors(p, vectors))?;
-    let stmts = fennec_ql::parse(sql)?;
+    let (stmts, named) = fennec_ql::parse_naming(sql)?;
+    match shared {
+        true => named.found(params.len())?,
+        false => named.held(params.len(), &stmts)?,
+    }
     // In the browser module, refused where the reading gave the reserve up
     // after the readers' last look: the call asks it back before it runs
     // the statement, which would then read on with no reserve.
@@ -345,7 +360,8 @@ fn run_text(
     let mut last = Response::Ok(String::from("empty"));
     for (ran, s) in p.stmts.iter().enumerate() {
         let at = several.then_some(ran);
-        match run(db, s, &p.params, ran) {
+        let held = db.kinds_held(s, &p.params);
+        match held.and_then(|()| run(db, s, &p.params, ran)) {
             Ok(r) => last = r,
             Err(e) if block => {
                 let refused = refusal(db, e, 0, at);
@@ -392,6 +408,20 @@ pub fn read_only(p: &Prepared) -> bool {
 /// answered by [`read_only`] with no lock.
 pub fn reads(db: &Database, p: &Prepared) -> bool {
     p.stmts.iter().all(|s| db.reads(s))
+}
+
+/// What [`execute`] holds each statement to as it comes to it, for a caller
+/// running them otherwise -- [`query`], a pin, a sync's write -- whose
+/// statements change no schema, so that all are asked first: each field
+/// compared by order beside its own kind (`Database::kinds_held`).
+pub fn checked(db: &Database, p: &Prepared) -> std::result::Result<(), Refused> {
+    for (at, s) in p.stmts.iter().enumerate() {
+        if let Err(e) = db.kinds_held(s, &p.params) {
+            let at = (p.stmts.len() > 1).then_some(at);
+            return Err(Refused::Error(e, 0, at, UNBOUND));
+        }
+    }
+    Ok(())
 }
 
 /// [`execute`] over statements that only read ([`read_only`]), through
@@ -626,6 +656,7 @@ fn exec(db: &mut Database, text: &str, params: &[Value]) -> Result<()> {
                 "a migration cannot compact: a compact is not put back with the rest".into(),
             ));
         }
+        db.kinds_held(&s, params)?;
         db.execute_with(&s, params)?;
     }
     Ok(())

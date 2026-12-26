@@ -37,7 +37,8 @@ WHERE` are refused naming the FennecQL to write, as are `CREATE TABLE`,
 `CREATE INDEX` (a name, no kind), `ALTER`/`DROP TABLE`, `TRUNCATE`,
 `BEGIN`/`COMMIT`, `JOIN` and a comma between collections (both ways a
 `lookup` runs, its `where` before it), an alias, `SELECT DISTINCT` (outside
-`in (select distinct …)`, where it is passed over), `EXISTS`, a scalar
+`in (select distinct …)`, where it is passed over but beside [a
+page](#read-as-it-says)), `EXISTS`, a scalar
 subquery, `MATCH(…)`, `@@` and `->>` -- refused without consuming the word
 they start at, which the shell's statement cutting reads. A `get` whose
 clauses stop at a join or an alias says so before its `check`, whose
@@ -159,6 +160,182 @@ another, wrong for one meant to replace it, and nothing in the text says
 which; as a refusal it can still be given that meaning in a 1.x. A warning
 beside the answer: no client reads one.
 
+## Read as it says
+
+**A text is read as what it says, or refused saying what to write: never as
+the nearest thing it holds.** The last look before 1.0 froze the language
+ran every spelling a hand, a template or another database's habit writes, and
+found some taken without a word as something else. A refusal can be lifted
+in any 1.x, and a text a 1.x read cannot be refused by the next, so each was
+refused then or never; three had a right reading at hand and took it. Each
+refusal is a query error at its place, made before a statement of the text
+runs, and `tests/meant.rs` holds each beside the nearest text that stays.
+
+**A condition is a test** (`Parser::condition`, `tested`). `truthy` holds for
+every value but `false`, `null`, 0 and what is empty, so where a test stands
+a value held for every row: `del t where b = 'y' or 'z'` deleted them all,
+`check $role = 'admin' or 'editor'` let a guest past, and a policy's `owner =
+$jwt.sub or $jwt.admin` showed every row to a token whose `admin` was the
+text `false`, as some identity providers write a truth. A literal, arithmetic
+and a parameter are refused alone at each side of an `and` and an `or`, under
+a `not`, and wherever a condition stands: a `where`, a `having`, a `when`, a
+`filter (where ..)`, an `exists`, a definition's `check`, a binding's and a
+hook's `where`, and with them a policy's rule, a REST `where=`, a
+subscription's and an importer's `--where`, which are read by the same parser
+(a JOIN's `on` refused them already). `true`, `false` and `null` say what they
+are and stay; so do a call and a field alone, `where paid`, whose type the
+parser, reading no schema, does not know, and [the page](../../site/content/docs/fennecql-reading.html)
+says when one holds. A `$n` alone could have been judged as it runs, by what
+it is handed; refused as it is read, a 1.x may still give it that. In a
+definition a parameter or a claim says its type, and one declared `bool` is a
+test (`Names::tests`), as a bound body's `new.f` is, the row's field. The
+walk asks one question of a node just read, whose answer is almost always
+that it is no literal, and the refusal is out of line.
+
+**A key reads the row** (`Parser::keyed`): `order by $1` handed `price desc`
+answered a page that looked sorted, and `del docs order 'a' desc limit 1`
+deleted the first row by its `id`. SQL's quoted column in double quotes was
+refused already (`quoted`), and keeps its words. What is refused is what is
+one answer over every row (`Expr::same_every_row`): a value alone, a whole
+number with no `by`, as FennecQL's `order 1` was a key before SQL's `order by
+1` was read, and an expression that names no field, `1 + 1`, `lower('a')`,
+`now()`. Taken at first, as `order 1` had always been, `del docs order 1 desc
+limit 1` deleted the row of the lowest `id` beside an `order by 1 desc` that
+was refused. An aggregate answers by its group, and a function the engine
+does not know, an embedder's, may differ a row without a field, a random draw
+among them: both stay. After `by` a whole number is an item of the list
+(`ordinals`), in a `get` as in SQL's order, and the refusal of one without
+says so where the list read so far holds it. A write's `order` and a `lookup`
+level's have no list, so there a number with `by` is refused too, and a query
+string's `group=1`.
+
+**SQL pages the row an aggregate answers**, and FennecQL's clauses pick the
+rows it folds, so `select count(*) from docs limit 1`, which hands and
+generators write by habit, was 1. Refused in SQL's order alone, where no
+`order` says which rows are meant: `get docs select avg(km) order at desc
+limit 50` is the reading the clauses are for, and answering SQL's as SQL does
+would have made one tree mean two things. A plain item beside the aggregate is
+told first, in the words it is refused with where there is no `limit`. A query
+string says neither order, so `?select=count(*)&limit=1` is refused there too,
+as `?count` beside one was, and taken with an `order` (`api::one_row_unpaged`,
+of a `lookup` level's list too). `in (select distinct a ..)` passes the word
+over, which changes nothing until a `limit` counts the rows it would have made
+one: beside a `limit` or an `offset` it is the group it is outside a subquery.
+A key its list does not name orders nothing then, the rows made one each
+holding no other, and is refused as it is read, as SQL refuses it: the
+engine's refusal of it came at the run, naming no `distinct`. Where a ranking
+orders the rows the word is passed over still (`join::ranked`): `in (select
+distinct doc from chunks match body $1 limit 20)` is the documents of the
+twenty best chunks, and as a group, which comes in its keys' order, was the
+twenty least of every document that matched, a `near`'s refused for an
+aggregate nobody wrote.
+
+**What the lexer takes.** `#` begins a comment, and so began PostgreSQL's `#>`
+and `#>>`: `del docs where j #>> '{k}' = 'x'` was `del docs where j`. So did
+`#-`, which takes a member out: `update t set j = j #- '{k}' where id = 1`
+wrote every row. They are refused in `->>`'s words (`lexer::json_operator`),
+`#-` where a quote, a `$` or an `array[` follows it on its line, a path, so
+that `#-----` and `#- a note` stay the comments they look like. The two other
+readers of a `#` leave them to the lexer: the shell's `Unclosed`, neither
+making a comment of it, nor pgvector's `<#>`, and a `--policy` file's
+(`access::uncommented`), where `notes read where meta #>> '{owner}' =
+$jwt.sub` granted every row with a `meta`. `2026-01-01` with no quotes was
+2024, two seconds into 1970; the shape alone is refused, where a number ends
+at a `-`, and `2026 - 1 - 1` is the subtraction it says. A letter after a `\`
+was the letter, so `C:\Users` lost its `\` and what `json.dumps` wrote for `é`
+was stored as `u00e9`: JSON's escapes are read as the JSON reader reads them,
+a `\u` by its own code (`json::unicode_escape`), and any other letter or digit
+is refused. A mark after one stays the mark, `\/`, but for `\%` and `\_`,
+PostgreSQL's in a pattern: a pattern here has no escape but the one it names,
+so `like '50\%'` was `like '50%'` and took `500 euros`. Refused wherever a
+text stands, since a text says nothing of what reads it, in words that name
+`escape` and `~`.
+
+**What `create table` takes.** SQLite reads a column's type out of any words,
+looking for `INT`, `CHAR` or `TEXT` anywhere in them, and so did `create
+table`: `email text uniqe` was a text, `a int nto null` an int, and the rule
+was lost for good while the answer said the table was made. One word is read
+so still, as a SQLite file's column of it imports; several are read where each
+is one of SQL's, SQLite's or MySQL's (`sqltypes::declared`, `WORDS`) or the
+whole is PostgreSQL's name. A type's parentheses hold numbers, and SQL
+Server's and Oracle's word of a length, `nvarchar(max)`, `varchar2(80 byte)`;
+a vector's its dimension alone -- `vector(3, f16)` was 32-bit floats -- and a
+column's `as (..)` is the computed value `generated always as (..)` was
+refused as. SQL Server's `identity`, with `(1, 1)` or alone, is `serial`'s
+sequence, a row's `id`'s; any other count is refused, no row being given it.
+`fennec import` keeps reading a file's declarations as SQLite does, whatever
+they are.
+
+**Units, numbers and names.** `1M` is a month to whoever writes one and was a
+minute, so `@ttl(1M)` deleted a row 43 200 times too soon: the lone capital is
+refused wherever a duration is written (`Parser::unit`, and `@ttl`, which
+counts no months, in words of its own), and the other units mean one thing in
+any case. An `@text`'s `prefix` under its `prefix_min`
+indexed nothing while every tool showed it set; `b` past 1 took a short
+text's score below 0 and its row out of the answer; and `k1` and `b` are kept
+to hundredths, a finer number refused where it was rounded ([a number is read
+as written](crates.md#limits)). The parser asks these and `declared::index`
+of a schema declared in code, and `Schema::decode` none of them, so a file
+holding such an index opens. Its schema holds the settings as they act, `b` 1
+and no prefix (`TextIndexSpec::resolved`, as an unset `ef_search` is settled
+there), so every listing of it is one a text may write: refused its own
+`create collection`, a page's replica of a collection listed `b=4` was never
+ready. A replica is upgraded before its primary, whose listing says them yet:
+the native core reads it as a stored definition's text is read
+(`fennec_ql::parse_listed`), and the page, whose module has no such reading,
+writes them as they act (`schemaDDL`); one scenario of
+`integrations/sync-scenarios.json` holds both. A collection has a name
+(`Schema::new`). A
+parameter's default is held to its type as the statement is defined, by the
+call's own check (`named::Param::read`): refused at the call that left it out,
+it was a schedule's failure weeks later. `j.*`, lexed since SQL's `o.*` was,
+was the path of a key `*` wherever a path stands: a column of nulls in a list,
+a member of that name in a document. It is a token of its own (`Tok::Every`),
+which a list alone takes, for a JOIN to say which table's columns it is. A
+query string's names and a body's keys meet no lexer and ask the same
+(`fennec_ql::no_column`): `DELETE /docs?meta.*=is.null` deleted every row. A
+key in quotes, `put docs {"meta.*": 5}`, and one of a document handed as a
+parameter stay the key they say, a member named `*`: no row is lost by one,
+and a test of every key of every document a `put $1` makes would be on its hot
+path for that alone.
+
+A stored definition's text reads as it did when it was defined, refusals and
+the three changed readings alike (`crate::stored`): [the section
+above](#written-once) says why. One defined since reads as any text does now,
+and both are records of epoch 4. The digest a record holds, its tree's as it
+was defined, tells them apart: its text is read as a stored one, and where that
+is another tree, afresh (`fennec_ql::recorded_definition`). With the first
+reading for every record, a definition holding a `\u00e9`, a `get`'s `order by
+1` or a page's `distinct` in a subquery was broken as it was made: the server
+said `defined`, each call was 409, and a bound one's collection took no write.
+The corpus holds an entry for each text of
+the repository's that was read and is refused now: `tests/meant.rs`'s own,
+Rust templates such as `get t where {}`, and three tests' that v0.2.0's frozen
+one holds, `EVERY 1M`, a default `$n int = 1e300` and a key `order 1 + 1`. The
+three changed readings it does not show, no text of the repository's writing a `\u00e9`, a
+`get`'s `order by 1` or a page's `distinct` in a subquery whole: one that did
+would move a digest read afresh, which [its rule](#the-corpus) takes only with
+the grammar epoch raised. The epoch stays 4, since what it guards, a stored
+statement's reading, does not move; `tests/meant.rs` holds both readings,
+afresh and stored, and fennec-core's
+`a_record_is_read_back_by_the_reading_its_digest_is_of` a record of each.
+
+*What it costs.* `ql-parse` counts 0.32% more instructions than before the
+change (150 694 198 to 151 169 184 for 200 rounds of its texts, callgrind,
+aarch64 musl), the question asked of each condition, each side of an `and` and
+each key. A time read from a text takes 53% fewer, 1 532 where it took 3 267:
+an offset's digits are read where they stand, where a text was made of them.
+The browser module is 7.5 KB more, 3.2 KB of it by brotli -- the parser 4.2
+KB, the lexer 1.3, the refusals' words 1.3, a time's reading 0.4 -- of which
+JSON's escapes are 0.3. A refusal's own `trim_end_matches` of a text had been
+10 KB, its searcher and what panics and prints behind it, and a `char` another
+printed 0.3: a refusal borrows what the module holds already.
+
+*Rejected.* Reading `create table t (email text nocase)`'s word as FennecQL
+does: `required` and `nocase` in SQL's statement are two spellings of one
+rule, which a 1.x may still take. A warning beside the answer: no client
+reads one.
+
 ## SQL joins, subqueries and schema
 
 **A JOIN on a key is a `lookup` answered flat, or one table's `get` with
@@ -220,10 +397,12 @@ several, which SQL refuses at the second. **`select distinct`** is a group
 of the list's items, and a list of keys alone with a `group` -- FennecQL's
 `select city group city` and SQL's `group by city` with no aggregate, both
 refused before -- is that group (`keys_alone`); `order by 2`/`group by 1`
-name the list's items in SQL's order (`ordinals`), where a number was a
+name the list's items (`ordinals`), in SQL's order at first and then
+[wherever `by` is written](#read-as-it-says), where a number was a
 key the same in every row. **`create table`** (`create_table`,
 `sql_column`) maps each type by `fennec_ql::sqltypes`, PostgreSQL's names
-and then SQLite's affinity rules, the table `fennec import` maps its columns
+and then SQLite's affinity rules, of [several words only a
+type's](#read-as-it-says), the table `fennec import` maps its columns
 by (`pg::map_oid` and `sqlite::map_decl` call it; each crate's test holds
 `create table`'s reading to the import's type by type). A column `id` of
 an integer type that is the primary key is the row's id; a primary key on
@@ -252,7 +431,8 @@ review's own texts: 7 620 texts, 15 240 parses with `parse` and
 no tree changed and none broke; 34 parse that were refused, 42 are refused
 in other words. **The exception, deliberate:** SQL's `order by <n>` and
 `group by <n>` in a `select ... from` -- written with `by`; FennecQL's
-`order 1` and `group 1` keep their trees -- name the list's items, where
+`order 1` and `group 1` kept their trees, until each was refused
+([above](#read-as-it-says)) -- name the list's items, where
 main read the number as a key the same in every row, which ordered nothing
 and grouped every row as one: never SQL's meaning, and no text of the
 repository's writes it. So `select name from users order by 1`, `select
@@ -867,6 +1047,51 @@ in process, in turns: 10 ids by `id` 1 167 ns either way, by the field
 59.1-59.3 us -- its plans now read their items through `in_list`, at no
 cost.
 
+## Parameters counted
+
+**A text's list holds a value for each place the text names, and none
+besides** (`query::Params`), as PostgreSQL, SQLite's drivers and the
+builders' own `raw()` hold it. `db.run('insert docs $1', docs)`, the list one
+`[..]` short, wrote the first document and answered 1, and nothing showed it
+while the list held one; `del docs where a != '$1'`, its `$1` a text in
+quotes, deleted every row. Each place is asked, not the highest alone: the
+`$2` of `a != '$1' and b > $2` hid the `$1` that is a text, and the same rows
+went, where PostgreSQL says it could not tell the type of `$1`. One missing
+was refused at the first row that asked for it and answered over none
+(`del docs where a = 9 and b = $2`, no row's `a` 9): a refusal that hung on
+the rows, and the same compare asks it before one is read.
+
+The count is the whole text's, asked before any of it runs, where a text is
+handed a list of its own: `/query`'s body and what MCP's `query` and `write`
+make of theirs (`api::alone`), a page's and an app's `run` as its text is
+read (`fennec_abi::prepare`) -- before the native library runs a lone
+`compact` or `create index` beside the database, which was asked nothing --
+and MCP's `search` of its filter. A query string's `where` and the shell have
+no list, and refuse a `$1` (`fennec_ql::named`). Never a statement at a time
+in the engine: a text of several names a part of the list in each, and a
+call's body, a block's statement and a token's rewritten `put $1` are handed
+another's.
+
+Nor a batch, over HTTP or in a page, whose lines share one list by our own
+recipe ([Transfers](../../site/content/docs/fennecql-writing.html)): a line
+is asked that the places it names are there (`Params::found`), every line
+before the first runs, since what a batch holding a `compact` landed stays.
+What it leaves out is another's to name, or nobody's, which is not asked. Who
+runs the batch says it is one, a page to its module by `fennec_block`
+(`Lines`), never the open block, which a batch holding a `compact` has none
+of: its lines were counted as texts of their own, and a list they shared was
+refused at the first that left a value out, those before it landed. A native
+replica's text of two writes goes as a `/batch`, each line with the whole
+list, though one line is left of it (`insert tasks $1 if absent; set ...`,
+its `$1` an empty list): sent to `/query`, the list held what the line did
+not name.
+
+The places are the text's tokens' (`fennec_ql::parse_naming`), 0.3 KB of the
+browser module where a walk of the statement is 2.6: how many from `$1` on,
+none left out, and the highest. A server works them out as it parses a text
+and keeps them beside one it keeps (`Said`), so a request pays two compares.
+A definition's are its calls', and none of the text's.
+
 ## alter collection
 
 **`alter collection` rewrites no document; positions are not places.** A
@@ -1000,7 +1225,32 @@ it. Piped, the next line says whether a refusal stands
 (`Refusal::stands`: the same words, not at the end, and where the earlier
 one was not at the end, the same `place` -- which a reader that lets go
 of the text before shifts, where the words' `position` it cannot), so a
-script reads as `-c` and `POST /query` read it, and the text refused ends
+script reads as `-c` and `POST /query` read it. Words that end with what
+was found there, `; found end of input`, name the next line's first word
+once it is read, and are the same refusal where the parser stood at that
+token, or a token past it (`Refusal::read`): held to be another, a value alone
+at a line's end never stood refused, and the statement on the next line was
+taken into it and dropped with no word said. What is left is a line that ends
+where any word may follow, `del notes order by` above an `insert`, whose first
+word it takes. A definition refused goes on to the end of its body
+(`Refusal::body`, `body_of`), its one statement or its `begin`'s `end`. Read
+as statements, the lines under a misspelt `where` ran on the rows, `del notes
+where true` among them, and each text 1.0 refuses would have brought that to a
+definition v0.2.0 took. The words outside strings, brackets and comments say
+where the body ends, with no token made, since the lexer may be what refused
+it; an `end` in doubt, a `case`'s or a field's of that name, is none: at worst
+the lines to the input's end go with it, and the shell says so. Inside a
+`begin` only a line with an `end` is read again (`Refusal::goes_on`): at each
+line, the 4 000 after a definition with no `end` took a debug build 178 s of
+its processor, and take 0.2 now. A head refused
+before its `as`, with a statement on the next line, has no body, and the
+statement runs. SQL's functions, procedures, triggers and events are read so
+too, each refused at its name, where a pasted one deleted what its body does.
+PostgreSQL's `$$` is no quote to the gate, so the statements of a `do $$`
+block still run. A text the lexer refuses is read up to that
+token (`unlexed`): what stands whole before it is run, and the statement the
+token is in, or may go on with, is refused with it, where one date with no
+quotes took the statement waiting before it along. The text refused ends
 where it did (`Held::Refused`'s length: from the latest line instead, the
 lines read inside a string were dropped and the last run alone).
 `a_script_piped_writes_what_minus_c_writes` holds that over generated
@@ -1009,7 +1259,8 @@ on one line runs at Enter, and a write or a read over lines waits for the
 next line: an empty one runs it, a `.` command leaves it waiting, as
 `psql`'s meta-commands leave its buffer, and `.quit` or Ctrl-D leaves it
 unrun; with no next line to ask, a refusal stands where `limit 1` after
-it leaves it standing (`stands_alone`). A paste is read as a pipe, its
+it leaves it standing (`stands_alone`), a definition's once its body has
+ended. A paste is read as a pipe, its
 next line waiting already (`pending`, a `poll` of 40 ms: iTerm2 paces a
 paste about 15 ms apart), an empty line waiting as the line before was
 judged is white space (`waiting`), and in a script or a paste a `.`
@@ -1035,7 +1286,8 @@ mark in `Parser::cut` where the end of the text decides a reading the
 parser then backtracks over (the SQL order's list before its `from`,
 `alter field f` before its `@`) -- a check at the end of a list that a
 next line could satisfy belongs there too; `lexer::Unclosed` taught any
-new string, comment or bracket; and a line in the corpus of
+new string, comment or bracket; its words in `body_of` where it holds
+statements; and a line in the corpus of
 `a_statement_written_over_lines_reads_as_one`, which fails where a
 statement written over lines would be refused piped. A `;` is a token
 (`Tok::Semi`) that ends a statement in the parser, where it was white

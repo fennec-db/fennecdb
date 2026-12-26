@@ -8,7 +8,7 @@
 use fennec_ql::{parse, parse_exact};
 
 /// The refusal of `text`, its place taken off: the place, and the words.
-fn refused(text: &str) -> (usize, String) {
+pub fn refused(text: &str) -> (usize, String) {
     let e = match parse(text) {
         Err(e) => e.to_string(),
         Ok(s) => panic!("{text} parsed: {s:?}"),

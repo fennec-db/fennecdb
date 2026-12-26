@@ -10,6 +10,7 @@
 use super::{member, Ctx, Options};
 use crate::api::{self, Response2};
 use crate::http::{Method, Request};
+use fennec_core::engine::compares_kinds;
 use fennec_core::json;
 use fennec_core::prelude::*;
 use fennec_core::query::{Count, Select};
@@ -393,7 +394,7 @@ fn params<'a>(args: Args<'a>) -> Checked<&'a [Value]> {
     match arg(args, "params") {
         None => Ok(&[]),
         Some(Value::List(items)) => Ok(items),
-        Some(_) => Err(Outcome::refused(400, api::PARAMS_LIST)),
+        Some(_) => Err(Outcome::refused(400, json::PARAMS_LIST)),
     }
 }
 
@@ -490,6 +491,7 @@ pub(super) fn read_served(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Check
     // A token whose rules read other collections is held to them as they
     // answer under each lock taken (`crate::scoped_under`).
     let unscoped = ctx.who.reaches_out().then(|| stmt.clone());
+    let sent = crate::as_sent(ctx.who, compares_kinds(&stmt), || stmt.clone());
     let mut mask = None;
     let stmt = crate::scoped(ctx.who, stmt, params, &mut mask).map_err(|e| refusal(&e))?;
     let mut pin = true;
@@ -510,6 +512,7 @@ pub(super) fn read_served(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Check
                 )
             }
         };
+        crate::kinds_held(&guard, &sent, stmt, params).map_err(|e| refusal(&e))?;
         let running = crate::trace::span("execute");
         let pinned = match pin {
             true => guard.pin(&[(stmt, params)]),
@@ -630,9 +633,11 @@ fn params_into(out: &mut String, params: &[Value]) {
 /// Nothing writes beside it, so nothing is pinned.
 pub(super) fn read_local(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Checked<Response2> {
     let mut mask = None;
+    let sent = crate::as_sent(ctx.who, compares_kinds(&stmt), || stmt.clone());
     let g = crate::held::read(ctx.db);
     let (stmt, bound) =
         crate::scoped_under(ctx.who, &g, stmt, params, &mut mask).map_err(|e| refusal(&e))?;
+    crate::kinds_held(&g, &sent, &stmt, params).map_err(|e| refusal(&e))?;
     let r = g.query(&stmt, params).map_err(|e| refusal(&e))?;
     let who = bound.as_ref().unwrap_or(ctx.who);
     Ok(crate::shown(who, mask.as_ref(), &g, r))
@@ -646,12 +651,16 @@ pub(super) fn read_local(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Checke
 /// out of the shell, where it was most of what `fennec mcp` added.
 pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::http::Response {
     let body = query_body(text, params);
-    let parsed = api::parse_query(&body).and_then(|q| api::exactly(ctx.db, &body, q));
-    let (stmt, params) = match parsed {
+    let api::Alone {
+        stmt,
+        params,
+        orders,
+    } = match api::alone(ctx.db, &body) {
         Ok(v) => v,
         Err(e) => return crate::error_response(&e),
     };
     let unscoped = ctx.who.reaches_out().then(|| Arc::clone(&stmt));
+    let sent = crate::as_sent(ctx.who, orders, || Arc::clone(&stmt));
     let mut mask = None;
     let stmt = match crate::scoped(ctx.who, Arc::unwrap_or_clone(stmt), &params, &mut mask) {
         Ok(s) => s,
@@ -679,11 +688,13 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
     // outside the token's scope, as `/query` runs it (`access::run_as`).
     let r = match &unscoped {
         None => crate::access::judge_call(ctx.who, &g, &stmt, &params)
-            .and_then(|_| crate::access::run_as(ctx.who, &stmt, || g.execute_with(&stmt, &params)))
+            .and_then(|_| {
+                crate::kinds_held(&g, &sent, &stmt, &params)?;
+                crate::access::run_as(ctx.who, &stmt, || g.execute_with(&stmt, &params))
+            })
             .map(|r| crate::shown(ctx.who, mask.as_ref(), &g, r)),
-        Some(sent) => {
-            crate::run_bound(ctx.who, &mut g, sent, &params).map(|r| crate::visible(ctx.who, r))
-        }
+        Some(unscoped) => crate::run_bound(ctx.who, &mut g, (unscoped, orders), &params)
+            .map(|r| crate::visible(ctx.who, r)),
     };
     if bounded {
         if let Some((refused, _)) = super::land(&mut g, &r) {
@@ -875,10 +886,21 @@ fn fields(args: Args, schema: &Schema) -> Checked<Vec<String>> {
 /// parenthesis that closes on the statement around it -- as a request's
 /// `where` is ([`api::lone_condition`]). The condition goes into a statement
 /// built here, never its text, and its values are its own `$1`, `$2`: those
-/// of `params`, ahead of the ones the tool adds.
+/// of `params`, ahead of the ones the tool adds, one for each place it names
+/// and none besides, as a `query`'s are ([`api::alone`]).
 fn filter(schema: &Schema, raw: Option<&str>, given: usize) -> Checked<Option<Expr>> {
+    let holds = match given {
+        1 => "`params` holds 1 value".to_string(),
+        n => format!("`params` holds {n} values"),
+    };
     let Some(raw) = raw.map(str::trim).filter(|r| !r.is_empty()) else {
-        return Ok(None);
+        return match given {
+            0 => Ok(None),
+            _ => Err(Outcome::refused(
+                400,
+                format!("{holds}, and there is no filter to name $1"),
+            )),
+        };
     };
     let refused = |why: String| {
         Outcome::refused(
@@ -890,45 +912,16 @@ fn filter(schema: &Schema, raw: Option<&str>, given: usize) -> Checked<Option<Ex
     if cond.is_none() {
         return Err(refused("it holds a clause past the condition".into()));
     }
-    let named = highest_param(raw);
-    if named > given {
-        return Err(Outcome::refused(
-            400,
-            format!("the filter names ${named}, and `params` holds {given} values"),
-        ));
-    }
-    Ok(cond)
-}
-
-/// The highest `$n` a text names outside its strings, as the studio counts
-/// a typed clause's.
-fn highest_param(text: &str) -> usize {
-    let b = text.as_bytes();
-    let (mut top, mut quote, mut i) = (0, None, 0);
-    while i < b.len() {
-        let c = b[i];
-        match quote {
-            Some(q) => {
-                if c == b'\\' {
-                    i += 1;
-                } else if c == q {
-                    quote = None;
-                }
-            }
-            None if c == b'"' || c == b'\'' => quote = Some(c),
-            None if c == b'$' => {
-                let digits: String = b[i + 1..]
-                    .iter()
-                    .take_while(|d| d.is_ascii_digit())
-                    .map(|&d| d as char)
-                    .collect();
-                top = top.max(digits.parse().unwrap_or(0));
-            }
-            None => {}
+    let named = fennec_ql::named(raw).map_err(|e| refused(e.to_string()))?;
+    let why = match (named.run as usize, named.highest as usize) {
+        (_, n) if n > given => format!("the filter names ${n}, and {holds}"),
+        (n, _) if n < given => {
+            let n = n + 1;
+            format!("{holds}, and the filter does not name ${n}: in quotes, `'${n}'` is a text")
         }
-        i += 1;
-    }
-    top
+        _ => return Ok(cond),
+    };
+    Err(Outcome::refused(400, why))
 }
 
 /// The `@text` field of a collection: the one named, or the only one.
@@ -1188,9 +1181,7 @@ fn query(ctx: &Ctx, args: Args) -> Checked<String> {
     body.push_str(",\"params\":");
     params_into(&mut body, given);
     body.push('}');
-    let (stmt, params) = api::parse_query(&body)
-        .and_then(|q| api::exactly(ctx.db, &body, q))
-        .map_err(|e| refusal(&e))?;
+    let api::Alone { stmt, params, .. } = api::alone(ctx.db, &body).map_err(|e| refusal(&e))?;
     if let Statement::Call(c) = &*stmt {
         return Err(called_by_its_tool(&c.name));
     }
@@ -2122,14 +2113,6 @@ mod tests {
         assert_eq!(duration("0s"), None);
         assert_eq!(duration("soon"), None);
         assert_eq!(duration("5y"), None);
-    }
-
-    #[test]
-    fn the_highest_parameter_is_counted_outside_strings() {
-        assert_eq!(highest_param("year >= $1 and tags has $2"), 2);
-        assert_eq!(highest_param("title = '$9' and n = $3"), 3);
-        assert_eq!(highest_param(r#"t = "a\"$7" or x = $1"#), 1);
-        assert_eq!(highest_param("n = 1"), 0);
     }
 
     #[test]

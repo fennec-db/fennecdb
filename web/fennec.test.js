@@ -1498,6 +1498,50 @@ test('a run of several says which statement stopped it, as a /batch does', { ski
   assert.deepEqual((await db.from('accounts').order('name').rows()).map((r) => r.balance), [100, 0]);
 });
 
+test('a run is refused a parameter its text does not name, and a batch may share one list', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection accounts (name text @unique, balance int)');
+  const docs = [{ name: 'a', balance: 100 }, { name: 'b', balance: 0 }];
+  // Handed two documents for one `$1`, it wrote the first and said 1.
+  assert.throws(() => db.run('insert accounts $1', docs), /2 parameters were given and the text does not name `\$2`: a list of documents is one parameter, `\[docs\]`/);
+  assert.throws(() => db.run("del accounts where name != '$1'", ['a']), /1 parameter was given and the text does not name `\$1`: in quotes/);
+  assert.throws(() => db.run("del accounts where name != '$1' and balance > $2", ['a', 0]), /2 parameters were given and the text does not name `\$1`/);
+  // One missing was an answer where no row was asked it.
+  assert.throws(() => db.run('del accounts where name = $1 and balance > $2', ['a']), /parameter \$2 is not bound/);
+  assert.throws(() => db.run('compact', [1]), /does not name `\$1`/);
+  assert.equal(db.rows('get accounts').length, 0);
+  assert.equal(db.run('insert accounts $1', [docs]).count, 2);
+  // Each statement of the batch names its part of the one list, as over HTTP.
+  const list = ['a', 'b', 30];
+  const { results } = await db.batch([
+    ['set accounts {balance: balance - $3} where name = $1 require 1', list],
+    ['set accounts {balance: balance + $3} where name = $2 require 1', list],
+  ]);
+  assert.deepEqual(results, [{ affected: 1 }, { affected: 1 }]);
+  assert.deepEqual(db.rows('get accounts order name').map((r) => r.balance), [70, 30]);
+  // So may one holding a compact, whose lines are all read and counted
+  // before the first lands.
+  const back = await db.batch([
+    ['set accounts {balance: balance + $3} where name = $1 require 1', list],
+    'compact',
+    ['set accounts {balance: balance - $3} where name = $2 require 1', list],
+  ]);
+  assert.deepEqual([back.results.length, db.rows('get accounts order name').map((r) => r.balance)], [3, [100, 0]]);
+  const more = ['set accounts {balance: balance + 1} where name = $1', ['a']];
+  for (const [last, why] of [
+    [['del accounts where name = $1 and balance > $2', ['b']], /parameter \$2 is not bound/],
+    ['del accounts where', /./],
+  ]) {
+    const e = await db.batch([more, 'compact', last]).catch((x) => x);
+    assert.match(e.message, why);
+    assert.deepEqual([e.at, e.completed], [2, 0]);
+  }
+  assert.deepEqual(db.rows('get accounts order name').map((r) => r.balance), [100, 0]);
+  // The batch over, a text's list is its own again.
+  assert.throws(() => db.run('del accounts', [1]), /does not name `\$1`/);
+});
+
 test('a require that says why is refused with its reason, in the module and over HTTP', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const db = await Fennec.open(wasm);

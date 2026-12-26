@@ -1198,7 +1198,7 @@ fn sync_apply(dir: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
         "create collection t (key text @hash, title text, n int)",
         &[],
     );
-    let config = r#"{"url":"http://s","seed":"00","shapes":[{"collection":"t","key":"key"}]}"#;
+    let config = r#"{"url":"http://s","seed":"00000000000000000000000000000000","shapes":[{"collection":"t","key":"key"}]}"#;
     let mut sync = fennec_abi::sync::Sync::start(&mut db, config).unwrap();
     sync.actions();
     sync.opened(&mut db, 1, 200, "");

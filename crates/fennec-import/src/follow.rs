@@ -1375,7 +1375,7 @@ impl<'a> Mirror<'a> {
         // make more of: its values are counted one by one, as a PostgreSQL
         // copy's are.
         let mut bytes = self.fields + load::values_bytes(&values);
-        let doc = load::built(
+        let mut doc = load::built(
             &self.source.plan,
             &self.types,
             values,
@@ -1390,7 +1390,7 @@ impl<'a> Mirror<'a> {
                     registry: &self.registry,
                     clock: None,
                 };
-                load::keep(f, &doc, &ctx, self.rows)?
+                load::keep(f, &mut doc, &self.source.plan.schema, &ctx, self.rows)?
             }
         };
         if keep {
@@ -1738,23 +1738,35 @@ mod tests {
             sparsevec: None,
             ..VectorOids::default()
         };
-        let desc = |name: &str, oid: i32, typmod: i32| FieldDesc {
-            name: name.into(),
-            oid,
-            typmod,
-        };
-        let (columns, kinds): (Vec<Column>, Vec<Kind>) = [
-            desc("id", 20, -1),
-            desc("title", 25, -1),
-            desc("embed", 90_000, 2),
-            desc("tags", 1009, -1),
-        ]
-        .iter()
-        .map(|f| pg::map_oid(f, &oids))
-        .unzip();
         let mut opts = Options::new("docs");
         opts.filter = filter.map(fennec_ql_free_filter);
-        let plan = map::plan(&columns, &opts).unwrap();
+        let columns = [
+            ("id", 20, -1),
+            ("title", 25, -1),
+            ("embed", 90_000, 2),
+            ("tags", 1009, -1),
+        ];
+        let (source, db) = mirrored(&columns, oids, &opts);
+        (source, opts, db)
+    }
+
+    /// A source of `docs` with `columns`, each a name, a type's oid and its
+    /// typmod, and the collection its plan makes, empty.
+    fn mirrored(
+        columns: &[(&str, i32, i32)],
+        oids: VectorOids,
+        opts: &Options,
+    ) -> (Source, RwLock<Database>) {
+        let (columns, kinds): (Vec<Column>, Vec<Kind>) = columns
+            .iter()
+            .map(|&(name, oid, typmod)| FieldDesc {
+                name: name.into(),
+                oid,
+                typmod,
+            })
+            .map(|f| pg::map_oid(&f, &oids))
+            .unzip();
+        let plan = map::plan(&columns, opts).unwrap();
         let mut db = Database::new();
         db.execute(&Statement::CreateCollection {
             schema: plan.schema.clone(),
@@ -1774,7 +1786,7 @@ mod tests {
             publication_created: false,
             slot_created: false,
         };
-        (source, opts, RwLock::new(db))
+        (source, RwLock::new(db))
     }
 
     /// `title ~ "keep"`, built by hand: this crate does not depend on the
@@ -1988,6 +2000,125 @@ mod tests {
             &[update(None, &[Some("1"), Some("now dropped"), None, None])],
         );
         assert!(doc(&db, 1).is_none());
+    }
+
+    /// A condition keeps the rows a `get` finds by it in the whole table, in
+    /// the copy and in the stream: a time is one as PostgreSQL writes each of
+    /// its three types, and a `bigint` of milliseconds under a cast, and a
+    /// `citext` is compared without case. Read as the source wrote them, `at >
+    /// 1640995200000` kept every row and `at < 1640995200000` none, a row of
+    /// 2010 mirrored for good.
+    #[test]
+    fn a_condition_keeps_the_rows_a_get_finds_by_it() {
+        const TABLE: [(&str, i32, i32); 6] = [
+            ("id", 20, -1),
+            ("at", 1184, -1),
+            ("ts", 1114, -1),
+            ("day", 1082, -1),
+            ("ms", 20, -1),
+            ("who", 90_001, -1),
+        ];
+        #[rustfmt::skip]
+        let rows: [[Option<&str>; 6]; 5] = [
+            [Some("1"), Some("2010-03-04 10:00:00+00"), Some("2010-03-04 10:00:00"),
+             Some("2010-03-04"), Some("1267696800000"), Some("Ana")],
+            [Some("2"), Some("2022-03-04 13:00:00+03"), Some("2022-03-04 10:00:00"),
+             Some("2022-03-04"), Some("1646388000000"), Some("bo")],
+            [Some("3"), Some("2023-03-04 10:00:00.5+00"), Some("2023-03-04 10:00:00.5"),
+             Some("2023-03-04"), Some("1677924000500"), Some("ANA")],
+            [Some("4"), None, None, None, None, None],
+            [Some("5"), Some("2025-03-04 10:00:00+00"), Some("2025-03-04 10:00:00"),
+             Some("2025-03-04"), Some("1741082400000"), Some("Bo")],
+        ];
+        let options = |filter: Option<&str>| {
+            let mut opts = Options::new("docs");
+            opts.casts.push(("ms".into(), DataType::Timestamp));
+            if let Some(f) = filter {
+                crate::args::option(&mut opts, "--where", f)
+                    .unwrap()
+                    .unwrap();
+            }
+            opts
+        };
+        let source = |opts: &Options| {
+            let oids = VectorOids {
+                citext: Some(90_001),
+                ..VectorOids::default()
+            };
+            mirrored(&TABLE, oids, opts)
+        };
+        let ids = |db: &RwLock<Database>, text: &str| -> Vec<i64> {
+            let q = fennec_ql::parse_one(text).unwrap();
+            let Response::Rows(rs) = db.read().unwrap().query(&q, &[]).unwrap() else {
+                panic!("{text}")
+            };
+            let id = |r: &fennec_core::query::Row| match r.values[0] {
+                Value::Int(n) => n,
+                ref other => panic!("{other:?}"),
+            };
+            rs.rows.iter().map(id).collect()
+        };
+        let copied = |filter: Option<&str>| {
+            let opts = options(filter);
+            let (source, _) = source(&opts);
+            let cells = |row: &[Option<&str>; 6]| -> Vec<Value> {
+                (row.iter().zip(&source.kinds))
+                    .map(|(c, kind)| match c {
+                        None => Value::Null,
+                        Some(s) => pg::parse_cell(s.as_bytes(), kind, "c").unwrap(),
+                    })
+                    .collect()
+            };
+            let mut table =
+                crate::Rows::new(source.columns.clone(), rows.iter().map(cells).collect());
+            let mut db = Database::new();
+            load::run(&mut table, &mut db, &opts).unwrap();
+            RwLock::new(db)
+        };
+        let streamed = |filter: Option<&str>| {
+            let opts = options(filter);
+            let (source, db) = source(&opts);
+            let columns: Vec<_> = (TABLE.iter())
+                .map(|&(name, oid, _)| (name, oid, name == "id"))
+                .collect();
+            let mut changes = vec![relation(b'd', &columns)];
+            changes.extend(rows.iter().map(|r| insert(r)));
+            apply(&mut Mirror::new(&source, &opts), &db, &changes);
+            db
+        };
+        let whole = copied(None);
+        for (condition, found) in [
+            ("at > 1640995200000", &[2, 3, 5][..]),
+            ("at < 1640995200000", &[1]),
+            ("at > '2022-01-01'", &[2, 3, 5]),
+            ("at = '2022-03-04T10:00:00Z'", &[2]),
+            ("at != 1646388000000", &[1, 3, 4, 5]),
+            ("at in ['2022-03-04T10:00:00Z', 1741082400000]", &[2, 5]),
+            ("at between '2022-01-01' and '2023-12-31'", &[2, 3]),
+            ("at is null", &[4]),
+            ("ts >= 1677924000500", &[3, 5]),
+            ("ts = at and at - 500 < 1677924000500", &[1, 2, 3]),
+            ("day = '2023-03-04'", &[3]),
+            ("day > '2022-03-04T00:00:00Z'", &[3, 5]),
+            ("bucket(at, 1d) = day and id != 4", &[1, 2, 3, 5]),
+            ("ms > '2022-01-01' and ms < '2024-01-01'", &[2, 3]),
+            ("ms = at", &[1, 2, 3, 4, 5]),
+            ("who = 'ana'", &[1, 3]),
+            ("who != 'BO' and who is not null", &[1, 3]),
+        ] {
+            let got = ids(
+                &whole,
+                &format!("get docs select id where {condition} order id"),
+            );
+            assert_eq!(got, found, "a get where {condition}");
+            for (way, db) in [
+                ("copy", copied(Some(condition))),
+                ("stream", streamed(Some(condition))),
+            ] {
+                let kept = ids(&db, "get docs select id order id");
+                assert_eq!(kept, found, "the {way}, --where {condition}");
+            }
+        }
     }
 
     #[test]

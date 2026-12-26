@@ -242,59 +242,99 @@ impl Registry {
 
     pub fn call(&self, name: &str, args: &[Value]) -> Result<Value> {
         let entry = self.entry(name);
-        // `slot()`, where a scheduled body runs: no function of the table,
-        // so asked only where a call found none -- every other call pays
-        // nothing for it, and a build without named statements carries none.
         #[cfg(feature = "statements")]
-        if entry.is_none() && args.is_empty() && name.eq_ignore_ascii_case("slot") {
-            if let Some(t) = crate::engine::slot_now() {
+        if entry.is_none() {
+            if let Some(t) = slot_read(name, args.len()) {
                 return Ok(Value::Timestamp(t));
             }
         }
-        let (_, f, (lo, hi)) = entry.ok_or_else(|| {
-            if !crate::FULL {
-                if let Some(feature) = missing_function(name) {
-                    return crate::error::not_built(&format!("`{name}`"), feature);
-                }
-            }
-            match name.eq_ignore_ascii_case(crate::query::EXPIRED) {
-                true => Error::Query(
-                    "`expired()` reads the rows past their `@ttl`, and this collection \
-                     has no `@ttl`"
-                        .into(),
-                ),
-                // What an agent tries for text after SQL's `like`.
-                false => {
-                    let hint = match name {
-                        "contains" | "starts_with" | "ends_with" | "strpos" | "instr"
-                        | "position" => ": text is matched by `like '%a%'`, `'a%'` or `'%a'`",
-                        "json_extract"
-                        | "json_value"
-                        | "jsonb_extract_path_text"
-                        | "json_extract_path_text" => {
-                            ": a json field's member is read by a path, `meta.source`"
-                        }
-                        _ => "",
-                    };
-                    Error::Query(format!("unknown function `{name}`{hint}"))
-                }
-            }
-        })?;
-        let (lo, hi) = (*lo, *hi);
-        if args.len() < lo || hi.map(|h| args.len() > h).unwrap_or(false) {
-            return Err(Error::Query(format!(
-                "function `{name}` expects {lo}{} argument(s), got {}",
-                hi.map(|h| format!("-{h}")).unwrap_or("+".into()),
-                args.len()
-            )));
-        }
-        // Each long text of them read whole, whatever is made of it.
-        #[cfg(feature = "statements")]
-        if crate::engine::is_long(args) {
-            crate::engine::handed(args)?;
-        }
-        f.call(args)
+        run(taking(entry, name, args.len())?, args)
     }
+
+    /// The function a call of `name` with `n` arguments runs, for a caller
+    /// that finds it once and calls it over many rows ([`run`]), or what
+    /// [`Self::call`] refuses of one whatever the arguments hold. Of a call
+    /// that reads a row: `slot()`, no function of the table, takes nothing.
+    pub(crate) fn taking(&self, name: &str, n: usize) -> Result<&Arc<dyn ScalarFn>> {
+        taking(self.entry(name), name, n)
+    }
+
+    /// What [`Self::call`] refuses of a call of `name` with `n` arguments
+    /// whatever they hold, asked before any row is read.
+    pub(crate) fn callable(&self, name: &str, n: usize) -> Result<()> {
+        let entry = self.entry(name);
+        #[cfg(feature = "statements")]
+        if entry.is_none() && slot_read(name, n).is_some() {
+            return Ok(());
+        }
+        taking(entry, name, n).map(|_| ())
+    }
+}
+
+/// `slot()`, where a scheduled body runs: no function of the table, so asked
+/// only where a call found none -- every other call pays nothing for it, and
+/// a build without named statements carries none.
+#[cfg(feature = "statements")]
+fn slot_read(name: &str, n: usize) -> Option<i64> {
+    match n == 0 && name.eq_ignore_ascii_case("slot") {
+        true => crate::engine::slot_now(),
+        false => None,
+    }
+}
+
+/// `entry`'s function, called by `name` with `n` arguments.
+#[inline]
+fn taking<'e>(entry: Option<&'e Entry>, name: &str, n: usize) -> Result<&'e Arc<dyn ScalarFn>> {
+    match entry {
+        Some((_, f, (lo, hi))) if n >= *lo && hi.is_none_or(|h| n <= h) => Ok(f),
+        entry => Err(untaken(entry, name, n)),
+    }
+}
+
+/// `f` over `args`, each long text of them read whole, whatever is made of
+/// it.
+#[inline]
+pub(crate) fn run(f: &Arc<dyn ScalarFn>, args: &[Value]) -> Result<Value> {
+    #[cfg(feature = "statements")]
+    if crate::engine::is_long(args) {
+        crate::engine::handed(args)?;
+    }
+    f.call(args)
+}
+
+/// [`taking`]'s refusal: there is none by that name, or it takes another
+/// count of arguments.
+#[cold]
+#[inline(never)]
+fn untaken(entry: Option<&Entry>, name: &str, n: usize) -> Error {
+    if let Some((_, _, (lo, hi))) = entry {
+        return Error::Query(format!(
+            "function `{name}` expects {lo}{} argument(s), got {n}",
+            hi.map(|h| format!("-{h}")).unwrap_or("+".into()),
+        ));
+    }
+    if !crate::FULL {
+        if let Some(feature) = missing_function(name) {
+            return crate::error::not_built(&format!("`{name}`"), feature);
+        }
+    }
+    if name.eq_ignore_ascii_case(crate::query::EXPIRED) {
+        return Error::Query(
+            "`expired()` reads the rows past their `@ttl`, and this collection has no `@ttl`"
+                .into(),
+        );
+    }
+    // What an agent tries for text after SQL's `like`.
+    let hint = match name {
+        "contains" | "starts_with" | "ends_with" | "strpos" | "instr" | "position" => {
+            ": text is matched by `like '%a%'`, `'a%'` or `'%a'`"
+        }
+        "json_extract" | "json_value" | "jsonb_extract_path_text" | "json_extract_path_text" => {
+            ": a json field's member is read by a path, `meta.source`"
+        }
+        _ => "",
+    };
+    Error::Query(format!("unknown function `{name}`{hint}"))
 }
 
 /// The feature a builtin function named `name` comes with, where this build

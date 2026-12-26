@@ -105,10 +105,12 @@ export function search(db, text, section = null, limit = 10, vector = null) {
       // same words whichever chip is on.
       const top = section ? db.run(`get docs select id match body $1 limit ${PROBE}`, [q]) : body;
       alone = !holdsWord(db, q, top.rows);
-      ranked = db.run(alone
-        ? `get docs select id${where} near embed ${v} limit ${DEPTH}`
-        : `get docs select id${where} match body $1 near embed ${v} fuse candidates ${DEPTH} limit ${DEPTH}`,
-      [...params, Float32Array.from(vector)]).rows;
+      // Each names every value of its list: the question is none of the first's.
+      const embed = Float32Array.from(vector);
+      ranked = (alone
+        ? db.run(`get docs select id${where} near embed $1 limit ${DEPTH}`, section ? [embed, section] : [embed])
+        : db.run(`get docs select id${where} match body $1 near embed ${v} fuse candidates ${DEPTH} limit ${DEPTH}`, [...params, embed])
+      ).rows;
     }
   } catch {
     // A query of nothing but punctuation holds no word to match.

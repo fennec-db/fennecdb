@@ -1897,6 +1897,21 @@ fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
             s = &s[at + 5 + len..];
         }
         out.push_str(s);
+        // A refusal names the claim as the policy wrote it, in its quotes
+        // where a name bare is none, not the parameter the rewrite made of
+        // it; the last first, `$12` before `$1`.
+        let refused = |e: Error| {
+            let mut why = format!("the filter: {e}");
+            for (k, name) in claims.iter().enumerate().rev() {
+                let bare = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+                let claim = match bare {
+                    true => format!("$jwt.{name}"),
+                    false => format!("$jwt.\"{name}\""),
+                };
+                why = why.replace(&format!("${}", k + 1), &claim);
+            }
+            why
+        };
         // Its lists of numbers as written, as a statement over a point, a
         // list or a json field has them (`fennec_ql::parse_for`): read into
         // a vector's `f32`s, `distance(loc, [13, 38]) <= 1000` started, and
@@ -1904,7 +1919,7 @@ fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
         let text = format!("get _ where {out}");
         let stmt = fennec_ql::parse_one(&text)
             .and_then(|_| fennec_ql::parse_exact(&text))
-            .map_err(|e| format!("the filter: {e}"))?;
+            .map_err(refused)?;
         let Some(Statement::Select(mut sel)) = stmt.into_iter().next() else {
             unreachable!("a get parses as a select")
         };
@@ -2236,9 +2251,15 @@ fn claim_name(rest: &str) -> std::result::Result<(String, usize), String> {
 /// A policy line up to its comment: the first `#` outside double or single
 /// quotes. Cut at the first `#` anywhere, `$jwt."https://example.com/#user"` lost
 /// the rest of its line and its rule failed to parse, as did a filter's
-/// `'#general'`; a quoted role (`for "Team #1"`) is read whole too.
+/// `'#general'`; a quoted role (`for "Team #1"`) is read whole too. A `#>`
+/// or a `#-` past a line's first word is PostgreSQL's operator
+/// (`lexer::json_operator`), left for the filter's parser to refuse: cut
+/// there, `notes read where meta #>> '{owner}' = $jwt.sub` granted every row
+/// with a `meta`.
 fn uncommented(line: &str) -> &str {
-    match unquoted(line).find(|(_, c)| *c == '#') {
+    let begins =
+        |at: usize| !fennec_ql::lexer::json_operator(&line[at..]) || line[..at].trim().is_empty();
+    match unquoted(line).find(|(at, c)| *c == '#' && begins(*at)) {
         Some((at, _)) => &line[..at],
         None => line,
     }
@@ -7628,6 +7649,61 @@ mod tests {
         assert!(e.contains("`$jwt.n` in arithmetic"), "{e}");
         assert!(Access::new(SECRET, "notes read where n - 1 = $jwt.n").is_ok());
         assert!(Access::new(SECRET, r#"notes read where x = $jwt."x-hasura-user-id""#).is_ok());
+    }
+
+    /// A claim alone held for every row wherever a token carried it, the
+    /// text `false` among them, and a `#>>` was the policy's own comment.
+    /// Refused where the policy is read, in the words it was written in.
+    #[test]
+    fn a_value_alone_or_a_hash_arrow_is_no_filter() {
+        let alone = |v: &str| format!("a value alone is no test: write `<a> = {v}`");
+        let claim = |c: &str| format!("{}, or `$jwt.{c} = true`", alone(&format!("$jwt.{c}")));
+        let path = "a json field's member is read by a path: `meta.source`".to_string();
+        for (bad, says) in [
+            (
+                "notes read where owner = $jwt.sub or $jwt.admin",
+                claim("admin"),
+            ),
+            ("notes read where $jwt.sub", claim("sub")),
+            ("notes read where not $jwt.banned", claim("banned")),
+            (
+                "notes read where state = 'open' or 'held'",
+                alone("\"held\""),
+            ),
+            (
+                "notes read where id in (get shares where $jwt.sub select note)",
+                claim("sub"),
+            ),
+            (
+                "notes read where meta #>> '{owner}' = $jwt.sub",
+                path.clone(),
+            ),
+            ("notes read where meta#>'{owner}' = $jwt.sub", path.clone()),
+            ("notes read where meta #- '{owner}' = $jwt.sub", path),
+            // A claim in the quotes it is read whole by, as it was written.
+            (
+                r#"notes read where $jwt."https://example.com/admin" or a = 1"#,
+                claim(r#""https://example.com/admin""#),
+            ),
+            // The twelfth claim's parameter holds the first's, `$1`.
+            (
+                "notes read where a in [$jwt.a, $jwt.b, $jwt.c, $jwt.d, $jwt.e, $jwt.f, $jwt.g, \
+                 $jwt.h, $jwt.i, $jwt.j, $jwt.k] or $jwt.last",
+                claim("last"),
+            ),
+        ] {
+            let e = Access::new(SECRET, bad).err().unwrap_or_default();
+            assert!(e.contains(&says), "{bad}: {e}");
+        }
+        for good in [
+            "notes read where owner = $jwt.sub or $jwt.admin = true",
+            "notes read where public or owner = $jwt.sub # > a field alone",
+            "#> a line's own comment\nnotes read where public",
+            "notes read where public #- a note\nnotes insert #------",
+        ] {
+            let e = Access::new(SECRET, good).err();
+            assert_eq!(e, None, "{good}");
+        }
     }
 
     /// `/_whoami` names the roles the server read, from the claim it reads

@@ -1,0 +1,1493 @@
+//! Texts that were read, without a word, as something other than what they
+//! say: a value where a test stands, PostgreSQL's `#>>` as a comment, a
+//! misspelt `unique` as part of a type, a date with no quotes as two
+//! subtractions. Each is refused, saying what to write, or read as it says;
+//! beside each the nearest text that keeps its reading, and a stored
+//! definition's, which reads as it did when it was defined. Each text here
+//! that an earlier parser read has its entry in `tools/fennecql_corpus.py`.
+
+use crate::once::refused;
+use fennec_core::prelude::*;
+use fennec_ql::{parse, parse_exact, parse_one};
+
+fn read(text: &str) -> Vec<Statement> {
+    // As written too, which refuses and reads a text alike.
+    parse_exact(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+    parse(text).unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+/// The two texts are one statement.
+fn alike(text: &str, other: &str) {
+    assert_eq!(read(text), read(other), "{text}");
+}
+
+/// A database of three rows, and what is left of them after `text` is asked
+/// to run: each refused text is refused whole, before its first statement.
+fn rows_after(text: &str) -> usize {
+    let mut db = Database::new();
+    let mut run = |text: &str| -> fennec_core::error::Result<()> {
+        for s in &parse(text)? {
+            db.execute(s)?;
+        }
+        Ok(())
+    };
+    run("create collection docs (a int, b text, j json)").unwrap();
+    run("insert docs {a: 1, b: 'x'}, {a: 2, b: 'y'}, {a: 3, b: 'z'}").unwrap();
+    let _ = run(text);
+    match db.query(&parse_one("get docs").unwrap(), &[]).unwrap() {
+        Response::Rows(r) => r.rows.len(),
+        r => panic!("{r:?}"),
+    }
+}
+
+const ALONE: &str = "a value alone is no test: write `<a> = ";
+
+/// The values a condition took for a test, each as its refusal writes it.
+const VALUES: [(&str, &str); 11] = [
+    ("\"z\"", "\"z\"`, or `z` where a field is meant"),
+    ("'z'", "\"z\"`"),
+    ("'a = 1'", "\"a = 1\"`"),
+    ("0", "0`"),
+    ("-2.5", "-2.5`"),
+    ("('z')", "\"z\"`"),
+    ("[1, 2]", "<value>`"),
+    ("['x']", "<value>`"),
+    ("{a: 1}", "<value>`"),
+    ("a + 1", "<value>`"),
+    ("$2", "$2`, or `$2 = true`"),
+];
+
+/// Every place a condition stands, `?` in each.
+const PLACES: [&str; 19] = [
+    "del t where ?",
+    "del t where b = 1 or ?",
+    "del t where ? or b = 1",
+    "del t where b = 1 and ?",
+    "del t where ? and b = 1",
+    "del t where not ?",
+    "del t where (b = 1 or ?) and c = 2",
+    "set t {a: 1} where b = 1 or ?",
+    "get t where ? select a",
+    "get t select a, count(*) group a having ?",
+    "get t select case when ? then 1 end as x",
+    "get t select count(*) filter (where ?) as n",
+    "get t select b = 1 or ? as x",
+    "get t lookup u on t_id where ?",
+    "get t lookup u on t_id select k, count(*) group k having ?",
+    "get t where id in (get u where ? select t_id)",
+    "select * from t join u on u.t_id = t.id where t.b = 1 or ?",
+    "get t where exists (select 1 from u where u.t_id = t.id and ?)",
+    "get t where exists (select 1 from u where ?)",
+];
+
+/// A value alone held for every row, `0`, `""` and `[]` aside, so the
+/// English `or` was every row's: `where b = "y" or "z"` deleted a table.
+#[test]
+fn a_value_alone_is_no_test() {
+    for place in PLACES {
+        for (value, said) in VALUES {
+            let text = place.replace('?', value);
+            let (_, words) = refused(&text);
+            assert!(
+                words.starts_with(&format!("{ALONE}{said}; found ")),
+                "{text}: {words}"
+            );
+        }
+        // A field alone, whose type its schema knows, and a call; a
+        // comparison; and what says it is a truth.
+        for test in [
+            "ready",
+            "j.paid",
+            "within(loc, $1)",
+            "coalesce(ready, false)",
+            "b = 'z'",
+            "$2 = true",
+            "a + 1 > 2",
+            "b in ['y', 'z']",
+            "b is null",
+            "not ready",
+            "true",
+            "false",
+            "null",
+        ] {
+            // An `exists` takes no test but of the collections it reads, and
+            // a `having` none but of its groups.
+            if !place.contains("exists") && !place.contains("having") {
+                read(&place.replace('?', test));
+            }
+        }
+    }
+    for test in ["count(*) > 1", "a", "a = 'z' or count(*) = 1", "not a"] {
+        read(&format!("get t select a, count(*) group a having {test}"));
+    }
+    // The words whole, placed past the value.
+    let text = "del t where b = \"y\" or \"z\"";
+    assert_eq!(
+        refused(text),
+        (
+            text.len(),
+            format!("{ALONE}\"z\"`, or `z` where a field is meant; found end of input")
+        )
+    );
+    let text = "del t where $2 and b = 1";
+    let (at, words) = refused(text);
+    assert_eq!(Some(at), text.find("and"), "{words}");
+    assert_eq!(words, format!("{ALONE}$2`, or `$2 = true`; found `and`"));
+    // What a `near`, a `match` and a `rerank` are given is a value, and a
+    // condition after it has its `where`.
+    for (given, clause) in [
+        ("match b 'x'", "a = 1"),
+        ("near v [1, 0]", "a = 1"),
+        ("near v $1", "a = 1"),
+        ("match b 'x' rerank v $1", "a = 1"),
+    ] {
+        for word in ["and", "or"] {
+            let (at, words) = refused(&format!("get t {given} {word} {clause}"));
+            assert_eq!(at, "get t ".len() + given.len() + 1, "{given}: {words}");
+            let says = format!("a condition goes in a `where`; found `{word}`");
+            assert_eq!(words, says, "{given}");
+        }
+        read(&format!("get t {given} where {clause}"));
+    }
+    // Nothing of a text refused has run, a statement before it neither.
+    for cond in ["b = 'y' or 'z'", "'a = 1'", "1", "a + 1"] {
+        assert_eq!(rows_after(&format!("del docs where {cond}")), 3);
+        let after = format!("del docs where a = 1; del docs where {cond}");
+        assert_eq!(rows_after(&after), 3, "{after}");
+    }
+    assert_eq!(rows_after("del docs where b = 'y' or b = 'z'"), 1);
+}
+
+/// In a definition a parameter or a claim declared `bool` is a test, as a
+/// row's `new.f` and an event's field are, and one of another type is a
+/// value as anywhere.
+#[cfg(feature = "statements")]
+#[test]
+fn a_definitions_bool_is_a_test() {
+    let named = |ty: &str, cond: &str| {
+        [
+            format!("create statement s($a {ty}) check {cond} as get t select a"),
+            format!("create statement s($a {ty}) as get t where {cond} select a"),
+        ]
+    };
+    for cond in ["$a", "not $a", "$a and 1 = 1", "1 = 1 or $a"] {
+        for text in named("bool", cond) {
+            read(&text);
+        }
+        for ty in ["text", "int", "json", "[bool]"] {
+            for text in named(ty, cond) {
+                let (_, words) = refused(&text);
+                assert!(
+                    words.starts_with(&format!("{ALONE}<value>`, or declare it `bool`; found ")),
+                    "{text}: {words}"
+                );
+            }
+        }
+    }
+    let claimed = |ty: &str| {
+        format!(
+            "create statement s($n int) claims (sub text, admin {ty}) as get t where owner = \
+             $jwt.sub or $jwt.admin select a"
+        )
+    };
+    read(&claimed("bool"));
+    let (_, words) = refused(&claimed("text"));
+    assert!(words.contains("or declare it `bool`"), "{words}");
+    // The English `or` in a guard answered everyone.
+    let (_, words) = refused(
+        "create statement s($role text) check $role = 'admin' or 'editor' as get t select a",
+    );
+    assert_eq!(words, format!("{ALONE}\"editor\"`; found `as`"));
+    // A row's field and an event's are fields.
+    read("create statement s after insert t where new.paid as insert u {a: 1}");
+    read("create statement s after insert t as set u {a: 1} where id = new.u and new.paid");
+    read("create statement s on hook h where event.livemode as insert t {a: 1}");
+    let checked = |check: &str| {
+        format!(
+            "create statement s($id text from event.id, $live bool from event.livemode) on hook h \
+             check {check} as insert t {{a: $id}}"
+        )
+    };
+    read(&checked("$live"));
+    for check in ["$id", "'x'"] {
+        let (_, words) = refused(&checked(check));
+        assert!(words.starts_with(ALONE), "{check}: {words}");
+    }
+    for on in ["after insert t", "on hook h"] {
+        let text = format!("create statement s {on} where 'x' as insert u {{a: 1}}");
+        let (_, words) = refused(&text);
+        assert!(words.starts_with(ALONE), "{text}: {words}");
+    }
+}
+
+/// Typed at the end of a line, a value may be the first half of a test: the
+/// shell waits for the next line, which holds the other.
+#[test]
+fn a_value_at_a_lines_end_waits_for_the_next() {
+    for (line, next) in [
+        ("get t where 1", "= a"),
+        ("get t where a = 1 or $2", "= true"),
+        ("get t where not a + 1", "> 3"),
+        ("get t select a order $1", "* a"),
+        ("get t order by 1", "select a"),
+        ("select count(*) from t limit 1", "group by a"),
+    ] {
+        let fennec_ql::Rest::Refused(r) = fennec_ql::reading(line).rest else {
+            panic!("{line}: not refused")
+        };
+        assert!(r.end && !r.stands_alone(line), "{line}: {r:?}");
+        read(&format!("{line}\n{next}"));
+        // A `;` after it says there is no more.
+        let fennec_ql::Rest::Refused(r) = fennec_ql::reading(&format!("{line};")).rest else {
+            panic!("{line}: not refused")
+        };
+        assert!(r.stands_alone(&format!("{line};")), "{line}: {r:?}");
+    }
+}
+
+/// A refusal at a line's end that says what it found there found the end,
+/// and with a line more the first word of that line: one refusal, so it
+/// stands, and the statement on the next line is read on its own. Taken for
+/// another, it never stood, and that statement was dropped without a word.
+#[test]
+fn a_refusal_stands_whatever_the_next_line_begins_with() {
+    use fennec_ql::{reading, Rest};
+    let refusal = |text: &str| match reading(text).rest {
+        Rest::Refused(r) => r,
+        r => panic!("{text}: {r:?}"),
+    };
+    for line in [
+        "del notes where 'a = 1'",
+        "get notes where 0",
+        "get notes where a = 1 or 'z'",
+        "get notes order by 'a'",
+        "get notes order by 1",
+        "del notes order by 1",
+        "select count(*) from notes limit 1",
+        "create table u (email text uniqe)",
+        // Refused so before, their next line taken with them.
+        "insert into notes",
+        "create collection u",
+        "create table u",
+        "create index on notes",
+        "set notes",
+        "del notes require",
+    ] {
+        let first = refusal(line);
+        for next in ["insert notes {a: 2}", "del notes where a = 2", "get notes"] {
+            let later = refusal(&format!("{line}\n{next}\n"));
+            // SQL's `insert into notes select ..` is one statement.
+            let one = line == "insert into notes" && next == "get notes";
+            assert_eq!(first.stands(&later), !one, "{line}: {first:?} {later:?}");
+        }
+        // At the end of the text still, a line more may mend it; one that
+        // is no matter of the end stands as it is.
+        let noted = refusal(&format!("{line}\n-- a note\n"));
+        assert_eq!(first.stands(&noted), !first.end, "{line}: {first:?}");
+    }
+    // What the next line's words were read into is another refusal.
+    for (line, next) in [
+        ("get t select a,", "b, 5"),
+        ("get t where 1", "= a or 2 x"),
+        ("get t where a = 1 or 'z'", "= b or 'z' x"),
+    ] {
+        assert!(!refusal(line).stands(&refusal(&format!("{line}\n{next}"))));
+    }
+}
+
+/// A text the lexer refuses is refused from the statement it stands in, or
+/// may go on with: what stands whole before it is read, where the lexer's
+/// refusal took the whole text.
+#[test]
+fn a_statement_before_what_the_lexer_refuses_is_whole() {
+    use fennec_ql::{reading, Rest};
+    for (refused, says) in [
+        ("insert t {at: 2026-01-01}", "is a subtraction here"),
+        ("insert t {b: 'C:\\Users'}", "unknown escape `\\U`"),
+        ("get t where b = 'ş\\d' and c = 'x'", "unknown escape `\\d`"),
+        ("del t where (j #>> '{k}') = 'x'", "is read by a path"),
+        ("get t where a = ?", "unexpected character `?`"),
+        ("insert t {b: 'x", "unterminated string"),
+    ] {
+        for (before, whole) in [
+            ("", 0),
+            ("insert t {b: 'ş'}\n", 1),
+            ("insert t {b: 'ş'}; get t;\n", 2),
+        ] {
+            let text = format!("{before}{refused}");
+            let r = reading(&text);
+            assert_eq!(r.whole.len(), whole, "{text}: {r:?}");
+            assert!(r.whole.last().is_none_or(|w| w.1 == before.len()));
+            let Rest::Refused(f) = r.rest else {
+                panic!("{text}")
+            };
+            assert_eq!((f.at, f.begins), (before.len(), None), "{text}");
+            assert!(f.error.to_string().contains(says), "{text}: {}", f.error);
+            assert_eq!(f.error, parse(&text).unwrap_err(), "{text}");
+        }
+    }
+    // What it refused may go on with the statement before it, or with the
+    // clause it was in: never that statement run alone.
+    for (text, at, begins) in [
+        ("del t\nwhere at < 2026-01-01", 0, None),
+        ("del t where j #>> '{k}' = 'x'", 0, Some(14)),
+        ("del t\n?", 0, Some(6)),
+        ("get t; del t; ? id = 3", 7, Some(14)),
+        // The token refused begins before its place where a word runs into it.
+        ("get t; del t where j#>>'{k}' = 'x'", 7, None),
+        ("get t; del t where event.\"k\n", 7, None),
+        ("get t;del t;?", 6, Some(12)),
+        ("get t; del t?", 7, None),
+        ("del t\nwher at < 2026-01-01", 0, Some(6)),
+    ] {
+        let Rest::Refused(f) = reading(text).rest else {
+            panic!("{text}")
+        };
+        assert_eq!((f.at, f.begins), (at, begins), "{text}");
+    }
+    // Refused for something before it, a text is told that.
+    let Rest::Refused(f) = reading("get t; get t limit \"x\"; insert t {at: 2026-01-01}").rest
+    else {
+        panic!()
+    };
+    assert_eq!(f.at, 7);
+    assert!(f.error.to_string().contains("`limit` takes a whole number"));
+}
+
+/// A definition refused goes on to the end of its body, whatever it was
+/// refused for: the lines after it are its own, where the shell ran them.
+#[cfg(feature = "statements")]
+#[test]
+fn a_refused_definition_goes_on_to_its_end() {
+    use fennec_ql::{reading, Body, Rest};
+    let refusal = |text: &str| match reading(text).rest {
+        Rest::Refused(r) => r,
+        r => panic!("{text}: {r:?}"),
+    };
+    let body = |text: &str| refusal(text).body;
+    let head = "create statement s($a int) public as begin\n  del t wher a = $a;\n";
+    // The body has not begun, or its `begin` has no `end`.
+    for text in [
+        "create statement s()",
+        "create or replace statement s($a int) clams (sub text)\n  check $a > 0",
+        "create statement s after\n  insert t\n  where a",
+        "create trigger g after insert,\n  update on t",
+        "create trigger g instead of\n  delete on t",
+        "create trigger g on t for\n  insert",
+        "create event e on schedule every 1 hour do",
+        "create function f() returns int as $$\ndeclare n int;",
+        "create function f() returns int as $$\ndeclare n int;\nbegin\n  delete from t;",
+        "create procedure p() begin\n  begin\n    delete from t;\n  end;\n  delete from t;",
+        "create statement s() as claims (sub text) as",
+        "create statement s() as claims (sub text) as begin\n  del t where a = 1;",
+        "create statement s after insert t",
+        "create statement s()\nbegin\n  del t where a = 1;",
+        "create statement call() as begin\n  del t where a = 1;",
+        "create procedure p()\nas",
+        "create trigger g before\n  insert on t\n  begin delete from t;",
+        // The word misspelt is the one it begins with, or its `begin`.
+        "creat statement s() as begin\n  del t where a = 1;",
+        "statement s() as",
+        "create statement s() as bgein",
+        "create statement s() as bgein\n  del t where a = 1;",
+        "create statement s insert t where a = 1 as begin\n  del t where a = 1;",
+        "get t;\ndel t\ncreat statement s() as begin\n  del t where a = 1;",
+        head,
+    ] {
+        assert!(body(text).is_open(), "{text}");
+    }
+    // What is no `end` of the body: a `case`'s, a field's, and in a string,
+    // a bracket or a comment.
+    for more in [
+        "del t where true;",
+        "set t {b: case when a then 1 else 2 end} where true;",
+        "get t select case when a then 1 else 2\n  end as b;",
+        "get t select case when a then 1 end;",
+        "get t order end;",
+        "get t select start, end;",
+        "get t select start,\n  end;",
+        "get t where b = $end;",
+        "get t where b > new.end;",
+        "insert t {start: 1, end: 2};",
+        "insert t {start: 1,\n  end: 2\n};",
+        "get end;",
+        "insert t {b: 'one\nend;\n'};",
+        "get t select start, -- and\n  end;",
+        "delete from t; end if;",
+        "del t where true; -- end;",
+        "del t where true; #end;",
+        "del t where true # and it is the\n -- end;\n",
+    ] {
+        let text = format!("{head}  {more}");
+        assert_eq!(body(&text), Body::Begun, "{text}");
+        for end in [
+            "end",
+            "end;",
+            "END ;\n",
+            "end -- of it",
+            "end;\ndel t;",
+            "end\ndel t",
+        ] {
+            let text = format!("{head}  {more}\n{end}");
+            assert_eq!(body(&text), Body::Whole, "{text}");
+        }
+    }
+    // Ended on its own line, and with no `;` before its `end`.
+    for text in [
+        "create statement s() as begin del t wher a = 1; del t where b = 2 end",
+        "create statement s() as begin del t wher a = 1 end;\ndel t",
+        "create statement s() as begin del t wher a in (1, 2) end",
+        "create statement s() as begin del t wher a = 'x' end",
+        "create statement s() as begin get t wher a = 1 count end",
+        "create statement s() as begin wher end",
+        "create statement s() as begin end",
+        // One statement is its whole body, whatever follows it.
+        "create statement s() as del t wher a = 1",
+        "create statement begin() as del t wher a = 1",
+        "create statement s() as dle t",
+        "create statement s() as (get t)",
+        "create statement s() as\ndel t wher a = 1",
+        "create statement s() clams (sub text) as\ndel t where true",
+        "create statement s() del t",
+        "create statement s() az del t",
+        "create statement s()\ndel t",
+        "statement s() as\ndel t where true",
+        "create statement s after insert t\nset t {a: 1}",
+        "create procedure p()\nas\ndelete from t",
+        "create trigger g after insert on t for each row\ndelete from t",
+        "create trigger g after insert on t for each row delete from t",
+        "create event e on schedule every 1 hour do\n  delete from t;",
+        "create or replace procedure p is\nbegin\n  delete from t;\nend p;",
+        "create function f() returns int as $f$\nbegin\n  delete from t;\nend\n$f$ language plpgsql;",
+        "create statement s() as nto begin\n  del t;\nend",
+        "create procedure p() begin\n  case a when 1 then delete from t; end case;\nend;",
+        "create function f() returns int as $$\nbegin\n  delete from t;\nend $$ language plpgsql;",
+        // And no definition goes on.
+        "del t wher a = 1",
+        "create collection t (a int) begin",
+        "get t select a as x begin",
+    ] {
+        assert_eq!(body(text), Body::Whole, "{text}");
+    }
+    // A text the lexer refuses is read so too, before its place and after.
+    for (at, end) in [("2026-01-01", ""), ("?", "\nend"), ("'\\d'", "\nend;")] {
+        let text =
+            format!("create statement s() as begin\n  del t where at < {at};\n  del t;{end}");
+        let open = body(&text) == Body::Begun;
+        assert_eq!(open, end.is_empty(), "{text}");
+    }
+    // A head refused before its `as`, and then another statement.
+    let broken = "create statement s on hook h where event.\"k";
+    for text in [
+        broken,
+        "create statement s($a int) clams (sub text)",
+        "create trigger g after insert on t for each row execute function f();",
+        "create function f() returns int as 'delete from t' language sql;",
+        "create function f() returns int as $f$ delete from t; $f$ language sql;",
+    ] {
+        let text = format!("{text}\n");
+        assert_eq!(body(&text), Body::Open, "{text}");
+        let next = format!("{text}get t\n");
+        assert_eq!(body(&next), Body::Missing, "{text}");
+        assert!(refusal(&text).stands(&refusal(&next)), "{text}");
+        assert_eq!(body(&format!("{text}as get t\n")), Body::Whole, "{text}");
+        let begun = format!("{text}as begin\nget t;\n");
+        assert_eq!(body(&begun), Body::Begun, "{begun}");
+    }
+    // It stands once its end is read, and one with none never does.
+    let line = |text: &str| refusal(text).stands(&refusal(&format!("{text}\ndel t;\n")));
+    assert!(!line(head) && !line("create statement s()"));
+    for text in [
+        &format!("{head}end;"),
+        "create statement s()\ndel t",
+        "create statement s() as dle t",
+        "create trigger g after insert on t for each row delete from t",
+        "create trigger g after insert on t for each row execute function f();",
+    ] {
+        assert!(line(text), "{text}");
+        // Typed, with no next line to ask, its body is waited for too.
+        let whole = body(text) == Body::Whole;
+        assert_eq!(refusal(text).stands_alone(text), whole, "{text}");
+    }
+    assert!(!refusal(head).stands_alone(head));
+    // Inside its `begin`, a line with no `end` of its own is not read.
+    for (text, more, on) in [
+        (head, "  del t where true;\n", true),
+        (head, "  insert t {start: 1, end: 2}; -- end;\n", true),
+        (head, "  get t order end;\n", false),
+        (head, "End;\n", false),
+        ("create statement s()", "  clams (sub text)\n", false),
+        ("create statement s() as dle", "  t\n", false),
+        ("create statement s() az del t", "  where a = 1\n", false),
+    ] {
+        assert_eq!(refusal(text).goes_on(more), on, "{text}{more}");
+    }
+}
+
+/// `#` begins a comment, and PostgreSQL's `#>`, `#>>` and `#-` began one too:
+/// `del docs where j #>> '{k}' = 'x'` was `del docs where j`, every row that
+/// has a `j`, and `update t set j = j #- '{k}' where id = 1` wrote them all.
+#[test]
+fn a_hash_arrow_is_no_comment() {
+    for op in ["#>>", "#>", "#-"] {
+        for text in [
+            format!("del docs where j {op} '{{k}}' = 'x'"),
+            format!("del docs where j{op}'{{k}}' = 'x'"),
+            format!("get docs select a {op} '{{k}}'"),
+        ] {
+            let (at, words) = refused(&text);
+            assert_eq!(Some(at), text.find('#'), "{text}: {words}");
+            assert!(
+                words.starts_with("a json field's member is read by a path: `meta.source`, not ")
+                    && words.contains("`meta#>>'{source}'`"),
+                "{text}: {words}"
+            );
+        }
+    }
+    assert_eq!(rows_after("del docs where a #>> '1' = 'x'"), 3);
+    assert_eq!(rows_after("del docs where a #- '{k}' = '{}'"), 3);
+    for path in [
+        "$1",
+        "\"{k}\"",
+        "  '{k}'",
+        "\t$path",
+        "array['k']",
+        "ARRAY['k', 'l']",
+    ] {
+        for text in [
+            format!("update t set j = j #-{path} where id = 1"),
+            format!("get t where (j #- {path}) = 1"),
+        ] {
+            let (at, words) = refused(&text);
+            assert_eq!(Some(at), text.find('#'), "{text}: {words}");
+        }
+    }
+    // Any other `#` begins its comment, and pgvector's `<#>` is no `#`.
+    alike("get docs where a = 1 # the first", "get docs where a = 1");
+    alike(
+        "get docs # > 1\n where a = 1 ## > x",
+        "get docs where a = 1",
+    );
+    alike("get docs where b = '#>'", "get docs where b = \"#>\"");
+    // A `#-` before anything but a path is the comment it looks like: a rule
+    // under a heading, a note of a list.
+    for note in [
+        "#-----",
+        "#- the first",
+        "#-",
+        "#- ",
+        "#-- 'x'",
+        "#- - $1",
+        "#-1",
+    ] {
+        alike(
+            &format!("get docs {note}\n where a = 1"),
+            "get docs where a = 1",
+        );
+    }
+    read("select id from t order by v <#> '[1, 0]' limit 2");
+    // The shell reads on to the end of the statement either way, and the
+    // refusal stands.
+    let mut gate = fennec_ql::lexer::Unclosed::default();
+    gate.feed("get docs where (j #>> '{k}'");
+    assert!(gate.is_open());
+    gate.feed(" = 'x')\n");
+    assert!(!gate.is_open());
+    for (text, open) in [
+        ("get docs where (j #- '{k}'", true),
+        ("get docs where (j #-  $1)", false),
+        ("get docs where a = 1 #- it's (a note", false),
+        ("get docs #- 'a text", true),
+    ] {
+        let mut gate = fennec_ql::lexer::Unclosed::default();
+        gate.feed(text);
+        assert_eq!(gate.is_open(), open, "{text}");
+    }
+}
+
+/// A column's type is the words before its rules, and only a type's: read
+/// as SQLite reads any declaration, a misspelt `unique` was a part of the
+/// type, and the rule was lost while the answer said `created`.
+#[test]
+fn a_columns_type_is_a_types_words() {
+    let of = |column: &str| format!("create table t (a int, {column})");
+    for (column, ty) in [
+        ("email text uniqe", "text uniqe"),
+        ("code text primry key", "text primry key"),
+        ("code text key", "text key"),
+        ("n int nto null", "int nto"),
+        ("n int reference b(id)", "int reference b"),
+        ("n int chekc (n > 0)", "int chekc"),
+        ("n int defualt (5)", "int defualt"),
+        ("email text nocase", "text nocase"),
+        ("n int hidden", "int hidden"),
+        ("n int banana split", "int banana split"),
+        (
+            "n timestamp on update current_timestamp",
+            "timestamp on update current_timestamp",
+        ),
+        ("n interval day", "interval day"),
+        ("n banana serial", "banana serial"),
+        ("n text comment", "text comment"),
+    ] {
+        assert_eq!(
+            refused(&of(column)).1,
+            format!(
+                "`{ty}` is no type here: `int`, `float`, `text`, `bool`, `timestamp`, `bytea`, \
+                 `jsonb`, `vector(n)`, an array `text[]`, and after it `not null`, `unique`, \
+                 `primary key`"
+            ),
+            "{column}"
+        );
+    }
+    // MySQL's words after a decimal leave it what it is.
+    assert!(refused(&of("price decimal(10, 2) unsigned not null"))
+        .1
+        .starts_with("`decimal unsigned`: fennecdb has no decimal"));
+    // A computed column, SQLite's and MySQL's short form of the one refused
+    // as `generated always as (a * 2) stored`.
+    for column in [
+        "n int as (a * 2) stored",
+        "n int as (a * 2) virtual",
+        "n int as (a * 2)",
+        "n int not null as (a * 2)",
+        "n int generated always as (a * 2) stored",
+    ] {
+        assert!(
+            refused(&of(column))
+                .1
+                .starts_with("a field holds its type, `not null`"),
+            "{column}"
+        );
+    }
+    let numbers = "a type's parentheses hold numbers, a vector's its dimension alone: \
+                   `varchar(80)`, `vector(3)`, `halfvec(3)`";
+    for column in [
+        "v vector(3, f16)",
+        "v vector(3, 5)",
+        "v vector(foo 3 bar)",
+        "v halfvec(3, 3)",
+        "v sparsevec(9, 1)",
+        "n int(banana, split)",
+        "n text((1))",
+        "n varchar(80 bytes)",
+    ] {
+        assert_eq!(refused(&of(column)).1, numbers, "{column}");
+    }
+    // One word is read as a SQLite file's column of it imports, and several
+    // where each is a type's.
+    for (column, same) in [
+        ("n tinyint", "n int"),
+        ("n int unsigned", "n int"),
+        ("n bigint(20) unsigned zerofill not null", "n int not null"),
+        ("n unsigned big int", "n int"),
+        ("n double precision", "n float"),
+        ("n float unsigned", "n float"),
+        ("n varying character(255)", "n text"),
+        ("n national character varying(80)", "n text"),
+        ("n long varchar", "n text"),
+        ("n varchar(80) binary", "n text"),
+        ("n nchar varying(80)", "n text"),
+        ("n character large object", "n text"),
+        // SQL Server's and Oracle's lengths.
+        ("n nvarchar(max)", "n text"),
+        ("n varchar2(80 byte)", "n text"),
+        ("n varchar(80 CHAR) not null", "n text not null"),
+        ("n mediumtext", "n text"),
+        ("n datetime(6)", "n timestamp"),
+        ("n timestamp(3) with time zone", "n timestamp"),
+        ("n nvarchar(30) collate nocase", "n citext"),
+        ("n float(24)", "n float"),
+        ("v vector(3)", "v vector<3>"),
+        ("v halfvec(3)", "v vector<3, f16>"),
+        ("v sparsevec(9)", "v sparse<9>"),
+        ("n integer array", "n int[]"),
+        ("n int[3]", "n int[]"),
+    ] {
+        alike(&of(column), &of(same));
+    }
+    read("create table t (id bigserial primary key, n int)");
+    read("create table t (id int generated by default as identity primary key, n int)");
+    // SQL Server's `identity`, which counts from 1 by 1 unless told, as a
+    // row's `id` does; no other column counts, and no other count is kept.
+    let plain = "create table t (id int primary key, a int)";
+    for identity in [
+        "int identity(1,1) primary key",
+        "int IDENTITY (1, 1) not null primary key",
+        "bigint not null identity primary key",
+        "int primary key identity(1, 1)",
+    ] {
+        alike(&format!("create table t (id {identity}, a int)"), plain);
+    }
+    for (columns, says) in [
+        (
+            "id int identity(100, 5) primary key, a int",
+            "an `id` counts from 1 by 1: `identity(1, 1)`",
+        ),
+        (
+            "id int identity(1, 5) primary key, a int",
+            "an `id` counts from 1 by 1: `identity(1, 1)`",
+        ),
+        (
+            "a int identity(1, 1), b int",
+            "a sequence counts a row's `id` alone: a column `id`, the primary key, is it",
+        ),
+        // MySQL's `char byte` is its `binary`: bytes, and no text.
+        ("a char(1) byte", "`char byte` is no type here"),
+    ] {
+        let (_, words) = refused(&format!("create table t ({columns})"));
+        assert!(words.starts_with(says), "{columns}: {words}");
+    }
+}
+
+/// `2026-01-01` with no quotes was 2024, two seconds into 1970.
+#[test]
+fn a_date_with_no_quotes_is_refused() {
+    for (head, date, tail) in [
+        ("put t {at: ", "2026-01-01", "}"),
+        ("get t where at >= ", "2026-01-31", " and a = 1"),
+        ("get t where at > ", "1999-12-31", "T10:00"),
+        ("set t {n: 1 + ", "2026-01-01", "}"),
+        ("get t where n in [", "2026-01-01", ", 5]"),
+    ] {
+        let text = format!("{head}{date}{tail}");
+        assert_eq!(
+            refused(&text),
+            (
+                head.len(),
+                format!("`{date}` is a subtraction here: a date is written in quotes, '{date}'")
+            ),
+            "{text}"
+        );
+        read(&format!(
+            "{head}'{date}'{}",
+            tail.trim_start_matches("T10:00")
+        ));
+    }
+    // A subtraction says so by its spaces, and any other shape is one.
+    alike("put t {n: 2026 - 1 - 1}", "put t {n: 2026-1-1}");
+    for n in [
+        "2026-01",
+        "2026-1-01",
+        "12026-01-01",
+        "2026-01-011",
+        "-2026-01-01",
+        "x-01-01",
+    ] {
+        read(&format!("set t {{n: {n}}}"));
+    }
+}
+
+/// A letter after a `\` is JSON's escape, or none: read as the letter, what
+/// `json.dumps` wrote for `é` was stored as `u00e9`, and `C:\Users` lost its
+/// `\`.
+#[test]
+fn an_escape_is_jsons_or_refused() {
+    let text = |t: &str| {
+        // In both quotes, and as a json object's.
+        for around in ["put t {a: '?'}", "put t {a: \"?\"}", "put t {a: {b: '?'}}"] {
+            read(&around.replace('?', t));
+        }
+        let Statement::Put { docs, .. } = parse_one(&format!("put t {{a: '{t}'}}")).unwrap() else {
+            panic!("{t}")
+        };
+        match &docs[0][0].1 {
+            Expr::Lit(Value::Text(s)) => s.clone(),
+            v => panic!("{t}: {v:?}"),
+        }
+    };
+    for (escaped, says) in [
+        (r"caf\u00e9", "café"),
+        (r"\u011f\u00FC", "ğü"),
+        (r"\ud83e\udd8a.", "🦊."),
+        (r"\uD83E\uDD8A", "🦊"),
+        // Half a pair is no character, and the one after it reads on.
+        (r"\ud83ea", "\u{FFFD}a"),
+        (r"\ud83e\u0041", "\u{FFFD}A"),
+        (r"\udd8a\ud83e", "\u{FFFD}\u{FFFD}"),
+        (r"\b\f\n\t\r\0", "\u{8}\u{c}\n\t\r\0"),
+        (r"\u0000\u001f", "\0\u{1f}"),
+        // A mark after one is the mark, as it was, but for a pattern's two.
+        (r#"\"\/\-\."#, "\"/-."),
+        (r"C:\\Users\\new", r"C:\Users\new"),
+    ] {
+        assert_eq!(text(escaped), says, "{escaped}");
+        // As JSON reads the same text, where it reads it.
+        if let Ok(Value::Text(json)) = fennec_core::json::parse(&format!("\"{escaped}\"")) {
+            assert_eq!(json, says, "{escaped}");
+        }
+    }
+    for (escaped, letter) in [
+        (r"C:\Users", 'U'),
+        (r"\d+", 'd'),
+        (r"\1", '1'),
+        (r"\é", 'é'),
+        (r"\x41", 'x'),
+        (r"\v", 'v'),
+        (r"\u12", 'u'),
+        (r"\u00g9", 'u'),
+        (r"\u{e9}", 'u'),
+        (r"\u+0e9", 'u'),
+        (r"\u", 'u'),
+    ] {
+        for (head, tail) in [("put t {a: 'x ", "'}"), ("put t {a: {b: \"ş", "\"}}")] {
+            let text = format!("{head}{escaped}{tail}");
+            let at = head.chars().count() + escaped.chars().position(|c| c == '\\').unwrap();
+            assert_eq!(
+                refused(&text),
+                (
+                    at,
+                    format!("unknown escape `\\{letter}`: a backslash itself is written `\\\\`")
+                ),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// PostgreSQL's `\%` and `\_` in a pattern, which has no escape here but the
+/// one it names: read as the mark, `like '50\%'` took `500 euros`.
+#[test]
+fn a_patterns_mark_takes_no_backslash() {
+    let mut db = Database::new();
+    db.execute(&parse_one("create collection t (b text)").unwrap())
+        .unwrap();
+    let rows = "insert t [{b: '50%'}, {b: '500 euros'}, {b: 'a_b'}, {b: 'axb'}, {b: 'a\\\\_b'}]";
+    db.execute(&parse_one(rows).unwrap()).unwrap();
+    for (mark, text) in [
+        ('%', r"get t where b like '50\%'"),
+        ('%', r"del t where b not like '%\%%'"),
+        ('_', r#"get t where b ilike "a\_b""#),
+        ('_', r"get t where b = 'a\_b'"),
+        ('_', r"insert t {b: 'a\_b'}"),
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(at, text.find('\\').unwrap(), "{text}");
+        let says = format!(
+            "unknown escape `\\{mark}`: a backslash itself is written `\\\\`, and a pattern has no \
+             escape but the one it names: `like '50!%' escape '!'`, or `~ '50%'`, which finds a \
+             text as it is"
+        );
+        assert_eq!(words, says, "{text}");
+    }
+    // What the words say to write finds the mark alone.
+    for (filter, want) in [
+        ("like '50!%' escape '!'", vec!["50%"]),
+        (r"like '50\\%' escape '\\'", vec!["50%"]),
+        ("~ '50%'", vec!["50%"]),
+        ("like 'a!_b' escape '!'", vec!["a_b"]),
+        ("~ 'a_b'", vec!["a_b"]),
+        (r"~ '\\_'", vec![r"a\_b"]),
+        ("like '50%'", vec!["50%", "500 euros"]),
+    ] {
+        let sel = parse_one(&format!("get t select b where b {filter}")).unwrap();
+        let Response::Rows(r) = db.query(&sel, &[]).unwrap() else {
+            panic!("{filter}")
+        };
+        let found: Vec<_> = r
+            .rows
+            .iter()
+            .map(|r| r.values[0].as_text().unwrap())
+            .collect();
+        assert_eq!(found, want, "{filter}");
+    }
+    // A definition stored with one reads as it did.
+    #[cfg(feature = "statements")]
+    {
+        let of =
+            |mark: &str| format!("create statement s() as get t select b where b like '50{mark}'");
+        let e = fennec_ql::definition(&of(r"\%")).unwrap_err().to_string();
+        assert!(e.contains(r"unknown escape `\%`"), "{e}");
+        let stored = |text: &str| fennec_ql::stored_definition(text).unwrap().0;
+        assert_eq!(stored(&of(r"\%")), stored(&of("%")));
+    }
+}
+
+/// `1M` is a month to whoever wrote it, and was a minute.
+#[test]
+fn a_capital_m_is_no_minute() {
+    // An expiry counts no months, and names the units it takes.
+    let expiry = "unknown unit `M` in @ttl: ms, s, m, h or d";
+    let width = "M`: `m` is a minute, `mo` a month";
+    for (head, tail, says) in [
+        ("create collection t (at timestamp @ttl(1", "))", expiry),
+        ("alter collection t alter field at @ttl(30", ")", expiry),
+        ("get t select bucket(at, 1", ") as m", width),
+        ("get t select count(*) group bucket(at, 15", ")", width),
+    ] {
+        let (_, words) = refused(&format!("{head}M{tail}"));
+        assert!(words.ends_with(says), "{words}");
+        read(&format!("{head}m{tail}"));
+        // Every other unit in capitals is the one unit it names.
+        alike(&format!("{head}H{tail}"), &format!("{head}h{tail}"));
+        alike(&format!("{head}D{tail}"), &format!("{head}d{tail}"));
+    }
+    alike(
+        "get t select bucket(at, 1MO) as m",
+        "get t select bucket(at, 1mo) as m",
+    );
+    #[cfg(feature = "statements")]
+    {
+        let every = |iv: &str| format!("create statement s every {iv} as del t where a = 1");
+        assert_eq!(
+            refused(&every("1M")),
+            (25, "`1M`: `m` is a minute, `mo` a month".into())
+        );
+        read(&every("1m"));
+        read(&every("1MO"));
+    }
+}
+
+const SAME: &str = "a value alone is no key, the same in every row: name the field";
+
+/// A key that is one value orders nothing: a sort column handed as a
+/// parameter answered a page that looked sorted, and picked the row a `del
+/// ... limit 1` deletes.
+#[test]
+fn a_value_alone_is_no_key() {
+    for clause in [
+        "order ?",
+        "order by ?",
+        "order a, ? desc",
+        "order by ? desc",
+    ] {
+        for head in [
+            "get t select a",
+            "del t where b = 1",
+            "set t {a: 1}",
+            "get t lookup u on t_id",
+        ] {
+            for value in ["'a'", "$1", "null", "true", "1.5", "[1]", "('a')"] {
+                let text = format!("{head} {}", clause.replace('?', value));
+                let (_, words) = refused(&text);
+                assert!(words.starts_with(SAME), "{text}: {words}");
+            }
+            read(&format!("{head} {}", clause.replace('?', "a")));
+            // An expression that reads the row is a key, and one that reads
+            // no field of it is a value alone; a `lookup` level's keys are
+            // fields.
+            for key in ["a + 1", "lower(b)", "$1 * a", "a is null", "drawn(1)"] {
+                if !head.contains("lookup") {
+                    read(&format!("{head} {}", clause.replace('?', key)));
+                }
+            }
+            for key in [
+                "1 + 1",
+                "lower('x')",
+                "$1 * 2",
+                "now()",
+                "1 = 1",
+                "case when $1 = 'a' then 1 else 2 end",
+                "distance($1, $2)",
+            ] {
+                let text = format!("{head} {}", clause.replace('?', key));
+                let (_, words) = refused(&text);
+                assert!(words.starts_with(SAME), "{text}: {words}");
+            }
+        }
+    }
+    for value in ["'b'", "$1", "null"] {
+        for text in [
+            format!("get t select count(*) group {value}"),
+            format!("select count(*) from t group by {value}"),
+            format!("get t lookup u on t_id select count(*) group {value}"),
+        ] {
+            let (_, words) = refused(&text);
+            assert!(words.starts_with(SAME), "{text}: {words}");
+        }
+        fennec_ql::parse_group_list(value).unwrap_err();
+    }
+    // SQL's quoted column keeps its own words, and pgvector's distance its
+    // reading.
+    assert!(refused("get t select a order \"a\"")
+        .1
+        .contains("double quotes make text"));
+    read("select id from t order by v <-> $1 limit 2");
+    read("select id from t order by $1 <-> v limit 2");
+    // A whole number is an item of the list where `by` says so, and a write
+    // has none, nor a `lookup` level.
+    for text in [
+        "del t order by 1 desc limit 1",
+        "del t order 1 desc limit 1",
+        "set t {a: 1} order 1 limit 1",
+        "get t lookup u on t_id select a order by 1",
+        "get t lookup u on t_id select a order 1",
+        "get t lookup u on t_id select count(*) group by 1",
+        "get t order 1",
+        "get t select a order 2",
+        "get t select a order 0",
+        "get t select count(*) as n group 1",
+        "get t select a, count(*) as n group 2",
+    ] {
+        let (_, words) = refused(text);
+        assert!(
+            words.starts_with(SAME) && !words.contains("or write"),
+            "{text}: {words}"
+        );
+    }
+    // With no `by`, the item it may have meant is said.
+    for (text, by) in [
+        ("get t select a, b order 2 desc", "order by 2` for item 2"),
+        ("get t select a, b order a, 1", "order by 1` for item 1"),
+        ("select a, b from t order 2", "order by 2` for item 2"),
+        (
+            "get t select count(*) as n order 1",
+            "order by 1` for item 1",
+        ),
+        (
+            "get t select a, count(*) as n group 1",
+            "group by 1` for item 1",
+        ),
+    ] {
+        let (_, words) = refused(text);
+        let says = format!("{SAME}, or write `{by} of the list");
+        assert!(words.starts_with(&says), "{text}: {words}");
+    }
+    // A query string's `group=` has no list beside it.
+    for keys in ["by 1", "1", "a, 1"] {
+        assert!(fennec_ql::parse_group_list(keys).is_err(), "{keys}");
+    }
+    // A group's aggregates are no field of a row's, and no value alone.
+    read("get t select a, count(*) as n group a order count(*) desc");
+}
+
+/// `by` says a number is the list's item, in a `get` as in SQL's order; and
+/// a definition stored with one keeps the key it was read as.
+#[test]
+fn a_number_after_by_is_an_item_of_the_list() {
+    for (numbered, named) in [
+        ("select a order by 1 desc", "select a order a desc"),
+        ("order by 2 select a, b", "order b select a, b"),
+        (
+            "select a, a * b as c order by 2, 1",
+            "select a, a * b as c order a * b, a",
+        ),
+        (
+            "select b, count(*) as n group by 1 order by 2 desc",
+            "select b, count(*) as n group b order n desc",
+        ),
+        (
+            "select lower(b) as l, count(*) group by 1",
+            "select lower(b) as l, count(*) group l",
+        ),
+    ] {
+        alike(&format!("get t {numbered}"), &format!("get t {named}"));
+    }
+    #[cfg(feature = "statements")]
+    {
+        let of = |by: &str| format!("create statement s() as get t select a order {by}1 desc");
+        let stored = fennec_ql::stored_definition(&of("by ")).unwrap().0;
+        assert_eq!(stored, fennec_ql::stored_definition(&of("")).unwrap().0);
+        let afresh = fennec_ql::definition(&of("by ")).unwrap().digest().unwrap();
+        assert_ne!(stored, afresh);
+    }
+    for (clauses, says) in [
+        (
+            "select a order by 2",
+            "names an item of the list by its place, and the list holds 1",
+        ),
+        (
+            "select a order by 0",
+            "names an item of the list by its place, and the list holds 1",
+        ),
+        (
+            "order by 1",
+            "names an item of the list by its place, and `*` names none",
+        ),
+    ] {
+        let text = format!("get t {clauses}");
+        let (_, words) = refused(&text);
+        assert!(words.contains(says), "{text}: {words}");
+    }
+}
+
+/// SQL pages the one row an aggregate answers, and FennecQL's clauses pick
+/// the rows it folds: `select count(*) from docs limit 1` counted one.
+#[test]
+fn a_page_of_sqls_one_row_is_refused() {
+    let page = "`limit` beside an aggregate with no `group` picks the rows it folds, where SQL \
+                pages its one row: leave it out";
+    for list in ["count(*)", "max(a)", "sum(a) as s, count(*) as n"] {
+        for clause in [
+            "limit 1",
+            "limit $1",
+            "offset 1",
+            "offset $2",
+            "limit 0",
+            "limit 5 offset 0",
+        ] {
+            for text in [
+                format!("select {list} from docs {clause}"),
+                format!("select {list} from docs where a > 1 {clause}"),
+                format!("select {list} from docs d join u on u.id = d.a {clause}"),
+            ] {
+                let (_, words) = refused(&text);
+                assert!(words.starts_with(page), "{text}: {words}");
+            }
+            // FennecQL's own order picks its rows so, and says so.
+            read(&format!("get docs select {list} {clause}"));
+            // Groups are rows, and an `order` says which rows are meant.
+            read(&format!("select b, {list} from docs group by b {clause}"));
+            read(&format!("select {list} from docs order by a desc {clause}"));
+        }
+        read(&format!("select {list} from docs offset 0"));
+    }
+    // A list that would be refused with no page is refused for that.
+    for page in ["", " limit 1"] {
+        let (_, words) = refused(&format!("select a, count(*) from docs{page}"));
+        let says = "`a` is neither aggregated nor grouped by";
+        assert!(words.contains(says), "{page}: {words}");
+    }
+    let inner = "select a from docs where a = (select max(a) from docs limit 1)";
+    assert!(refused(inner).1.starts_with(page));
+    read("select a from docs where a = (select max(a) from docs)");
+}
+
+/// `distinct` in a subquery changes nothing until the rows it makes one are
+/// counted: with a `limit` it is the group it is outside one.
+#[test]
+fn a_subquerys_distinct_is_counted_by_its_page() {
+    let inner = |list: &str, rest: &str| {
+        format!("select a from docs where a in (select {list} from kids {rest})")
+    };
+    for page in [
+        "limit 2",
+        "offset 1",
+        "limit $1",
+        "order by doc limit 2",
+        "where n > 1 limit 2",
+    ] {
+        let grouped = match page.split_once(" limit") {
+            Some((before, _)) if before.starts_with("where") => {
+                format!("{before} group by doc limit 2")
+            }
+            _ => format!("group by doc {page}"),
+        };
+        alike(&inner("distinct doc", page), &inner("doc", &grouped));
+    }
+    for rest in ["", "where n > 1", "order by doc", "offset 0"] {
+        alike(&inner("distinct doc", rest), &inner("doc", rest));
+    }
+    // Rows made one each hold no field but their list's to order by: SQL
+    // refuses the `n` too, and it was passed over with the word.
+    let orders = "`distinct` orders by what its list names, and `n` is not in it";
+    for text in [
+        inner("distinct doc", "order by n desc limit 2"),
+        inner("distinct doc", "order by doc, n offset 1"),
+        "select distinct doc from kids order by n".into(),
+    ] {
+        assert_eq!(refused(&text).1, orders, "{text}");
+    }
+    read(&inner("distinct doc", "order by n desc"));
+    read("select distinct doc, n from kids order by n limit 2");
+    read("select distinct n + 1 as n from kids order by n");
+    // A ranking's page is of its best rows, as it was: a group of a
+    // `match`'s rows is in its keys' order, and a `near`'s is refused.
+    for page in [
+        "near v [1, 0] limit 2",
+        "order by v <-> '[1, 0]' limit 2",
+        "match t 'fox' limit 2",
+        "near v [1, 0] match t 'fox' fuse limit 2",
+    ] {
+        alike(&inner("distinct doc", page), &inner("doc", page));
+    }
+    alike(
+        &inner("distinct doc", "match t 'fox' order by doc limit 2"),
+        &inner("doc", "match t 'fox' group by doc order by doc limit 2"),
+    );
+    // A definition stored with one passes the word over, as it did.
+    #[cfg(feature = "statements")]
+    {
+        let of = |list: &str| format!("create statement s() scans as {}", inner(list, "limit 2"));
+        let digest = |list: &str| fennec_ql::stored_definition(&of(list)).unwrap().0;
+        assert_eq!(digest("distinct doc"), digest("doc"));
+        let afresh = fennec_ql::definition(&of("distinct doc")).unwrap();
+        assert_ne!(digest("doc"), afresh.digest().unwrap());
+        let of = |list: &str| {
+            let read = inner(list, "order by n limit 2");
+            format!("create statement s() scans as {read}")
+        };
+        let digest = |list: &str| fennec_ql::stored_definition(&of(list)).unwrap().0;
+        assert_eq!(digest("distinct doc"), digest("doc"));
+    }
+    // The answer SQL gives: a list of two, over rows that repeat the first.
+    let mut db = Database::new();
+    let mut run = |text: &str| {
+        let mut last = None;
+        for s in &parse(text).unwrap() {
+            last = Some(db.execute(s).unwrap());
+        }
+        last.unwrap()
+    };
+    run("create collection docs (a int); create collection kids (doc int)");
+    run("insert docs {a: 1}, {a: 2}, {a: 3}");
+    run("insert kids {doc: 1}, {doc: 1}, {doc: 2}, {doc: 1}, {doc: 3}");
+    let Response::Rows(r) = run(&inner("distinct doc", "order by doc limit 2")) else {
+        panic!("rows")
+    };
+    let got: Vec<&Value> = r.rows.iter().map(|r| &r.values[0]).collect();
+    assert_eq!(got, [&Value::Int(1), &Value::Int(2)]);
+}
+
+/// A default its parameter's type does not take was refused by the call
+/// that left it out, a schedule's or a hook's long after.
+#[cfg(feature = "statements")]
+#[test]
+fn a_default_is_its_types() {
+    let of = |p: &str| format!("create statement s({p}) as get t where a = $a select a");
+    for (p, says) in [
+        ("$a int = 'x'", "the default of `a` is int, found text"),
+        ("$a int = 1.5", "the default of `a` is int, found float"),
+        ("$a text = 5", "the default of `a` is text, found int"),
+        ("$a bool = 1", "the default of `a` is bool, found int"),
+        ("$a [int] = ['x']", "the default of `a`, [int]: "),
+        (
+            "$a timestamp = 'yesterday'",
+            "the default of `a`, timestamp: invalid timestamp: `yesterday`",
+        ),
+        ("$a vector<3> = [1, 2]", "the default of `a`, vector<3>: "),
+    ] {
+        let (at, words) = refused(&of(p));
+        assert!(words.starts_with(says), "{p}: {words}");
+        assert_eq!(at, "create statement s(".len() + p.len(), "{p}: {words}");
+    }
+    for p in [
+        "$a int = 1",
+        "$a int = 2.0",
+        "$a float = 1",
+        "$a int = null",
+        "$a text = ''",
+        "$a [int] = [1, 2]",
+        "$a [float] = [0.5]",
+        "$a timestamp = '2026-01-01'",
+        "$a timestamp = 0",
+        "$a vector<3> = [1, 2, 3]",
+        "$a json = {b: 1}",
+    ] {
+        read(&of(p));
+    }
+}
+
+/// `j.*` was the path of a key `*`: a column of nulls, a filter no row
+/// passed, and in a document a member of that name.
+#[test]
+fn a_star_is_a_joins_tables() {
+    let no_column = |text: &str, name: &str| {
+        assert_eq!(
+            refused(text).1,
+            format!("`{name}.*` is no column: every one is `*`, a json field's `{name}.k`"),
+            "{text}"
+        );
+    };
+    for (clauses, name) in [
+        ("select j.*", "j"),
+        ("select a, j.k.*", "j.k"),
+        ("select j.* as all", "j"),
+        ("select lower(j.*) as x", "j"),
+        ("select count(j.*)", "j"),
+        ("select count(*) group j.*", "j"),
+        ("where j.* = 1", "j"),
+        ("where a = 1 and not j.k.* is null", "j.k"),
+        ("order a, j.* desc", "j"),
+        ("facet j.*", "j"),
+        ("lookup u on t_id select j.*", "j"),
+        (
+            "select a lookup u on t_id lookup w on id = w_id select j.*",
+            "j",
+        ),
+    ] {
+        no_column(&format!("get t {clauses}"), name);
+    }
+    for (text, name) in [
+        ("select t.* from t", "t"),
+        ("select o.* every, a from t o", "o"),
+        ("select o.j.* from t o join u on u.id = o.a", "j"),
+        ("select o.* as every from t o join u on u.id = o.a", "o"),
+        ("set t {a: 1} returning j.*", "j"),
+        ("insert t {a: j.*}", "j"),
+        ("update t set j.* = 0", "j"),
+        ("create index on t (j.*) @hash", "j"),
+    ] {
+        no_column(text, name);
+    }
+    for text in ["put t {j.*: 5}", "set t {a: 1, j.*: 0} where a = 1"] {
+        let found = "expected a field name, found `j.*`".to_string();
+        assert_eq!(Some(refused(text)), text.find("j.*").map(|at| (at, found)));
+    }
+    fennec_ql::parse_select_list("lower(a) as x, j.*").unwrap_err();
+    alike("select o.* from t o", "get t");
+    alike("select distinct o.* from t o", "select distinct * from t");
+    read("select o.* from t o join u on u.id = o.a");
+    read("select o.*, u.name as who from t o join u on u.id = o.a");
+    read("get t select j, j.k, a as \"every*\"");
+    read("set t {a: 1} returning *");
+}
+
+/// What `@text(...)` holds is what it was given: a prefix shorter than the
+/// shortest indexed is none, `b` is a share of 1, and each number is kept
+/// to hundredths.
+#[test]
+fn a_text_indexs_numbers_are_kept_or_refused() {
+    let of = |args: &str| format!("create collection t (body text @text({args}))");
+    for (args, says) in [
+        (
+            "prefix=2",
+            "`prefix=2` indexes no prefix: `prefix_min` is 3 unless given",
+        ),
+        (
+            "prefix_max=1",
+            "`prefix=1` indexes no prefix: `prefix_min` is 3 unless given",
+        ),
+        (
+            "prefix=4, prefix_min=5",
+            "`prefix=4` indexes no prefix: `prefix_min` is 5",
+        ),
+        (
+            "prefix_min=2",
+            "`prefix_min` is a `prefix`'s: `@text(prefix=6, prefix_min=2)`",
+        ),
+        ("b=4", "`b` must be between 0 and 1, got 4"),
+        ("b=1.01", "`b` must be between 0 and 1, got 1.01"),
+        ("b=-0.1", "`b` must be between 0 and 1, got -0.1"),
+        ("k1=100.5", "`k1` must be between 0 and 100, got 100.5"),
+        ("k1=1.234", "`k1` is kept to hundredths: 0.75, not 0.756"),
+        ("k1=0.001", "`k1` is kept to hundredths: 0.75, not 0.756"),
+        ("b=0.756", "`b` is kept to hundredths: 0.75, not 0.756"),
+    ] {
+        assert_eq!(refused(&of(args)).1, says, "{args}");
+        let index = format!("create index on t (body) @text({args})");
+        assert_eq!(refused(&index).1, says, "{args}");
+    }
+    for args in [
+        "prefix=0",
+        "prefix=0, prefix_min=5",
+        "prefix=3",
+        "prefix=6, prefix_min=2",
+        "prefix=1, prefix_min=1",
+        "k1=100, b=1",
+        "k1=0, b=0",
+    ] {
+        read(&of(args));
+    }
+    // As an older server lists them, for its replica to make: the settings
+    // as they act, and refused again in the next text of the thread.
+    #[cfg(feature = "statements")]
+    for (listed, acts) in [
+        ("k1=0.9, b=4", "k1=0.9, b=1"),
+        ("k1=0.9, b=0.4, prefix=2", "k1=0.9, b=0.4"),
+        ("k1=0.9, b=0.4, prefix=4, prefix_min=5, chars", "chars"),
+        (
+            "k1=0.9, b=0.4, prefix=6, prefix_min=2",
+            "prefix=6, prefix_min=2",
+        ),
+    ] {
+        let made = fennec_ql::parse_listed(&of(listed)).expect(listed);
+        assert_eq!([made], read(&of(acts))[..], "{listed}");
+        assert_eq!(
+            parse(&of(listed)).is_ok(),
+            listed.contains("=6"),
+            "{listed}"
+        );
+    }
+    // Every hundredth is its own, read back as written.
+    for n in 0..=100u16 {
+        let text = of(&format!(
+            "k1={}.{:02}, b={}.{:02}",
+            n / 7,
+            n % 100,
+            n / 100,
+            n % 100
+        ));
+        let Statement::CreateCollection { schema, .. } = &read(&text)[0] else {
+            panic!("{text}")
+        };
+        let IndexKind::Text(spec) = &schema.fields[0].index else {
+            panic!("{text}")
+        };
+        assert_eq!(
+            (spec.k1_pct, spec.b_pct),
+            (n / 7 * 100 + n % 100, n),
+            "{text}"
+        );
+    }
+}
+
+/// No route and no policy finds a collection with no name.
+#[test]
+fn a_collection_has_a_name() {
+    for text in [
+        "create collection \"\" (a int)",
+        "create table \"\" (a int)",
+    ] {
+        let e = parse(text).expect_err(text).to_string();
+        assert_eq!(e, "query error: a collection has a name");
+    }
+    read("create collection \" \" (a int)");
+}
+
+/// A stored definition's text reads as it did when it was defined, whatever
+/// is refused of one written now: else the database it is in would open with
+/// the statement broken, and a bound one's collection take no write.
+#[cfg(feature = "statements")]
+#[test]
+fn a_stored_definition_reads_as_it_did() {
+    use fennec_ql::{definition, stored_definition};
+    // Each beside a text of the same tree, where one is written. The two
+    // read otherwise now, a number after `by` and a page's `distinct`, are
+    // held in their own tests.
+    for (body, same) in [
+        ("get t where a = 1 or 2 select a", None),
+        ("del t where 'a = 1'", None),
+        ("get t select a order 'a'", None),
+        ("get t select count(*) as n group $1", None),
+        (
+            "select count(*) from t limit 1",
+            Some("get t select count(*) limit 1"),
+        ),
+        (
+            "get t where a = 2026-01-01 select a",
+            Some("get t where a = 2026 - 1 - 1 select a"),
+        ),
+        (
+            r"get t where a = '\u00e9\d' select a",
+            Some("get t where a = 'u00e9d' select a"),
+        ),
+        (
+            "get t select a where j #>> '{k}' = 'x'\n order a",
+            Some("get t select a where j\n order a"),
+        ),
+        (
+            "get t select bucket(at, 1M) as m",
+            Some("get t select bucket(at, 1m) as m"),
+        ),
+        ("get t select j.*, a, j.* as b", None),
+        ("get t where j.* = 1 order j.* select a", None),
+        ("set t {j.*: 1} where a = 1", None),
+        ("select distinct doc from kids order by n", None),
+    ] {
+        let text = |body: &str| format!("create statement s($p text) public scans as {body}");
+        let (digest, _) = stored_definition(&text(body)).unwrap_or_else(|e| panic!("{body}: {e}"));
+        if let Some(same) = same {
+            let want = definition(&text(same)).unwrap().digest().unwrap();
+            assert_eq!(digest, want, "{body}");
+        }
+        definition(&text(body)).expect_err(body);
+    }
+    // The signature's parts too.
+    for text in [
+        "create statement s($p int = 'x') as get t where a = $p select a",
+        "create statement s($p text) check $p = 'a' or 'b' as get t select a",
+        "create statement s($p text) check $p as get t select a",
+        "create statement s every 1M as del t where a = 1",
+        "create statement s after insert t where 'x' as insert u {a: 1}",
+        "create statement s on hook h where 'x' as insert u {a: 1}",
+    ] {
+        stored_definition(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert!(definition(text).is_err(), "{text}");
+    }
+    let every = |iv: &str| format!("create statement s every {iv} as del t where a = 1");
+    assert_eq!(
+        stored_definition(&every("1M")).unwrap().0,
+        stored_definition(&every("1m")).unwrap().0
+    );
+}

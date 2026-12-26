@@ -32,7 +32,7 @@
 use crate::http::{Method, Request, Response};
 use fennec_core::json;
 use fennec_core::prelude::*;
-use fennec_core::query::{too_deep, AndChain, Pick, MAX_EXPR_DEPTH};
+use fennec_core::query::{too_deep, AndChain, Params, Pick, MAX_EXPR_DEPTH};
 use std::sync::Arc;
 
 /// Query keys that are read as clauses rather than as filters. A field with
@@ -546,9 +546,31 @@ fn select_from_query(db: &Database, schema: &Schema, req: &Request) -> Result<Se
         }
     }
     sel.check()?;
+    let one_row = !sel.aggregate.is_empty() && sel.group.is_empty();
+    one_row_unpaged(one_row && sel.order.is_empty(), &sel.limit, &sel.offset)?;
     // Before `scoped()` ANDs a token's rules in, as the parser does.
     sel.split_facets()?;
     Ok(sel)
+}
+
+/// An aggregate with no group answers one row, and a page beside it picks the
+/// rows it folds: `?select=count(*)&limit=1`, written by habit, was a count of
+/// one. Refused as `count` beside `limit` is, and as SQL's list is
+/// (`Parser::get_clauses`), of the query and of a `lookup` level alike; an
+/// `order` says which rows it is of (`one_row`: neither is there).
+fn one_row_unpaged(one_row: bool, limit: &Option<Count>, offset: &Count) -> Result<()> {
+    let paged = match limit {
+        Some(_) => "limit",
+        None if !offset.is_zero() => "offset",
+        None => return Ok(()),
+    };
+    match one_row {
+        true => Err(Error::Query(format!(
+            "an aggregate with no `group` answers one row, and cannot be used together with \
+             `{paged}` unless an `order` picks the rows it folds"
+        ))),
+        false => Ok(()),
+    }
 }
 
 /// `?lookup=reviews&reviews.on=product_id&reviews.limit=3&reviews.stars=gte.4`
@@ -716,6 +738,8 @@ fn lookup_level(
     }
     (l.on, l.parent) = (on, above);
     l.filter = parts.done();
+    let one_row = !l.aggregate.is_empty() && l.group.is_empty();
+    one_row_unpaged(one_row && l.order.is_empty(), &l.limit, &l.offset)?;
     Ok(l)
 }
 
@@ -887,10 +911,16 @@ fn filter_with(
 
 /// `where=` is a free FennecQL expression, so that conditions which do not fit
 /// the query-string pattern (function calls, `or` groups) can be expressed
-/// too: a condition alone ([`lone_condition`]).
+/// too: a condition alone ([`lone_condition`]). A request hands no list over
+/// with it, so a `$1` it names is refused here, over no rows too.
 fn parse_expr(schema: &Schema, raw: &str) -> Result<Expr> {
     match lone_condition(schema, raw) {
-        Ok(Some(e)) => Ok(e),
+        Ok(Some(e)) => {
+            if raw.contains('$') {
+                fennec_ql::named(raw)?.held(0, &[])?;
+            }
+            Ok(e)
+        }
         Ok(None) => Err(Error::Query(
             "`where` takes only a condition, no clauses".into(),
         )),
@@ -1356,12 +1386,20 @@ fn field<'a>(schema: &'a Schema, name: &str) -> Result<&'a DataType> {
     }
     // A path into a json field: `?meta.lang=tr`.
     if let Ok(Some(_)) = schema.path_of(name) {
+        no_star(name)?;
         return Ok(&DataType::Json);
     }
     schema
         .field(name)
         .map(|f| &f.ty)
         .ok_or_else(|| Error::NotFound(format!("field `{name}` in collection `{}`", schema.name)))
+}
+
+/// `?select=meta.*`, `?meta.*=is.null`, `{"meta.*": 5}`: refused in the
+/// words a text's is, where `*` was read as the name of one key -- a column
+/// of nulls, a filter every row passed, a member no one named.
+fn no_star(path: &str) -> Result<()> {
+    fennec_ql::no_column(path).map_or(Ok(()), |why| Err(Error::Query(why)))
 }
 
 // --------------------------------------------------------------- writing
@@ -1431,6 +1469,7 @@ fn check_fields(schema: &Schema, doc: Vec<(String, Value)>) -> Result<Vec<(Strin
                 )));
             }
             paths = true;
+            no_star(&k)?;
         }
         out.push((k, Expr::Lit(v)));
     }
@@ -1809,8 +1848,73 @@ struct Seen {
     hint: Option<Arc<[usize]>>,
     /// The text read as written, where its shard kept it ([`Cached::exact`]).
     exact: Option<Arc<Statement>>,
-    listing: Option<fennec_ql::Listing>,
+    /// Boxed: a line of a `/batch` holds one of these, and no short text a
+    /// listing.
+    listing: Option<Box<fennec_ql::Listing>>,
+    said: Said,
 }
+
+/// What a text says that its request is held to before it runs, worked out as
+/// the text is parsed, and once where it is kept: walked again each time, it
+/// was 2% of a `set` by id. Each of a `/batch`'s lines holds one.
+#[derive(Clone, Copy, Default)]
+struct Said {
+    /// The places it names of the list it is sent with.
+    named: Params,
+    /// Whether it may compare by order ([`orders`]): one too long to keep is
+    /// asked its kinds.
+    orders: bool,
+}
+
+impl Query {
+    /// Whether its text may compare by order, and so is asked its kinds.
+    pub fn orders(&self) -> bool {
+        self.seen.said.orders
+    }
+
+    /// A `/batch`'s line's list held to the places its text names: every one
+    /// is there, and what it does not name may be another line's, which share
+    /// a list by our own recipe.
+    pub fn found(&self) -> Result<()> {
+        self.seen.said.named.found(self.params.len())
+    }
+}
+
+/// Whether FennecQL may compare by order, which its kinds are then asked
+/// (`Database::kinds_held`): what holds no `<`, no `>` and no `between` does
+/// not, and nearly no text holds one.
+pub fn orders(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.iter().enumerate().any(|(i, c)| match c {
+        b'<' | b'>' => true,
+        b'b' | b'B' => (b.get(i..).and_then(|b| b.get(..7)))
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"between")),
+        _ => false,
+    })
+}
+
+/// [`orders`] of what a REST request holds of FennecQL ([`holds_text`]), and
+/// of what `POST /<name>/near` reads of its body, which its statement alone
+/// tells. `?n=lt.5` reads its value by the field's type, and refuses another
+/// there.
+#[inline]
+pub fn routed_orders(req: &Request, stmt: &Statement) -> bool {
+    matches!(stmt, Statement::Select(s) if s.near.is_some())
+        || req.query.iter().any(|(k, v)| holds_text(k) && orders(v))
+}
+
+/// Whether the parameter `k` is one FennecQL's parser reads, a `where=` or a
+/// list, the query's or a `lookup` level's (`lines.where`), told by how it
+/// ends. A filter's value is looked over only where its field ends so too:
+/// all of them were half of what a read of a row by its id was asked here.
+#[inline]
+fn holds_text(k: &str) -> bool {
+    k.len() > 4 && TEXTS.iter().any(|t| k.ends_with(t))
+}
+
+/// The clauses of a query string that are FennecQL: each one that hands its
+/// value to `fennec_ql` is here.
+const TEXTS: [&str; 4] = ["where", "select", "group", "facet"];
 
 /// The body of `POST /query`: `{"query": "...", "params": [...]}`, `sql`
 /// taken for `query`, and nothing beside them: an option it does not know --
@@ -1867,9 +1971,11 @@ pub fn parse_query(body: &str) -> Result<Query> {
             stmt: Some(stmt),
             exact,
             hint,
+            said,
         }) => {
             seen.hint = hint;
             seen.exact = exact;
+            seen.said = said;
             Some(stmt)
         }
         // A long text's hint alone, or nothing.
@@ -1884,7 +1990,11 @@ pub fn parse_query(body: &str) -> Result<Query> {
             crate::timing::parsed();
             fennec_ql::parse_one_listing(&sql)
                 .map(|(stmt, listing)| {
-                    seen.listing = Some(listing);
+                    seen.said = Said {
+                        named: listing.named,
+                        orders: true,
+                    };
+                    seen.listing = Some(Box::new(listing));
                     Arc::new(stmt)
                 })
                 .map_err(unparsed)
@@ -1897,12 +2007,17 @@ pub fn parse_query(body: &str) -> Result<Query> {
                 Some(Hit {
                     stmt: Some(stmt),
                     exact,
+                    said,
                     ..
                 }) => {
                     seen.exact = exact;
+                    seen.said = said;
                     Ok(stmt)
                 }
-                _ => parsed_by(&sql, hash),
+                _ => parsed_by(&sql, hash).map(|(stmt, said)| {
+                    seen.said = said;
+                    stmt
+                }),
             }
         }
     };
@@ -1971,12 +2086,9 @@ fn listed_params(members: &mut [(String, Value)]) -> Result<Option<Vec<Value>>> 
         Some(Value::Null) => Ok(Some(Vec::new())),
         Some(Value::Object(none)) if none.is_empty() => Ok(Some(Vec::new())),
         Some(Value::List(items)) => Ok(Some(std::mem::take(items))),
-        Some(_) => Err(Error::Query(PARAMS_LIST.into())),
+        Some(_) => Err(Error::Query(json::PARAMS_LIST.into())),
     }
 }
-
-/// The refusal of parameters that are no list.
-pub(crate) const PARAMS_LIST: &str = "`params` is a list: [2024, \"rust\"]";
 
 /// What the parse cache holds of a body's text, found as its parameters
 /// are reached ([`parse_query`]): its hash, its statement where kept, and
@@ -1995,6 +2107,7 @@ impl Found {
                 stmt: None,
                 exact: None,
                 hint: Some(hint),
+                said: Said::default(),
             }),
             false => cached(text, hash),
         };
@@ -2011,6 +2124,31 @@ struct Hit {
     stmt: Option<Arc<Statement>>,
     exact: Option<Arc<Statement>>,
     hint: Option<Arc<[usize]>>,
+    said: Said,
+}
+
+/// A text sent alone with its list ([`alone`]).
+pub struct Alone {
+    pub stmt: Arc<Statement>,
+    pub params: Vec<Value>,
+    /// [`Query::orders`].
+    pub orders: bool,
+}
+
+/// A `POST /query` body, or the one MCP's tools make of theirs, read as a
+/// json field needs it ([`exactly`]), its list the text's own, a value for
+/// each place it names and none besides (`Params::held`).
+#[inline]
+pub fn alone(db: &std::sync::RwLock<Database>, body: &str) -> Result<Alone> {
+    let q = parse_query(body)?;
+    let Said { named, orders } = q.seen.said;
+    named.held(q.params.len(), std::slice::from_ref(&*q.stmt))?;
+    let (stmt, params) = exactly(db, body, q)?;
+    Ok(Alone {
+        stmt,
+        params,
+        orders,
+    })
 }
 
 /// The statement and parameters of a `POST /query` body as a json field
@@ -2318,6 +2456,7 @@ struct Cached {
     /// The places of its parameters its last request read as written,
     /// ascending: its next request reads them so at once ([`exactly_in`]).
     hint: Option<Arc<[usize]>>,
+    said: Said,
 }
 
 type Parsed = std::sync::Mutex<Option<std::collections::HashMap<u64, Cached>>>;
@@ -2393,6 +2532,7 @@ fn cached(text: &str, hash: u64) -> Option<Hit> {
             stmt: Some(Arc::clone(&c.stmt)),
             exact: c.exact.clone(),
             hint: c.hint.clone(),
+            said: c.said,
         })
 }
 
@@ -2470,7 +2610,7 @@ pub(crate) fn parsed(text: &str) -> Result<Arc<Statement>> {
     let hash = hash_of(text);
     match cached(text, hash).and_then(|hit| hit.stmt) {
         Some(stmt) => Ok(stmt),
-        None => parsed_by(text, hash),
+        None => parsed_by(text, hash).map(|(stmt, _)| stmt),
     }
 }
 
@@ -2481,8 +2621,14 @@ fn parse_text(text: &str) -> Result<Arc<Statement>> {
 
 /// [`parsed`], `text` -- of a kept length -- found in no shard: parsed, and
 /// kept.
-fn parsed_by(text: &str, hash: u64) -> Result<Arc<Statement>> {
-    let stmt = parse_text(text)?;
+fn parsed_by(text: &str, hash: u64) -> Result<(Arc<Statement>, Said)> {
+    crate::timing::parsed();
+    let (stmt, named) = fennec_ql::parse_one_naming(text).map_err(unparsed)?;
+    let stmt = Arc::new(stmt);
+    let said = Said {
+        named,
+        orders: orders(text),
+    };
     let mut shard = PARSED[shard_of(hash)]
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -2497,9 +2643,10 @@ fn parsed_by(text: &str, hash: u64) -> Result<Arc<Statement>> {
             stmt: Arc::clone(&stmt),
             exact: None,
             hint: None,
+            said,
         },
     );
-    Ok(stmt)
+    Ok((stmt, said))
 }
 
 /// The body of `POST /batch`: **one per line**, each a `POST /query` body
@@ -2989,6 +3136,77 @@ mod tests {
             .map_err(|e| e.to_string())
     }
 
+    /// A text that compares by order says so, however it is spelled: one
+    /// missed would run with its kinds unasked.
+    #[test]
+    fn a_text_that_compares_by_order_says_so() {
+        let compares = |text: &str| {
+            let stmt = fennec_ql::parse_one(text).unwrap();
+            fennec_core::engine::compares_kinds(&stmt)
+        };
+        for text in [
+            "get t where a<1",
+            "get t where 1 > a",
+            "del t where a <= $1",
+            "set t {b: 1} where a = 1 or not a >= $1",
+            "get t where a between 1 and 2",
+            "SELECT a FROM t WHERE a NOT BETWEEN 1 AND $2",
+            "get t select sum(case when len(b) < $1 then 1 else 0 end) as k",
+            "get t select b, count(*) as k group b having k > 5",
+            "get t where id in (get c select t where n < 5)",
+            "put t {id: 1} if absent else set {a: case when new.a > 1 then 1 else 0 end}",
+        ] {
+            assert!(compares(text) && orders(text), "{text}");
+        }
+        for text in [
+            "get t where id = $1",
+            "set t {b: b + $2} where id = $1",
+            "put t {a: $1, b: $2}",
+            "get t where a != 1 and b in ['b', 'be'] and c is not null order betwee desc limit 5",
+        ] {
+            assert!(!compares(text) && !orders(text), "{text}");
+        }
+        // Over REST, each clause FennecQL's parser reads, the query's and a
+        // level's; a filter by order is held to its field's type as it is
+        // read, and asked nothing.
+        let mut db = Database::new();
+        for text in [
+            "create collection t (a int, b text)",
+            "create collection u (t int, a int)",
+        ] {
+            db.execute(&fennec_ql::parse_one(text).unwrap()).unwrap();
+        }
+        let level = "/t?lookup=u&u.on=t&u";
+        for (target, asked) in [
+            ("/t?where=a%20%3C%205".to_string(), true),
+            ("/t?select=(a%20%3C%205)%20as%20k".into(), true),
+            ("/t?select=count(*)&group=(a%20%3C%205)".into(), true),
+            (format!("{level}.where=a%20%3E%205"), true),
+            (
+                format!("{level}.select=sum(case%20when%20a%20%3E%205%20then%201%20end)%20as%20s"),
+                true,
+            ),
+            (
+                format!("{level}.select=count(*)&u.group=(a%20%3E%205)"),
+                true,
+            ),
+            ("/t?a=lt.5".into(), false),
+            ("/t?a=eq.5&b=eq.%3C".into(), false),
+        ] {
+            let head = format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n");
+            let mut r = std::io::BufReader::new(head.as_bytes());
+            let req = crate::http::read_request(&mut r, 1 << 20).ok().flatten();
+            let req = req.unwrap_or_else(|| panic!("{target}"));
+            let stmt = route(&db, &req).map(|r| r.statement);
+            let stmt = stmt.unwrap_or_else(|e| panic!("{target}: {e}"));
+            assert_eq!(routed_orders(&req, &stmt), asked, "{target}");
+            assert!(
+                !asked || fennec_core::engine::compares_kinds(&stmt),
+                "{target}"
+            );
+        }
+    }
+
     /// A request past its budget of values is 413, told by its words'
     /// beginning, and refused by its own size: no fsync of another's write
     /// waited for, and its body never read again into no budget at all.
@@ -3153,8 +3371,8 @@ mod tests {
                 "a body names its statement once: `query` or `sql`",
             ),
             (r#"{"query":"","sql":null}"#, "`query` is required"),
-            (r#"{"query":"get t","params":{"a":1}}"#, PARAMS_LIST),
-            (r#"{"query":"get t","params":1}"#, PARAMS_LIST),
+            (r#"{"query":"get t","params":{"a":1}}"#, json::PARAMS_LIST),
+            (r#"{"query":"get t","params":1}"#, json::PARAMS_LIST),
             (r#"{"params":[1]}"#, "`query` is required"),
             (r#"{}"#, "`query` is required"),
             (r#"{"query":1}"#, "`query` must be text"),

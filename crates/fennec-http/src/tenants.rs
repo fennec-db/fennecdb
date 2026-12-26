@@ -2381,6 +2381,7 @@ impl Tenants {
                 Some(access) if made => access.unknown(name),
                 access => crate::calls::log_unheld(access, &db, Some(name)),
             }
+            crate::calls::log_misordered(&db, Some(name));
         }
         // The node's scheduler runs its schedules: it takes a definition,
         // entering the hint first, and is told of its slots. A node running

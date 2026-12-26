@@ -930,6 +930,7 @@ impl Opened {
                 let mut own = None;
                 let mut withheld = false;
                 let mut stored = false;
+                let sent = api::seed_select(&sub);
                 if let Who::Scoped(scope) = who {
                     quiet = matches!(sub.filter, Some(Expr::Lit(Value::Bool(false))));
                     let shape = if quiet { None } else { sub.filter.take() };
@@ -954,6 +955,9 @@ impl Opened {
                     });
                     sub.filter = scope.subscribed(&sub.collection, shape)?;
                 }
+                // The shape as it was sent, once the token's rules let it
+                // through (`Database::kinds_held`).
+                guard.kinds_held(&Statement::Select(sent), &[])?;
                 let reach = Reach::of(who, &sub, own, stored);
                 let digests = match (withheld, stored) {
                     (false, _) => Digests::Off,

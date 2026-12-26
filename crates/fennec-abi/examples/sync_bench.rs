@@ -60,7 +60,7 @@ fn measure(
     db.execute(&fennec_ql::parse_one(schema).unwrap()).unwrap();
     let mut s = Sync::start(
         &mut db,
-        r#"{"url":"http://s","seed":"00","shapes":[{"collection":"t","key":"key"}]}"#,
+        r#"{"url":"http://s","seed":"0123456789abcdef0123456789abcdef","shapes":[{"collection":"t","key":"key"}]}"#,
     )
     .unwrap();
     s.actions();

@@ -68,7 +68,8 @@ get articles near embed $1 exact limit 10
 <p><code>ef</code> raises the search beam for this query only, trading latency
 for recall. <code>exact</code> replaces the ANN walk with a full scan, which is
 how you verify recall against ground truth. A query that uses
-<code>near</code> gains a <code>_score</code> column. Over a
+<code>near</code> gains a <code>_score</code> column. Beside
+<code>exact</code>, <code>ef</code> is not read: there is no beam. Over a
 <code>sparse&lt;N&gt;</code> field <code>near</code> ranks by dot product and
 is exact already, so it takes no <code>ef</code> — see <a
 href="#sparse">Sparse vectors</a>.</p>

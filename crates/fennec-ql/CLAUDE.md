@@ -30,6 +30,16 @@ last taken: a new clause is a `Clause` with its word in `CLAUSES` and a
 place in the masks of the loops taking it, read by `Parser::clause`, never
 an `eat_kw` in a loop; a stored definition's text reads as it did
 (`crate::stored`).
+[A text is read as it says](../../docs/design/fennecql.md#read-as-it-says),
+or refused saying what to write, never as the nearest thing it holds: where
+a test stands a value alone is none (`Parser::condition`, never `expr` there),
+a key of `order` or `group` reads the row (`Parser::keyed`), `by` before a
+number names the list's item, a column's type is a type's words
+(`sqltypes::declared`), a letter after a `\` is JSON's escape and a
+pattern's `\%` none. New syntax
+taking a value where a test, a name or a unit may be meant owes its refusal
+and the nearest text that stays, in `tests/meant.rs`, and `crate::stored`'s
+reading of one stored before.
 
 **[No text that parsed reads as another statement, held in CI by canonical
 digest.](../../docs/design/fennecql.md#the-corpus)** `make fennecql-corpus`
@@ -67,7 +77,12 @@ list's first item.
 
 **[`limit`, `offset` and `top` take a parameter, read where the plan reads
 them](../../docs/design/fennecql.md#count-parameters)** (`Count::at`); a value is
-refused as its literal is (`Select::check_counts`). What a statement makes
+refused as its literal is (`Select::check_counts`). [A text's
+list](../../docs/design/fennecql.md#parameters-counted) holds a value for each
+place the text names and none besides, asked before any of it runs by each way
+in handed one, a new one too (`query::Params::held`); a batch's lines may share
+a list, and are asked `Params::found`, all of them before the first runs, by
+who runs the batch, never by an open block. What a statement makes
 for one row -- a `+`'s text, a marked text, a `set`'s copies of the row's
 own values -- [is at most 16 MiB](../../docs/design/crates.md#limits)
 (`query::MAX_MADE`), a tag 1 024 bytes, and over all its rows 256 MiB past
@@ -105,16 +120,24 @@ changes the store is told its dropped places (`Store::set_dropped`).
 name.](../../docs/design/fennecql.md#json-fields-and-paths)** A field name holds
 no dot, so a path is an `Expr::Field`; a list of numbers read with no
 schema is `f32`s, so `Database::exactly` must walk every place a statement
-holds a value.
+holds a value. [The order between kinds is a json field's
+alone](../../docs/design/indexes.md#between-kinds): a typed one under `<`
+beside a value or another field never of its kind is refused, once a
+statement, by each way a statement comes in (`Database::kinds_held`), of
+the statement as sent and once a token's rules let it through, never by the
+engine's entries, which the rules' own literals pass; a new way in owes its
+line, a function its row in `ANSWERS`, a new spelling of an order its word in
+fennec-http's `api::orders`.
 
 **[The shell runs a statement once nothing after it can go on with
 it](../../docs/design/fennecql.md#the-shell)** (`fennec_ql::reading`). A new
 statement form or lexer syntax owes a place in fennec-cli's `kind`, a mark in
 `Parser::cut` wherever the text's end decides a reading the parser
 backtracks over, `lexer::Unclosed` taught any new string, comment or
-bracket, and a line in `a_statement_written_over_lines_reads_as_one`'s
-corpus. A script runs to its end past what of it failed, and exits 1 for it
-(`Reader::failed`); a typed session exits 0.
+bracket, a line in `a_statement_written_over_lines_reads_as_one`'s
+corpus, and, one holding statements, its words in `body_of`: refused, its
+body's lines never run as statements. A script runs to its end past what of
+it failed, and exits 1 for it (`Reader::failed`); a typed session exits 0.
 
 **[A schema declared in code is checked at every open, in the
 engine.](../../docs/design/fennecql.md#declared-schemas)** `declared::plan`
@@ -128,7 +151,9 @@ text's authority.](../../docs/design/named-statements.md#what-is-built)**
 A definition is record kind 13 (`engine/stored.rs`), one write `writes_in`
 counts, alone or in a block (`Undo::Statements`), kept by every image,
 `Beside` and build, applied by a replica and passed over by `/_changes`.
-With the feature an open reads its text back (`fennec_ql::install`) and
+With the feature an open reads its text back (`fennec_ql::install`) by the
+reading its digest is of, as a text stored before 1.0's last look or as any
+now (`recorded_definition`), and
 holds its digest, the quick read's, running the text read as written
 (`stored_definition`), a float past its range read as it was stored, an
 infinity or 0, where every other text refuses it: every reader of a number

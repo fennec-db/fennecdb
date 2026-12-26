@@ -336,7 +336,7 @@ match are refused until you say what to do with <code>--cast</code>.</p>
 <tr><td><code>text</code> <code>varchar</code> <code>char</code> <code>clob</code></td><td><code>text</code></td></tr>
 <tr><td><code>blob</code> <code>bytea</code></td><td><code>bytes</code></td></tr>
 <tr><td><code>boolean</code></td><td><code>bool</code></td></tr>
-<tr><td><code>date</code> <code>datetime</code> <code>timestamp(tz)</code></td><td><code>timestamp</code></td></tr>
+<tr><td><code>date</code> <code>datetime</code> <code>timestamp(tz)</code></td><td><code>timestamp</code>; a SQLite text that is <a href="fennecql-schema.html#time">no time as written</a> stops the import, which names the text and the batch of rows it is in</td></tr>
 <tr><td><code>int[]</code> <code>float[]</code> <code>text[]</code></td><td><code>[int]</code> <code>[float]</code> <code>[text]</code></td></tr>
 <tr><td><code>vector(N)</code> <code>halfvec(N)</code></td><td><code>vector&lt;N&gt;</code> <code>vector&lt;N, f16&gt;</code></td></tr>
 <tr><td><code>sparsevec(N)</code></td><td><code>sparse&lt;N&gt;</code>, read in the same text form</td></tr>
@@ -377,6 +377,13 @@ sources.</p>
   <li><b>It is one condition.</b> A second <code>--where</code> is refused, as
     is anything after the condition — a <code>match</code>, a
     <code>limit</code>: join conditions with <code>and</code>.</li>
+  <li><b>It keeps the rows a <code>get</code> finds.</b> Each value is read as
+    its field will hold it: a time stored as text or as a number, or cast to
+    one, is a time (<code>created &gt; '2024-01-01'</code>), and a column
+    compared without case is compared so. A text that names no time, such as
+    <code>''</code> or PostgreSQL's <code>infinity</code>, is read as it is,
+    so <code>created != ''</code> leaves its row out; the import stops at a
+    row it keeps with one.</li>
   <li><b><code>--source-where</code></b> (PostgreSQL only) filters on the
     server in SQL, so skipped rows never travel; a second one is refused as a
     second <code>--where</code> is.</li>
@@ -720,7 +727,7 @@ import without it, <code>prefer</code> then plain text).
 backup</code>, <code>archive</code>, <code>restore</code> and <code>fennec
 mcp</code> with them (1876 KB). Those three figures are the
 <code>release</code> profile's on macOS arm64. As a release builds it, on
-the <code>cli</code> profile, <code>fennec</code> is 5787 KB on x86-64 Linux,
-and 3215 KB without its default features (<code>make small</code>), as CI
+the <code>cli</code> profile, <code>fennec</code> is 5863 KB on x86-64 Linux,
+and 3279 KB without its default features (<code>make small</code>), as CI
 measures them.</p>
 </details>

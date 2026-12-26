@@ -85,16 +85,22 @@ pub enum Tok {
     /// `"` was no token at all, so no text that lexed reads otherwise.
     /// Without named statements it is that error still. A `String`, as
     /// [`Tok::Ident`]'s: a list of keys made every token's copy and drop
-    /// an arm longer, the lexer's loop 0.9 KB. The last variant, so no
-    /// other token's discriminant moves.
+    /// an arm longer, the lexer's loop 0.9 KB. Last but the one after it,
+    /// so no other token's discriminant moves.
     #[cfg(feature = "statements")]
     Keys(String),
+    /// `o.*`, every column of the table a JOIN's `o` names, which a list
+    /// alone takes (`Parser::select_list`): no path, so nothing that takes
+    /// one takes it. It was the path of a key `*`: a list's `j.*` a column
+    /// of nulls, a document's `{j.*: 0}` a member `*`. A stored definition's
+    /// text reads as it did (`crate::stored`).
+    Every(String),
 }
 
 impl Tok {
     pub fn describe(&self) -> String {
         match self {
-            Tok::Ident(s) => format!("`{s}`"),
+            Tok::Ident(s) | Tok::Every(s) => format!("`{s}`"),
             Tok::Str(s) => format!("\"{s}\""),
             Tok::Single(s) => format!("'{s}'"),
             Tok::Int(i) => i.to_string(),
@@ -332,6 +338,107 @@ fn unlexed(
         .unwrap_or_default();
     Err(Error::Query(format!(
         "position {start}: unexpected character `{other}`"
+    )))
+}
+
+/// `why` said at byte `i` of the text, `chars` the characters before the
+/// byte `counted`: the refusal of what a token holds, or of what is none,
+/// where the lexer stands past its last count. Out of the lexer's loop, as
+/// each refusal's words are.
+#[cold]
+#[inline(never)]
+fn refused(src: &str, chars: usize, counted: usize, i: usize, why: &str) -> Error {
+    let past = src.get(counted..i).unwrap_or_default().chars().count();
+    // Two counts of the characters the text holds.
+    #[allow(clippy::arithmetic_side_effects)]
+    let at = chars + past;
+    Error::Query(format!("position {at}: {why}"))
+}
+
+/// Whether the `#` that `rest` starts with begins one of PostgreSQL's
+/// operators over json, and no comment: `#>`, `#>>`, and `#-`, which takes a
+/// member out, before the path that names it on its line -- a text, a
+/// parameter or an `array[..]`. `#-----` and `#- a note` stay comments.
+pub fn json_operator(rest: &str) -> bool {
+    match rest.as_bytes() {
+        [_, b'>', ..] => true,
+        [_, b'-', past @ ..] => {
+            let blank = past.iter().take_while(|b| matches!(b, b' ' | b'\t'));
+            match past.get(blank.count()..).unwrap_or_default() {
+                [b'\'' | b'"' | b'$', ..] => true,
+                path => (path.get(..6)).is_some_and(|w| w.eq_ignore_ascii_case(b"array[")),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The letter, the digit or `like`'s `%` or `_` after a `\` at byte `i`, none
+/// of `\n`, `\t`, `\r` and `\0`: the character it says, and how many bytes
+/// from it on it takes. JSON's `\b`, `\f` and `\u00e9` are JSON's, by the one
+/// reading of a `\u` ([`fennec_core::json::unicode_escape`]); every other was
+/// read as the letter, its `\` dropped -- what `json.dumps` wrote for `café`
+/// stored as `cafu00e9`, `'C:\Users'` as `C:Users` -- and is refused, `\\`
+/// naming the `\` itself. So are `\%` and `\_`, PostgreSQL's in a pattern,
+/// where `like '50\%'` took `500 euros`. Any other mark after one stays the
+/// mark (`\/`). A stored definition's text reads as it did
+/// (`crate::stored`).
+#[cold]
+#[inline(never)]
+fn escape(src: &str, chars: usize, counted: usize, i: usize, e: char) -> Result<(char, usize)> {
+    let own = e.len_utf8();
+    let read = match e {
+        _ if crate::stored() => Some((e, 0)),
+        'b' => Some(('\u{8}', 0)),
+        'f' => Some(('\u{c}', 0)),
+        // Past the `u` at `i`, inside the text.
+        #[allow(clippy::arithmetic_side_effects)]
+        'u' => fennec_core::json::unicode_escape(src.as_bytes().get(i + own..).unwrap_or_default()),
+        _ => None,
+    };
+    match read {
+        // The letter, and at most the 10 bytes `unicode_escape` read past it.
+        #[allow(clippy::arithmetic_side_effects)]
+        Some((c, past)) => Ok((c, own + past)),
+        None => {
+            // As the text holds it: a `char` formatted was 274 bytes of the
+            // browser module for this alone.
+            let e = (src.get(i..).and_then(|t| t.get(..own))).unwrap_or_default();
+            let hint = match e {
+                "%" | "_" => UNESCAPED,
+                _ => "",
+            };
+            let why = format!("unknown escape `\\{e}`: a backslash itself is written `\\\\`{hint}");
+            // Back over the `\` before it.
+            Err(refused(src, chars, counted, i.saturating_sub(1), &why))
+        }
+    }
+}
+
+/// What a `\%` or a `\_` is told beside: how a pattern says the mark itself.
+const UNESCAPED: &str = ", and a pattern has no escape but the one it names: `like '50!%' escape \
+                         '!'`, or `~ '50%'`, which finds a text as it is";
+
+/// A date with no quotes, the ten bytes from `s`, at the character `at`:
+/// refused. `2026-01-01` was a number and two subtractions, 2024 stored as
+/// two seconds into 1970; `2026 - 1 - 1` is the subtraction it says. Asked
+/// where a number ends at a `-`; a stored definition's text reads as it did
+/// (`crate::stored`).
+#[cold]
+#[inline(never)]
+fn unquoted(src: &str, s: usize, at: usize) -> Result<()> {
+    let rest = src.get(s..).unwrap_or_default();
+    let date = rest.get(..10).unwrap_or_default();
+    let shaped = !date.is_empty()
+        && date.bytes().enumerate().all(|(k, c)| match k {
+            4 | 7 => c == b'-',
+            _ => c.is_ascii_digit(),
+        });
+    if !shaped || rest.as_bytes().get(10).is_some_and(u8::is_ascii_digit) || crate::stored() {
+        return Ok(());
+    }
+    Err(Error::Query(format!(
+        "position {at}: `{date}` is a subtraction here: a date is written in quotes, '{date}'"
     )))
 }
 
@@ -645,10 +752,12 @@ pub(crate) const UNTERMINATED: &str = "unterminated string";
 /// last line, where reading it at each was the text lexed and parsed
 /// 10 000 times.
 ///
-/// It is the lexer's reading but for one text the lexer refuses anyway: a
+/// It is the lexer's reading but for two texts the lexer refuses anyway: a
 /// number whose exponent's sign is followed by a `-` (`1e--2`), where it
-/// sees a comment the lexer does not reach. `the_gate_reads_as_the_lexer`
-/// holds it to the lexer over generated texts.
+/// sees a comment the lexer does not reach, and one holding PostgreSQL's
+/// `#>` or `#-`, read on past where the lexer stops (`#- array[..]` as the
+/// comment it is but for its word). `the_gate_reads_as_the_lexer` holds it to
+/// the lexer over generated texts.
 #[derive(Clone, Debug, Default)]
 pub struct Unclosed {
     /// Brackets opened and not closed: `(`, `[` and `{`.
@@ -662,11 +771,12 @@ pub struct Unclosed {
     /// Outside a string and a comment, the byte before was a `-`: one more
     /// starts a comment.
     dash: bool,
-    /// The byte before was a `<`: a `#` after it may be pgvector's `<#>`.
-    lt: bool,
-    /// The bytes before were `<#`: a `>` makes them `<#>`, an operator,
-    /// anything else a `<` and a comment.
-    lt_hash: bool,
+    /// 1 where the byte before was a `#`: a `>` after it makes no comment of
+    /// it -- pgvector's `<#>`, or PostgreSQL's `#>`, which the lexer refuses
+    /// -- and anything else is the comment's but a `-`. 2 past that and the
+    /// blanks after it: a quote or a `$` is the path of PostgreSQL's `#-`
+    /// ([`json_operator`]), and anything else the comment's.
+    hash: u8,
     /// The byte before ends a name -- a letter, a digit, `_`, a byte of a
     /// character outside ASCII -- or a quoted key: a `.` after it may lead
     /// a path's quoted key.
@@ -705,14 +815,19 @@ impl Unclosed {
                 }
                 continue;
             }
-            if std::mem::take(&mut self.lt_hash) {
-                if b != b'>' {
-                    self.comment = b != b'\n';
+            match (std::mem::take(&mut self.hash), b) {
+                (0, _) | (2, b'"' | b'\'' | b'$') => {}
+                (1, b'>') => continue,
+                (1, b'-') | (2, b' ' | b'\t') => {
+                    self.hash = 2;
+                    continue;
                 }
-                continue;
+                _ => {
+                    self.comment = b != b'\n';
+                    continue;
+                }
             }
             let dash = std::mem::take(&mut self.dash);
-            let lt = std::mem::replace(&mut self.lt, b == b'<');
             let name = std::mem::replace(
                 &mut self.name,
                 b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80,
@@ -721,8 +836,7 @@ impl Unclosed {
             match b {
                 b'"' if dot => self.quote = KEY,
                 b'"' | b'\'' => self.quote = b,
-                b'#' if lt => self.lt_hash = true,
-                b'#' => self.comment = true,
+                b'#' => self.hash = 1,
                 b'-' => match dash {
                     true => self.comment = true,
                     false => self.dash = true,
@@ -744,6 +858,13 @@ impl Unclosed {
     /// open.
     pub fn is_open(&self) -> bool {
         self.quote != 0 || self.depth > 0
+    }
+
+    /// Whether a word fed next stands outside every string, bracket and
+    /// comment: past a `#` none does, a comment's or an operator's.
+    #[cfg(feature = "statements")]
+    pub(crate) fn is_outside(&self) -> bool {
+        !self.is_open() && !self.comment && self.hash == 0
     }
 }
 
@@ -1160,6 +1281,11 @@ fn lex_with(
         }
         // comment: -- to end of line, # is accepted too
         if c == '#' || (c == '-' && after_is(b, i, b'-')) {
+            // PostgreSQL's `j #> '{k}'`, `#>>` and `#-`: a comment, they left
+            // `del docs where j`, every row.
+            if c == '#' && json_operator(src.get(i..).unwrap_or_default()) && !crate::stored() {
+                return Err(refused(src, chars, counted, i, crate::parser::JSON_PATH));
+            }
             while i < b.len() && b[i] != b'\n' {
                 // Under the length the loop's test holds it to.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -1502,15 +1628,21 @@ fn lex_with(
                         {
                             i += 1;
                         }
-                        let (e, elen) = at(i);
+                        let (e, mut elen) = at(i);
                         s.push(match e {
                             'n' => '\n',
                             't' => '\t',
                             'r' => '\r',
                             '0' => '\0',
+                            e if e.is_alphanumeric() || matches!(e, '%' | '_') => {
+                                let read = escape(src, chars, counted, i, e)?;
+                                elen = read.1;
+                                read.0
+                            }
                             other => other,
                         });
-                        // Past the character `at` read.
+                        // Past the character `at` read, or what `escape` read
+                        // from it on.
                         #[allow(clippy::arithmetic_side_effects)]
                         {
                             i += elen;
@@ -1571,6 +1703,9 @@ fn lex_with(
                         i += 1;
                     }
                 }
+                if next_is(i, b'-') {
+                    unquoted(src, s, start)?;
+                }
                 if next_is(i, b'.') && digit_after(b, i) {
                     is_float = true;
                     // Past the dot `next_is` found.
@@ -1626,7 +1761,7 @@ fn lex_with(
                     })?)
                 }
             }
-            c if c.is_alphabetic() || c == '_' => {
+            c if c.is_alphabetic() || c == '_' => 'name: {
                 let s = i;
                 // Past the character the arm matched at `i`.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -1656,13 +1791,18 @@ fn lex_with(
                         Some(b'.') if i + 1 < b.len() => at(i + 1).0,
                         _ => break,
                     };
-                    // SQL's `o.*`, every column of the table `o` names: a
-                    // dot before a `*` was no token at all.
+                    // SQL's `o.*`, every column of the table `o` names, a
+                    // token of its own, made here so that a name pays
+                    // nothing for it: a dot before a `*` was no token at all.
                     if next == '*' {
                         // Past the dot and the `*` after it.
                         #[allow(clippy::arithmetic_side_effects)]
                         {
                             i += 2;
+                        }
+                        if !crate::stored() {
+                            let every = src.get(s..i).unwrap_or_default();
+                            break 'name Tok::Every(every.to_string());
                         }
                         break;
                     }
@@ -1953,6 +2093,19 @@ mod tests {
             }
             // comment: -- to end of line, # is accepted too
             if c == '#' || (c == '-' && i + 1 < b.len() && b[i + 1] == '-') {
+                // PostgreSQL's `#>`, `#>>` and `#-` before a path, refused
+                // since a comment lost what followed one.
+                let line: String = b[i..].iter().take_while(|c| **c != '\n').collect();
+                let path = line
+                    .strip_prefix("#-")
+                    .map(|p| p.trim_start_matches([' ', '\t']));
+                let deletes = path.is_some_and(|p| {
+                    p.starts_with(['\'', '"', '$']) || p.to_lowercase().starts_with("array[")
+                });
+                if deletes || line.starts_with("#>") {
+                    let why = crate::parser::JSON_PATH;
+                    return Err(Error::Query(format!("position {i}: {why}")));
+                }
                 while i < b.len() && b[i] != '\n' {
                     i += 1;
                 }
@@ -2121,11 +2274,48 @@ mod tests {
                         }
                         if b[i] == '\\' && i + 1 < b.len() {
                             i += 1;
+                            // JSON's escapes, and any other letter or digit
+                            // refused, since `\u00e9` was read as `u00e9`.
+                            let four = |k: usize| {
+                                let hex: String = b.get(k..k + 4)?.iter().collect();
+                                let digits = hex.bytes().all(|c| c.is_ascii_hexdigit());
+                                digits.then(|| u32::from_str_radix(&hex, 16).unwrap())
+                            };
+                            let hint = match b[i] {
+                                '%' | '_' => UNESCAPED,
+                                _ => "",
+                            };
+                            let unknown = Err(Error::Query(format!(
+                                "position {}: unknown escape `\\{}`: a backslash itself is written \
+                                 `\\\\`{hint}",
+                                i - 1,
+                                b[i]
+                            )));
                             s.push(match b[i] {
                                 'n' => '\n',
                                 't' => '\t',
                                 'r' => '\r',
                                 '0' => '\0',
+                                'b' => '\u{8}',
+                                'f' => '\u{c}',
+                                'u' => {
+                                    let Some(mut code) = four(i + 1) else {
+                                        return unknown;
+                                    };
+                                    i += 4;
+                                    let next = (b.get(i + 1), b.get(i + 2));
+                                    if (0xD800..0xDC00).contains(&code)
+                                        && next == (Some(&'\\'), Some(&'u'))
+                                    {
+                                        if let Some(low @ 0xDC00..=0xDFFF) = four(i + 3) {
+                                            code = 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00;
+                                            i += 6;
+                                        }
+                                    }
+                                    char::from_u32(code).unwrap_or('\u{FFFD}')
+                                }
+                                other if other.is_alphanumeric() => return unknown,
+                                '%' | '_' => return unknown,
                                 other => other,
                             });
                             i += 1;
@@ -2158,6 +2348,20 @@ mod tests {
                     let mut is_float = false;
                     while i < b.len() && (b[i].is_ascii_digit() || b[i] == '_') {
                         i += 1;
+                    }
+                    // A date with no quotes, refused since it read as two
+                    // subtractions.
+                    let date: String = b[s..].iter().take(11).collect();
+                    let shape: String = date
+                        .chars()
+                        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+                        .collect();
+                    if shape.starts_with("0000-00-00") && shape != "0000-00-000" {
+                        let date = &date[..10];
+                        return Err(Error::Query(format!(
+                            "position {s}: `{date}` is a subtraction here: a date is written in \
+                             quotes, '{date}'"
+                        )));
                     }
                     if i < b.len() && b[i] == '.' && i + 1 < b.len() && b[i + 1].is_ascii_digit() {
                         is_float = true;
@@ -2270,7 +2474,13 @@ mod tests {
                             continue;
                         }
                     }
-                    Tok::Ident(b[s..i].iter().collect())
+                    // `j.*`, a token of its own since a path of it was read
+                    // as a key `*`.
+                    let name: String = b[s..i].iter().collect();
+                    match name.ends_with('*') {
+                        true => Tok::Every(name),
+                        false => Tok::Ident(name),
+                    }
                 }
                 other => {
                     return Err(Error::Query(format!(
@@ -2358,6 +2568,28 @@ mod tests {
             "\"a\\\"b\"",
             "'x\\n'",
             "\"ü\\ğ\"",
+            "'\\u00e9'",
+            "\"\\ud83d\\ude00\"",
+            "'\\ud83d\\u0041'",
+            "'\\ude00\\ud83d'",
+            "'\\u00g0'",
+            "'\\u12'",
+            "'\\b\\f\\/'",
+            "'50\\%'",
+            "\"a\\_\"",
+            "'\\1'",
+            "'ü\\d'",
+            "#>",
+            "#>>",
+            "#-",
+            "#- 'a'",
+            "#-$1",
+            "#-\t Array[",
+            "#- a",
+            "2026-01-01",
+            "2026-1-1",
+            "2026",
+            "-01",
             "\"unterminated",
             "'",
             "\\",
@@ -2458,6 +2690,10 @@ mod tests {
             ">",
             "<#>",
             "<#",
+            "#>",
+            "#-",
+            "#- \t",
+            "$",
             "<->",
             // A quoted key, after a name's dot, and a dot after anything.
             ".",

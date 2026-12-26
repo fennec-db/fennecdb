@@ -144,18 +144,105 @@ fn types_follow_the_field_and_overflow_is_refused() {
     // Text and a number: a type error.
     let e = run(&mut db, "set hits {n: s + 1} where id = 1").unwrap_err();
     assert!(matches!(e, Error::Type(_)), "{e}");
-    // Over no rows, no error: it comes at the first row, as before.
+    // Over no rows, no error for what a row's values would make: it comes at
+    // the first row.
     assert_eq!(
         affected(run(&mut db, "set hits {n: s + 1} where id = 99")),
         0
     );
+}
+
+/// What is the same on every row is refused over none too, before a row is
+/// looked for: `{n: "x"}` and a function there is none of answered that no
+/// row was written, until one was.
+#[test]
+fn a_set_no_row_could_take_is_refused_over_none() {
+    let mut db = counters();
+    let seq = db.change_seq();
+    for (set, why) in [
+        (r#"{n: "x"}"#, "field `n`: expected int, found text"),
+        ("{n: 1 / 0}", "division by zero"),
+        ("{s: 'a', n: n + 1 / 0}", "division by zero"),
+        ("{n: grater(n, 1)}", "unknown function `grater`"),
+        ("{n: grater(1)}", "unknown function `grater`"),
+        ("{n: 1 + abs(n)}", "unknown function `abs`"),
+        (
+            "{s: lower(s, s)}",
+            "function `lower` expects 1-1 argument(s), got 2",
+        ),
+        (
+            "{n: case when grater(n) then 1 else 2 end}",
+            "unknown function `grater`",
+        ),
+        ("{n: $1}", "parameter $1 is not bound"),
+        ("{n: coalesce(n, $1)}", "parameter $1 is not bound"),
+    ] {
+        for rows in ["", " where id = 99"] {
+            let sql = format!("set hits {set}{rows}");
+            let e = run(&mut db, &sql).unwrap_err().to_string();
+            assert!(e.contains(why), "{sql}: {e}");
+        }
+    }
+    assert_eq!(db.change_seq(), seq);
+    // SQL's `like` and `case` are the engine's own, and what a function is
+    // handed is each row's.
+    let sql = "set hits {s: case when s like 'a%' then lower(s + 'X') else s end, \
+               n: greatest(n, id, 1 + 1)}";
+    assert_eq!(affected(run(&mut db, sql)), 2);
     assert_eq!(
-        affected(run(&mut db, r#"set hits {n: "x"} where id = 99"#)),
-        0
+        one(&db, "get hits select s where id = 1"),
+        Value::Text("ax".into())
     );
-    // A field the collection has not: refused by name, as before.
-    let e = run(&mut db, "set hits {nope: n + 1} where id = 1").unwrap_err();
-    assert!(matches!(e, Error::NotFound(_)), "{e}");
+    assert_eq!(one(&db, "get hits select n where id = 2"), Value::Int(2));
+}
+
+/// A name a `set` writes, or one its value reads, that the collection does
+/// not have is refused before a row is read, over no rows too: read as
+/// null, `{s: wx}` -- a text whose quotes were forgotten, a field misspelt
+/// -- wrote null over every `s` and answered how many.
+#[test]
+fn a_set_naming_no_field_is_refused_before_a_row_is_read() {
+    let mut db = counters();
+    let seq = db.change_seq();
+    let path = "reads into a json field, and a field is named bare";
+    let quoted =
+        |f: &str| format!("field `{f}` in collection `hits`: a text goes in quotes, `'{f}'`");
+    for (set, why) in [
+        ("{s: wx}", quoted("wx")),
+        ("{s: s + sfx}", quoted("sfx")),
+        ("{n: coalesce(wx, 5)}", quoted("wx")),
+        ("{n: case when id > 0 then n else wx end}", quoted("wx")),
+        (
+            "{n: _id}",
+            "field `_id` in collection `hits`: a row's id is `id`".into(),
+        ),
+        ("{n: hits.n}", format!("field `hits`: `hits.n` {path}")),
+        ("{n: new.n}", format!("field `new`: `new.n` {path}")),
+        (
+            "{n: 2, zz: 1}",
+            "field `zz` in collection `hits`".to_string(),
+        ),
+        (
+            "{zz: 1 / 0, n: 2}",
+            "field `zz` in collection `hits`".into(),
+        ),
+        ("{zz.a: 1}", format!("field `zz`: `zz.a` {path}")),
+    ] {
+        for rows in ["", " where id = 1", " where id = 99", " order n limit 1"] {
+            let sql = format!("set hits {set}{rows}");
+            let e = run(&mut db, &sql).unwrap_err();
+            assert_eq!(e, Error::NotFound(why.clone()), "{sql}");
+        }
+    }
+    assert_eq!(db.change_seq(), seq);
+    // The row's own id, and a path into a json field leading nowhere, null
+    // as it is wherever one is read.
+    run(&mut db, "set hits {n: id + coalesce(j.a.b, 40), s: j.a}").unwrap();
+    assert_eq!(one(&db, "get hits select n where id = 2"), Value::Int(42));
+    assert_eq!(one(&db, "get hits select s where id = 1"), Value::Null);
+    // A filter's name is asked at the first row it reads, as it was.
+    let nowhere = "set hits {n: 1} where id = 99 and zz = 1";
+    assert_eq!(affected(run(&mut db, nowhere)), 0);
 }
 
 /// `+` joins two texts, in a put's values, a `set` and a filter: a

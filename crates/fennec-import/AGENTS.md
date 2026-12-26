@@ -11,7 +11,9 @@ Every write is a put or delete by id but the copy's, which inserts, as a
 plain import's does: an id met twice stops it, never a row written over
 another (`load::repeated`). An option that would be passed over is refused
 (`args::option`, `map::typed_once`), in the names its reader has for the
-flags (`args::follow_flags`, `Options::follows`). What the file alone refuses
+flags (`args::follow_flags`, `Options::follows`), and a `--where` keeps the
+rows a `get` finds by it, reading each value as its field will hold it
+(`load::ImportedRow`), never as the source gave it. What the file alone refuses
 comes before a slot is made (`follow::fits`), and an end no later start gets
 past names the slot it leaves (`follow::holding`). The mirror is a `fennec-server` thread,
 its collections' only writer. A follower that stops cleanly ends its
