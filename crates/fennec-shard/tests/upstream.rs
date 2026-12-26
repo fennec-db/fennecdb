@@ -773,8 +773,13 @@ fn a_node_answering_an_admin_call_with_no_length_is_a_502_and_the_router_goes_on
 /// here does until the router lets go of it, and an event cut across two
 /// chunks was no JSON. A stream comes through an event at a time, as it is
 /// sent, and ends at its last chunk; a `HEAD`'s answer and a 304 at their
-/// head; one cut before its last chunk ends where it was cut. A coding the
-/// router does not take off is a 502 in words, `identity` none.
+/// head; one cut before its last chunk ends where it was cut, counted as a
+/// node that broke off. A coding the router does not take off is a 502 in
+/// words, `identity` none. What else such a proxy does to an answer: a
+/// length left beside the chunks, which go before it; a `100` and a `103`
+/// ahead of the answer, which are none; and the length taken off a 204,
+/// which has no body all the same -- a tenant's delete, done, was told as
+/// one the node had not answered, and the directory placed it still.
 #[test]
 fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
     fennec_http::audit::set_delay(0);
@@ -787,7 +792,8 @@ fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
         for c in l.incoming() {
             let Ok(mut c) = c else { continue };
             let gone = Arc::clone(&gone);
-            std::thread::spawn(move || {
+            // One request after another, as the proxy keeps its connections.
+            std::thread::spawn(move || loop {
                 let mut asked = Vec::new();
                 let mut buf = [0u8; 4096];
                 while !asked.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -821,6 +827,16 @@ fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
                         head("application/json", "gzip, chunked") + "0\r\n\r\n"
                     }
                     "/t/acme/_schema" => head("application/json", "identity") + "{}",
+                    "/t/acme/notes/2" => {
+                        head("application/json", "chunked\r\nContent-Length: 5")
+                            + "a\r\n[{\"id\":2}]\r\n0\r\n\r\n"
+                    }
+                    "/t/acme/_openapi.json" => "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early \
+                         Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+                        .to_string(),
+                    _ if asked.starts_with("DELETE ") => {
+                        "HTTP/1.1 204 No Content\r\nServer: Caddy\r\n\r\n".to_string()
+                    }
                     "/t/acme/notes/1" => {
                         head("application/json", "chunked").replace("200 OK", "304 Not Modified")
                     }
@@ -835,11 +851,9 @@ fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
                     }
                     _ => head("application/json", "chunked") + "a\r\n[{\"id\":1}]\r\n0\r\n\r\n",
                 };
-                let _ = c.write_all(answer.as_bytes());
-                if answer.contains("identity") {
+                if c.write_all(answer.as_bytes()).is_err() || answer.contains("identity") {
                     return;
                 }
-                while let Ok(1..) = c.read(&mut buf) {}
             });
         }
     });
@@ -849,8 +863,9 @@ fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
         token: "adm".to_string().into(),
         ..Node::default()
     };
-    d.set_node("n1", node).unwrap();
-    d.place("acme", "n1", State::Active).unwrap();
+    // A name no other test of this binary counts errors of.
+    d.set_node("meshed", node).unwrap();
+    d.place("acme", "meshed", State::Active).unwrap();
     let router = Router::new(
         d,
         Config {
@@ -864,26 +879,46 @@ fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
     std::thread::spawn(move || {
         let _ = router.serve_on(listener);
     });
+    let errors = || {
+        let said = call(&front, "GET", "/_metrics", "", "").2;
+        let of = "fennec_router_upstream_errors_total{node=\"meshed\"} ";
+        (said.lines().find_map(|l| l.strip_prefix(of))).map_or(0, |n| n.parse::<u32>().unwrap())
+    };
     let get = r#"{"query":"get notes"}"#;
     let (status, head, body) = call(&front, "POST", "/t/acme/query", get, "");
     assert_eq!((status, body.as_str()), (200, r#"[{"id":1}]"#), "{head}");
+    let (status, head, body) = call(&front, "GET", "/t/acme/notes/2", "", "");
+    assert_eq!((status, body.as_str()), (200, r#"[{"id":2}]"#), "{head}");
+    assert!(
+        !head.to_ascii_lowercase().contains("content-length"),
+        "{head}"
+    );
+    let (status, head, body) = call(&front, "GET", "/t/acme/_openapi.json", "", "");
+    assert_eq!((status, body.as_str()), (200, "{}"), "{head}");
+    assert!(!head.contains("Link:"), "{head}");
     let (status, _, body) = call(&front, "GET", "/t/acme/_schema", "", "");
     assert_eq!((status, body.as_str()), (200, "{}"));
     let (status, head, body) = call(&front, "GET", "/t/acme/notes/1", "", "");
     assert_eq!((status, body.as_str()), (304, ""), "{head}");
     assert!(
-        !head.to_ascii_lowercase().contains("transfer-encoding")
-            && head.contains("Connection: close"),
+        !head.to_ascii_lowercase().contains("transfer-encoding"),
         "{head}"
     );
     let (status, head, body) = call(&front, "HEAD", "/t/acme/notes", "", "");
     assert_eq!((status, body.as_str()), (200, ""), "{head}");
+    assert_eq!(errors(), 0);
     let (status, _, body) = call(&front, "GET", "/t/acme/_info", "", "");
     assert_eq!((status, body.as_str()), (200, r#"{"a":1, "#));
+    // Counted once the client has read its end.
+    let counted = Instant::now() + Duration::from_secs(10);
+    while errors() != 1 {
+        assert!(Instant::now() < counted, "{} errors", errors());
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let (status, _, body) = call(&front, "GET", "/t/acme/collections", "", "");
     assert_eq!(status, 502, "{body}");
     assert!(
-        body.contains(r#"node `n1` answered in the transfer coding \"gzip, chunked\""#)
+        body.contains(r#"node `meshed` answered in the transfer coding \"gzip, chunked\""#)
             && body.contains("may have run"),
         "{body}"
     );
@@ -906,4 +941,9 @@ fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
     s.read_to_string(&mut got).unwrap();
     let (_, events) = got.split_once("\r\n\r\n").unwrap();
     assert_eq!(events, format!("{half}d\":2}}\n\n"));
+
+    let r = call(&front, "DELETE", "/_shard/tenants/acme", "", "");
+    assert_eq!(r.0, 204, "{}{}", r.1, r.2);
+    let r = call(&front, "GET", "/_shard/tenants/acme", "", "");
+    assert_eq!(r.0, 404, "{}", r.2);
 }

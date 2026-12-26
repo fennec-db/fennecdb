@@ -3638,15 +3638,18 @@ pub fn past_head<R: BufRead>(mut r: R, who: &'static str) -> io::Result<Body<R>>
         return Ok(r);
     }
     let most = match (head.length, head.chunked) {
-        (Some(n), _) => n.min(64 << 10),
-        (None, true) => 64 << 10,
+        (_, true) => 64 << 10,
+        (Some(n), false) => n.min(64 << 10),
         (None, false) => 0,
     };
     let mut body = Vec::new();
     while body.len() < most {
-        let got = r.fill_buf()?;
+        let got = match r.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            got => got?,
+        };
         if got.is_empty() {
-            if head.length.is_some() {
+            if !head.chunked {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
             break;
@@ -5439,8 +5442,19 @@ pub(crate) fn read_head(r: &mut impl BufRead) -> io::Result<Head> {
                 head.length = v.parse().ok();
             } else if k.eq_ignore_ascii_case("fennec-seq") {
                 head.seq = v.parse().ok();
-            } else if k.eq_ignore_ascii_case("transfer-encoding") {
-                head.chunked = v.eq_ignore_ascii_case("chunked");
+            } else if k.eq_ignore_ascii_case("transfer-encoding")
+                && !v.eq_ignore_ascii_case("identity")
+            {
+                // Read as a message, a coding of another kind was "of a
+                // kind none is sent of".
+                if head.chunked || !v.eq_ignore_ascii_case("chunked") {
+                    return Err(io::Error::other(format!(
+                        "an answer in the transfer coding {}, where chunked alone is read: a \
+                         proxy wrote it again",
+                        peer_words(v.as_bytes())
+                    )));
+                }
+                head.chunked = true;
             }
         }
     }
@@ -7053,6 +7067,40 @@ mod tests {
         );
         // Short and plain, a peer's words are themselves, quoted.
         assert_eq!(peer_words(b"invalid token"), r#""invalid token""#);
+    }
+
+    /// Chunks are read, and any other transfer coding is named: read as a
+    /// message, `gzip, chunked` was "of a kind none is sent of". A length
+    /// beside the chunks says nothing, `identity` is no coding, and a
+    /// refusal's words come out of its chunks whole.
+    #[test]
+    fn a_coding_no_reader_takes_off_is_named() {
+        let head = |fields: &str| {
+            let wire = format!("HTTP/1.1 200 OK\r\n{fields}\r\n5\r\nhello\r\n0\r\n\r\n");
+            let mut body = Vec::new();
+            past_head(wire.as_bytes(), "the primary")
+                .and_then(|mut r| r.read_to_end(&mut body))
+                .map(|_| String::from_utf8(body).unwrap())
+                .map_err(|e| e.to_string())
+        };
+        let chunked = "Transfer-Encoding: Chunked\r\n";
+        assert_eq!(head(chunked).unwrap(), "hello");
+        let both = format!("Content-Length: 3\r\n{chunked}");
+        assert_eq!(head(&both).unwrap(), "hello");
+        let as_it_is = head("Transfer-Encoding: identity\r\n").unwrap();
+        assert_eq!(as_it_is, "5\r\nhello\r\n0\r\n\r\n");
+        for (fields, named) in [
+            ("Transfer-Encoding: gzip, chunked\r\n", r#""gzip, chunked""#),
+            ("Transfer-Encoding: gzip\r\n", r#""gzip""#),
+            (&chunked.repeat(2), r#""Chunked""#),
+        ] {
+            let e = head(fields).unwrap_err();
+            assert!(e.contains(&format!("the transfer coding {named}")), "{e}");
+        }
+        let refusal = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 3\r\nTransfer-Encoding: \
+                        chunked\r\n\r\n4\r\nnot \r\n5\r\nyours\r\n0\r\n\r\n";
+        let e = (past_head(&refusal[..], "the primary").map(|_| ())).unwrap_err();
+        assert_eq!(e.to_string(), r#"the primary answered 403: "not yours""#);
     }
 
     /// A stream's answer as a primary writes one: its head, a hello at

@@ -3709,10 +3709,10 @@ impl Router {
         let written = out.write_all(head.as_bytes());
         metrics::timed(tenant_route(req), arrived.elapsed());
         fennec_http::trace::end(status);
-        // A `HEAD`'s answer, a 204's and a 304's end with their head,
-        // whatever it says of a body (RFC 9112 §6.3): a proxy keeps the
-        // connection it came on open behind it.
-        if written.is_err() || head_only || matches!(status, 204 | 304) {
+        // A `HEAD`'s answer ends with its head, whatever that says of a
+        // body (RFC 9112 §6.3): a proxy keeps the connection it came on
+        // open behind it.
+        if written.is_err() || head_only {
             return false;
         }
         let _ = out.set_read_timeout(None);
@@ -3724,6 +3724,14 @@ impl Router {
         // `close_notify` after, so the client reads the stream as cut
         // short, as it is, where the node's own end is sent as one.
         if !matches!(relayed, Ok(upstream::Relayed::Ended)) {
+            // Ended before its last chunk, or in chunks that are none:
+            // counted, for a plain client is told by nothing but its end.
+            if (relayed.as_ref().err()).is_some_and(|e| {
+                use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+                matches!(e.kind(), InvalidData | UnexpectedEof)
+            }) {
+                metrics::unreachable(node);
+            }
             out.cut();
         }
         false
@@ -8578,6 +8586,9 @@ fn hop_by_hop(name: &str) -> bool {
         "proxy-authorization",
         "proxy-authenticate",
         "content-length",
+        // Asks for a `100` before the body, which goes with its head here: a
+        // proxy in front of the node answered it all the same.
+        "expect",
     ]
     .iter()
     .any(|h| name.eq_ignore_ascii_case(h))

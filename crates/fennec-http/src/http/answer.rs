@@ -19,11 +19,12 @@
 //! named once and never in HTTP/1.0, a chunk's size its hex digits and
 //! nothing but extensions after them, every line of the chunks' framing
 //! ending in CRLF, trailers fields, and a chunked body's extensions and
-//! trailers held to one budget, [`MAX_HEAD`] -- a body of one-byte chunks
-//! each carrying a kilobyte of extension would have read a thousand times
-//! its bound off the wire, and the time a request is given grows with what
-//! it reads (Go's CVE-2023-39326, which the server's reader holds too). The
-//! head keeps RFC 9112's leniency of a bare LF ending a line.
+//! trailers held to one budget, [`MAX_HEAD`] past the data they stand
+//! beside -- a body of one-byte chunks each carrying a kilobyte of
+//! extension would have read a thousand times its bound off the wire, and
+//! the time a request is given grows with what it reads (Go's
+//! CVE-2023-39326, which the server's reader holds too). The head keeps
+//! RFC 9112's leniency of a bare LF ending a line.
 
 #![deny(clippy::arithmetic_side_effects)]
 
@@ -112,7 +113,13 @@ fn line<R: BufRead>(
     out.clear();
     let mut taken: usize = 0;
     loop {
-        let available = r.fill_buf()?;
+        // A signal's handler ends a wait, a stopped process's going on one
+        // under a socket's timeout on Linux: said as the read's error, what
+        // of the line was read would be lost with it.
+        let available = match r.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            got => got?,
+        };
         if available.is_empty() {
             return Err(cut(who, "its answer"));
         }
@@ -316,7 +323,10 @@ pub fn framing(head: &Head, bodiless: bool, who: &str) -> io::Result<Framing> {
 /// `n` bytes of `r` into `out`.
 fn copy<R: BufRead>(r: &mut R, mut n: u64, out: &mut dyn Write, who: &str) -> io::Result<()> {
     while n > 0 {
-        let available = r.fill_buf()?;
+        let available = match r.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            got => got?,
+        };
         if available.is_empty() {
             return Err(cut(who, "a body"));
         }
@@ -365,6 +375,9 @@ fn spend(spare: usize, n: usize, who: &str) -> io::Result<usize> {
 }
 
 /// The line of the next chunk's size, read into `buf` ([`chunk_size`]).
+/// Its data gives `spare` back as many bytes as it holds, up to the whole
+/// budget: a stream lives for days, and what a proxy writes beside each of
+/// its chunks would spend any budget of its own.
 fn size_line<R: BufRead>(
     r: &mut R,
     buf: &mut Vec<u8>,
@@ -372,7 +385,10 @@ fn size_line<R: BufRead>(
     who: &str,
 ) -> io::Result<u64> {
     line(r, buf, MAX_CHUNK_LINE, Line::Size, who)?;
-    chunk_size(buf, spare, who)
+    let size = chunk_size(buf, spare, who)?;
+    let back = usize::try_from(size).unwrap_or(MAX_HEAD);
+    *spare = spare.saturating_add(back).min(MAX_HEAD);
+    Ok(size)
 }
 
 /// The CRLF after a chunk's data.
@@ -418,8 +434,9 @@ fn trailer<R: BufRead>(
 /// The body framed by `framing` into `out`, refused once it would pass
 /// `most` bytes -- by its length before a byte of it is read, by its
 /// chunks as they come: how many bytes it held. A chunked body's
-/// extensions and trailers are held to [`MAX_HEAD`] bytes together and its
-/// trailers to [`MAX_FIELDS`], each a field, and dropped.
+/// extensions and trailers are held to [`MAX_HEAD`] bytes together past
+/// its data's own ([`size_line`]), and its trailers to [`MAX_FIELDS`], each
+/// a field, and dropped.
 pub fn read_body<R: BufRead>(
     r: &mut R,
     framing: Framing,
@@ -861,6 +878,43 @@ mod tests {
         assert_eq!(plain, b"3\r\nabc");
     }
 
+    /// A read a signal's handler ended is asked again wherever it falls, by
+    /// both readers: in the middle of a size, between a chunk and its CRLF,
+    /// in a trailer. Handed on by the line's reader, it lost what of the
+    /// line had come, and the next read took the rest of it for the whole.
+    #[test]
+    fn a_read_a_signal_ended_loses_nothing_of_the_framing() {
+        struct Signalled<'a>(&'a [u8], bool);
+        impl Read for Signalled<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.1 = !self.1;
+                if self.1 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let n = 1.min(out.len()).min(self.0.len());
+                out[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let wire = b"0c;x=y\r\nabcdefghijkl\r\n2\r\nmn\r\n0\r\nT: t\r\n\r\n";
+        let slow = || io::BufReader::new(Signalled(wire, false));
+        let mut out = Vec::new();
+        read_body(&mut slow(), Framing::Chunked, 99, &mut out, "the server").unwrap();
+        assert_eq!(out, b"abcdefghijklmn");
+        let mut whole = [0; 14];
+        let mut b = Body::of(slow(), true, "the server");
+        b.read_exact(&mut whole).unwrap();
+        assert_eq!(&whole, b"abcdefghijklmn");
+        let mut rest = Vec::new();
+        b.read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty());
+        out.clear();
+        let mut plain = io::BufReader::new(Signalled(b"abc", false));
+        read_body(&mut plain, Framing::Length(3), 3, &mut out, "the server").unwrap();
+        assert_eq!(out, b"abc");
+    }
+
     /// Chunks are read as the server reads a request's: a size of hex
     /// digits and extensions after them, every framing line in CRLF,
     /// trailers fields -- each refused otherwise, and named.
@@ -940,5 +994,13 @@ mod tests {
         );
         let e = body(Framing::Chunked, &many, 1 << 20).unwrap_err();
         assert!(e.to_string().contains("past"), "{e}");
+        // Beside data as long they spend none of it: a stream whose proxy
+        // names something on each chunk ended after four thousand.
+        let events = format!("{}0\r\n\r\n", "8;a=b\r\nan event\r\n".repeat(20_000));
+        let read = body(Framing::Chunked, &events, 1 << 20).unwrap();
+        assert_eq!(read.len(), 160_000);
+        let mut streamed = Vec::new();
+        (Body::of(events.as_bytes(), true, "the server").read_to_end(&mut streamed)).unwrap();
+        assert_eq!(streamed, read);
     }
 }

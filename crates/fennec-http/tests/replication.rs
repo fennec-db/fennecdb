@@ -264,6 +264,17 @@ fn a_replica_follows_through_a_proxy_that_answers_in_chunks() {
         let (status, digest) = f.ask_digest().unwrap();
         let direct = http(p.port, "GET", "/_replication/digest", Some(TOKEN), "");
         assert_eq!((status, String::from_utf8(digest).unwrap()), direct);
+        // Its head comes before its walk, which nginx is asked to let by.
+        let mut s = TcpStream::connect(("127.0.0.1", p.port)).unwrap();
+        write!(
+            s,
+            "GET /_replication/digest HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer \
+             {TOKEN}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut whole = String::new();
+        s.read_to_string(&mut whole).unwrap();
+        assert!(whole.contains("\r\nX-Accel-Buffering: no\r\n"), "{whole}");
         // A read waiting for the next chunk's size ends as any does.
         halt(f);
         let _ = std::fs::remove_dir_all(&d);

@@ -319,11 +319,9 @@ fn every_tenant_is_archived_over_one_stream_and_none_is_held_open() {
     }
 }
 
-/// A write and a close on its heels, forty times: each opening's feed
-/// starts where the last one ended, the stream goes on from it, and the
-/// archive takes no image more and has no gap. (The close waiting for the
-/// stream is held to its job where the stream is held up elsewhere, below:
-/// here a durable write already waits for it.)
+/// A node behind what puts its stream into chunks ([`front`]) is archived as
+/// one with nothing before it, and `fennec backup` reads a tenant's image
+/// through the same: the framing was read as the stream's first message.
 #[test]
 fn a_node_behind_a_proxy_that_answers_in_chunks_is_archived_and_backed_up() {
     let d = scratch("proxied");
@@ -353,6 +351,11 @@ fn a_node_behind_a_proxy_that_answers_in_chunks_is_archived_and_backed_up() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A write and a close on its heels, forty times: each opening's feed
+/// starts where the last one ended, the stream goes on from it, and the
+/// archive takes no image more and has no gap. (The close waiting for the
+/// stream is held to its job where the stream is held up elsewhere, below:
+/// here a durable write already waits for it.)
 #[test]
 fn a_tenant_closed_and_opened_between_writes_takes_no_image() {
     let d = scratch("close");
