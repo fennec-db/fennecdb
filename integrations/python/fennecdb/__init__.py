@@ -684,7 +684,10 @@ class Client(_Keyholder):
         read: bool = False,
     ) -> Any:
         """Runs one FennecQL statement. Values go in as `$1`, `$2`, ... and
-        never into the text. With `after` -- a primary's `seq` -- a replica
+        never into the text: what JSON carries, a `datetime` or a `date` as
+        its ISO text, an `array.array` or a NumPy array as its numbers, a
+        mapping as an object, here as in `batch`, `call` and the builder.
+        With `after` -- a primary's `seq` -- a replica
         answers once it holds that write. With `idempotency_key` a write
         runs once however often it is sent (`replayed`), and is answered as
         the first time; one whose answer was more than the 64 KB the server
@@ -700,7 +703,7 @@ class Client(_Keyholder):
         return _faceted(
             self._post(
                 "/query",
-                json.dumps(body).encode(),
+                _json(body).encode(),
                 "application/json",
                 after,
                 key=idempotency_key,
@@ -731,7 +734,7 @@ class Client(_Keyholder):
         alone takes no key. With `wait` one whose `set`s and `del`s write
         nothing is held until they can, as `query`'s; `read=True`, a batch
         of reads alone, goes near as `query`'s does."""
-        lines = [json.dumps({"query": q, "params": _params(p)}) for q, p in statements]
+        lines = [_json({"query": q, "params": _params(p)}) for q, p in statements]
         return self._post(
             "/batch",
             "\n".join(lines).encode(),
@@ -1335,7 +1338,7 @@ class AsyncClient(_Keyholder):
         body = {"query": fennecql, "params": _params(params)}
         return _faceted(
             await self._post(
-                "/query", json.dumps(body).encode(), "application/json", idempotency_key, wait, read
+                "/query", _json(body).encode(), "application/json", idempotency_key, wait, read
             )
         )
 
@@ -1348,7 +1351,7 @@ class AsyncClient(_Keyholder):
         read: bool = False,
     ) -> Any:
         """Statements under one write lock, as one block, as `Client.batch`."""
-        lines = [json.dumps({"query": q, "params": _params(p)}) for q, p in statements]
+        lines = [_json({"query": q, "params": _params(p)}) for q, p in statements]
         return await self._post(
             "/batch", "\n".join(lines).encode(), "application/x-ndjson", idempotency_key, wait, read
         )
@@ -1664,6 +1667,7 @@ from .builder import (  # noqa: E402
     Rows,
     _BUILT,
     _flag,
+    _plain,
     _rows,
     and_,
     bucket,
@@ -1680,3 +1684,7 @@ from .builder import (  # noqa: E402
     param,
     raw,
 )
+
+# A statement and its parameters as JSON. One encoder kept: a `default` given
+# to `json.dumps` makes one a call.
+_json = json.JSONEncoder(default=_plain).encode

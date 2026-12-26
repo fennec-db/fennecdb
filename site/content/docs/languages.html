@@ -87,6 +87,11 @@ all or none -- a <code>FennecError</code> that stops it says which
 <code>with_idempotency_key(key)</code> for every write of a copy, makes a
 write once however often it is sent (<code>db.replayed</code>), and
 <code>db.seq</code> is the change the last write left the database at.
+<code>query</code>, <code>batch</code>, <code>call</code> and the builder
+take the same values: a <code>datetime</code> as its ISO text, UTC where it
+names no zone, a <code>date</code> as its day, which a timestamp reads as
+that midnight UTC, an <code>array.array</code> or a NumPy array as its
+numbers, and any mapping as an object.
 A request goes again only where that is safe: one the server says ran
 nothing -- a 503, or a 429 naming its wait -- after that wait, and one whose
 connection was refused; a read the builder made or sent near, or a write
