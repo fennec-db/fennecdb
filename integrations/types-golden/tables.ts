@@ -3,7 +3,7 @@
 // The tables are the code's from here on: change them here, and an open
 // with them checks the database against them (Fennec.open's `schema`).
 
-import { fennecTable, text, integer, doublePrecision, boolean, timestamp, bytea, json, vector, halfvec, sparsevec, index, uniqueIndex } from '@fennecdb/web/schema';
+import { fennecTable, text, integer, doublePrecision, boolean, timestamp, bytea, json, geometry, vector, halfvec, sparsevec, index, uniqueIndex } from '@fennecdb/web/schema';
 
 export const articles = fennecTable('articles', {
   title: text().collate('tr').notNull(),

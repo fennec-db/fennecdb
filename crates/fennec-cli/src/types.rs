@@ -659,9 +659,9 @@ fn ts_statements(out: &mut String, statements: &[Named]) {
     out.push_str("};\n");
 }
 
-/// The builders `--schema`'s file may import: a table's variable takes
-/// another name rather than shadow one.
-const BUILDERS: [&str; 13] = [
+/// The builders `--schema`'s file may import, in the order it does: a table's
+/// variable takes another name rather than shadow one.
+const BUILDERS: [&str; 14] = [
     "fennecTable",
     "text",
     "integer",
@@ -670,6 +670,7 @@ const BUILDERS: [&str; 13] = [
     "timestamp",
     "bytea",
     "json",
+    "geometry",
     "vector",
     "halfvec",
     "sparsevec",
@@ -1249,6 +1250,44 @@ mod tests {
                 String::from_utf8_lossy(&o.stdout)
             );
         }
+    }
+
+    /// What the file calls it imports, and no more: `geometry` was in no
+    /// list, so the file of a schema holding a point threw as it was run.
+    /// The golden schema holds a column of every type.
+    #[test]
+    fn a_schema_file_imports_every_builder_it_calls() {
+        let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../integrations/types-golden/schema.fennecql");
+        let file = read(schema.to_str().unwrap()).unwrap();
+        let out = render_tables("s", "@fennecdb/web/schema", &file.schemas);
+        let (head, body) = out.split_once(" } from '@fennecdb/web/schema';").unwrap();
+        let imported: Vec<&str> = head
+            .split_once("import { ")
+            .unwrap()
+            .1
+            .split(", ")
+            .collect();
+        // A name called on its own: a method's follows a `.`.
+        let mut called: Vec<&str> = Vec::new();
+        for (at, _) in body.match_indices('(') {
+            let before = &body[..at];
+            let name = before
+                .rsplit(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap_or_default();
+            let method = before.strip_suffix(name).is_some_and(|b| b.ends_with('.'));
+            if !name.is_empty() && !method && !called.contains(&name) {
+                called.push(name);
+            }
+        }
+        called.sort_unstable();
+        let mut listed = imported.clone();
+        listed.sort_unstable();
+        assert_eq!(called, listed);
+        // In the list's order, which is how a table's name is kept off them.
+        assert_eq!(imported, BUILDERS);
+        assert_eq!(variable("geometry", &[]), "geometryTable");
     }
 
     /// Every language's file for `file`, as `fennec types` writes it.
