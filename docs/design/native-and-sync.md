@@ -457,11 +457,17 @@ field the replica has not got, has the collection made again from `GET
 /collections`, its rows kept in the fields left (`remake`), and the shape
 seeded whole (`Shape::fresh`): applied as they came, the rows of an alter
 failed the put and the stream retried the same change for good. Kept is what
-the collection made again takes: a field of another type now, and a row with
-no value for one now `required`, come with the seed. Put back as they were
-the core's were refused, the block with them, and tried again at every
-backoff, so a `required` field renamed on the server stopped every shape and
-every write of a native replica for good. The schema is asked for at once,
+the collection made again takes: a field of another type now comes with the
+seed, and a `required` some row held has no value for is asked of no write
+until the collection is next made, the server refusing one without it as it
+does beside a `default`. Put back as they were the core's were refused, the
+block with them, and tried again at every backoff, so a `required` field
+renamed on the server stopped every shape and every write of a native replica
+for good; left to the seed with every row that lacked it, it emptied the
+collection of an app that went offline before the seed landed, `seeded` still
+true. What is kept beside the collection is the listing's own text
+(`_sync_schema`), so no look makes it again for that `required` alone. The
+schema is asked for at once,
 since the rows are of a change it was read before; again before a seed of the
 shape landed, rows and listing disagree whatever is asked, and it waits the
 stream's backoff, the status saying which name the server did not list

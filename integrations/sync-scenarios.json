@@ -2579,6 +2579,46 @@
       ]
     },
     {
+      "name": "a required field renamed on the server leaves the replica's rows where they are, and is asked of a write again once the collection is next made",
+      "covers": "sync.html#schema-changed: no row held has a value for it before its seed, and the collection read as empty until then; no look makes the collection again for that alone, and the next change of the schema asks for it as the server does",
+      "shapes": [{"collection": "tasks", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": true},
+            {"name": "priority", "type": "int", "index": null, "required": true}]}]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": [{"id": 1, "key": "a", "priority": 1, "title": "one"}, {"id": 2, "key": "b", "priority": 2, "title": "two"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "name", "type": "text", "index": null, "required": true},
+            {"name": "priority", "type": "int", "index": null, "required": true}]}]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [], "status_error": null,
+          "rows": {"tasks": [{"id": 1, "name": null, "priority": 1}, {"id": 2, "name": null, "priority": 2}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"name": "three"}]}, "expect": {"error": "priority", "pending": 0, "requests": []}},
+        {"do": "restart", "expect": {
+          "requests": [], "streams": [{"path": "/tasks/changes?since=0"}], "rows": {"tasks": [{"id": 1, "priority": 1}, {"id": 2, "priority": 2}]}}},
+        {"do": "seed", "seq": 4, "rows": [{"id": 1, "key": "a", "name": "one", "priority": 1}, {"id": 2, "key": "b", "name": "two", "priority": 2}], "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "rows": {"tasks": [{"id": 1, "name": "one"}, {"id": 2, "name": "two"}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"priority": 3}]}, "expect": {"pending": 1}},
+        {"do": "answer", "status": 400, "body": {"error": "field `name` is required"}, "expect": {
+          "pending": 0, "refused": [400], "rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "name", "type": "text", "index": null, "required": true},
+            {"name": "priority", "type": "int", "index": null, "required": true},
+            {"name": "note", "type": "text", "index": null, "required": false}]}]},
+        {"do": "change", "seq": 5, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}],
+          "rows": {"tasks": [{"id": 1, "name": "one", "note": null}, {"id": 2, "name": "two"}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"priority": 3}]}, "expect": {"error": "name", "pending": 0, "requests": []}}
+      ]
+    },
+    {
       "name": "a write refused once its collection was made again of other types is forgotten, what fits of it put back, and no later start sends it",
       "covers": "sync.html#refusals-retries-and-offline, sync.html#schema: the rows a refused write would put back over a field of another type are left to the seed on its way, those of a collection left as it was are put back, and the write leaves the replica's file with its refusal, told once",
       "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],

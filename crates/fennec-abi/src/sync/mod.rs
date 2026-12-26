@@ -875,11 +875,12 @@ fn unlisted<'a>(
 /// The collection made again by `create`, the server's schema, its rows
 /// kept in the fields it still has: the replica reads as it did until the
 /// seed writes the shape over it, and the rows of writes not yet answered
-/// stay as a seed keeps them. A field of another type now, and a row with no
-/// value for one now `required`, come with the seed: put back as they were,
-/// they were refused, the block with them, and asked for again at every
-/// backoff -- a `required` field renamed on the server, an ordinary alter,
-/// stopped every shape and every write of the replica for good.
+/// stay as a seed keeps them. A field of another type now comes with the
+/// seed: put back as it was, it was refused, the block with it, and asked for
+/// again at every backoff. A `required` a row held has no value for is asked
+/// of no write until the collection is next made: rows and block were refused
+/// for it too, and then the rows left to the seed, an app offline for a day
+/// after a field was renamed reading none.
 fn remake(db: &mut Database, collection: &str, create: &Statement) -> Result<()> {
     let was = db.collection(collection)?.schema.clone();
     let held = match db.execute_with(
@@ -892,22 +893,15 @@ fn remake(db: &mut Database, collection: &str, create: &Statement) -> Result<()>
         Response::Rows(rs) => rs,
         _ => ResultSet::default(),
     };
-    // The server's schema, which a replica cannot refuse: a named statement
-    // it breaks is marked broken (`Database::internally`).
-    let drop = fennec_ql::parse_one(&format!("drop collection {collection}"))?;
-    db.internally(|db| -> Result<()> {
-        db.execute_with(&drop, &[])?;
-        db.execute_with(create, &[])?;
-        Ok(())
-    })?;
-    let schema = db.collection(collection)?.schema.clone();
-    let same = |k: &str| match (was.field(k), schema.field(k)) {
-        (Some(was), Some(is)) => was.ty == is.ty,
-        _ => false,
-    };
-    let kept: Vec<bool> = held.columns.iter().map(|k| same(k)).collect();
-    let docs: Vec<Vec<(String, Value)>> = (held.rows.into_iter())
-        .map(|r| {
+    let mut create = create.clone();
+    let mut docs: Vec<Vec<(String, Value)>> = Vec::new();
+    if let Statement::CreateCollection { schema, .. } = &mut create {
+        let same = |k: &str| match (was.field(k), schema.field(k)) {
+            (Some(was), Some(is)) => was.ty == is.ty,
+            _ => false,
+        };
+        let kept: Vec<bool> = held.columns.iter().map(|k| same(k)).collect();
+        docs.extend(held.rows.into_iter().map(|r| {
             let columns = held.columns.iter().zip(&kept).zip(r.values);
             let mut d = vec![("id".to_string(), Value::Int(r.id as i64))];
             d.extend(
@@ -915,12 +909,19 @@ fn remake(db: &mut Database, collection: &str, create: &Statement) -> Result<()>
                     .filter_map(|((k, kept), v)| (*kept && !v.is_null()).then(|| (k.clone(), v))),
             );
             d
-        })
-        .filter(|d| {
-            let holds = |f: &Field| d.iter().any(|(k, _)| *k == f.name);
-            schema.fields.iter().all(|f| !f.required || holds(f))
-        })
-        .collect();
+        }));
+        for f in schema.fields.iter_mut().filter(|f| f.required) {
+            f.required = (docs.iter()).all(|d| d.iter().any(|(k, _)| *k == f.name));
+        }
+    }
+    // The server's schema, which a replica cannot refuse: a named statement
+    // it breaks is marked broken (`Database::internally`).
+    let drop = fennec_ql::parse_one(&format!("drop collection {collection}"))?;
+    db.internally(|db| -> Result<()> {
+        db.execute_with(&drop, &[])?;
+        db.execute_with(&create, &[])?;
+        Ok(())
+    })?;
     if !docs.is_empty() {
         db.execute_with(&put_docs(collection, docs), &[])?;
     }

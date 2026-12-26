@@ -3827,9 +3827,11 @@ export class FennecSync {
    * the replica holds, which it answers -- its rows kept in the fields that
    * are left, so it reads as it did until the seed writes the shape over it,
    * and the rows of writes not yet answered stay as a seed keeps them. A field
-   * of another type now, and a row with no value for one now `required`, the
-   * module refuses: they come with the seed. A schema that makes what it was
-   * made of leaves it as it is.
+   * of another type now the module refuses, and it comes with the seed. A
+   * `required` a row held has no value for is asked of no write until the
+   * collection is next made: an app offline after a field was renamed read
+   * none of its rows. A schema that makes what it was made of leaves it as it
+   * is.
    *
    * No change said so (`told`): the listing alone does, and the shape is sent
    * whole again. One that says two things by turns waits the backoff each
@@ -3878,10 +3880,12 @@ export class FennecSync {
     s.fields = new Set(is.keys());
     if (had) {
       const was = types(had);
-      const needed = schema.fields.filter(required).map((f) => f.name);
-      const rows = held
-        .map((r) => Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== null && (k === 'id' || was.get(k) === is.get(k)))))
-        .filter((r) => needed.every((k) => k in r));
+      const rows = held.map((r) => Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== null && (k === 'id' || was.get(k) === is.get(k)))));
+      const met = (f) => !required(f) || rows.every((r) => f.name in r);
+      if (!schema.fields.every(met)) {
+        const fields = schema.fields.map((f) => ({ ...f, required: met(f) && f.required }));
+        this.#create(s, { ...schema, fields }, true, [], s.text);
+      }
       await this.#putRows(s, rows);
       check();
     }
@@ -3902,13 +3906,15 @@ export class FennecSync {
    *
    * Over one it `had`, the shape is kept at change 0 until the next seed
    * lands: a page that ended before it went on from a cursor past the rows.
+   * `listed` is the listing's own text, kept in its place where the
+   * collection asks for less.
    */
-  #create(s, schema, had, news) {
+  #create(s, schema, had, news, listed) {
     const c = schema.name;
     const before = had ? [`drop collection ${c}`, [PUT_SHAPE, [s.row, c, s.fingerprint, 0, s.seeded]]] : [];
     const left = [];
     const make = (text) => {
-      this.#block(true, ...before, text, [PUT_SCHEMA, [s.row, c, text, true]]);
+      this.#block(true, ...before, text, [PUT_SCHEMA, [s.row, c, listed ?? text, true]]);
       s.lacks = lacking(c, left);
       if (s.lacks) news.push(s.lacks);
       return text;
