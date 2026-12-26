@@ -870,6 +870,17 @@ A write without a key is rendered after the lock as before; with one, 16
 200 single puts a second over HTTP against 18 300 -- with its statements
 parsed each time and the collection made if missing every time, 14 600.
 
+A `/query` or a `/batch` refused as it is read -- a text that does not parse, a
+list that is not its text's -- is asked first for the answer its key kept
+(`refused_unread`). The write's first try may have met an older release, which
+read the body and landed it: the answer lost on the way and the server upgraded
+in between, the client's own retry was told 400 of a write that was made, and an
+app that takes 400 for "not written" writes it again under another key. The answer
+is given of the very request alone, the caller, the method, the path and the body
+those the key is kept for; a key of another request gives the refusal, not the
+422, since nothing of this one ran. A refusal alone asks it, under a read lock, and
+one that came with no key asks nothing.
+
 A request has one key: a write with two `Idempotency-Key` fields is 400
 (`two Idempotency-Key fields`), as one with two `Authorization`s is. The
 first was kept and the second passed over, so where a proxy put its own

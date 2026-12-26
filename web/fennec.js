@@ -79,6 +79,44 @@ const closed = new WeakSet();
 /** A `compact`, which `batch` cannot put back: a batch holding one runs each statement on its own. */
 const COMPACT = /^(?:\s|--[^\n]*|#[^\n]*)*compact\b/i;
 
+/** The module's refusal of a value to spare. */
+const SPARE = / given and the text does not name /;
+
+/** Each statement of a `batch` in turn, a refusal told its place and how many before it stay. */
+const inOrder = (list, alone, f) =>
+  list.map(([sql, params], at) => {
+    try {
+      return f(sql, params, at);
+    } catch (e) {
+      throw Object.assign(e, { at, completed: alone ? at : 0 });
+    }
+  });
+
+/**
+ * A `batch`'s lists held to the places its texts name, in a server's words
+ * (docs/design/fennecql.md#parameters-counted): a value a line's text does not
+ * name is one another line names of an equal list, or an empty list.
+ */
+function held(list, names) {
+  if (list.every(([, params], at) => names[at].length === params.length)) return;
+  const lists = {};
+  // One list for every line is told by itself; else as `run` writes it, which
+  // takes an object of a class.
+  const one = list.every(([, params]) => params === list[0][1]);
+  const named = inOrder(list, false, (sql, params, at) => {
+    const set = (lists[one || JSON.stringify(params.map((v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)))] ??= new Set());
+    for (const i of names[at]) set.add(i);
+    return set;
+  });
+  inOrder(list, false, (sql, params, at) => {
+    const n = 1 + params.findIndex((v, i) => !named[at].has(i) && !(Array.isArray(v) && !v.length));
+    if (!n) return;
+    const given = `${params.length} parameter${params.length > 1 ? 's were' : ' was'} given`;
+    const hint = /^\s*(put|insert)\s+\S+\s+\$/i.test(sql) ? 'a list of documents is one parameter, `[docs]`' : `in quotes, \`'$${n}'\` is a text`;
+    throw new FennecError(`query error: batch line ${at + 1}: ${given} and the text does not name \`$${n}\`, nor does another line handed an equal list: ${hint}`);
+  });
+}
+
 /** The module's word that bytes are no image of a database (`#take`). */
 const NOT_AN_IMAGE = 'could not load image (corrupt or incompatible version)';
 
@@ -89,10 +127,10 @@ let emptied;
 /** The ints past 2^53 a database's module read (`Fennec`'s static block). */
 let met;
 /**
- * A block of a database's statements begun (0), landed (1) or put back (2),
- * or a batch's that opens none, read (3) and then run (4), ended by 2
- * (`Fennec`'s static block, `fennec_block`): `batch`'s, and what lands a
- * sync's seed in parts as one.
+ * A block of a database's statements begun (0; 5, each held to its own list),
+ * landed (1) or put back (2); a batch's read and not run (3), or run with
+ * values to spare (4), ended by 2 (`fennec_block`): `batch`'s, and what lands
+ * a sync's seed in parts as one.
  */
 let block;
 /** Whether a database's module stopped (`Fennec`'s static block). */
@@ -263,6 +301,8 @@ export class Fennec {
    * `in $1`'s list of ids, a json field's numbers. Made at the first ask.
    */
   #asked = null;
+  /** By text, the places it names, each once, as `#shared` read them. */
+  #named = new Map();
 
   /**
    * The time, in milliseconds since the epoch, a statement is answered at:
@@ -654,37 +694,54 @@ export class Fennec {
     if (!Array.isArray(items) || items.length === 0) throw new FennecError('batch takes a list of statements');
     const list = items.map(statementOf);
     const whole = !list.some(([sql]) => COMPACT.test(sql));
+    // Looked at first beside a `compact`, which keeps what ran, and where a
+    // text looked at before is handed more than it names.
+    let shared = (!whole || list.some(([sql, params]) => this.#named.get(sql)?.length < params.length)) && this.#shared(list, whole);
     for (;;) {
       try {
-        return this.#batch(list, whole);
+        return this.#batch(list, whole, shared);
       } catch (e) {
-        if (!e.collation || e.completed || !(await this.#fetched(e.collation))) throw e;
+        // Else where a line holds a value to spare, and run again.
+        if (!shared && SPARE.test(e.message)) shared = this.#shared(list, whole);
+        else if (!e.collation || e.completed || !(await this.#fetched(e.collation))) throw e;
       }
     }
   }
 
-  /** The statements in this task -- nothing comes between them -- in a block (`fennec_block`) unless `whole` is false. */
-  #batch(list, whole) {
-    const each = (made, took) =>
-      list.forEach(([sql, params], i) => {
-        try {
-          took(this.#run(sql, params, null, true));
-        } catch (e) {
-          throw Object.assign(e, { at: i, completed: made ? i : 0 });
-        }
-      });
-    const results = [];
-    const { asks } = block(this, whole ? 0 : 3);
+  /** A batch's lists `held` to what its texts name, none of it run: true, or a refusal. */
+  #shared(list, whole) {
+    let asks;
     try {
-      if (!whole) {
-        // What one lands stays where a later one is refused, so all are read
-        // first, as a server reads a `/batch`; a module from before this
-        // runs each it is handed.
-        if (asks) each(false, () => {});
-        block(this, 4);
-      }
-      each(!whole, ({ kind, rows, facets, count, collections, message }) => {
-        results.push(rows ? (facets ? { rows, facets } : { rows }) : kind === 'affected' ? { affected: count } : collections ? { collections } : { message });
+      const names = inOrder(list, false, (sql, params) => {
+        // The module refuses one missing before any to spare, and beside a
+        // `compact` a value it cannot be handed before the first runs.
+        const kept = whole && this.#named.get(sql);
+        if (kept && kept.every((i) => i < params.length)) return kept;
+        asks ??= !!block(this, 3).asks;
+        // A module from before this would run what it is handed.
+        if (!asks) return null;
+        const names = [...new Set(this.#run(sql, params, null, true).names)];
+        if (this.#named.size >= 256) this.#named.clear();
+        if (sql.length <= 1024) this.#named.set(sql, names);
+        return names;
+      });
+      if (names[0]) held(list, names);
+      return true;
+    } finally {
+      if (asks !== undefined) block(this, 2);
+    }
+  }
+
+  /** The statements in this task -- nothing comes between them -- in a block unless `whole` is false, `shared` where their lists were looked at. */
+  #batch(list, whole, shared) {
+    let results;
+    // A module from before this puts back under 5, and says nothing.
+    if (whole && !block(this, 5).asks) block(this, 0);
+    try {
+      if (shared) block(this, 4);
+      results = inOrder(list, !whole, (sql, params) => {
+        const { kind, rows, facets, count, collections, message } = this.#run(sql, params, null, true);
+        return rows ? (facets ? { rows, facets } : { rows }) : kind === 'affected' ? { affected: count } : collections ? { collections } : { message };
       });
       block(this, whole ? 1 : 2);
     } catch (e) {

@@ -365,6 +365,7 @@ impl Database {
                 "statement `{name}` is broken: {why}"
             )));
         }
+        let asks = s.asks;
         let Some(def) = s.tree.clone() else {
             return Err(Error::Exists(format!(
                 "statement `{name}` is held unread: no FennecQL reader is installed"
@@ -379,6 +380,7 @@ impl Database {
             def,
             values: Vec::new(),
             slot: Some(slot),
+            asks,
         };
         let before = self.clock.replace(now);
         let c = Clocked { db: self, before };

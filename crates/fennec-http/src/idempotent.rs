@@ -62,6 +62,24 @@ const SERVER: u8 = 0xff;
 /// [`crate::access::AUTHORITY_LEN`] bytes follow, then the key.
 const CALLER: u8 = 0xfe;
 
+/// Whether the request is a write a replica queued, by the key it made for it:
+/// `fennec-` and an id, as the page's and the native library's have since
+/// 0.2.0, and no other client of ours. What its lists hold to spare is not
+/// asked, at `/batch` (`api::miscounted`) or at `/query` (`api::alone`): a
+/// native replica sends a text's `set` and `del` each with the text's whole
+/// list, beside an `insert` of a list made of its documents
+/// (`fennec_abi::sync`), so nothing in the batch may name what one is handed --
+/// `insert notes {body: $1}; set lists {touched: $3} where id = $2` -- and one
+/// statement with the list its app made, which 0.2.0's and 1.0.0-rc.1's own
+/// library took whatever it held past the text's places. Refused, the write was
+/// put back on the device and lost. Today's counts a text's list as it is
+/// written (`fennec_abi::prepare`).
+#[cold]
+pub fn a_replicas(req: &Request) -> bool {
+    let key = req.header("idempotency-key");
+    key.is_some_and(|k| k.starts_with("fennec-"))
+}
+
 /// The request's key, if it has one: `None` without, a refusal for one
 /// that cannot be kept.
 pub fn key(req: &Request, who: &Who) -> std::result::Result<Option<Key>, Response> {
@@ -257,6 +275,11 @@ impl Replay {
             durable: None,
             failed: None,
         }
+    }
+
+    /// Whether the key came with another request, which is all it says.
+    pub fn of_another(&self) -> bool {
+        self.sent.status == 422
     }
 
     /// The answer, once what it waits for ran -- with no lock held, as a

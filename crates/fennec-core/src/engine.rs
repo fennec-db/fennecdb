@@ -7575,6 +7575,11 @@ pub struct Database {
     /// as a statement ends, a flag beside the database's others.
     #[cfg(feature = "statements")]
     bound_due: bool,
+    /// Whether what runs is a binding's, woken by the statement before it
+    /// (`wake`, `engine/bound.rs`): read where a `set` is refused, by
+    /// [`Self::unassigned`] alone.
+    #[cfg(feature = "statements")]
+    waking: bool,
     /// `--call-max-rows` ([`Self::set_call_max_rows`]): while a call runs,
     /// the rows left are its thread's (`call::LEFT`), and until a call's
     /// or a scoped request's budget was ever taken in the process, a
@@ -7740,6 +7745,8 @@ impl Database {
             woken: Box::default(),
             #[cfg(feature = "statements")]
             bound_due: false,
+            #[cfg(feature = "statements")]
+            waking: false,
             #[cfg(feature = "statements")]
             #[cfg(feature = "statements")]
             call_max_rows: crate::named::CALL_MAX_ROWS,
@@ -17572,7 +17579,10 @@ impl Database {
             registry: &self.registry,
             clock: self.clock,
         };
-        let assigns = assigned(&schema, set, &ctx, false)?;
+        let assigns = match assigned(&schema, set, &ctx, false) {
+            Ok(a) => a,
+            Err(e) => return self.unassigned(e, collection, filter, pick, params),
+        };
         let ids = self.picked_ids(collection, filter, pick, params)?;
         self.examine(each.saturating_mul(ids.len().saturating_sub(1)))?;
         // Lent out for the statement, so that the expressions can call its
@@ -17593,6 +17603,35 @@ impl Database {
             )?)),
             (out, _) => out.map(Response::Affected),
         }
+    }
+
+    /// `e`, what a `set` is refused for whatever the row ([`assigned`]):
+    /// told before one is read, over none too. In the run of a statement
+    /// bound to writes it is told at the first row the `set` would write, and
+    /// one that would write none passes: a definition stored before was held
+    /// to that alone, and its refusal is each write's that wakes it, of an
+    /// app that never wrote it. No `returning` is in a bound body.
+    #[cold]
+    #[inline(never)]
+    fn unassigned(
+        &self,
+        e: Error,
+        collection: &str,
+        filter: &Option<Expr>,
+        pick: Option<&Pick>,
+        params: &[Value],
+    ) -> Result<Response> {
+        #[cfg(feature = "statements")]
+        if self.waking
+            && self
+                .picked_ids(collection, filter, pick, params)?
+                .is_empty()
+        {
+            return Ok(Response::Affected(0));
+        }
+        #[cfg(not(feature = "statements"))]
+        let _ = (collection, filter, pick, params);
+        Err(e)
     }
 
     /// The rows a `set` or a `del` writes: every match of its filter, or,

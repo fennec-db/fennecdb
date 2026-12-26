@@ -20,13 +20,20 @@ import { embed, embedMany, jsonSchema, tool } from 'ai';
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** Refuses an option nobody reads: passed over, `{ sources: 'blog' }` answered every source. */
+function only(rest, takes) {
+  const k = Object.keys(rest).find((n) => rest[n] !== undefined);
+  if (k !== undefined) throw new Error(`${takes}, not \`${k}\``);
+}
+
 /**
  * Embeds `documents` -- `{text, source?}` each -- and writes them into
  * `collection`, made on the first call with the embedding's size: the text
  * indexed for BM25 as well, so `retrieve` can fuse the words with the
  * vector. Returns how many were written.
  */
-export async function index(db, { collection, model, documents }) {
+export async function index(db, { collection, model, documents, ...rest }) {
+  only(rest, 'index takes `collection`, `model` and `documents`');
   if (!NAME.test(collection)) throw new Error(`not a collection name: ${collection}`);
   if (!documents.length) return 0;
   const { embeddings } = await embedMany({ model, values: documents.map((d) => d.text) });
@@ -44,7 +51,8 @@ export async function index(db, { collection, model, documents }) {
  * `hybrid` by the vector and the words, each ranked to its own depth and
  * the two rankings fused. `source` keeps to one, through its index.
  */
-export async function retrieve(db, { collection, model, query, k = 4, hybrid = false, source }) {
+export async function retrieve(db, { collection, model, query, k = 4, hybrid = false, source, ...rest }) {
+  only(rest, 'retrieve takes `collection`, `model`, `query`, `k`, `hybrid` and `source`');
   const { embedding } = await embed({ model, value: query });
   let q = db.from(collection).select('text', 'source');
   if (source !== undefined) q = q.where('source', source);
@@ -57,7 +65,8 @@ export async function retrieve(db, { collection, model, query, k = 4, hybrid = f
  * keeps it to one, by the code that makes the tool and never by the model,
  * which is told of none.
  */
-export function searchTool(db, { collection, model, k = 4, hybrid = true, source }) {
+export function searchTool(db, { collection, model, k = 4, hybrid = true, source, ...rest }) {
+  only(rest, 'searchTool takes `collection`, `model`, `k`, `hybrid` and `source`');
   return tool({
     description: `Searches the ${collection} documents for passages relevant to a question.`,
     inputSchema: jsonSchema({

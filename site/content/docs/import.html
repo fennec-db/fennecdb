@@ -34,8 +34,9 @@ fennecdb number the rows. An id met twice stops the import, naming it: under
 a key of two columns, <code>(tenant, id)</code>, an <code>id</code> is one
 tenant's alone, and two rows are not one document. So does an id fennecdb
 gave a row that had none, met in a row after it. An import that stops takes
-the file it made with it; from a file that was there before it, drop the
-collection it began before you import again.</p>
+the file it made with it, all but its <code>.lock</code>, which the next run
+takes as it is; from a file that was there before it, drop the collection it
+began before you import again.</p>
 
 <details class="deep"><summary>What the import derives and writes</summary>
 <p>The import derives the schema, writes the rows in batches and builds the

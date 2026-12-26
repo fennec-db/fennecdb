@@ -611,10 +611,8 @@ pub(crate) fn closing(dir: &Path, name: &str, held: Option<Binding>, file: &Path
 
 /// The identities a router names, as a JSON array of their texts or one
 /// text: what a reclaim is held to.
-pub fn list_in(body: &str) -> Result<Vec<u64>, String> {
-    let fields = fennec_core::json::parse_object(body)
-        .map_err(|e| format!("the body is not a JSON object: {e}"))?;
-    match fields.into_iter().find(|(k, _)| k == "instances") {
+pub fn list_in(body: Vec<(String, fennec_core::prelude::Value)>) -> Result<Vec<u64>, String> {
+    match body.into_iter().find(|(k, _)| k == "instances") {
         Some((_, v)) => ids_of(v),
         None => Err("name the file's instances: {\"instances\": [\"<16 hex>\"]}".into()),
     }
@@ -882,6 +880,7 @@ mod tests {
         assert_eq!(parse("0000000000000000"), None);
         assert_eq!(parse("00000000000000ab"), Some(0xab));
         assert_eq!(parse("ab"), None);
+        let list_in = |body: &str| list_in(fennec_core::json::parse_object(body).unwrap());
         assert_eq!(
             list_in(r#"{"instances":["00000000000000ab","00000000000000cd"]}"#),
             Ok(vec![0xab, 0xcd])

@@ -245,7 +245,12 @@ at a `-`, and `2026 - 1 - 1` is the subtraction it says. A letter after a `\`
 was the letter, so `C:\Users` lost its `\` and what `json.dumps` wrote for `é`
 was stored as `u00e9`: JSON's escapes are read as the JSON reader reads them,
 a `\u` by its own code (`json::unicode_escape`), and any other letter or digit
-is refused. A mark after one stays the mark, `\/`, but for `\%` and `\_`,
+is refused. So are `\b` and `\f` in single quotes, which nothing that writes
+JSON puts a text in, and a path or a pattern stands in: while the two were
+JSON's in both, `'C:\backup\files'`, `C:backupfiles` in v0.2.0, held a
+backspace and a form feed in silence, where `'C:\Users'` was refused. `\n`,
+`\t`, `\r` and `\0`, always read in both, stay. A mark after one stays the
+mark, `\/`, but for `\%` and `\_`,
 PostgreSQL's in a pattern: a pattern here has no escape but the one it names,
 so `like '50\%'` was `like '50%'` and took `500 euros`. Refused wherever a
 text stands, since a text says nothing of what reads it, in words that name
@@ -1050,13 +1055,13 @@ cost.
 ## Parameters counted
 
 **A text's list holds a value for each place the text names, and none
-besides** (`query::Params`), as PostgreSQL, SQLite's drivers and the
-builders' own `raw()` hold it. `db.run('insert docs $1', docs)`, the list one
-`[..]` short, wrote the first document and answered 1, and nothing showed it
-while the list held one; `del docs where a != '$1'`, its `$1` a text in
-quotes, deleted every row. Each place is asked, not the highest alone: the
-`$2` of `a != '$1' and b > $2` hid the `$1` that is a text, and the same rows
-went, where PostgreSQL says it could not tell the type of `$1`. One missing
+besides but an empty list** (`fennec_ql::held`), as PostgreSQL, SQLite's
+drivers and the builders' own `raw()` hold it. `db.run('insert docs $1',
+docs)`, the list one `[..]` short, wrote the first document and answered 1, and
+nothing showed it while the list held one; `del docs where a != '$1'`, its `$1`
+a text in quotes, deleted every row. Each place is asked, not the highest
+alone: the `$2` of `a != '$1' and b > $2` hid the `$1` that is a text, and the
+same rows went, where PostgreSQL says it could not tell the type of `$1`. One missing
 was refused at the first row that asked for it and answered over none
 (`del docs where a = 9 and b = $2`, no row's `a` 9): a refusal that hung on
 the rows, and the same compare asks it before one is read.
@@ -1072,24 +1077,95 @@ in the engine: a text of several names a part of the list in each, and a
 call's body, a block's statement and a token's rewritten `put $1` are handed
 another's.
 
-Nor a batch, over HTTP or in a page, whose lines share one list by our own
-recipe ([Transfers](../../site/content/docs/fennecql-writing.html)): a line
-is asked that the places it names are there (`Params::found`), every line
-before the first runs, since what a batch holding a `compact` landed stays.
-What it leaves out is another's to name, or nobody's, which is not asked. Who
-runs the batch says it is one, a page to its module by `fennec_block`
-(`Lines`), never the open block, which a batch holding a `compact` has none
-of: its lines were counted as texts of their own, and a list they shared was
-refused at the first that left a value out, those before it landed. A native
-replica's text of two writes goes as a `/batch`, each line with the whole
-list, though one line is left of it (`insert tasks $1 if absent; set ...`,
-its `$1` an empty list): sent to `/query`, the list held what the line did
-not name.
+An empty list to spare is taken wherever it stands: it holds no document and no
+value to pass over in silence, and every release before took it. An app that
+hands `insert tasks $1 if absent; set meta {seen: $3} where id = $2` the tasks
+it has to add hands it `[]` where it has none, and a client that leaves out the
+`put` of nothing is left with a `set` beside the whole list. Which value is one
+too many is asked only where the count is not the text's, by the places it names
+(`fennec_ql::to_spare`), so a list that fits pays what it paid.
+
+A batch's lines may share one list by our own recipe
+([Transfers](../../site/content/docs/fennecql-writing.html)), each naming a
+part of it. So **a value a line's text does not name is one that another line
+handed an equal list names, or an empty list; else the batch is refused, 400,
+before any of it runs**, the refusal saying the line, the place and what to
+write. Not asked, `{"query": "insert docs $1", "params": [{..}, {..}]}`, as
+short of its `[ ]` as the `run` above, wrote the first document and said
+nothing of the second. A line one value short is refused as it was
+(`Params::found`), every line before the first runs, since what a batch holding
+a `compact` landed stays.
+
+A batch of lines each with a list of its own pays the compare a text pays, a
+line (`Query::counted`), and the others are looked at only where a line holds
+a value to spare (`fennec_ql::unnamed`). Which of its first 32 places a text
+names is kept with the two counts below, which do not say the one it leaves out
+(`Params::places`); past those its tokens are read again (`fennec_ql::places`).
+The places are gathered by list, an equal list being one of an equal hash, by a
+key made anew each time, so each is read once: held to one another, a batch of
+`n` lists alike but for their last value would be read `n` times over. A list
+of numbers is a vector's `f32`s in one line and as written in another whose text
+was asked it so before (`api::Seen`), so a number is hashed by its value, a
+whole one as the int it is, and a line holding numbers its `f32`s round is read
+again as written (`query::holds_rounded`), one at a time, into a budget of values
+of its own. Hashed by the `f32`s, `[16777216]` was `[16777217]` and `[0.1]`
+`[0.10000000000000002]`: a value nothing names went by, where the page, which
+compares the JSON it writes, refused it. A transfer's three
+`set`s sharing one list take 88 000 instructions in process where they took
+82 800 with no list asked, and took 130 600 with each text read again for its
+places (callgrind); with a list each, 82 260 and 82 250.
+
+A replica's write is asked for a value missing and no more, at `/query` as at
+`/batch`, and is told by the key a replica makes for it, `fennec-` and an id
+(`idempotent::a_replicas`), the page's and the native library's alike since
+0.2.0. A native replica of 0.2.0 or 1.0.0-rc.1 sends one statement to `/query`
+with the list its app made, whatever it held past the text's places: its own
+library took it, the app was told the write was made, and refused at the server
+it is gone. And one of any release sends a text's `set` and `del` each with the
+text's whole list and its `insert` with one made of its documents
+(`fennec_abi::sync`): `insert notes {body: $1}; set lists {n: n + 1} where id
+= $2` goes as two lines handed `["hi"]` and `["hi", 7]`, and no line of an
+equal list names the second's `$1`. Today's sends a patch of a row the server
+has not answered a second time too, that row's key past the text's list.
+Refused, such a write is put back on the device and lost. What an app hands
+the text is counted where it is written, by the library's `run`.
+
+Who runs the batch says what its lines are, a page to its module by
+`fennec_block` (`Lines`), never the open block, which a batch holding a
+`compact` has none of. A page runs each line as a text of its own, which adds
+nothing to it; where the module refuses one for a value to spare, the block is
+put back, each text asked the places it names and none of it run, the lists
+compared (`Fennec.#shared`, `held`), and the batch run again. The places are
+kept by text, so from the second time on such a batch is looked at before it
+runs, with no call into the module. A batch whose lines name all they are handed
+is looked at no more than a text not met before. The lists are compared as `run`
+writes them, not as a request's body is written, which refuses an object of a
+class: so written, a batch that had run was refused once a text of it had shared
+a list. Beside a `compact` each line is read by the module before the first runs,
+since what runs stays.
+
+That begin has a number of its own, 5. 0 opens a block whose lines may be handed
+what they do not name, since 0.2.0's `fennec.js` and 1.0.0-rc.1's begin every
+batch with it: read as the strict one, it refused the transfer below to a page
+that still held the older client. Beside a `compact` those open no block and say
+nothing, so a line of theirs is a `run` to the module, and is refused what it
+does not name.
+
+In thousands of instructions a batch, a transfer's three statements in Node
+(`/usr/bin/time -l`, 8 000 batches past the first 500, an M1), the medians of
+five runs: with a list each 415 against 413 before any of this, with one list
+for the three 440 against 416, and 877 with the texts asked at every batch.
+
+A native replica's text of two writes goes as a `/batch` though one line is
+left of it (`insert tasks $1 if absent; set ...`, its `$1` an empty list), the
+list being the text's; 0.2.0's and 1.0.0-rc.1's send that line to `/query`.
 
 The places are the text's tokens' (`fennec_ql::parse_naming`), 0.3 KB of the
 browser module where a walk of the statement is 2.6: how many from `$1` on,
 none left out, and the highest. A server works them out as it parses a text
-and keeps them beside one it keeps (`Said`), so a request pays two compares.
+and keeps them beside one it keeps (`Said`), so a request pays two compares;
+which of the first 32 they are it keeps too, and the module, 0.1 KB smaller
+without them, does not.
 A definition's are its calls', and none of the text's.
 
 ## alter collection

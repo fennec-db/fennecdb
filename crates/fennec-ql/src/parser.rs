@@ -610,7 +610,7 @@ pub fn parse(src: &str) -> Result<Vec<Statement>> {
 }
 
 /// [`parse`], and the places the text names of a list handed over with it,
-/// which the list is held to ([`Params::held`]). A definition's are its calls',
+/// which the list is held to ([`crate::held`]). A definition's are its calls',
 /// numbered in its own body, and none of them the text's.
 pub fn parse_naming(src: &str) -> Result<(Vec<Statement>, Params)> {
     let toks = tokenize(src)?;
@@ -618,8 +618,8 @@ pub fn parse_naming(src: &str) -> Result<(Vec<Statement>, Params)> {
     let mut named = named_in(&toks);
     let (stmts, _) = statements(src, toks, false, Noting::off())?;
     #[cfg(feature = "statements")]
-    if named.highest > 0 && (stmts.iter()).any(|s| matches!(s, Statement::CreateStatement(_))) {
-        named = named_beside(src, &stmts)?;
+    if named.highest > 0 && stmts.iter().any(defines) {
+        named = named_in(&beside_definitions(src, &stmts)?);
     }
     Ok((stmts, named))
 }
@@ -639,18 +639,46 @@ pub fn named(src: &str) -> Result<Params> {
     Ok(named_in(&tokenize(src)?))
 }
 
+/// The places a text names of its list, each as often as it is written: the
+/// two counts of [`parse_naming`] do not say which one a text leaves out.
+/// `stmts` are the text's, whose definitions name none of it.
+pub fn places(src: &str, stmts: &[Statement]) -> Result<Vec<usize>> {
+    #[cfg(feature = "statements")]
+    if stmts.iter().any(defines) {
+        let toks = beside_definitions(src, stmts)?;
+        return Ok(toks.iter().filter_map(place).collect());
+    }
+    #[cfg(not(feature = "statements"))]
+    let _ = stmts;
+    Ok(tokenize(src)?.iter().filter_map(place).collect())
+}
+
+/// Whether `s` is a definition, whose `$n` are its calls'.
+#[cfg(feature = "statements")]
+fn defines(s: &Statement) -> bool {
+    matches!(s, Statement::CreateStatement(_))
+}
+
+fn place(t: &Token) -> Option<usize> {
+    match t.tok {
+        Tok::Param(i) => Some(i),
+        _ => None,
+    }
+}
+
 /// The places `toks` name: off the tokens, a word each, where a walk of the
 /// trees (`Statement::max_param`) was 2.6 KB of the browser module.
 fn named_in(toks: &[Token]) -> Params {
-    let places = || {
-        toks.iter().filter_map(|t| match t.tok {
-            Tok::Param(i) => Some(i),
-            _ => None,
-        })
-    };
+    let places = || toks.iter().filter_map(place);
     let (mut run, mut highest, mut past) = (0usize, 0usize, 0usize);
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut first = 0u32;
     for i in places() {
         highest = highest.max(i.saturating_add(1));
+        #[cfg(not(target_arch = "wasm32"))]
+        if i < u32::BITS as usize {
+            first |= 1 << i;
+        }
         // Counts of the text's tokens, which a `usize` holds.
         #[allow(clippy::arithmetic_side_effects)]
         if i > run {
@@ -676,22 +704,24 @@ fn named_in(toks: &[Token]) -> Params {
     Params {
         run: count(run),
         highest: count(highest),
+        #[cfg(not(target_arch = "wasm32"))]
+        first,
     }
 }
 
-/// [`parse_naming`]'s places of a text holding a definition: its other
-/// statements', each off its own tokens.
+/// The tokens of a text's statements but its definitions', each off its own
+/// text: a definition's `$n` are its calls'.
 #[cfg(feature = "statements")]
 #[cold]
 #[inline(never)]
-fn named_beside(src: &str, stmts: &[Statement]) -> Result<Params> {
+fn beside_definitions(src: &str, stmts: &[Statement]) -> Result<Vec<Token>> {
     let mut toks = Vec::new();
     for ((from, to), s) in spans(src)?.into_iter().zip(stmts) {
-        if !matches!(s, Statement::CreateStatement(_)) {
+        if !defines(s) {
             toks.extend(tokenize(src.get(from..to).unwrap_or_default())?);
         }
     }
-    Ok(named_in(&toks))
+    Ok(toks)
 }
 
 /// [`parse_one`], and the lists of numbers its `put`'s documents give a

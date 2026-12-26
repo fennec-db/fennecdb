@@ -229,7 +229,11 @@ done: <code>{"dry_run": true}</code> fails no node over. An empty body and
 <code>{}</code> say nothing, but as a quota: <code>{}</code> clears one, an
 empty body is refused. A read passes over a parameter it does not know, but
 for the list of tenants. Under a node's <code>/_admin/</code> no change takes
-a query string: what it is told goes in its body.</p>
+a query string: what it is told goes in its body. A tenant's
+<code>promote</code>, <code>follow</code>, <code>freeze</code> and
+<code>reclaim</code> there pass over a member they do not know, a later
+router's, but for <code>dry_run</code>, refused (<code>400</code>) whatever
+its value.</p>
 
 <div class="tbl">
 <table>

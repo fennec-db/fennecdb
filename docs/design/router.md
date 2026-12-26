@@ -1024,13 +1024,17 @@ came: two regions' routers are upgraded one after another, and a later one
 may say what this one does not know. So do a tenant's promotion, follow and
 freeze at a node (`admin::members`) and a reclaim, whose `instances` name the
 one file it takes, a router being upgraded before its nodes: a failover or a
-move must not stop half way at a node that has not heard of a member. A member they do know is held to its kind all the same --
-`lineage` as a number promoted a copy of another tenant unchecked, where as a
-text it was 409, and a `hold` that is a text would take over the freeze it was
-to leave -- and a `null` lineage is none given, as a router sends one it does
-not know. A read passes over its query string, as a load balancer's probe or
-a cache buster sends one, but for the list of tenants, whose answer is acted
-on.
+move must not stop half way at a node that has not heard of a member. One name
+is refused there whatever its value, `dry_run`: passed over, `reclaim
+{"instances": [..], "dry_run": true}` deleted the file, the very thing it asks
+not to do, and a later router that learns one must hear a 400 from a node
+before it, never a change made. A member they do know is held to its kind all
+the same -- `lineage` as a number promoted a copy of another tenant unchecked,
+where as a text it was 409, and a `hold` that is a text would take over the
+freeze it was to leave -- and a `null` lineage is none given, as a router
+sends one it does not know. A read passes over its query string, as a load
+balancer's probe or a cache buster sends one, but for the list of tenants,
+whose answer is acted on.
 
 At a node, `PUT` and `DELETE /_admin/tenants/<t>`, its `thaw` and a hook's
 `DELETE` take neither a body nor a query string, no router having ever sent

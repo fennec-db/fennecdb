@@ -390,6 +390,41 @@ fn a_scoped_callers_error_is_told() {
     assert!(body.contains("bob@x.io"), "{body}");
 }
 
+/// A `check` that compares the caller's text with a time it does not name is
+/// refused before anything runs, as a body's comparison is, and to a scoped
+/// caller as one: nothing of what the `check` holds. It held, for every such
+/// text. Mutation: the check asked where the arguments are, whose refusals a
+/// scoped caller is told whole.
+#[test]
+fn a_check_s_comparison_is_refused_and_told_as_a_body_s() {
+    let node = start(|_| {});
+    for s in [
+        "drop statement note",
+        "drop statement history",
+        "create statement note($until text) claims (sub text) check $until > now() as \
+         insert entries {amount: 1, by: $jwt.sub}",
+        "create statement history($until text) claims (sub text) check $until > now() as \
+         get entries select id where by = $jwt.sub",
+    ] {
+        node.ok(ROOT, s);
+    }
+    let u0 = node.customer("u0");
+    for name in ["note", "history"] {
+        node.ok(&u0, &format!("call {name}('2999-01-01')"));
+        let call = format!("call {name}('forever')");
+        let (status, body) = node.query(&u0, &call);
+        let told = format!(r#"{{"error":"statement `{name}` could not run"}}"#);
+        assert_eq!((status, body), (400, told), "{name}");
+        let (status, body) = node.query(ROOT, &format!("{call} as {{sub: 'u0'}}"));
+        assert_eq!(status, 400, "{body}");
+        assert!(
+            body.contains(&format!("`{name}`, its `check`: `forever` names no time")),
+            "{body}"
+        );
+    }
+    assert_eq!(node.number("get entries count"), 1);
+}
+
 /// `append-only` takes updates and deletes from every scoped token, a
 /// call's body included; the server's token keeps corrections there.
 #[test]

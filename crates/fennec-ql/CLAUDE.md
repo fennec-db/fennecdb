@@ -35,8 +35,8 @@ or refused saying what to write, never as the nearest thing it holds: where
 a test stands a value alone is none (`Parser::condition`, never `expr` there),
 a key of `order` or `group` reads the row (`Parser::keyed`), `by` before a
 number names the list's item, a column's type is a type's words
-(`sqltypes::declared`), a letter after a `\` is JSON's escape and a
-pattern's `\%` none. New syntax
+(`sqltypes::declared`), a letter after a `\` is JSON's escape, `\b` and
+`\f` in double quotes alone, and a pattern's `\%` none. New syntax
 taking a value where a test, a name or a unit may be meant owes its refusal
 and the nearest text that stays, in `tests/meant.rs`, and `crate::stored`'s
 reading of one stored before.
@@ -79,10 +79,12 @@ list's first item.
 them](../../docs/design/fennecql.md#count-parameters)** (`Count::at`); a value is
 refused as its literal is (`Select::check_counts`). [A text's
 list](../../docs/design/fennecql.md#parameters-counted) holds a value for each
-place the text names and none besides, asked before any of it runs by each way
-in handed one, a new one too (`query::Params::held`); a batch's lines may share
-a list, and are asked `Params::found`, all of them before the first runs, by
-who runs the batch, never by an open block. What a statement makes
+place the text names and none besides but an empty list, asked before any of it
+runs by each way in handed one, a new one too (`fennec_ql::held`); a line of a
+batch may be handed besides what another line of an equal list names
+(`fennec_ql::unnamed`), and a replica's write anything
+(`idempotent::a_replicas`), all lines asked before the first runs, by who runs
+the batch, never by an open block. What a statement makes
 for one row -- a `+`'s text, a marked text, a `set`'s copies of the row's
 own values -- [is at most 16 MiB](../../docs/design/crates.md#limits)
 (`query::MAX_MADE`), a tag 1 024 bytes, and over all its rows 256 MiB past

@@ -306,8 +306,11 @@ internal object Builder {
         return if (asciiPath(field)) field else null
     }
 
-    // What makes an expression an aggregate's: a call of one.
-    private val AGGREGATE_CALL = Regex("\\b(count|sum|avg|min|max|first|last)\\s*\\(", RegexOption.IGNORE_CASE)
+    // What makes an expression an aggregate's: a call of one, any the engine has.
+    private val AGGREGATE_CALL = Regex(
+        "\\b(count|sum|avg|min|max|first|last|approx_count_distinct|hll_accumulate|hll_combine)\\s*\\(",
+        RegexOption.IGNORE_CASE,
+    )
 
     /** A select item: a name made its text, or an expression -- an aggregate's when it calls one. */
     fun column(c: Any?): Pair<Any, Boolean> = when {
@@ -542,8 +545,8 @@ internal object Builder {
             val text = ended(out.append(pieces.last()).toString())
             // Beside another condition it is one of its own: an `or` in it,
             // bare, took the rows the other had left out -- `del docs where
-            // owner = $1 and x = $2 or x = $3` was every owner's -- and a
-            // clause in it is refused where the parenthesis closes.
+            // owner = $1 and x = $2 or x = $3` took anybody's whose x is $3 --
+            // and a clause in it is refused where the parenthesis closes.
             if (parent == null) text else "($text)"
         }
     }

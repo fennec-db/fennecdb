@@ -107,7 +107,14 @@ other clause, an `excluded.wx` and a named statement's definition refused
 the name; and left to the first row, `{n: grater(n, 1)}` and `{n: 'x'}` said
 that no row was written until one was, an upsert's `else set` landing every
 document until its first conflict. A value read off the row is still wrong
-at the row it is wrong for. None of it is a kept statement's to pay for: the
+at the row it is wrong for. In the run of a statement bound to writes all of
+it is told at the first row the `set` would write, and one that would write
+none passes (`Database::unassigned`, `waking`): what it refuses there is each
+write that wakes it, so `after set docs as set log {n: 'x'} where id = 99`,
+which 1.0.0-rc.1 defined and ran over no row, was every `set docs` refused
+once upgraded, with nothing said at the open. Who calls a statement, and what
+an event's or a schedule's log says, is told what is wrong with it. None of
+it is a kept statement's to pay for: the
 look for a function, and a constant's reading by its field, moved from the
 row to the statement. A
 filter's name is still asked at the first row it reads (indexes.md,

@@ -1290,6 +1290,51 @@ fn a_change_of_a_tenant_is_told_in_its_body_alone() {
     assert_eq!(ask("DELETE", "acme/hooks/pay", b" {} ").0, 200);
 }
 
+/// Of the members a node does not know, which it passes over for a router
+/// upgraded before it, a `dry_run` is refused by name, whatever its value,
+/// and nothing done: passed over, each of the four calls a router relays did
+/// what it asks not to do, a reclaim deleting the file.
+#[test]
+fn a_dry_run_of_a_relayed_change_is_refused_by_name() {
+    let n = start("dry-run", admin_cfg());
+    let made = call(n.port, "PUT", "/_admin/tenants/acme", b"", Some(ADMIN));
+    let id = instance_of(&made).expect("an identity");
+    let ask = |what: &str, body: &str| {
+        let target = format!("/_admin/tenants/acme/{what}");
+        let r = call(n.port, "POST", &target, body.as_bytes(), Some(ADMIN));
+        (r.status, r.text())
+    };
+    let held = || {
+        let t = n.tenants.get("acme").unwrap();
+        let db = t.db.read().unwrap();
+        let (now, following) = (db.history().current(), db.history().following);
+        (n.tenants.names(), t.is_frozen(), now, following)
+    };
+    let before = held();
+    let of = format!(r#""instances":["{id}"]"#);
+    let calls = [
+        ("reclaim", &*of),
+        ("freeze", r#""hold":false"#),
+        ("follow", r#""from":"http://127.0.0.1:1""#),
+        ("promote", r#""force":true"#),
+    ];
+    for (what, member) in calls {
+        for value in ["true", "false", "null", "\"no\""] {
+            for body in [
+                format!(r#"{{{member},"dry_run":{value}}}"#),
+                format!(r#"{{"dry_run":{value},{member},"later":1}}"#),
+            ] {
+                let why = r#"{"error":"a node takes no `dry_run`, and nothing was done: it makes the change it is sent"}"#;
+                assert_eq!(ask(what, &body), (400, why.into()), "{what} {body}");
+                assert_eq!(held(), before, "{what} {body}");
+            }
+        }
+    }
+    // Any other member it does not know is a later router's.
+    let (status, said) = ask("reclaim", &format!(r#"{{{of},"later":{{"n":1}}}}"#));
+    assert_eq!((status, &*said), (200, r#"{"gone":"acme","taken":true}"#));
+}
+
 /// A file a router left is taken back by the identity its node gave it,
 /// and by no other: one named wrongly is answered with what the file
 /// carries and kept, rows and all, its stream untouched. The identity

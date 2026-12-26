@@ -3138,8 +3138,9 @@ than it said was refused before it.
   a rule refusing every repeat was not taken. `--jwt-secret` and
   `--jwt-secret-file` replace each other so, and a token's second value its
   first. The shell's `-c`, one flag of two spellings, is refused a second time
-  by its own arm, and so is a word past its file (`fennec app.fennec 'get
-  docs'`, which made a file so named).
+  by its own arm, and so are `--follow-table` and `--follow-where`, `fennec
+  import`'s `--table`, `--where` and `--source-where`, and a word past the
+  shell's file (`fennec app.fennec 'get docs'`, which made a file so named).
 - *A file or an address that is none is refused with the line* (`filled`,
   `on_disk`, `fennec_http::Listen::malformed`). `--dir ''` served the
   directory the process stood in; an empty `--file` or `--directory` left

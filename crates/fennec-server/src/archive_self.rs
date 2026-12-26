@@ -27,7 +27,7 @@ use fennec_core::prelude::*;
 use fennec_http::replication::{self, Asking, Feed, Receiver};
 use std::io;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -62,6 +62,17 @@ pub struct ArchiveTo {
     pub key: Option<Key>,
     pub image_every: Duration,
     pub keep: Option<Duration>,
+}
+
+/// What stands where the archive's directory `dir` goes, or one it is in,
+/// and is no directory: a file, a link that leads to none. Asked with the
+/// line, before the server opens its file: met only as the directory was made
+/// ([`start`]), a mistyped `--archive-to` was refused with the database, its
+/// lock and its times made beside it. A directory that cannot be made for
+/// another reason, one this user may not write in, is still told there.
+pub fn in_the_way(dir: &Path) -> Option<&Path> {
+    let there = dir.ancestors().find(|p| p.symlink_metadata().is_ok())?;
+    (!there.is_dir()).then_some(there)
 }
 
 /// A connected pair of loopback sockets: a listener on a port the system

@@ -378,10 +378,14 @@ internal static class Builder
         return (FieldPath(name), false);
     }
 
-    static readonly string[] AggregateCalls = ["count", "sum", "avg", "min", "max", "first", "last"];
+    static readonly string[] AggregateCalls =
+    [
+        "count", "sum", "avg", "min", "max", "first", "last",
+        "approx_count_distinct", "hll_accumulate", "hll_combine",
+    ];
 
-    /// <summary>What makes an expression an aggregate's: a call of one, the JS builder's
-    /// <c>/\b(count|sum|...)\s*\(/i</c> -- a name after no ASCII word character, spaces, then a parenthesis.</summary>
+    /// <summary>What makes an expression an aggregate's: a call of one, any the engine has -- the JS builder's
+    /// <c>/\b(count|sum|...)\s*\(/i</c>: a name after no ASCII word character, spaces, then a parenthesis.</summary>
     public static bool CallsAggregate(string sql)
     {
         var low = AsciiLower(sql);
@@ -639,8 +643,8 @@ internal static class Builder
         if (pieces.Length - 1 != c.Values.Count) throw Refuse("raw(): too many parameters given");
         var text = Ended(out_.Append(pieces[^1]).ToString());
         // Beside another condition it is one of its own: an `or` in it, bare, took the rows the other had left out
-        // -- `del docs where owner = $1 and x = $2 or x = $3` was every owner's -- and a clause in it is refused
-        // where the parenthesis closes.
+        // -- `del docs where owner = $1 and x = $2 or x = $3` took anybody's whose x is $3 -- and a clause in it is
+        // refused where the parenthesis closes.
         return parent is null ? text : $"({text})";
     }
 

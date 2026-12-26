@@ -72,7 +72,7 @@ impl From<Error> for Refused {
 
 /// Reads the text and its parameters, with no database at hand: a caller
 /// behind a lock does it before taking one. The list is the text's own, and
-/// holds a value for each place it names and none besides (`Params::held`),
+/// holds a value for each place it names and none besides (`fennec_ql::held`),
 /// asked here, before any way a text goes on from: a lone `compact`, which
 /// the native library runs beside the database, was handed any.
 #[inline(always)]
@@ -80,8 +80,8 @@ pub fn prepare(sql: &str, params_src: &str, vectors: &[u8]) -> Result<Prepared> 
     prepare_of(sql, params_src, vectors, false)
 }
 
-/// [`prepare`], `shared` where the text is a batch's statement: its list may
-/// be the batch's, and hold what the others name. Said by who runs the batch,
+/// [`prepare`], `shared` where the text is a batch's statement whose list may
+/// hold what another names. Said by who runs the batch and looks at its lists,
 /// never read off an open block: one holding a `compact` opens none.
 #[inline(always)]
 pub fn prepare_of(sql: &str, params_src: &str, vectors: &[u8], shared: bool) -> Result<Prepared> {
@@ -89,7 +89,7 @@ pub fn prepare_of(sql: &str, params_src: &str, vectors: &[u8], shared: bool) -> 
     let (stmts, named) = fennec_ql::parse_naming(sql)?;
     match shared {
         true => named.found(params.len())?,
-        false => named.held(params.len(), &stmts)?,
+        false => fennec_ql::held(sql, &stmts, named, &params)?,
     }
     // In the browser module, refused where the reading gave the reserve up
     // after the readers' last look: the call asks it back before it runs
@@ -97,6 +97,25 @@ pub fn prepare_of(sql: &str, params_src: &str, vectors: &[u8], shared: bool) -> 
     #[cfg(target_arch = "wasm32")]
     fennec_core::engine::read_on()?;
     Ok(Prepared { stmts, params })
+}
+
+/// The places a text [`prepare_of`] read names, from 0, each as often as it
+/// is written: `{"kind":"ok","names":[0,2]}`, what the page asks of a batch's
+/// texts to look at its lists whole (`fennec_ql::unnamed`).
+pub fn names(sql: &str, p: &Prepared) -> String {
+    let mut out = String::from("{\"kind\":\"ok\",\"names\":[");
+    // Parsed before: its tokens are read.
+    for (i, n) in (fennec_ql::places(sql, &p.stmts).unwrap_or_default())
+        .iter()
+        .enumerate()
+    {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&n.to_string());
+    }
+    out.push_str("]}");
+    out
 }
 
 /// The top bit of a vector's place ([`with_vectors`]): its sender marks so a

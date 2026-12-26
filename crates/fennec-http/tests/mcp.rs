@@ -969,9 +969,22 @@ fn what_a_tool_refuses_comes_back_for_the_model_to_correct() {
     );
     refused(
         "search",
+        r#"{"collection":"docs","text":"fox","filter":"year > $2","params":[[],0,1]}"#,
+        "`params` holds 3 values, and the filter does not name $3",
+    );
+    refused(
+        "search",
         r#"{"collection":"docs","text":"fox","params":["a"]}"#,
         "`params` holds 1 value, and there is no filter to name $1",
     );
+    for args in [
+        r#"{"collection":"docs","text":"fox","filter":"year > $2","params":[[],0]}"#,
+        r#"{"collection":"docs","text":"fox","params":[[]]}"#,
+    ] {
+        let (err, s) = n.call(Some(ROOT), "search", args);
+        assert!(!err, "{args}: {s:?}");
+        assert!(int(at(&s, &["count"])) > 0, "{args}: {s:?}");
+    }
     refused("query", r#"{"query":"del docs"}"#, "query runs reads");
     refused("query", r#"{"query":"get docs where"}"#, "");
     // A value no `$n` names is one the model meant for a place.
@@ -1882,6 +1895,19 @@ fn the_write_tool_is_off_until_asked_for_and_then_writes_rows_alone() {
     );
     assert!(err && int(at(&s, &["status"])) == 412, "{s:?}");
     assert_eq!(at(&s, &["reason"]), &Value::Text("no such doc".into()));
+    // Its values are counted as `/query`'s, an empty list no value too many.
+    let counted = |tool: &str, text: &str, params: &str| {
+        let args = format!(r#"{{"{text}","params":{params}}}"#);
+        let (err, s) = n.call(Some(ROOT), tool, &args);
+        assert!(!err, "{tool} {args}: {s:?}");
+        s
+    };
+    let set = r#"statement":"set docs {year: year + $3} where title = $2"#;
+    let s = counted("write", set, r#"[[], "new", 1]"#);
+    assert_eq!(at(&s, &["affected"]), &Value::Int(1));
+    let read = r#"query":"get docs where title = $2 select year"#;
+    let s = counted("query", read, r#"[[], "new"]"#);
+    assert_eq!(at(&s, &["rows", "0", "year"]), &Value::Int(2028));
     for (stmt, has) in [
         ("get docs", "a read goes through query"),
         ("create collection x (a int)", "not made over MCP"),
