@@ -1934,6 +1934,28 @@ the name is ours: refused, a client from after 1.0 could not talk to a
 server from before it. What a router and its nodes send each other passes
 over a member it does not know for the same reason ([OpenAPI](#openapi)).
 
+*And let in from a page* (`cors::headers`, the entry Worker's
+`corsHeaders`). A page on another origin sends a header only where its
+browser was told it may, by the answer to a preflight. Up to 1.0.0-rc.1 that
+answer named each header a page might send, one a release
+(`Idempotency-Key`, `Fennec-Read`, MCP's three), so a page could send
+neither `X-Request-Id` nor `traceparent`, which the server reads and
+[Monitoring](../../site/content/docs/monitoring.html) tells callers to send,
+nor any a later client would: the request failed in the browser where the
+same one by hand was a 200. A 1.0 server in someone's hands never learns a
+name, so `Access-Control-Allow-Headers` ends in `*`, and
+`Access-Control-Expose-Headers` with it: a router puts its lists in the place
+of a node's, so a page behind a 1.0 router reads a later node's header by the
+router's `*` alone. The wildcard does not cover `Authorization`, which stays
+named, nor a page sending credentials, by which no answer here is read (none
+says `Access-Control-Allow-Credentials`); the other names stay for a browser
+that knows no wildcard. Whose page may ask is `--http-cors`'s alone, as it
+was, and what such a page now sends any other client could send before. Six
+bytes an answer under the flag, none without it. Held by
+`a_page_sends_and_reads_a_header_nobody_here_knows`, fennec-shard's
+`a_header_only_a_later_node_knows_is_a_pages_through_the_router` and
+`entry.test.js`, which holds the Worker's lists to a router's.
+
 *What asks for nothing is not refused.* A client that writes its defaults
 out sends `"sql": null` or `""` beside a `query`, any member of a near
 `null`, `"match_fuzzy": false` with no `match`, and `"params": {}`, or `[]`
@@ -5310,8 +5332,35 @@ either, so a client written from a node's document calls a router); the
 components -- schemes, parameters, headers, schemas, the refusals -- are one
 JSON string written by hand. No serde: the crate's own escaping, as every
 answer is written. A document is built the first time it is asked, once a
-process (`OnceLock`): 73 KB for a file's server, 95 KB for a node, 75 KB
+process (`OnceLock`): 75 KB for a file's server, 98 KB for a node, 77 KB
 for a router at its version 4.
+
+*An answer is open, and says so.* What a 1.x adds to an answer -- a member, a
+word, a form -- a client made from 1.0's document has to take, and such a
+client reads the document more strictly than its keywords say: OpenAPI
+Generator, which the reference names, takes an object that says nothing of
+`additionalProperties` for a closed one, holds a value to its `enum`, and
+refuses an answer that is two alternatives of a `oneOf` at once. Read so, 8 of
+26 answers of a live server were refused as they were: `Answer` was `Rows`,
+`Faceted` or `Outcome`, and the last two, two open objects requiring nothing,
+were both every write's, a batch's and a facet's, whose `affected`, `ok` and
+`results` neither named; and with one member more, 14 of 20 answers of the
+other routes. So every object an answer holds writes `additionalProperties:
+true`, one described in words alone too; no answer has an `enum`, its words
+told in the description with that a later server may name others; and the
+alternatives of a `oneOf` differ by their JSON type -- `Answer` is a list or one
+object, `AnswerObject`, which lists what any of its forms holds -- or each
+requires members of its own, as `SchemaRefused`'s plan and its `Error` do: a
+1.x adds no `error` to a plan. A request's body stays closed, its enums with
+it, since there the server refuses what it does not know.
+`an_answer_takes_what_a_later_server_adds` holds the three documents to it, and
+fennec-server's `every_kind_of_answer_is_one_the_document_says_with_room_for_more`
+the answers, each as it is and with a member more. None of it is a break by
+the check ([below](#compatibility)), the document's version as it was, 2 KB
+more of a document no request but its own pays for. Rejected: `anyOf`, which
+fits every answer, and by which a reader taking the first that fits reads each
+write as `Faceted`, that has no `affected`; and a schema of its own for
+`/batch`, thirteen breaks.
 
 *No token, the admin routes marked.* The document is the binary's, the same
 for every server of its kind whatever its flags or its data, so it reveals
@@ -5398,7 +5447,8 @@ never paid. Instead:
   its answer's head, and its body where that is JSON of a length, so a
   stream's head is enough -- each answered neither 404 nor 405, by a status
   the document lists and a JSON that fits its schema there (`unsaid`: the
-  keywords the document writes), a body the document closes sent once more
+  keywords the document writes, a `oneOf` met by one alternative and no
+  more), a body the document closes sent once more
   with a member it does not list; with no token, each operation whose
   `security` asks one is 401 and one asking none is not (a hook's lists its
   own 401, its signature's, and is); a GET listing no HEAD answers HEAD 404 or 405; a
@@ -5539,7 +5589,8 @@ member `nosuch` and holds the 400 to name it, and each answer's status and
 JSON to what the document says of them. The bodies a router and a node send
 each other (`Promote`, `Follow`, `LeaseGrant`, `Reclaim`) are open on
 purpose, and say so: a router is upgraded before its nodes, and what a
-newer one adds an older one passes over. So is every answer: a client reads
+newer one adds an older one passes over. So is every answer, each of its
+objects saying so ([OpenAPI](#openapi)): a client reads
 past a member it does not know. Seven of a node's
 26 bodies were a bare `{"type": "object"}` before, and a hook's event `{}`,
 in which a field made required or removed showed nothing. A body taking any field -- a

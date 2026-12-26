@@ -458,6 +458,58 @@ fn a_forwarded_answer_tells_the_routers_rule_once() {
     r.tells(APP);
 }
 
+/// A header only a later node knows goes through this router both ways and
+/// is the page's to send and to read. The node lets the page have it by
+/// lists of its own, which the router's take the place of: naming what this
+/// release knew and no more, they had the header arrive and the page read
+/// none, and the preflight refuse the page before it asked.
+#[test]
+fn a_header_only_a_later_node_knows_is_a_pages_through_the_router() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    let (to, heads) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { return };
+            let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
+            while !head.ends_with(b"\r\n\r\n") && matches!(c.read(&mut byte), Ok(1)) {
+                head.push(byte[0]);
+            }
+            let _ = to.send(String::from_utf8_lossy(&head).to_ascii_lowercase());
+            let _ = c.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\
+                  Fennec-Later: told\r\nAccess-Control-Allow-Origin: *\r\n\
+                  Access-Control-Expose-Headers: fennec-later\r\n\r\n[]",
+            );
+        }
+    });
+    // A list as a browser reads one: named, or under its `*`.
+    let holds = |list: Option<&str>| {
+        let list = list.unwrap_or("").split(',').map(str::trim);
+        list.into_iter().any(|h| h == "fennec-later" || h == "*")
+    };
+    let port = router(placed_at(&addr), Some(APP), 0);
+    let asks = "Access-Control-Request-Method: GET\r\n\
+                Access-Control-Request-Headers: fennec-later\r\n";
+    let r = ask(port, "OPTIONS", "/t/acme/notes", Some(APP), asks);
+    assert_eq!(r.status, 204, "{}", r.body);
+    r.tells(APP);
+    assert!(holds(r.one("access-control-allow-headers")), "{}", r.head);
+    let r = ask(
+        port,
+        "GET",
+        "/t/acme/notes",
+        Some(APP),
+        "Fennec-Later: asked\r\n",
+    );
+    assert_eq!((r.status, r.body.as_str()), (200, "[]"), "{}", r.head);
+    r.tells(APP);
+    assert_eq!(r.one("fennec-later"), Some("told"), "{}", r.head);
+    assert!(holds(r.one("access-control-expose-headers")), "{}", r.head);
+    let head = heads.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(head.contains("\r\nfennec-later: asked\r\n"), "{head}");
+}
+
 /// Without `--http-cors` the router is what it was: none of its own, and a
 /// node's passed through as the node wrote them.
 #[test]

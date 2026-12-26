@@ -237,17 +237,29 @@ fn headers(origin: &str) -> [(&'static str, &str); 6] {
         // reads to send an unkeyed write again. A deprecated route's
         // answer says so in RFC 9745's `Deprecation`, RFC 8594's `Sunset`
         // and its `Link` (`openapi::Deprecated`), none of them safelisted:
-        // unexposed, a page's client could not warn of a route going. The
-        // list is one constant, written as it is on every answer.
+        // unexposed, a page's client could not warn of a route going.
+        //
+        // Each of those was a page refused until its name was added, and a
+        // server in someone's hands never learns the next one: a header a
+        // later client sends, or a later node answers behind this router,
+        // is passed over or passed on everywhere but in a page. So both
+        // lists end in `*`, which lets in and shows whatever is not named
+        // -- `X-Request-Id` and `traceparent` among them -- to a page that
+        // sends no credentials, the only kind an answer here is read by
+        // (no `Access-Control-Allow-Credentials`). `authorization` stays
+        // named, the one header the wildcard does not cover, and the rest
+        // for a browser that knows no wildcard. Which origins may ask is
+        // `Access-Control-Allow-Origin`'s alone. Each list is one constant,
+        // written as it is on every answer.
         (
             "Access-Control-Allow-Headers",
             "content-type, authorization, idempotency-key, fennec-after, fennec-history, fennec-wait, \
-             fennec-read, if-match, if-none-match, mcp-protocol-version, mcp-method, mcp-name",
+             fennec-read, if-match, if-none-match, mcp-protocol-version, mcp-method, mcp-name, *",
         ),
         (
             "Access-Control-Expose-Headers",
             "fennec-seq, fennec-history, fennec-next, idempotent-replayed, etag, x-request-id, \
-             fennec-quota, retry-after, fennec-unsent, deprecation, sunset, link",
+             fennec-quota, retry-after, fennec-unsent, deprecation, sunset, link, *",
         ),
         ("Access-Control-Max-Age", "600"),
         ("Vary", "Origin"),
