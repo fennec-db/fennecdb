@@ -387,8 +387,8 @@ get people select city, count(*) group city order city collate und asc
 <pre data-lang="fennecql">create collection people (name text collate und @sorted, city text)
 </pre>
 
-{{builder "docs: the page of people after a name"}}
-<pre data-lang="fennecql">get people where name &gt; $1 order name asc limit 20   -- the page after $1
+{{builder "docs: the page of people after a row"}}
+<pre data-lang="fennecql">get people where name &gt;= $1 and (name &gt; $1 or id &gt; $2) order name asc limit 20   -- the page after the last row shown: its name, its id
 </pre>
 
 <div class="tbl">
@@ -443,9 +443,13 @@ und</code>, and its text is in it wherever it compares: <code>order</code>
 without naming one, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>
 and <code>&gt;=</code> in <code>where</code>, <code>min</code> and
 <code>max</code>, and a <code>@sorted</code> index over it, which holds that
-order and is walked for it. So a listing pages by the last name it
-showed — <code>where name &gt; $last order name limit 20</code> — and the
-index answers as the scan does, row for row. Equality stays the bytes', since
+order and is walked for it. So a listing goes on after the last row it
+showed, by that row's name and, since a name repeats, its <code>id</code>:
+rows of one name come in the order of their <code>id</code>, and
+<code>where name &gt;= $1 and (name &gt; $1 or id &gt; $2) order name limit
+20</code> reads its twenty off the index. By the name alone, <code>name &gt;
+$1</code>, the other rows of that name are never shown. The index answers as
+the scan does, row for row. Equality stays the bytes', since
 the collation ties no two different strings. The collation is the field's:
 it is written with the schema into the file, and <code>describe</code>
 shows it. A

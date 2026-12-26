@@ -552,7 +552,11 @@ flushed before every answer. A <code>restore</code>, as any
 <code>db.load()</code>, replaces what the database held with what was
 stored, collections the image does not name with the rest; refused by the
 module, it leaves the database empty, and refused before the module is
-handed the bytes (no room for them), it leaves the database as it was. The next <code>persist</code> after any load
+handed the bytes (no room for them), it leaves the database as it was. It
+checks no record's checksum: a byte that storage changed is read as it
+stands, as a server's open reads what was synced
+(<a href="file-format.html">the file</a>), and <code>fennec verify</code>
+finds it in a file. The next <code>persist</code> after any load
 stores an image. A synced replica persists itself after each
 write, in the background, and its <code>stored()</code> resolves once every
 write made so far is in IndexedDB: what a page that reloads itself awaits
@@ -970,7 +974,10 @@ its migrations without running them, since they lead from schemas it never
 had. A migration is known by its place in the list and held to its text:
 one changed after it ran, or a database holding more migrations than the
 code lists — an older app opening what a newer one migrated — is refused,
-and nothing runs. <code>rebuild</code> adds the field again as declared,
+and nothing runs. An app rolled back needs no migration: open its server with
+<code>connect(url, { schema })</code>, without <code>migrate: true</code>,
+which passes over what the newer release added; the refusal's advice, to
+drop the newer field, is for a field that is meant to go. <code>rebuild</code> adds the field again as declared,
 copies its values with <code>set</code>, drops the old field and renames
 the new one; a field it rebuilds is not required.</p>
 

@@ -108,6 +108,11 @@ set jobs {owner: $1} where run_at &lt;= now() order run_at asc limit $2 returnin
     size and each page was a text of its own, which a server parses unless
     its parse cache still holds it; as parameters a list is one text
     whatever page is asked. Every builder sends them so.</li>
+  <li><b>Far into a list, go on from the last row shown</b> rather than by
+    <code>offset</code>, which reads the rows it passes over: by the key it
+    is ordered by and, where that repeats, the row's <code>id</code>, as in
+    <a href="fennecql-schema.html#collation">the page of people after a
+    row</a>.</li>
   <li><b>A parameter is the number it holds.</b> It is checked as the
     statement runs, before the plan: <code>limit $1</code> handed 10
     answers what <code>limit 10</code> answers, row for row, through the

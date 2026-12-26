@@ -100,6 +100,12 @@ insert journal {entry: $1 + ":dr", amount: 0 - $2}           -- two texts joined
     refused so at the first row it would write, since the write that woke it
     is refused with it. A path into a json field that leads nowhere is
     <code>null</code>, as anywhere.</li>
+  <li><b>A comparison is a value.</b> <code>{behind: wanted &gt;
+    have}</code> writes <code>true</code> or <code>false</code> into a
+    <code>bool</code> field, from the row as it was.</li>
+  <li><b>A path set to <code>null</code> keeps its key.</b> <code>{j.over:
+    null}</code> leaves <code>"over": null</code> in the object; to take the
+    key out, write the object without it.</li>
   <li><b><code>null</code> stays <code>null</code>.</b> <code>n + 1</code>
     over a row with no <code>n</code> is <code>null</code>, as in SQL; write
     <code>coalesce(n, 0) + 1</code> to count from nothing.</li>
