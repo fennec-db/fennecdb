@@ -29,7 +29,6 @@ import {
   FennecError,
   Query,
   alike,
-  bodyOf,
   checked,
   collation,
   call,
@@ -80,7 +79,7 @@ const closed = new WeakSet();
 /** A `compact`, which `batch` cannot put back: a batch holding one runs each statement on its own. */
 const COMPACT = /^(?:\s|--[^\n]*|#[^\n]*)*compact\b/i;
 
-/** The module's refusal of a value its text does not name (`#shared`). */
+/** The module's refusal of a value to spare. */
 const SPARE = / given and the text does not name /;
 
 /** Each statement of a `batch` in turn, a refusal told its place and how many before it stay. */
@@ -99,14 +98,15 @@ const inOrder = (list, alone, f) =>
  * name is one another line names of an equal list, or an empty list.
  */
 function held(list, names) {
-  const lists = new Map();
-  // One list for every line is told by itself.
+  if (list.every(([, params], at) => names[at].length === params.length)) return;
+  const lists = {};
+  // One list for every line is told by itself; else as `run` writes it, which
+  // takes an object of a class.
   const one = list.every(([, params]) => params === list[0][1]);
   const named = inOrder(list, false, (sql, params, at) => {
-    const key = one || bodyOf('', params);
-    if (!lists.has(key)) lists.set(key, new Set());
-    for (const i of names[at]) lists.get(key).add(i);
-    return lists.get(key);
+    const set = (lists[one || JSON.stringify(params, (_, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v))] ??= new Set());
+    for (const i of names[at]) set.add(i);
+    return set;
   });
   inOrder(list, false, (sql, params, at) => {
     const n = 1 + params.findIndex((v, i) => !named[at].has(i) && !(Array.isArray(v) && !v.length));
@@ -301,7 +301,7 @@ export class Fennec {
    * `in $1`'s list of ids, a json field's numbers. Made at the first ask.
    */
   #asked = null;
-  /** By text, the places of its list it names, once `#shared` read it. */
+  /** By text, the places it names, each once, as `#shared` read them. */
   #named = new Map();
 
   /**
@@ -695,31 +695,32 @@ export class Fennec {
     const list = items.map(statementOf);
     const whole = !list.some(([sql]) => COMPACT.test(sql));
     // Looked at first beside a `compact`, which keeps what ran, and where a
-    // text was before.
-    let shared = (!whole || list.some(([sql]) => this.#named.has(sql))) && this.#shared(list);
+    // text looked at before is handed more than it names.
+    let shared = (!whole || list.some(([sql, params]) => this.#named.get(sql)?.length < params.length)) && this.#shared(list, whole);
     for (;;) {
       try {
         return this.#batch(list, whole, shared);
       } catch (e) {
         // Else where a line holds a value to spare, and run again.
-        if (!shared && SPARE.test(e.message)) shared = this.#shared(list);
+        if (!shared && SPARE.test(e.message)) shared = this.#shared(list, whole);
         else if (!e.collation || e.completed || !(await this.#fetched(e.collation))) throw e;
       }
     }
   }
 
   /** A batch's lists `held` to what its texts name, none of it run: true, or a refusal. */
-  #shared(list) {
+  #shared(list, whole) {
     let asks;
     try {
       const names = inOrder(list, false, (sql, params) => {
-        // One missing is the module's to refuse, before any to spare.
-        const kept = this.#named.get(sql);
-        if (kept?.every((i) => i < params.length)) return kept;
+        // One missing is the module's to refuse, before any to spare, as is a
+        // value it cannot be handed, where what runs before it is kept.
+        const kept = whole && this.#named.get(sql);
+        if (kept && kept.every((i) => i < params.length)) return kept;
         asks ??= !!block(this, 3).asks;
         // A module from before this would run what it is handed.
         if (!asks) return null;
-        const { names } = this.#run(sql, params, null, true);
+        const names = [...new Set(this.#run(sql, params, null, true).names)];
         if (this.#named.size >= 256) this.#named.clear();
         if (sql.length <= 1024) this.#named.set(sql, names);
         return names;
@@ -731,7 +732,7 @@ export class Fennec {
     }
   }
 
-  /** The statements in this task -- nothing comes between them -- in a block (`fennec_block`) unless `whole` is false, `shared` where their lists were looked at. */
+  /** The statements in this task -- nothing comes between them -- in a block unless `whole` is false, `shared` where their lists were looked at. */
   #batch(list, whole, shared) {
     let results;
     // A module from before this puts back under 5, and says nothing.
