@@ -3912,8 +3912,7 @@ fn side_of(out: &Path, suffix: &str) -> io::Result<PathBuf> {
     let side = fennec_core::fs::beside(out, suffix);
     if let Some(left) = fennec_core::fs::remove_left(&side) {
         if left.kept {
-            let said = left.said(&out.display());
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, said));
+            return Err(side_taken(&left, out));
         }
         let whose = match suffix {
             RESTORING => "a restore's",
@@ -3928,9 +3927,31 @@ fn side_of(out: &Path, suffix: &str) -> io::Result<PathBuf> {
     Ok(side)
 }
 
-/// The names a copy is written at beside its file ([`side_of`]).
-const RESTORING: &str = "restoring";
-const COPYING: &str = "copying";
+/// The refusal of a copy into `out` whose side file's name `left`, a
+/// database, has.
+fn side_taken(left: &fennec_core::fs::Swept, out: &Path) -> io::Error {
+    io::Error::new(io::ErrorKind::AlreadyExists, left.said(&out.display()))
+}
+
+/// Refuses a copy into `out` whose side file's name -- `<out>.<suffix>`, a
+/// backup's [`COPYING`], a restore's [`RESTORING`] -- is a database's, in
+/// [`side_of`]'s words, which refuses it as the copy begins: asked with no
+/// lock held and nothing removed, as whatever else can refuse a copy is
+/// asked, before the lock of a file with nothing at its name is taken.
+/// Refused after, it left `<out>.lock` beside no file, and a lock file is
+/// never removed (docs/design/engine.md#single-writer).
+pub fn side_free(out: &Path, suffix: &str) -> io::Result<()> {
+    let out = fennec_core::fs::resolved(out);
+    match fennec_core::fs::would_keep(&fennec_core::fs::beside(&out, suffix)) {
+        Some(left) => Err(side_taken(&left, &out)),
+        None => Ok(()),
+    }
+}
+
+/// The names a copy is written at beside its file ([`side_of`]): a
+/// restore's, and a backup's.
+pub const RESTORING: &str = "restoring";
+pub const COPYING: &str = "copying";
 
 /// The first file of one database's archive in `dir`, by name, if any: what
 /// a node's root is not begun beside.

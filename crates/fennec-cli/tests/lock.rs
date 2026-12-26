@@ -962,6 +962,114 @@ fn a_write_its_source_refuses_leaves_no_lock_file() {
     assert!(left.is_empty(), "left beside no file:\n{}", left.join("\n"));
 }
 
+/// A database at the name a copy is written at -- `<file>.copying`, a
+/// restore's `<file>.restoring`, a lock file beside it since it was opened to
+/// be written -- refuses the copy (`Swept::said`'s words), stays as it was,
+/// and leaves nothing beside it: refused under the lock, as the copy began, a
+/// backup into a name with nothing at it, given `--force` or not, a restore
+/// from an archive and from a sealed backup, and a tenant's in `restore
+/// --tenants` left `<file>.lock` beside no file.
+#[cfg(feature = "backup")]
+#[test]
+fn a_copy_refused_for_a_database_at_its_side_name_leaves_no_lock_file() {
+    let d = Dir::new("side-taken");
+    let mut db = fennec_core::prelude::Database::new();
+    for q in [
+        "create collection notes (body text)",
+        r#"put notes {body: "archived"}"#,
+    ] {
+        db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+    }
+    let image = |a: std::io::Result<fennec_archive::archive::Archive>| {
+        a.unwrap()
+            .add_image(db.change_seq(), &db.snapshot())
+            .unwrap();
+    };
+    let archive = d.file("archive");
+    image(fennec_archive::archive::Archive::with_key(&archive, None));
+    let root = d.file("root");
+    let acme = Path::new(&root).join("acme");
+    image(fennec_archive::archive::Archive::of_tenant(
+        acme, None, "acme",
+    ));
+    let tenants = d.file("tenants");
+    std::fs::create_dir(&tenants).unwrap();
+    let mut cases: Vec<(&str, String, Vec<String>)> = Vec::new();
+    let mut case = |what, side: String, args: &[&str]| {
+        cases.push((what, side, args.iter().map(|a| a.to_string()).collect()))
+    };
+    let r = d.file("r.fennec");
+    let restoring = format!("{r}.restoring");
+    case(
+        "a restore from an archive",
+        restoring.clone(),
+        &["restore", &archive, &r],
+    );
+    case(
+        "a restore from an archive, given --force",
+        restoring.clone(),
+        &["restore", &archive, &r, "--force"],
+    );
+    let of_acme = Path::new(&tenants).join("acme.fennec.restoring");
+    case(
+        "a tenant's restore",
+        of_acme.to_str().unwrap().to_string(),
+        &["restore", "--tenants", &root, &tenants],
+    );
+    // A backup, and a sealed one to restore, are a server's to give, its
+    // file in a directory of its own.
+    let of_primary = Dir::new("side-taken-primary");
+    let primary = server_bin().map(|bin| {
+        let file = of_primary.file("primary.fennec");
+        Server::spawn(&bin, &["--file", &file, "--replication-token", "repl"])
+    });
+    if let Some(primary) = &primary {
+        let url = format!("http://{}", primary.addr);
+        let (sealed, key) = (d.file("sealed.backup"), d.file("backup.key"));
+        assert_eq!(fennec(&["key", &key]).status.code(), Some(0));
+        let made = fennec(&[
+            "backup",
+            &url,
+            &sealed,
+            "--token",
+            "repl",
+            "--key-file",
+            &key,
+        ]);
+        assert_eq!(made.status.code(), Some(0), "{}", text(&made.stderr));
+        let b = d.file("b.fennec");
+        let copying = format!("{b}.copying");
+        let backup = ["backup", &url, &b, "--token", "repl", "--force"];
+        case("a backup", copying.clone(), &backup[..5]);
+        case("a backup given --force", copying, &backup);
+        case(
+            "a restore from a sealed backup",
+            restoring,
+            &["restore", &sealed, &r, "--key-file", &key],
+        );
+    } else {
+        eprintln!("the backup passed over: no fennec-server built beside the shell");
+    }
+    for (what, side, args) in &cases {
+        let out = fennec(&[side, "-c", "create collection mine (x int)"]);
+        assert_eq!(out.status.code(), Some(0), "{what}: {}", text(&out.stderr));
+        let (bytes, before) = (std::fs::read(side).unwrap(), listed(&d.0));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = fennec(&args);
+        let why = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{what}: {why}");
+        let kept = format!("{side}: kept: a lock file beside it");
+        assert!(why.contains(&kept), "{what}: {why}");
+        assert_eq!(listed(&d.0), before, "{what}: something left");
+        assert_eq!(std::fs::read(side).unwrap(), bytes, "{what}");
+        std::fs::remove_file(side).unwrap();
+        std::fs::remove_file(format!("{side}.lock")).unwrap();
+    }
+    if let Some(primary) = primary {
+        primary.stop();
+    }
+}
+
 /// Asked first, the source does not take the lock's place: a name with
 /// nothing at it whose lock another process holds -- here this test's,
 /// as a shell's or an app's open holds it the moment before it makes its

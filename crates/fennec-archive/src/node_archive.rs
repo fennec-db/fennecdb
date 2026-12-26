@@ -1193,15 +1193,21 @@ fn restore_line(
     // What the line's archive refuses -- no image to start from, a moment
     // it does not hold, a segment that does not read, a write in none, an
     // image its key does not open (`Archive::plan`) -- is asked before the
-    // file's lock where nothing is at its name: taken first, the refusal
-    // left `<tenant>.fennec.lock` beside no file in the directory restored
-    // into, and a lock file is never removed
+    // file's lock where nothing is at its name, and so is a database at the
+    // name the restore writes at (`archive::side_free`): taken first, the
+    // refusal left `<tenant>.fennec.lock` beside no file in the directory
+    // restored into, and a lock file is never removed
     // (docs/design/engine.md#single-writer). Where something is there, the
     // lock comes first, as the look below asks under it.
     let at = fennec_core::fs::resolved(file);
+    let plan = || {
+        crate::archive::side_free(&at, crate::archive::RESTORING)?;
+        let a = line.archive(key)?;
+        Ok((a.plan(to)?, a))
+    };
     let planned = match file.symlink_metadata().is_ok() || fennec_core::fs::anything_beside(&at) {
         true => None,
-        false => match line.archive(key).and_then(|a| Ok((a.plan(to)?, a))) {
+        false => match plan() {
             Ok(planned) => Some(planned),
             Err(e) => return failed(e),
         },
