@@ -30,7 +30,6 @@ import {
   Query,
   alike,
   checked,
-  collation,
   call,
   declared,
   fieldsOf,
@@ -2396,6 +2395,9 @@ function listed(texts) {
     ? `"${v.replace(/["\\]/g, '\\$&')}"` : v)).join();
 }
 
+/** Whether a write here is asked for the server's field `f`: a `required` one, but not one listed with a `default`, which the server fills. */
+const required = (f) => f.required && (f.default ?? null) === null;
+
 /**
  * `create collection` text from a schema: field name, type, collation,
  * `nocase` and index as is, and the `@text` beside it (`also`). The collation too: without it the replica's
@@ -2405,25 +2407,61 @@ function listed(texts) {
  * `@unique` is a plain hash here, as on a replica: a batch lands rows'
  * last states one at a time, and a value moved between two collided -- and
  * a unique index over several fields an ordered one.
+ *
+ * Of a later server's, each piece is kept where `reads` says its line reads
+ * with it, the rest told in `left`: what stands in for it is the native
+ * core's (`sync/shape.rs`,
+ * docs/design/native-and-sync.md#beside-a-later-server).
  */
-function schemaDDL(schema) {
+function schemaDDL(schema, reads = () => true, left = []) {
   // An older server's `@text` may list what no text may write now, written as it acts: a `b`
   // past 1 is 1, and a `prefix` under its `prefix_min` indexes none.
   const settled = (ix) =>
     ix
+      .replace(/^unique/, 'hash')
       .replace(/\bb=(?:[2-9]|1[\d.])[\d.]*/, 'b=1')
       .replace(/, prefix=(\d+)(?:, prefix_min=(\d+))?/, (all, most, least = 3) => (+most < +least ? '' : all));
-  const fields = schema.fields.map(
-    (f) =>
-      `${ident(f.name)} ${f.type}` +
-      (f.collate ? ` collate ${collation(f.collate)}` : '') +
-      (f.nocase ? ' nocase' : '') +
-      (f.required ? ' required' : '') +
-      (f.index ? ` @${f.index === 'unique' ? 'hash' : settled(f.index)}` : '') +
-      (f.also ? ` @${settled(f.also)}` : ''),
-  );
-  for (const ix of schema.indexes ?? []) fields.push(`@${ix.replace(/^unique\(/, 'sorted(')}`);
-  return `create collection if not exists ${ident(schema.name, 'collection')} (${fields.join(', ')})`;
+  const indexText = (ix) => (typeof ix === 'string' ? ix : JSON.stringify(ix));
+  // Two expiries in one collection: each an ordered index, as one that does not read whole.
+  const two = schema.fields.filter((f) => /^ttl/.test(f.index)).length > 1 && !reads('a timestamp @ttl(1h), b timestamp @ttl(1h)');
+  const lines = schema.fields.map((f) => {
+    const n = ident(f.name);
+    let line = `${n} ${f.type}`;
+    const add = (more) => {
+      const read = !(two && more.startsWith('@ttl')) && reads(`${line} ${more}`);
+      if (read) line += ` ${more}`;
+      return read;
+    };
+    if (!reads(line)) {
+      left.push(`the type \`${f.type}\` of \`${n}\`, held as json`);
+      line = `${n} json`;
+    }
+    if (f.collate && !add(`collate ${f.collate}`)) {
+      left.push(`the collation \`${f.collate}\` of \`${n}\``);
+      add('collate und');
+    }
+    if (f.nocase && !add('nocase')) left.push(`the \`nocase\` of \`${n}\``);
+    if (required(f)) add('required');
+    for (const ix of [f.index, f.also].filter(Boolean).map(indexText)) {
+      if (add(`@${settled(ix)}`)) continue;
+      const [, kind, given] = /^([^(]*)\((.*)\)$/.exec(settled(ix)) ?? [, settled(ix), ''];
+      const words = given.split(', ').filter(Boolean);
+      const kept = [];
+      const lost = [];
+      for (const w of words) (reads(`${line} @${kind}(${[...kept, w].join(', ')})`) ? kept : lost).push(w);
+      const by = words.find((w) => !w.includes('='));
+      const made = kind === 'ttl' ? 'sorted' : kept.length ? `${kind}(${kept.join(', ')})` : kind;
+      if ((kind === 'hnsw' && lost.includes(by)) || !add(`@${made}`) || kind === 'ttl') left.push(`the index \`${ix}\` of \`${n}\``);
+      else left.push(...lost.map((w) => `the setting \`${w}\` of \`${n}\`'s index`));
+    }
+    return line;
+  });
+  for (const ix of (schema.indexes ?? []).map(indexText)) {
+    const line = `@${ix.replace(/^unique\(/, 'sorted(')}`;
+    if (reads([...lines, line].join(', '))) lines.push(line);
+    else left.push(`the index \`${ix}\``);
+  }
+  return `create collection if not exists ${ident(schema.name, 'collection')} (${lines.join(', ')})`;
 }
 
 function newKey() {
@@ -3428,10 +3466,15 @@ export class FennecSync {
 
   // ----------------------------------------------------------- driving
 
-  /** Asks for whatever is due: the schemas, the queue's next write, the streams. */
+  /**
+   * Asks for whatever is due: the schemas, the queue's next write, the
+   * streams. A collection to be made holds the rest back while it is asked
+   * for, never while the schemas wait to be asked for again: one that
+   * cannot be made stopped every other shape and every write with its own.
+   */
   #kick() {
     if (this.#closed || this.#offline) return;
-    if ([...this.#shapes.values()].some((s) => s.rebuild || !s.made)) {
+    if (!this.#schemaWaiting && [...this.#shapes.values()].some((s) => !s.made || s.rebuild)) {
       this.#schemas().catch((e) => this.#told(e));
       return;
     }
@@ -3656,9 +3699,10 @@ export class FennecSync {
     this.#answered(status, carried);
     // Refused for a token since replaced, it is asked again with that one.
     if (status === 401) return this.#tokenRefused(said(body).code, carried) || this.#kick();
+    const news = [];
     try {
       if (status < 200 || status > 299) throw new FennecError(`could not read the server's collections: ${why(status, body)}`);
-      await this.#make(JSON.parse(body));
+      await this.#make(JSON.parse(body), news);
       this.#schemaAttempt = 0;
     } catch (e) {
       const s = said(body);
@@ -3669,52 +3713,116 @@ export class FennecSync {
         this.#schemaWaiting = false;
         this.#kick();
       });
-      return;
     }
+    if (this.#closed) return;
+    this.#news(news);
     this.#kick();
   }
 
-  async #make(all) {
+  /** Every collection to be made, each alone: the first refusal is thrown after the others are made. */
+  async #make(all, news) {
+    let failed = null;
     for (const s of this.#shapes.values()) {
       if (s.made && !s.rebuild) continue;
-      const schema = all.find((x) => x.name === s.collection);
-      if (!schema) throw new FennecError(`the server has no \`${s.collection}\` collection`);
-      const again = s.rebuild;
-      await this.#remake(s, schema);
-      if (again) this.#relay({ t: 'schema', c: s.collection, s: schema });
+      try {
+        const schema = all.find((x) => x?.name === s.collection);
+        if (!schema) throw new FennecError(`the server has no \`${s.collection}\` collection`);
+        const again = s.rebuild;
+        await this.#remake(s, schema, news);
+        if (again) this.#relay({ t: 'schema', c: s.collection, s: schema });
+      } catch (e) {
+        failed ??= e;
+      }
     }
+    if (failed) throw failed;
+  }
+
+  /** What each collection was made without (`#create`), told once: no connection's fault, the status's error until the next. */
+  #news(news) {
+    if (news.length) this.#setFault(news.join('. '), 0, false);
+    for (const n of news) this.#told(new FennecError(n));
   }
 
   /**
    * `shape`'s collection made as `schema` says: anew, or again over the one
    * the replica holds -- its rows kept in the fields that are left, so it
    * reads as it did until the seed writes the shape over it, and the rows of
-   * writes not yet answered stay as a seed keeps them.
+   * writes not yet answered stay as a seed keeps them. A field of another
+   * type now, and a row with no value for one now `required`, the module
+   * refuses: they come with the seed.
    */
-  async #remake(s, schema) {
+  async #remake(s, schema, news) {
     const c = s.collection;
-    const had = this.#local.schemas().some((x) => x.name === c);
-    s.apart = apartIn(schema);
-    s.collated = collatedIn(schema);
+    const made = () => this.#local.schemas().find((x) => x.name === c);
+    const types = (x) => new Map(x.fields.map((f) => [f.name, f.type]));
+    const had = made();
+    const held = had ? this.#local.run(`get ${c}`).rows ?? [] : [];
+    const text = this.#create(schema, !!had, news);
+    const has = made();
+    const is = types(has);
+    s.apart = apartIn(has);
+    s.collated = text.includes(' collate ');
+    s.fields = new Set(is.keys());
     if (had) {
-      const fields = new Set(schema.fields.map((f) => f.name));
-      const rows = (this.#local.run(`get ${c}`).rows ?? []).map((r) =>
-        Object.fromEntries(Object.entries(r).filter(([k, v]) => (k === 'id' || fields.has(k)) && v !== null)),
-      );
-      this.#local.run(`drop collection ${c}`);
-      this.#local.run(schemaDDL(schema));
+      const was = types(had);
+      const needed = schema.fields.filter(required).map((f) => f.name);
+      const rows = held
+        .map((r) => Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== null && (k === 'id' || was.get(k) === is.get(k)))))
+        .filter((r) => needed.every((k) => k in r));
       await this.#putRows(s, rows);
       // The code's schema checked again: the server's changed under it.
       const d = declared.get(this);
       if (d) checked(this.#remote, d, 'follow').catch((e) => this.#told(e));
-    } else {
-      this.#local.run(schemaDDL(schema));
     }
-    s.fields = new Set(schema.fields.map((f) => f.name));
     s.made = true;
     s.rebuild = false;
     this.#touch();
     this.#persistSoon();
+  }
+
+  /**
+   * The collection made of `schema` in one block with the drop of the one
+   * `had`: refused, the replica and its store keep what they hold, which a
+   * drop of its own had taken from a page a release behind its server. As it
+   * is listed, whole; only where the module refuses that, of the pieces it
+   * takes (`schemaDDL`), each asked by making it in a block put back, since a
+   * module built without a feature refuses its words as they run. Answers the
+   * text, `news` told what it leaves out.
+   */
+  #create(schema, had, news) {
+    const c = schema.name;
+    const run = (kept, ...texts) => {
+      block(this.#local, 0);
+      try {
+        for (const text of texts) this.#local.run(text);
+        block(this.#local, kept ? 1 : 2);
+      } catch (e) {
+        block(this.#local, 2);
+        throw e;
+      }
+      return texts.at(-1);
+    };
+    const drop = had ? [`drop collection ${c}`] : [];
+    try {
+      return run(true, ...drop, schemaDDL(schema));
+    } catch {
+      const left = [];
+      const reads = (lines) => {
+        try {
+          return !!run(false, `create collection _sync_reads (${lines})`);
+        } catch {
+          return false;
+        }
+      };
+      const text = run(true, ...drop, schemaDDL(schema, reads, left));
+      if (left.length) {
+        news.push(
+          `\`${c}\` is kept without what this client does not read of its server's schema: ` +
+            `${left.join(', ')}; a release of the app with a later client reads it`,
+        );
+      }
+      return text;
+    }
   }
 
   /**
@@ -4665,9 +4773,9 @@ export class FennecSync {
     t.unref?.();
   }
 
-  /** Opens `s`'s stream, unless one is open or waits to be. */
+  /** Opens `s`'s stream, unless one is open or waits to be, or its collection is to be made first. */
   #connect(s) {
-    if (s.stream || s.waiting || this.#paused || this.#offline || this.#closed) return;
+    if (s.stream || s.waiting || s.rebuild || !s.made || this.#paused || this.#offline || this.#closed) return;
     const ctl = new AbortController();
     s.stream = ctl;
     this.#stream(s, ctl).catch((e) => this.#told(e));
@@ -4890,8 +4998,12 @@ export class FennecSync {
     }
     const s = this.#shapes.get(msg.c);
     if (!s) return;
-    if (msg.t === 'schema') await this.#remake(s, msg.s);
-    else if (msg.t === 'seed') await this.#seedPart(s, msg.data, true);
+    if (msg.t === 'schema') {
+      const news = [];
+      await this.#remake(s, msg.s, news);
+      return this.#news(news);
+    }
+    if (msg.t === 'seed') await this.#seedPart(s, msg.data, true);
     // An incremental diff cannot be applied to an unseeded copy: we would
     // be left with the changed rows only, the rest missing.
     else if (msg.t === 'change' && s.seeded) await this.#applyChange(s, msg);

@@ -4609,6 +4609,47 @@ test('a held claim over HTTP takes the job enqueued meanwhile, and a signal give
 const liteWasm = await readFile(new URL('./fennec-lite.wasm', import.meta.url)).catch(() => null);
 needs(['web/fennec-lite.wasm', liteWasm, 'make wasm-lite']);
 
+const minWasm = await readFile(new URL('./fennec-min.wasm', import.meta.url)).catch(() => null);
+needs(['web/fennec-min.wasm', minWasm, 'make wasm-min']);
+
+// A module made without a feature reads its words and refuses them as they
+// run: a page of one synced nothing from a server with one collated field.
+test('a module made without collations keeps a collection of what it reads, and is told once what it does not', { ...opts, skip: skip || (minWasm ? false : 'no web/fennec-min.wasm (make wasm-min)') }, async () => {
+  const s = await server();
+  await s.run('create collection names (key text @unique, name text collate tr nocase @sorted, at timestamp)');
+  const told = [];
+  let db;
+  try {
+    db = await sync({
+      url: s.url,
+      local: await Fennec.open(minWasm),
+      leader: false,
+      shapes: [{ collection: 'names', key: 'key' }],
+      onError: (e) => told.push(e.message),
+      fetch: async (u, init) => {
+        if (!String(u).includes('/changes')) return fetch(u, init);
+        // In parts, which a collated field's data is fetched for: there is none for this module.
+        return streamOf(init.signal, [
+          'event: seed\ndata: {"seq":1,"rows":[{"id":1,"key":"a","name":"Ali"}],"more":true}\n\n',
+          'event: seed\ndata: {"seq":1,"part":1,"rows":[{"id":2,"key":"b","name":"Çiğdem"}]}\n\n',
+        ]);
+      },
+    });
+    await until(() => db.status()[0].seeded, 'its rows', 30_000);
+    const said =
+      "`names` is kept without what this client does not read of its server's schema: " +
+      'the collation `tr` of `name`, the `nocase` of `name`; a release of the app with a later client reads it';
+    assert.deepEqual(told, [said]);
+    assert.equal(db.status()[0].error, said, 'the status says it until the next');
+    await db.from('names').insert({ key: 'c', name: 'Zeynep' });
+    assert.deepEqual((await db.from('names').order('key').rows()).map((r) => r.name), ['Ali', 'Çiğdem', 'Zeynep']);
+    assert.equal(db.local.schemas().find((x) => x.name === 'names').fields[1].index, 'sorted');
+  } finally {
+    db?.close();
+    s.close();
+  }
+});
+
 test('sync opens the full module by default, and the module it is given', { ...opts, skip: skip || (liteWasm ? false : 'no web/fennec-lite.wasm (make wasm-lite)') }, async () => {
   const s = await server();
   await s.run('create collection docs (key text @hash, title text @text, embed vector<3> @hnsw(cosine))');

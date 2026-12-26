@@ -2,8 +2,8 @@
   "about": [
     "One script for both of a replica's syncs: the browser's FennecSync (web/fennec.js, run by web/fennec.sync.scenarios.test.js) and the native core every binding drives (crates/fennec-abi/src/sync, run by crates/fennec-abi/tests/scenarios.rs).",
     "A scenario starts with no replica and plays its steps in order. `do` says what happens: start, restart (the app opened again over the replica it kept, which a start refused left as it stood; either with `token`, the token it starts with, null for none, t0 unless given), seed / change (a stream event of the shape at index `shape`, 0 by default; a seed's `history` written after its rows, as the server names it in a seed's last part), error (the stream's error event, its `error`, `status`, `code` and `retry_after`), endless (a `change` event whose `data:` line goes on past `answer_most` bytes, never ended), drop (every stream ends), fire (every timer asked for runs out: a backoff's, and the 20 s one a stream answered 200 asks for while its count of attempts stands past 0, which starts the count again where that stream is still open), answer (the oldest write request not yet answered gets `status`, `seq` as Fennec-Seq and `body`; status 0 is no answer at all; `past`, a body one byte past `answer_most`), write (an app's write: insert / insert_new (the builders' insertNew, FennecQL's insert) / update / delete / upsert / batch, a value {\"$inc\": n} as inc(n) and {\"$expr\": text} as expr(text), and get, a read with its require, in a batch; `require` and `reason` as the builders' { require: n, reason }, an insert's `if_absent` as their { ifAbsent: true }; text, a FennecQL text and its `params` as an app runs it on the replica itself -- a native binding's run, the browser's db.local.query -- never in a batch, and here only one the replica refuses whole), net (whether the server is reached: a stream or GET /collections made while it is not fails at once), stream_status (the next stream opened is answered with its `status` and `body`, {\"error\":\"refused\"} unless given, or one byte past `answer_most` where `past`; `held`, only at the next release, the request still out meanwhile), schema_status (the same for the next GET /collections), release (every answer held is given, in the order held), online (the platform's network signal), token (a token handed over, the same one again among them: the answer of the provider's call out where one is, the app's own handover otherwise), set_token (the app's own token while the provider's call stays out -- a provider that never returns: the core told {\"token\":..}, the page's setToken; a later token or token_failed step is that call's answer, which answers the ask out then), token_failed (the provider asked threw `error`, or handed over none: the core told {\"token_failed\":error}), stop (the replica stopped: the core told {\"stop\":true}, the page's FennecSync closed), schema (what GET /collections answers from now on). A replica is the account of the first token it holds -- a token with three parts whose middle one is a JSON object a JWT, its account its `iss` and `sub` read unverified, any other the server's own token, one account whatever its text -- and a token of another is refused: a start under it before anything is written or sent, a token handed over taken no more than one never given -- the provider's answer to the ask out failing as `token_failed` does, the status's error saying so either way. One ask for a token is out at a time: a runner fails a scenario whose sync asks again before the ask out was answered. A provider is called once at a time, as every binding calls it: an ask made while its call is out calls it no second time, and is that call's to answer.",
-    "After each step the runner checks `expect`: requests (the GETs and POSTs made during the step: method, path, auth, key = the Idempotency-Key, body = the lines sent, lines = how many), streams (each stream opened: its path and query, auth, history = its Fennec-History, null for none), rows (the replica's rows of a collection by id, each row's named fields), pending (writes not yet answered), refused (each write refused, as it was told: a status alone is one told with no quota, {status, quota} one a tenant's quota refused, {status, reason} one a require's reason refused), quota (the tenant's quota the status's last error names, null for none), code (the code the status's last error names, token_expired where the server said the token's exp passed, null for none: FennecSync's errorCode), token_asked, token (what the provider was handed during the step, null where it was not called -- an ask made while its call is out calls it no second time: its code, had_token -- whether the refused request carried a token -- and attempt, the asks in a row since the server last took the token held, an expiry of another token than the last one refused for its expiry starting it at 1 again; the core's token action, FennecSync's TokenRefusal as errorCode, hadToken and attempt, whose expired is always its code's), token_wait (what the status says of the token the sync waits on, null where it waits on none: its stage -- delayed while the wait before the next ask runs, asked once the provider, or an app handing its tokens over itself, is asked and has not answered, failed where the provider threw or handed over none -- and the code, had_token and attempt the ask said, or delayed will say; said from where the ask stands, so nothing failing since, a stream ending among them, hides it: the core's status token, FennecSync's status().token as its stage and its refusal's errorCode, hadToken and attempt), status_error (a text the status's error says, null for none, the token's while one is wanted: the core's status error's message, FennecSync's status().error), waits (each timer asked for, [min, max] ms), ready (every shape seeded), error (a start, a write or -- in the page, whose setToken throws -- a token handed over, refused before anything is sent), reason (the reason that error gave, a require's).",
-    "An object expected is a subset of the one that came; a list is whole. A string `<name>` is any value, the same wherever the name comes again and another than every other name's: a key made for an insert, an Idempotency-Key. In a step's data a bound `<name>` stands for its value, so the server's copy of a row carries the key the app made. `@name` in rows or puts is a fixture.",
+    "After each step the runner checks `expect`: requests (the GETs and POSTs made during the step: method, path, auth, key = the Idempotency-Key, body = the lines sent, lines = how many), streams (each stream opened: its path and query, auth, history = its Fennec-History, null for none), rows (the replica's rows of a collection by id, each row's named fields), reads (each a FennecQL read run on the replica itself, its rows in the order they came), pending (writes not yet answered), refused (each write refused, as it was told: a status alone is one told with no quota, {status, quota} one a tenant's quota refused, {status, reason} one a require's reason refused), quota (the tenant's quota the status's last error names, null for none), code (the code the status's last error names, token_expired where the server said the token's exp passed, null for none: FennecSync's errorCode), token_asked, token (what the provider was handed during the step, null where it was not called -- an ask made while its call is out calls it no second time: its code, had_token -- whether the refused request carried a token -- and attempt, the asks in a row since the server last took the token held, an expiry of another token than the last one refused for its expiry starting it at 1 again; the core's token action, FennecSync's TokenRefusal as errorCode, hadToken and attempt, whose expired is always its code's), token_wait (what the status says of the token the sync waits on, null where it waits on none: its stage -- delayed while the wait before the next ask runs, asked once the provider, or an app handing its tokens over itself, is asked and has not answered, failed where the provider threw or handed over none -- and the code, had_token and attempt the ask said, or delayed will say; said from where the ask stands, so nothing failing since, a stream ending among them, hides it: the core's status token, FennecSync's status().token as its stage and its refusal's errorCode, hadToken and attempt), status_error (a text the status's error says, null for none, the token's while one is wanted: the core's status error's message, FennecSync's status().error), waits (each timer asked for, [min, max] ms), ready (every shape seeded), error (a start, a write or -- in the page, whose setToken throws -- a token handed over, refused before anything is sent), reason (the reason that error gave, a require's).",
+    "An object expected is a subset of the one that came; a list is whole. A string `<name>` is any value, the same wherever the name comes again and another than every other name's: a key made for an insert, an Idempotency-Key. In a step's data a bound `<name>` stands for its value, so the server's copy of a row carries the key the app made. `@name` in a step's data is a fixture.",
     "Writes are written with their fields in alphabetical order, as the builders render them in the order given: JavaScript keeps an object's order and the native runner's JSON sorts it. A temporary id is 2^52 = 4503599627370496 and up.",
     "Where the platforms differ on purpose a scenario says why in `differs`, and a step's expect_js / expect_native hold each side's own. Both runners write the names that passed to target/sync-scenarios/, and integrations/sync-scenarios-check.mjs fails unless both ran every one."
   ],
@@ -21,7 +21,15 @@
     "open": [
       {"id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
       {"id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}
-    ]
+    ],
+    "tasks": {"name": "tasks", "fields": [
+      {"name": "key", "type": "text", "index": "unique", "required": false},
+      {"name": "title", "type": "text", "index": null, "required": false},
+      {"name": "status", "type": "text", "index": "hash", "required": false},
+      {"name": "priority", "type": "int", "index": null, "required": false}]},
+    "notes": {"name": "notes", "fields": [
+      {"name": "key", "type": "text", "index": "unique", "required": false},
+      {"name": "body", "type": "text", "index": null, "required": false}]}
   },
   "scenarios": [
     {
@@ -2160,6 +2168,342 @@
           "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes?status=eq.open"}]}},
         {"do": "seed", "seq": 40, "rows": [{"id": 1, "key": "a", "note": "hi", "priority": 1, "status": "open", "title": "one"}], "expect": {
           "rows": {"tasks": [{"id": 1, "note": "hi"}]}}}
+      ]
+    },
+    {
+      "name": "a column of a type only a later server knows is held as json: its shape goes on, and another is not touched",
+      "covers": "compatibility.html, a replica of one release syncs with a server of another: a type this release does not read is json, which holds its values as they come, said once in the status's error; the stored replica keeps it",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "due", "type": "decimal(12, 2)", "index": "sorted", "required": false},
+            {"name": "face", "type": "vector<2, int4>", "index": "hnsw(l2, m=16, ef_search=100)", "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [],
+          "status_error": "`tasks` is kept without what this client does not read of its server's schema: the type `decimal(12, 2)` of `due`, held as json, the type `vector<2, int4>` of `face`, held as json, the index `hnsw(l2, m=16, ef_search=100)` of `face`; a release of the app with a later client reads it",
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1}]}}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query", "body": [{"params": ["grey wolf", "<k1>"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {"pending": 0}},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [{"body": "grey wolf", "id": 2, "key": "<k1>"}], "dels": [], "expect": {
+          "rows": {"notes": [{"id": 1, "body": "red fox"}, {"id": 2, "body": "grey wolf"}]}}},
+        {"do": "seed", "seq": 4, "rows": [
+          {"due": "12.50", "face": [0.1, 0.25], "id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
+          {"due": null, "id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}], "expect": {
+          "rows": {"tasks": [{"id": 1, "due": "12.50", "face": [0.1, 0.25]}, {"id": 2, "due": null}]}, "ready": true, "requests": [], "streams": []}},
+        {"do": "write", "write": {"update": "tasks", "set": {"due": "9.75"}, "where": {"key": "b"}}, "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2, "due": "9.75"}]}, "requests": [{"body": [{"params": ["9.75", "b"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 6},
+        {"do": "restart", "expect": {
+          "requests": [], "streams": [{"path": "/tasks/changes?since=4"}, {"path": "/notes/changes?since=5"}],
+          "rows": {"tasks": [{"id": 1, "due": "12.50", "face": [0.1, 0.25]}, {"id": 2, "due": "9.75"}], "notes": [{"id": 1}, {"id": 2}]}, "status_error": null}}
+      ]
+    },
+    {
+      "name": "an index of a kind only a later server knows is left out, its field's rows found without it",
+      "covers": "compatibility.html, a replica of one release syncs with a server of another: an index kind, a vector index by a measure this release does not know, which another would rank wrong, and an expiry it does not read whole, whose rows the server's deletes take",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "trigram", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "place", "type": "vector<2>", "index": "hnsw(hamming, m=16)", "required": false},
+            {"name": "seen", "type": "timestamp", "index": "ttl(1h, grace=5m)", "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [],
+          "status_error": "`tasks` is kept without what this client does not read of its server's schema: the index `trigram` of `title`, the index `hnsw(hamming, m=16)` of `place`, the index `ttl(1h, grace=5m)` of `seen`; a release of the app with a later client reads it",
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1}]}}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query", "body": [{"params": ["grey wolf", "<k1>"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {"pending": 0}},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [{"body": "grey wolf", "id": 2, "key": "<k1>"}], "dels": [], "expect": {
+          "rows": {"notes": [{"id": 1, "body": "red fox"}, {"id": 2, "body": "grey wolf"}]}}},
+        {"do": "seed", "seq": 4, "rows": [
+          {"id": 1, "key": "a", "place": [1, 1], "priority": 1, "seen": "2000-01-01T00:00:00.000Z", "status": "open", "title": "one"},
+          {"id": 2, "key": "b", "place": [2, 1], "priority": 5, "seen": "2100-01-01T00:00:00.000Z", "status": "open", "title": "two"}], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}]}, "ready": true,
+          "reads": {"get tasks where title = 'two' select id": [{"id": 2}], "get tasks order seen desc select id": [{"id": 2}, {"id": 1}]}}},
+        {"do": "change", "seq": 6, "puts": [], "dels": [1], "expect": {"rows": {"tasks": [{"id": 2}]}}}
+      ]
+    },
+    {
+      "name": "an index with a setting only a later server knows loses the setting and not itself: match and near go on",
+      "covers": "compatibility.html, a replica of one release syncs with a server of another: a text index's setting, one before another this release knows, and its flag, and a vector index's setting, its measure kept",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "also": "text(k1=1.2, b=0.75, prefix=3, stem=en)", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=0.9, stem=en, b=0.4, whole)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "place", "type": "vector<2>", "index": "hnsw(l2, m=16, prune=2)", "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [],
+          "status_error": "`tasks` is kept without what this client does not read of its server's schema: the setting `stem=en` of `key`'s index, the setting `stem=en` of `title`'s index, the setting `whole` of `title`'s index, the setting `prune=2` of `place`'s index; a release of the app with a later client reads it",
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1}]}}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query", "body": [{"params": ["grey wolf", "<k1>"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {"pending": 0}},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [{"body": "grey wolf", "id": 2, "key": "<k1>"}], "dels": [], "expect": {
+          "rows": {"notes": [{"id": 1, "body": "red fox"}, {"id": 2, "body": "grey wolf"}]}}},
+        {"do": "seed", "seq": 4, "rows": [
+          {"id": 1, "key": "alpha", "place": [10, 10], "priority": 1, "status": "open", "title": "the red fox"},
+          {"id": 2, "key": "beta", "place": [2, 1], "priority": 5, "status": "open", "title": "a grey wolf"}], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}]}, "ready": true,
+          "reads": {
+            "get tasks match title 'fox' select id": [{"id": 1}],
+            "get tasks match key 'betas' select id": [{"id": 2}],
+            "get tasks near place [1, 1] limit 1 select id": [{"id": 2}]}}}
+      ]
+    },
+    {
+      "name": "a collation only a later server knows orders as und does",
+      "covers": "compatibility.html, a replica of one release syncs with a server of another: Unicode's order for every language stands in for one this release does not have, the ordered index over it with it",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "sorted", "required": false, "collate": "de", "nocase": true},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [],
+          "status_error": "`tasks` is kept without what this client does not read of its server's schema: the collation `de` of `title`; a release of the app with a later client reads it",
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1}]}}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query", "body": [{"params": ["grey wolf", "<k1>"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {"pending": 0}},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [{"body": "grey wolf", "id": 2, "key": "<k1>"}], "dels": [], "expect": {
+          "rows": {"notes": [{"id": 1, "body": "red fox"}, {"id": 2, "body": "grey wolf"}]}}},
+        {"do": "seed", "seq": 4, "rows": [
+          {"id": 1, "key": "a", "priority": 1, "status": "open", "title": "Zebra"},
+          {"id": 2, "key": "b", "priority": 5, "status": "open", "title": "\u00c4pfel"}], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}]}, "ready": true,
+          "reads": {
+            "get tasks order title select id": [{"id": 2}, {"id": 1}],
+            "get tasks where title = 'zebra' select id": [{"id": 1}]}}}
+      ]
+    },
+    {
+      "name": "an index over several fields of a form only a later server knows is left out, the one beside it kept",
+      "covers": "compatibility.html, a replica of one release syncs with a server of another: an index over fields of a kind it has none of, and one of a part it does not read; the declared one beside them is made",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false}],
+            "indexes": ["text(title, key)", "sorted(status, priority desc)", "unique(status, lower(title))", {"on": "title"}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [],
+          "status_error": "`tasks` is kept without what this client does not read of its server's schema: the index `text(title, key)`, the index `unique(status, lower(title))`, the index `{\"on\":\"title\"}`; a release of the app with a later client reads it",
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1}]}}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query", "body": [{"params": ["grey wolf", "<k1>"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {"pending": 0}},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [{"body": "grey wolf", "id": 2, "key": "<k1>"}], "dels": [], "expect": {
+          "rows": {"notes": [{"id": 1, "body": "red fox"}, {"id": 2, "body": "grey wolf"}]}}},
+        {"do": "seed", "seq": 4, "rows": "@open", "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}]}, "ready": true,
+          "reads": {"get tasks where status = 'open' order priority desc select id": [{"id": 2}, {"id": 1}]}}}
+      ]
+    },
+    {
+      "name": "a second expiry in one collection, and a second index over the same fields, are read as this client can",
+      "covers": "compatibility.html, a replica of one release syncs with a server of another: each reads alone and the two not together; no row expires here then, each going as the server deletes it",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=0.9, b=0.4)", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "int", "index": null, "required": false},
+            {"name": "seen", "type": "timestamp", "index": "ttl(1h)", "required": false},
+            {"name": "sent", "type": "timestamp", "index": "ttl(1d)", "required": false}],
+            "indexes": ["sorted(status, priority)", "sorted(status, priority desc)"]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [],
+          "status_error": "`tasks` is kept without what this client does not read of its server's schema: the index `ttl(1h)` of `seen`, the index `ttl(1d)` of `sent`, the index `sorted(status, priority desc)`; a release of the app with a later client reads it",
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1}]}}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query", "body": [{"params": ["grey wolf", "<k1>"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {"pending": 0}},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [{"body": "grey wolf", "id": 2, "key": "<k1>"}], "dels": [], "expect": {
+          "rows": {"notes": [{"id": 1, "body": "red fox"}, {"id": 2, "body": "grey wolf"}]}}},
+        {"do": "seed", "seq": 4, "rows": [
+          {"id": 1, "key": "a", "priority": 1, "seen": "2000-01-01T00:00:00.000Z", "sent": null, "status": "open", "title": "one"},
+          {"id": 2, "key": "b", "priority": 5, "seen": null, "sent": "2000-01-01T00:00:00.000Z", "status": "open", "title": "two"}], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}]}, "ready": true, "reads": {"get tasks match title 'two' select id": [{"id": 2}]}}},
+        {"do": "change", "seq": 6, "puts": [], "dels": [1], "expect": {"rows": {"tasks": [{"id": 2}]}}}
+      ]
+    },
+    {
+      "name": "a replica first started beside a later server makes every collection of what it reads, and its writes land",
+      "covers": "compatibility.html, a replica of one release syncs with a server of another: an app installed after the server's upgrade, each kind of news at once; the status's error names each collection's",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": "text(k1=1.2, b=0.75, stem=en)", "required": false},
+            {"name": "status", "type": "text", "index": "trigram", "required": false, "collate": "de"},
+            {"name": "due", "type": "decimal(12, 2)", "index": "sorted", "required": false}],
+            "indexes": ["text(title, key)"]},
+          {"name": "notes", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "body", "type": "richtext", "index": null, "required": false}]}]},
+        {"do": "start", "expect": {
+          "requests": [{"method": "GET", "path": "/collections"}], "streams": [{"path": "/tasks/changes"}, {"path": "/notes/changes"}], "waits": [],
+          "status_error": "the setting `stem=en` of `title`'s index, the collation `de` of `status`, the index `trigram` of `status`, the type `decimal(12, 2)` of `due`, held as json, the index `text(title, key)`; a release of the app with a later client reads it. `notes` is kept without what this client does not read of its server's schema: the type `richtext` of `body`, held as json; a release of the app with a later client reads it"}},
+        {"do": "seed", "seq": 3, "rows": [{"due": "12.50", "id": 1, "key": "a", "status": "open", "title": "the red fox"}], "expect": {"ready": false}},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [], "expect": {
+          "ready": true, "rows": {"tasks": [{"id": 1, "due": "12.50"}], "notes": []}, "reads": {"get tasks match title 'fox' select id": [{"id": 1}]}}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "body": [{"params": ["grey wolf", "<k1>"]}]}], "rows": {"notes": [{"body": "grey wolf", "key": "<k1>"}]}}},
+        {"do": "answer", "status": 200, "seq": 4, "expect": {"pending": 0}},
+        {"do": "change", "shape": 1, "seq": 4, "puts": [{"body": "grey wolf", "id": 1, "key": "<k1>"}], "dels": [], "expect": {"rows": {"notes": [{"id": 1, "body": "grey wolf"}]}}}
+      ]
+    },
+    {
+      "name": "a required field the server gives a default is asked of no insert here",
+      "covers": "compatibility.html, a replica of one release syncs with a server of another: an app written before the field inserts as it did, its replica not refusing what the server fills itself; a field with no default is asked for as before",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": true, "default": "open"},
+            {"name": "title", "type": "text", "index": null, "required": true, "default": null}]}, "@notes"]},
+        {"do": "start", "expect": {"streams": [{"path": "/tasks/changes"}, {"path": "/notes/changes"}], "status_error": null}},
+        {"do": "seed", "seq": 3, "rows": [{"id": 1, "key": "a", "status": "open", "title": "one"}]},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"title": "new"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "body": [{"params": ["new", "<k1>"]}]}],
+          "rows": {"tasks": [{"id": 1}, {"id": 4503599627370496, "status": null, "title": "new"}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "open"}]}, "expect": {
+          "error": "field `title` is required", "pending": 1, "requests": []}},
+        {"do": "answer", "status": 200, "seq": 4},
+        {"do": "change", "seq": 4, "puts": [{"id": 2, "key": "<k1>", "status": "open", "title": "new"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2, "status": "open", "title": "new"}]}}}
+      ]
+    },
+    {
+      "name": "a required field renamed on the server, and a field of another type, are read from the new seed, the replica never standing still",
+      "covers": "sync.html#schema: the rows a replica holds are kept in the fields left as they were, and one the collection made again would refuse comes with the seed",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": true},
+            {"name": "priority", "type": "int", "index": null, "required": false}]}, "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": [{"id": 1, "key": "a", "priority": 1, "title": "one"}]},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": []},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": true},
+            {"name": "priority", "type": "text", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [], "status_error": null,
+          "rows": {"tasks": [{"id": 1, "priority": null, "title": "one"}]}}},
+        {"do": "seed", "seq": 4, "rows": [{"id": 1, "key": "a", "priority": "high", "title": "one"}], "expect": {
+          "rows": {"tasks": [{"id": 1, "priority": "high", "title": "one"}]}}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "name", "type": "text", "index": null, "required": true},
+            {"name": "priority", "type": "text", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 5, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [], "status_error": null}},
+        {"do": "seed", "seq": 5, "rows": [{"id": 1, "key": "a", "name": "one", "priority": "high"}], "expect": {
+          "rows": {"tasks": [{"id": 1, "name": "one", "priority": "high"}]}, "ready": true}}
+      ]
+    },
+    {
+      "name": "a collection that cannot be made of the server's listing stops its own shape and no other, its rows kept",
+      "covers": "compatibility.html, a replica of one release syncs with a server of another: one the server lists no more, or as no schema -- a field twice -- is asked for again after the backoff, the replica and its store holding it as it was, the other shapes' streams and every write going on, and one of them made in the same answer",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "schema", "collections": ["@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [[250, 325]],
+          "status_error": "the server has no `tasks` collection", "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1}]}}},
+        {"do": "write", "write": {"insert": "notes", "docs": [{"body": "grey wolf"}]}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query", "body": [{"params": ["grey wolf", "<k1>"]}]}]}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {"pending": 0}},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [{"body": "grey wolf", "id": 2, "key": "<k1>"}], "dels": [], "expect": {
+          "rows": {"notes": [{"id": 1, "body": "red fox"}, {"id": 2, "body": "grey wolf"}]}}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "key", "type": "text", "index": null, "required": false}]}, "@notes"]},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [[500, 650]], "status_error": "duplicate field `key`",
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1}, {"id": 2}]}}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "key", "type": "text", "index": null, "required": false}]},
+          {"name": "notes", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "body", "type": "text", "index": null, "required": false},
+            {"name": "stars", "type": "int", "index": null, "required": false}]}]},
+        {"do": "change", "shape": 1, "seq": 6, "puts": [], "dels": [], "schema": true, "expect": {"requests": [], "streams": [], "waits": []}},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/notes/changes"}], "waits": [[1000, 1300]]}},
+        {"do": "seed", "shape": 1, "seq": 6, "rows": [{"body": "red fox", "id": 1, "key": "n", "stars": 3}, {"body": "grey wolf", "id": 2, "key": "<k1>"}], "expect": {
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1, "stars": 3}, {"id": 2, "stars": null}]}}},
+        {"do": "fire", "expect": {
+          "requests": [{"path": "/collections"}], "streams": [], "waits": [[2000, 2600]], "status_error": "duplicate field `key`"}},
+        {"do": "restart", "expect": {
+          "requests": [], "streams": [{"path": "/tasks/changes?since=3"}, {"path": "/notes/changes?since=6"}], "ready": true,
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1}, {"id": 2}]}}},
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "waits": [], "status_error": null}},
+        {"do": "seed", "seq": 6, "rows": "@open", "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}]}, "ready": true}}
       ]
     },
     {

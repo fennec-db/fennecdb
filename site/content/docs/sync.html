@@ -91,6 +91,39 @@ it never declares a collection of its own: a field added in the page and
 not on the server could not be decoded either way.</p>
 </details>
 
+<h3 id="later-server">A server a release ahead of the app</h3>
+
+<p>An app syncs with the client it was released with, and its server is
+upgraded before it. A schema that says what that client does not read stops
+nothing: the replica holds the collection without it, and the rows, the
+other collections and every write go on, in a page and in a
+<a href="mobile.html#sync">native app</a> alike.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>The server has</th><th>The replica holds</th></tr></thead>
+<tbody>
+<tr><td>a field of a type the client does not know</td><td>its values as they come, a <code>json</code> field's: read and written back as they are, compared and ordered as the JSON they came as, a decimal sent as text <code>"12.50"</code> before <code>"9.50"</code></td></tr>
+<tr><td>an index with a setting it does not know</td><td>the index without that setting: <code>match</code> and <code>near</code> go on</td></tr>
+<tr><td>an index of a kind it does not know, or a vector index by such a metric</td><td>no index: a filter reads the rows; a <code>match</code> or a <code>near</code> over the field is refused, as over any with no index</td></tr>
+<tr><td>an order of text (<code>collate</code>) it does not know</td><td>Unicode's for every language, <code>und</code></td></tr>
+<tr><td>an expiry (<code>@ttl</code>) it does not know whole</td><td>the rows until the server deletes them</td></tr>
+<tr><td>a <code>required</code> field it fills itself, listed with a <code>default</code></td><td>the field, asked of no insert: an app written before it inserts as it did</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>It is said once a collection, by <code>onError</code> and by the status's
+error until the next, naming each piece; the app's next release, with a
+client that knows it, holds it as the server does:</p>
+
+<pre><code>`orders` is kept without what this client does not read of its server's schema:
+the type `decimal(12, 2)` of `price`, held as json; a release of the app with a later client reads it</code></pre>
+
+<p>A collection the replica cannot make at all -- the server lists it no
+more -- keeps its rows and is asked for again with backoff,
+<code>onError</code> told why, while the others sync.</p>
+
 <h2 id="native">Native apps sync too</h2>
 
 <p>An iOS, Android or Flutter app keeps its replica in a file on the
@@ -733,7 +766,7 @@ rather than cleared first, a row that stayed keeps its vector's node.</p>
 (<code>"schema": true</code>), or rows come with a field the replica has not
 got: the replica asks <code>GET /collections</code> again, makes the
 collection again as the server now declares it, its rows kept in the fields
-that are left, and is sent the whole shape. A schema declared in code is
+left as they were, and is sent the whole shape. A schema declared in code is
 checked against the server's again, and a difference goes to
 <code>onError</code>.</p>
 

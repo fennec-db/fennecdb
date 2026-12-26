@@ -820,8 +820,13 @@ fn fits(db: &Database, collection: &str, docs: &[Vec<(String, Value)>]) -> bool 
 /// The collection made again by `create`, the server's schema, its rows
 /// kept in the fields it still has: the replica reads as it did until the
 /// seed writes the shape over it, and the rows of writes not yet answered
-/// stay as a seed keeps them.
+/// stay as a seed keeps them. A field of another type now, and a row with no
+/// value for one now `required`, come with the seed: put back as they were,
+/// they were refused, the block with them, and asked for again at every
+/// backoff -- a `required` field renamed on the server, an ordinary alter,
+/// stopped every shape and every write of the replica for good.
 fn remake(db: &mut Database, collection: &str, create: &Statement) -> Result<()> {
+    let was = db.collection(collection)?.schema.clone();
     let held = match db.execute_with(
         &Statement::Select(Select {
             collection: collection.to_string(),
@@ -841,17 +846,24 @@ fn remake(db: &mut Database, collection: &str, create: &Statement) -> Result<()>
         Ok(())
     })?;
     let schema = db.collection(collection)?.schema.clone();
-    let docs: Vec<Vec<(String, Value)>> = held
-        .rows
-        .iter()
+    let same = |k: &str| match (was.field(k), schema.field(k)) {
+        (Some(was), Some(is)) => was.ty == is.ty,
+        _ => false,
+    };
+    let kept: Vec<bool> = held.columns.iter().map(|k| same(k)).collect();
+    let docs: Vec<Vec<(String, Value)>> = (held.rows.into_iter())
         .map(|r| {
+            let columns = held.columns.iter().zip(&kept).zip(r.values);
             let mut d = vec![("id".to_string(), Value::Int(r.id as i64))];
-            for (k, v) in held.columns.iter().zip(&r.values) {
-                if k != "id" && !v.is_null() && schema.fields.iter().any(|f| &f.name == k) {
-                    d.push((k.clone(), v.clone()));
-                }
-            }
+            d.extend(
+                columns
+                    .filter_map(|((k, kept), v)| (*kept && !v.is_null()).then(|| (k.clone(), v))),
+            );
             d
+        })
+        .filter(|d| {
+            let holds = |f: &Field| d.iter().any(|(k, _)| *k == f.name);
+            schema.fields.iter().all(|f| !f.required || holds(f))
         })
         .collect();
     if !docs.is_empty() {
@@ -1537,17 +1549,17 @@ impl Sync {
     // ------------------------------------------------------------ driving
 
     /// Asks for whatever is due: the schemas, the queue's next write, the
-    /// streams.
+    /// streams. A collection to be made holds the rest back while it is asked
+    /// for, never while the schemas wait to be asked for again: one the
+    /// server lists no more stopped every other shape's stream and every write
+    /// with its own.
     fn kick(&mut self, db: &Database) {
         if self.stopped || self.offline {
             return;
         }
-        let missing = self
-            .shapes
-            .iter()
-            .any(|s| s.rebuild || db.collection(&s.spec.collection).is_err());
-        if missing {
-            if self.schema_req.is_none() && !self.schema_waiting && !self.paused {
+        let due = |s: &Shape| s.rebuild || db.collection(&s.spec.collection).is_err();
+        if !self.schema_waiting && self.shapes.iter().any(due) {
+            if self.schema_req.is_none() && !self.paused {
                 let carried = self.carried();
                 self.schema_req = Some((self.request("GET", "/collections", &[], None), carried));
             }
@@ -1558,13 +1570,16 @@ impl Sync {
             return;
         }
         for i in 0..self.shapes.len() {
-            self.connect(i);
+            self.connect(db, i);
         }
     }
 
-    fn connect(&mut self, i: usize) {
+    fn connect(&mut self, db: &Database, i: usize) {
         let s = &self.shapes[i];
         if s.stream.is_some() || s.waiting || self.paused || self.offline || self.stopped {
+            return;
+        }
+        if s.rebuild || db.collection(&s.spec.collection).is_err() {
             return;
         }
         let mut url = format!("{}/", self.url);
@@ -1733,55 +1748,9 @@ impl Sync {
                 return self.wait(Timer::Schema, a, said.retry_ms);
             }
         }
-        let made = (|| -> Result<()> {
-            let Value::List(all) = json::parse_json(body)? else {
-                return Err(Error::Query(
-                    "the server's collections are not a list".into(),
-                ));
-            };
-            let mut ddl = Vec::new();
-            for s in &self.shapes {
-                let c = &s.spec.collection;
-                let held = db.collection(c).is_ok();
-                if held && !s.rebuild {
-                    continue;
-                }
-                let schema = all
-                    .iter()
-                    .find(|x| matches!(shape::member(x, "name"), Some(Value::Text(n)) if n == c))
-                    .ok_or_else(|| {
-                        Error::NotFound(format!("the server has no `{c}` collection"))
-                    })?;
-                ddl.push((
-                    c.clone(),
-                    held,
-                    fennec_ql::parse_listed(&shape::schema_ddl(schema)?)?,
-                ));
-            }
-            db.begin()?;
-            let r = (|| -> Result<()> {
-                for (c, held, create) in &ddl {
-                    match held {
-                        true => remake(db, c, create)?,
-                        false => {
-                            db.execute_with(create, &[])?;
-                        }
-                    }
-                }
-                db.commit()
-            })();
-            if r.is_err() && db.in_block() {
-                db.rollback();
-            }
-            r
-        })();
-        match made {
-            Ok(()) => {
-                self.schema_attempt = 0;
-                for s in &mut self.shapes {
-                    s.rebuild = false;
-                }
-            }
+        let mut unread = Vec::new();
+        match self.make_all(db, body, &mut unread) {
+            Ok(()) => self.schema_attempt = 0,
             Err(e) => {
                 self.fault(e.to_string(), 0, true);
                 self.schema_waiting = true;
@@ -1790,6 +1759,68 @@ impl Sync {
                 self.wait(Timer::Schema, a, 0);
             }
         }
+        // Told once, as the collections are made: no connection's fault, it
+        // stays the status's error until the next.
+        if !unread.is_empty() {
+            self.fault(unread.join(". "), 0, false);
+        }
+    }
+
+    /// Every collection to be made, from `body`, the server's schemas, each
+    /// in a block of its own: one refused leaves the others made, the first
+    /// refusal answered after them.
+    fn make_all(&mut self, db: &mut Database, body: &str, unread: &mut Vec<String>) -> Result<()> {
+        let Value::List(all) = json::parse_json(body)? else {
+            return Err(Error::Query(
+                "the server's collections are not a list".into(),
+            ));
+        };
+        let mut r = Ok(());
+        for i in 0..self.shapes.len() {
+            let s = &self.shapes[i];
+            if !s.rebuild && db.collection(&s.spec.collection).is_ok() {
+                continue;
+            }
+            match self.make(db, &all, i) {
+                Ok(left) => {
+                    self.shapes[i].rebuild = false;
+                    unread.extend(left);
+                }
+                Err(e) => r = r.and(Err(e)),
+            }
+        }
+        r
+    }
+
+    /// Shape `i`'s collection made as `all`, the server's, lists it, or made
+    /// again over the one held ([`remake`]): refused, the replica keeps what
+    /// it holds. Answers what of the listing this library does not read, in
+    /// words ([`shape::read`]).
+    fn make(&self, db: &mut Database, all: &[Value], i: usize) -> Result<Option<String>> {
+        let c = &self.shapes[i].spec.collection;
+        let schema = all
+            .iter()
+            .find(|x| matches!(shape::member(x, "name"), Some(Value::Text(n)) if n == c))
+            .ok_or_else(|| Error::NotFound(format!("the server has no `{c}` collection")))?;
+        let (create, unread) = shape::read(schema)?;
+        db.begin()?;
+        let made = match db.collection(c).is_ok() {
+            true => remake(db, c, &create),
+            false => db.execute_with(&create, &[]).map(|_| ()),
+        };
+        if let Err(e) = made.and_then(|()| db.commit()) {
+            if db.in_block() {
+                db.rollback();
+            }
+            return Err(e);
+        }
+        Ok((!unread.is_empty()).then(|| {
+            format!(
+                "`{c}` is kept without what this client does not read of its server's schema: \
+                 {}; a release of the app with a later client reads it",
+                unread.join(", ")
+            )
+        }))
     }
 
     fn on_answer(

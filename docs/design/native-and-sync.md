@@ -455,7 +455,12 @@ true`, or rows naming a
 field the replica has not got, has the collection made again from `GET
 /collections`, its rows kept in the fields left (`remake`), and the shape
 seeded whole (`Shape::fresh`): applied as they came, the rows of an alter
-failed the put and the stream retried the same change for good.
+failed the put and the stream retried the same change for good. Kept is what
+the collection made again takes: a field of another type now, and a row with
+no value for one now `required`, come with the seed. Put back as they were
+the core's were refused, the block with them, and tried again at every
+backoff, so a `required` field renamed on the server stopped every shape and
+every write of a native replica for good.
 
 An insert `if absent` goes a line a document (`Sync::if_absent`). A
 document whose id, or the shape's key, a row of the replica holds is passed
@@ -621,6 +626,73 @@ stream again kept their waits. An error event naming `retry_after` -- past
 a bucket home's lease -- is waited that long, as the 503 its open would
 meet is. The browser's side, and the transports' bounds, are in
 [js-client.md](js-client.md#retries).
+
+### Beside a later server
+
+**A listing that names what this release does not read stops no shape.** An
+app's replica is upgraded with the app, after its server, and `GET
+/collections` is where the server's growth meets it: a column type, an index
+kind, a setting of one, a collation, an index over several fields of a form
+there was none of. One such word refused the listing whole, and every
+collection was made of it in one go: no shape's stream opened, a write to
+another collection stayed in the queue, and an app installed that day had no
+collection at all. The page dropped a collection before it made it again, so
+it was left with none, and its stored image with it.
+
+So a collection is made alone, in a block of its own (`Sync::make`, the
+page's `#create`): one that cannot be made at all -- the server lists it no
+more, or a field of it twice -- keeps its rows and is asked for again after
+the backoff, the status saying why, the other shapes and every write going on
+(`kick`). And its schema is read as it is listed, whole; only where that is
+refused, a piece at a time (`shape::read`, `schemaDDL`), each kept where its
+line reads with it:
+
+| listed, and not read | made |
+| --- | --- |
+| a type, `decimal(12, 2)` | `json`, which holds a value as it came |
+| a collation, `de` | `und`; none in a module built without collations |
+| a setting of an index, or its value: `stem=en`, `quant=int4` | the index with those that read, so `match` and `near` go on |
+| an index's kind, `trigram` | no index: its rows are found by a scan |
+| a vector index's metric, `hamming` | no index: by another metric `near` ranks wrong |
+| a setting of an expiry, `ttl(1h, grace=5m)`, or a second one in the collection | `@sorted`: read without it, it may hide a row the server still has, and the server's deletes come all the same |
+| an index over several fields, its kind, a part or a second one over the same | no index |
+| a `required` field listed with a `default` | asked for by no write here, the server filling it: an app written before the field had its own insert refused by its own replica |
+
+The core asks its parser (`fennec_ql::parse_listed`, which holds a create to
+every rule the engine does); the page makes the line in a block put back,
+since a module built without a feature refuses its words only as they run. A
+field's line is asked alone, so a wide collection is read in one pass. What
+was left out is told once, as the collection is made: each piece as the
+server lists it, and that a release of the app with a later client reads it
+(`onError`, and the status's error until the next). A server of the replica's
+own release or an earlier one lists nothing it does not read, and its
+collection is made of the one text it always was, asked once.
+
+Rejected: that collection alone refused -- it is the app's main one, dead
+from the server's next `create index` on; an unknown field left out -- its
+rows name it, and the schema is asked for again at every seed; a text in
+json's place, which refuses the number, the list or the object a type to come
+may go out as; an index left out for one setting of it, since `match` on the
+device answered an error from the day the server's gained `stem=en`.
+
+**What 1.x owes a replica of an earlier 1.x.**
+
+- A release that learns a word makes a collection kept without it again at
+  its first start. The replica holds no note of what it left out: that
+  release reads `GET /collections` once over a file an earlier one wrote,
+  telling it by a mark of its own beside the sync's collections, and makes
+  again each collection the listing now reads otherwise. Until then the field
+  stays `json` and the index is not there, though its library knows both: a
+  collection held is not asked for at a start.
+- A field the server fills when a write leaves it out is listed with a
+  `default`, whatever fills it: that member, and not `required`, is what an
+  older replica reads.
+- A type's values go out as JSON an older replica holds as they are: a
+  decimal as a text, `"12.50"`, since a JSON number is a double where it is
+  read, and 12345678901234567.89 came as 12345678901234568.
+- A field held as `json` compares and orders as the JSON it came as,
+  `"12.50"` before `"9.50"`: a page of the docs that gives a new type an
+  order says so of an app not yet released with it.
 
 ### Answers held to a figure
 
@@ -791,7 +863,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 142 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 152 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the
@@ -801,7 +873,7 @@ back until the script releases it (a stream's open or
 `GET /collections` answered after a token was handed over; given to no one
 once its stream was cancelled, as a fetch aborted rejects -- a stand-in that
 opened it kept a stream no shape held, which the next event went to) --
-with what the replica,
+with what the replica, reads run on it,
 the queue, the requests sent (method, path, body, the idempotency key
 reused or new), the timers, the refusals, the status's error and its token
 are after every step, each runner failing a scenario whose sync asks for a

@@ -577,7 +577,13 @@ the replica <code>offline</code>, as the network does. A change applies in one b
 shape's cursor, so a crash leaves the two agreeing. A change saying the
 server's schema changed, or rows with a field the replica has not got, has
 the collection made again from <code>GET /collections</code> -- its rows kept
-in the fields that are left -- and the whole shape sent again.</p>
+in the fields left as they were -- and the whole shape sent again. A server
+is upgraded before the app is, and a type, an index or a collation of its
+schema that the app's library does not read stops nothing: a field of such a
+type is held as <code>json</code>, compared and ordered as the JSON it came as,
+the rest is left out, the status's error naming each piece once, and the rows,
+the other collections and every write go on
+(<a href="sync.html#later-server">a server a release ahead of the app</a>).</p>
 <p>The file holds five collections of the sync's own beside the
 replica's: <code>_sync_shapes</code> (each shape's cursor),
 <code>_sync_queue</code> (the writes not yet answered),
