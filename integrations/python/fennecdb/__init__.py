@@ -528,7 +528,39 @@ def _near(headers: dict, at: tuple | None, explicit: int | None) -> None:
             headers["Fennec-History"] = at[2]
 
 
-class Client:
+# What no request carries in a token: a control character but a tab, since a
+# line break would end the header's line, and half a surrogate pair, as which
+# an environment variable's bytes that are no UTF-8 are read.
+_UNSENDABLE = re.compile("[\x00-\x08\x0a-\x1f\x7f\ud800-\udfff]")
+
+
+class _Keyholder:
+    """What `Client` and `AsyncClient` share: the token their requests carry."""
+
+    _token: str | None = None
+
+    @property
+    def token(self) -> str | None:
+        """The token each request carries, None for none, without the white
+        space around it: a file read whole ends in a line break, and
+        `http.client` said such a token, all of it, in its `ValueError`.
+        Another may be assigned, for the requests from there on. One no
+        request carries, a control character inside it, is a `ValueError`
+        where it is given, which names the token and never shows it."""
+        return self._token
+
+    @token.setter
+    def token(self, token: str | None) -> None:
+        if token and not isinstance(token, str):
+            raise TypeError(f"a token is a text, not {_kind(token)}")
+        token = (token or "").strip(" \t\n\f\r")
+        if odd := _UNSENDABLE.search(token):
+            what = "a line break or another control character" if odd[0] < "\x80" else "a letter that is not Unicode"
+            raise ValueError(f"the token holds {what}, which no request can send")
+        self._token = token or None
+
+
+class Client(_Keyholder):
     """fennec-server's HTTP endpoint, one statement a request.
 
     A statement goes over a connection kept alive, one a thread: through
@@ -541,7 +573,8 @@ class Client:
     long before it answers -- a `compact`, a `create index` -- is given a
     client with a longer `timeout`: past it, it may still run, and is never
     sent again. `retry` sends a request again where nothing ran or running
-    it twice is harmless (`Retry`); `False`, never.
+    it twice is harmless (`Retry`); `False`, never. `token` goes with every
+    request, as the attribute says it (`Client.token`).
     """
 
     def __init__(
@@ -796,7 +829,9 @@ class Client:
                 self.move_consumer(consumer, got.next)
 
     def _auth(self) -> dict:
-        return {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        # The bytes of it: `http.client` writes a text as Latin-1, and the
+        # server reads a request as UTF-8.
+        return {"Authorization": b"Bearer " + self._token.encode()} if self._token else {}
 
     def _post(
         self,
@@ -809,9 +844,8 @@ class Client:
         wait: float | None = None,
         read: bool = False,
     ) -> Any:
-        headers = {"Content-Type": content_type}
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
+        headers = self._auth()
+        headers["Content-Type"] = content_type
         near = read and self.reads == "nearest"
         if near:
             sent = self._shared.at
@@ -1190,7 +1224,7 @@ def _header_value(name: str, value: Any) -> Any:
     return value
 
 
-class AsyncClient:
+class AsyncClient(_Keyholder):
     """fennec-server's HTTP endpoint over asyncio: `Client`'s calls, awaited.
 
     One connection, kept alive and opened again when the server closed it;
@@ -1198,8 +1232,8 @@ class AsyncClient:
     would over one `Client` -- a client each for requests side by side.
     `https://` for a server behind a TLS terminator. The standard library
     alone: asyncio's streams and a request written out by hand, the
-    endpoint's answers being a status, a length and JSON. `timeout` and
-    `retry` are `Client`'s.
+    endpoint's answers being a status, a length and JSON. `token`, `timeout`
+    and `retry` are `Client`'s.
     """
 
     def __init__(
@@ -1493,8 +1527,8 @@ class AsyncClient:
     ) -> tuple[int, dict]:
         """The request sent, over a connection opened where none is kept,
         and the answer's status and headers."""
-        # Before a connection is opened or a byte written.
-        _header_value("Authorization", self.token)
+        # Before a connection is opened or a byte written; the token was
+        # looked at where it was given.
         _header_value("Idempotency-Key", key)
         _header_value("Fennec-Wait", held)
         for name, value in extra.items():
@@ -1511,8 +1545,8 @@ class AsyncClient:
             f"Content-Length: {len(body)}",
             "Connection: keep-alive",
         ]
-        if self.token:
-            head.append(f"Authorization: Bearer {self.token}")
+        if self._token:
+            head.append(f"Authorization: Bearer {self._token}")
         if key is not None:
             head.append(f"Idempotency-Key: {key}")
         if held:

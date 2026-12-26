@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -30,6 +31,7 @@ type Client struct {
 	root    string // the server's URL
 	base    string // the URL, with /t/<tenant> when one is given
 	token   string
+	unsent  error // why no request goes: the token given is one none carries
 	http    *http.Client
 	timeout time.Duration
 	after   uint64
@@ -129,8 +131,21 @@ func another(a, b string) bool {
 type Option func(*Client)
 
 // WithToken sends `Authorization: Bearer <token>` with every request: the
-// server's --http-token, or a JSON Web Token held to its policy.
-func WithToken(token string) Option { return func(c *Client) { c.token = token } }
+// server's --http-token, or a JSON Web Token held to its policy. The white
+// space around it is none of it, as a file read whole ends in a line break,
+// and an empty one is none. One no request carries, a control character
+// inside it, is every request's error, nothing sent: New has none to hand
+// back. The error names the token and never shows it.
+func WithToken(token string) Option {
+	return func(c *Client) {
+		c.token, c.unsent = strings.Trim(token, " \t\n\f\r"), nil
+		if strings.ContainsFunc(c.token, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+			c.token, c.unsent = "", errToken
+		}
+	}
+}
+
+var errToken = errors.New("fennecdb: the token holds a line break or another control character, which no request can send")
 
 // WithHTTPClient sends the requests through hc rather than a client of its
 // own. Its Timeout, if it has one, also cuts a subscription short: the

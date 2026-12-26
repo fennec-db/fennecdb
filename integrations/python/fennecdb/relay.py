@@ -79,7 +79,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--limit", type=int, default=1000, help="writes a batch holds at most")
     p.add_argument("--once", action="store_true", help="relay what there is, then stop")
     a = p.parse_args(argv)
-    db = Client(a.url, token=a.token)
+    try:
+        db = Client(a.url, token=a.token)
+    except ValueError as e:
+        p.error(str(e))
     # Made where there is none; one that is there goes on from where it
     # stands, so a relay stopped and started again misses nothing.
     db.consumer(a.consumer)

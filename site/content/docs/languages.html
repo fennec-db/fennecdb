@@ -567,6 +567,18 @@ again only where that is safe, within its <code>timeout</code>
 
 </div>
 
+<p id="token">Every SDK reads its token alike, a replica's too: the white
+space around it is none of it, as a file read whole ends in a line break,
+and an empty one is no token. One that still holds a line break or another
+control character is refused where it is given, in words that name the token
+and never show it: a <code>ValueError</code> in Python, an
+<code>ArgumentException</code> of .NET's constructor, a
+<code>FennecError</code> in JavaScript, a <code>FennecException</code> in
+Kotlin and Dart. Go's <code>New</code> and Swift's <code>connect</code> hand
+back no error, so there it is every request's, with nothing sent. A letter
+outside ASCII goes from Python and Go in UTF-8, as the server reads it; the
+HTTP clients of the other five cannot send one, so they refuse it.</p>
+
 <h2 id="builder">The builder</h2>
 
 <p>Python, JavaScript, Go, .NET, Swift, Kotlin and Dart each have a query

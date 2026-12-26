@@ -1370,6 +1370,12 @@ export interface HeldSlot {
 
 /** Remote endpoint options. Without `fetch`, `globalThis.fetch` is used. */
 export interface HttpOptions {
+  /**
+   * Sent with every request, the white space around it left off, as a file
+   * read whole ends in a line break; an empty one is none. One no request
+   * carries, with a control character inside it or a letter outside ASCII,
+   * throws where it is given, the error naming the token and never showing it.
+   */
   token?: string;
   fetch?: typeof globalThis.fetch;
   /**
@@ -1988,7 +1994,9 @@ export interface SyncOptions<S extends AnySchema<S> = Schema> {
    * Sent from the first request on; none, and the first 401 asks
    * `tokenProvider` with `hadToken` false. Its account -- a JWT's `iss` and
    * `sub`, read unverified, any other token the server's own -- is the
-   * replica's: a replica kept for another account refuses the start.
+   * replica's: a replica kept for another account refuses the start. Read as
+   * `HttpOptions`' is: without the white space around it, and one no request
+   * carries refuses the start too.
    */
   token?: string;
   /**
@@ -2002,16 +2010,16 @@ export interface SyncOptions<S extends AnySchema<S> = Schema> {
    * refuses to issue one. Where the token handed over was refused too
    * (`attempt` past 1: a key the server has not fetched yet, an `nbf` its
    * clock has not reached, a misconfiguration) the sync asks again after
-   * 1 s doubling to 60 s. A provider that throws (told to `onError`) or
-   * hands over no token leaves the sync waiting, `status()`'s `token`
-   * reading `failed` and its `error` `the token provider failed: …`, and
-   * is asked again at `setOnline(true)` -- the page's `online` event. It
-   * is called once at a time: while it is at work nothing asks it again,
-   * and what it hands over answers every ask meanwhile. Nothing bounds its
-   * time, since it may wait on a sign-in, so it must return: time out its
-   * own requests to the issuer and throw. One that never returns holds the
-   * sync, `token` reading `asked`, until the app hands a token over itself
-   * with `setToken`.
+   * 1 s doubling to 60 s. A provider that throws or hands over a token no
+   * request carries (told to `onError`), or hands over none, leaves the sync
+   * waiting, `status()`'s `token` reading `failed` and its `error` `the token
+   * provider failed: …`, and is asked again at `setOnline(true)`, the
+   * page's `online` event. It is called once at a time: while it is at work
+   * nothing asks it again, and what it hands over answers every ask
+   * meanwhile. Nothing bounds its time, since it may wait on a sign-in, so it
+   * must return: time out its own requests to the issuer and throw. One that
+   * never returns holds the sync, `token` reading `asked`, until the app
+   * hands a token over itself with `setToken`.
    */
   tokenProvider?: (refusal: TokenRefusal) => string | Promise<string>;
   fetch?: typeof globalThis.fetch;
@@ -2204,6 +2212,7 @@ export declare class FennecSync<S extends AnySchema<S> = Schema, Rel extends Rel
    * `failed` where one was wanted. Another account closes this replica and
    * opens its own, under another `persist` key or file. The first token of
    * a tab started with none binds the tabs it shares a leader with too.
+   * One no request carries throws too, the token held kept.
    */
   setToken(token: string): void;
   /**

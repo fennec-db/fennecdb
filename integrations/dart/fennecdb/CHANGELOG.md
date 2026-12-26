@@ -8,6 +8,15 @@ Changed before 1.0, which freezes the API:
   kept for itself, are no longer members of it: a live query is `live` or
   `liveText`, a statement `run`.
 
+Fixed:
+
+- A token is read without the white space around it, as a file read whole
+  ends in a line break: `HttpClient` threw a `FormatException` that said all
+  of it. One no request carries, with a control character inside it or a
+  letter outside ASCII, throws a `FennecException` of `FennecCode.misuse`
+  where it is given, which names the token and never shows it; a
+  `tokenProvider`'s is an ask that failed.
+
 ## 1.0.0-rc.1
 
 The release notes: https://github.com/fennec-db/fennecdb/releases/tag/v1.0.0-rc.1

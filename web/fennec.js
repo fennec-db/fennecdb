@@ -54,7 +54,7 @@ import {
   symbolOf,
   whole,
 } from './builder.js';
-import { ANSWER_MOST, ANSWER_PAST, FennecHttp, PROVED_MS, RUN, SAID, bounded, connect, heard, sseEvents, textOf } from './http.js';
+import { ANSWER_MOST, ANSWER_PAST, FennecHttp, PROVED_MS, RUN, SAID, bounded, connect, heard, sseEvents, textOf, tokenOf } from './http.js';
 
 export {
   FennecError, Query, Call, Param, from, call, or, and, not, raw, inc, expr, bucket, countDistinct, distance, first, last, param,
@@ -2801,7 +2801,7 @@ export class FennecSync {
   constructor(local, opts) {
     this.#local = local;
     this.#url = String(opts.url).replace(/\/+$/, '');
-    this.#token = opts.token ?? null;
+    this.#token = tokenOf(opts.token);
     // The token started with is the first one handed over.
     this.#untaken = this.#token ? 0 : null;
     this.#fetch = opts.fetch ?? globalThis.fetch;
@@ -2925,10 +2925,12 @@ export class FennecSync {
   /**
    * A new token of the replica's account: the requests from here on carry
    * it, and what a 401 stopped goes on. Another account's throws, taken no
-   * more than one never given (`#foreign`).
+   * more than one never given (`#foreign`), as one no request carries does
+   * (`tokenOf`).
    */
   setToken(token) {
-    const named = accountOf(token || null);
+    token = tokenOf(token);
+    const named = accountOf(token);
     if (named && this.#account && named !== this.#account) {
       this.#foreign();
       throw new FennecError(FOREIGN);
@@ -2937,10 +2939,10 @@ export class FennecSync {
     // Another token than the one held: a 401 to what was sent with that one
     // is no longer a refusal of the token held. The same one handed over
     // again keeps its number, and is asked about again where refused again.
-    const again = (token || null) === this.#token;
+    const again = token === this.#token;
     if (!again) {
       this.#tokenGen++;
-      this.#token = token || null;
+      this.#token = token;
       this.#remote = new FennecHttp(this.#url, { token: this.#token, fetch: this.#fetch });
       if (this.#untaken === null) this.#untaken = this.#carried();
     }
@@ -3571,11 +3573,12 @@ export class FennecSync {
         (t) => {
           this.#providing = false;
           if (this.#closed) return;
-          if (!t) return this.#tokenFailed('it handed over no token');
-          // Another account's: the ask failed, `onError` told.
+          // Another account's, or one no request carries: the ask failed, `onError` told.
           try {
+            if (!(t = tokenOf(t))) return this.#tokenFailed('it handed over no token');
             this.setToken(t);
           } catch (e) {
+            this.#tokenFailed(e.message);
             this.#told(e);
           }
         },

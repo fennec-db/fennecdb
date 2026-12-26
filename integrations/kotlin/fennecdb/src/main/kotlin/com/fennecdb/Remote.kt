@@ -50,7 +50,7 @@ class FennecRemote private constructor(
     private val built: Boolean = false,
 ) {
     internal constructor(url: String, token: String?, reads: Reads = Reads.HOME, timeout: Long = 30_000, retry: Retry? = Retry()) :
-        this(url, Shared(token, reads, timeout, retry), null) {
+        this(url, Shared(carried(token), reads, timeout, retry), null) {
         require(timeout > 0) { "a timeout is milliseconds, above 0" }
     }
 
@@ -144,9 +144,9 @@ class FennecRemote private constructor(
             shared.pausing = value
         }
 
-    /** A fresh token for the requests from here on. */
+    /** A fresh token for the requests from here on, read as [Fennec.Companion.connect]'s is. */
     fun setToken(token: String?) {
-        shared.token = token
+        shared.token = carried(token)
     }
 
     /**
@@ -544,6 +544,23 @@ class FennecRemote private constructor(
         @Volatile internal var parsing: (() -> Unit)? = null
 
         /**
+         * [token] as a request carries it, null for none: the white space around it is none of it, as a
+         * file read whole ends in a line break. One no request carries is refused where it is given, the
+         * words naming the token and never showing it: `HttpURLConnection` threw all of it (`Illegal
+         * character(s) in message header value: Bearer ...`), on a replica's thread one no app catches.
+         */
+        fun carried(token: String?): String? {
+            val t = token?.trim(' ', '\t', '\n', '\u000c', '\r')
+            if (t.isNullOrEmpty()) return null
+            val what = when {
+                t.any { it < ' ' && it != '\t' || it == '\u007f' } -> "a line break or another control character, which no request can send"
+                t.any { it > '\u007f' } -> "a letter outside ASCII, which HttpURLConnection cannot send"
+                else -> return t
+            }
+            throw FennecException(FennecException.Code.MISUSE, "the token holds $what")
+        }
+
+        /**
          * A refusal as the error it is: its status and message, where a batch stopped, what a
          * `require n else '<reason>'` that refused it said and the statement bound to the write that
          * refused it, and where a tenant's quota refused it the
@@ -646,7 +663,10 @@ internal data class Position(val seq: Long, val history: String?) {
  * fennec-shard router has one, after the app's own writes ([FennecRemote.Reads]).
  * [timeout] is milliseconds to an answer's head and between the pieces of its
  * body; [retry] how a request goes again where it cannot have run or may run
- * twice, null for never ([FennecRemote.Retry]).
+ * twice, null for never ([FennecRemote.Retry]). The white space around [token]
+ * is none of it, as a file read whole ends in a line break, and an empty one is
+ * none. One no request carries, with a control character inside it or a letter
+ * outside ASCII, throws MISUSE, the error naming the token and never showing it.
  */
 fun Fennec.Companion.connect(
     url: String,

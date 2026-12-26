@@ -313,10 +313,11 @@ class Replica {
   /// second time meanwhile. Another account's is not taken: nothing is sent
   /// under it and the status's error says so, its `token`
   /// [TokenStage.failed] where one was wanted. Another account closes this
-  /// replica and opens its own file.
+  /// replica and opens its own file. One no request carries throws
+  /// ([Fennec.connect]), the token held kept.
   void setToken(String token) {
-    _token = token;
-    _signalJson({'token': token});
+    _token = carried(token);
+    _signalJson({'token': _token ?? ''});
   }
 
   /// The network as the platform sees it (connectivity_plus, say): offline
@@ -413,10 +414,11 @@ class Replica {
                 hadToken: a['had_token'] as bool? ?? true,
                 attempt: a['attempt'] as int? ?? 1);
             // A provider that fails, even before it returns a future, hands
-            // over nothing: the core is told why, and `resume()` or
-            // `setOnline(true)` asks it again.
-            Future.sync(() => p(refusal)).then((t) => _provided(t.isEmpty ? null : t, 'it handed over no token'),
-                onError: (Object e) => _provided(null, '$e'));
+            // over nothing, and so does one whose token no request carries:
+            // the core is told why, and `resume()` or `setOnline(true)` asks
+            // it again.
+            Future.sync(() => p(refusal)).then(carried).then((t) => _provided(t, 'it handed over no token'),
+                onError: (Object e) => _provided(null, e is FennecException ? e.message : '$e'));
           }
         case 'changed':
           _db._lives.touch();
@@ -628,6 +630,7 @@ Future<Fennec> _openSynced({
   Duration stream = const Duration(seconds: 90),
   int answer = _answerMost,
 }) async {
+  token = carried(token);
   final db = await Fennec.open(path, flags: flags);
   try {
     final r = Random.secure();

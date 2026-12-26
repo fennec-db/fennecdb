@@ -8,6 +8,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { inspect } from 'node:util';
 import * as client from './client.js';
 import * as fennec from './fennec.js';
 
@@ -778,6 +780,58 @@ test('a 401 for a token past its exp names its code, token_expired; any other no
     assert.equal(err.status, 401);
     assert.equal(err.errorCode, code);
     assert.equal(server.calls.length, 1, 'a refused token is sent again');
+  }
+});
+
+// A token read whole from a file ends in a line break, and one of two lines
+// holds one: Node's `fetch` threw `Headers.append: "Bearer <all of it>" is an
+// invalid header value`, a good token in the log. Its own `fetch` here, over
+// a socket, and the header as it came.
+test('the white space around a token is none of it, and one no request carries is refused where it is given, never shown', async () => {
+  const came = [];
+  const server = createServer((req, res) => {
+    came.push(req.headers.authorization);
+    res.setHeader('content-type', 'application/json');
+    res.end('[]');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    for (const token of ['s3cr3t', 's3cr3t\n', 's3cr3t\r\n', ' \t\f s3cr3t \n\n', Buffer.from('s3cr3t\n')]) {
+      const db = client.connect(url, { token });
+      await db.run('get t');
+      await db.withIdempotencyKey('k').run('put t {n: 1}');
+      assert.deepEqual(came.splice(0), ['Bearer s3cr3t', 'Bearer s3cr3t'], JSON.stringify(token));
+    }
+    // White space inside is the token's own, as the server reads it.
+    await client.connect(url, { token: 'two\twords here' }).run('get t');
+    assert.deepEqual(came.splice(0), ['Bearer two\twords here']);
+    // None, as an empty one is none.
+    for (const token of ['', '\n', ' \r\n', null, undefined, false]) {
+      await client.connect(url, { token }).run('get t');
+      assert.deepEqual(came.splice(0), [undefined], JSON.stringify(token));
+    }
+    const control = 'the token holds a line break or another control character, which no request can send';
+    const letter = 'the token holds a letter outside ASCII, which `fetch` cannot send';
+    for (const [token, words] of [
+      ['s3cr3t\nof two lines', control], ['s3c\rr3t', control], ['s3c\0r3t', control], ['s3c\x1br3t', control], ['s3cr3t\x7f', control],
+      ['s3cr3t-é', letter], ['s3cr3t-ş', letter], ['s3cr3t\u00a0', letter], ['\ufeffs3cr3t', letter],
+    ]) {
+      const e = (() => {
+        try {
+          return client.connect(url, { token });
+        } catch (err) {
+          return err;
+        }
+      })();
+      assert.ok(e instanceof client.FennecError, JSON.stringify(token));
+      assert.equal(e.message, words);
+      assert.doesNotMatch(inspect(e, { depth: null, showHidden: true }), /s3c|r3t/, 'the token shown');
+    }
+    assert.deepEqual(came, [], 'nothing was sent');
+  } finally {
+    server.close();
+    server.closeAllConnections();
   }
 });
 

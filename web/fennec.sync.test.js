@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import { readFile, access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { Fennec, sync, connect, from, inc, raw, restore, putState, unpersist, FennecError } from './fennec.js';
 import { fennecTable, text, integer, index, rename } from './schema.js';
 import { installIndexedDB } from './idb.fake.js';
@@ -4266,6 +4267,55 @@ test("a replica's tokenProvider is handed why a token is wanted", { skip, concur
     for (const d of opened) d.close();
     s.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// A token read whole from a file, wherever a replica is handed one: the
+// white space around it is none of it, and one no request carries is
+// refused there: `fetch` threw it whole, which the status said.
+test('a replica takes a token without the white space around it, and refuses one no request carries, never shown', { skip, concurrency: false }, async () => {
+  const s = await listening(bin, ['--http', '127.0.0.1:0', '--http-token', 's3cr3t'], 'fennec-http');
+  const control = 'the token holds a line break or another control character, which no request can send';
+  const opened = [];
+  const start = async (opts) => {
+    const db = await sync({ url: s.url, local: await Fennec.open(wasm), leader: false, shapes: [{ collection: 'notes' }], ...opts });
+    opened.push(db);
+    return db;
+  };
+  const shown = (db, told) => assert.doesNotMatch(inspect([db.status(), told], { depth: null }), /s3c|r3t/, 'the token shown');
+  try {
+    const root = client.connect(s.url, { token: 's3cr3t' });
+    await root.run('create collection notes (title text)');
+    await root.run('put notes {title: "there"}');
+    await assert.rejects(start({ token: 's3c\nr3t' }), (e) => e instanceof FennecError && e.message === control);
+    const given = await start({ token: 's3cr3t\r\n' });
+    await given.ready();
+    assert.equal((await given.remote.run('get notes')).rows.length, 1);
+    // Handed over by the app: refused by a throw, the token held kept.
+    assert.throws(() => given.setToken('s3c\nr3t'), (e) => e instanceof FennecError && e.message === control);
+    await given.from('notes').insert({ title: 'under the one held' });
+    shown(given);
+
+    // The provider's: one no request carries is an ask that failed, told as
+    // one, and so is white space alone; asked again, the one read whole
+    // from a file goes on.
+    const told = [];
+    const hands = ['s3c\nr3t', ' \n', '\ts3cr3t\n'];
+    const asked = await start({ tokenProvider: () => hands.shift(), onError: (e) => told.push(e.message) });
+    const failed = () => asked.status()[0].token?.stage === 'failed';
+    await until(failed, 'the first ask failed');
+    assert.equal(asked.status()[0].error, `the token provider failed: ${control}`);
+    assert.deepEqual(told, [control]);
+    asked.setOnline(true);
+    await until(() => failed() && hands.length === 1, 'the second ask failed');
+    assert.equal(asked.status()[0].error, 'the token provider failed: it handed over no token');
+    shown(asked, told);
+    asked.setOnline(true);
+    await asked.ready();
+    assert.equal(asked.status()[0].error, null);
+  } finally {
+    for (const db of opened) db.close();
+    s.close();
   }
 });
 

@@ -37,6 +37,22 @@ function keyed(key) {
   throw new FennecError(`an Idempotency-Key is 1 to 255 bytes${what}`);
 }
 
+/**
+ * A token as requests carry it, null for none: the white space around it is
+ * none of it, as a file read whole ends in a line break, and one no request
+ * carries is refused where it is given, never shown. `fetch` wrote it whole in
+ * a `TypeError`, and sent a letter outside ASCII as another byte.
+ */
+export function tokenOf(token) {
+  if (!token) return null;
+  const t = String(token).replace(/^[ \t\n\f\r]+|[ \t\n\f\r]+$/g, '');
+  const odd = /[^\t -~]/.exec(t)?.[0];
+  if (!odd) return t || null;
+  throw new FennecError(
+    `the token holds ${odd > '~' && odd !== '\x7f' ? 'a letter outside ASCII, which `fetch` cannot send' : 'a line break or another control character, which no request can send'}`,
+  );
+}
+
 /** `Fennec-Wait` for `{ wait }`: milliseconds from 0, 30 000 at most at the server. */
 function held(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) {
@@ -69,7 +85,8 @@ export class FennecHttp {
    */
   constructor(url, opts = {}) {
     this.#url = String(url).replace(/\/+$/, '');
-    this.#token = opts.token ?? null;
+    // A copy's (`withIdempotencyKey`) was looked at when it was given.
+    this.#token = opts[LAST] ? opts.token : tokenOf(opts.token);
     this.#fetch = opts.fetch ?? globalThis.fetch;
     this.#key = opts.idempotencyKey ?? null;
     // Shared with every copy `withIdempotencyKey` makes, as Go's and

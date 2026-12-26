@@ -73,6 +73,13 @@ const stop = db.live(db.from('docs').where('year', 2024), (rows) => console.log(
   <li><b>A live query over the server</b> runs the query there again after
     a write to a collection it reads; a FennecQL text names those with
     <code>{ collections }</code>.</li>
+  <li><b>The token</b>, a replica's too, goes without the white space around
+    it, as a file read whole ends in a line break. One that holds a control
+    character, or a letter outside ASCII, cannot be sent by
+    <code>fetch</code>: <code>connect</code>, <code>sync</code> and
+    <code>setToken</code> throw a <code>FennecError</code> that names the
+    token and never shows it, and a <code>tokenProvider</code>'s is an ask
+    that failed.</li>
 </ul>
 
 <details class="deep"><summary>What each entry bundles, and how a live query over a server runs</summary>

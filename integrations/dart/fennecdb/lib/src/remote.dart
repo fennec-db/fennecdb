@@ -134,6 +134,20 @@ class _Abort {
 
 final _random = Random();
 
+/// [token] as a request carries it, null for none: the white space around it
+/// is none of it, as a file read whole ends in a line break. One no request
+/// carries is refused where it is given, the words naming the token and never
+/// showing it: `HttpClient` threw a [FormatException] holding all of it.
+String? carried(String? token) {
+  final t = (token ?? '').replaceAll(RegExp(r'^[ \t\n\f\r]+|[ \t\n\f\r]+$'), '');
+  final odd = RegExp(r'[^\t -~]').firstMatch(t)?[0];
+  if (odd == null) return t.isEmpty ? null : t;
+  final what = odd.codeUnitAt(0) < 0x80
+      ? 'a line break or another control character, which no request can send'
+      : 'a letter outside ASCII, which HttpClient cannot send';
+  throw FennecException(FennecCode.misuse, 'the token holds $what');
+}
+
 /// ECONNREFUSED as the platform numbers it: a connection refused sent
 /// nothing, and any request goes again.
 final int _refusedCode = Platform.isLinux || Platform.isAndroid
@@ -180,7 +194,7 @@ class FennecRemote {
       Duration timeout = const Duration(seconds: 30),
       RetryPolicy? retry = const RetryPolicy()})
       : url = url.endsWith('/') ? url.substring(0, url.length - 1) : url,
-        _shared = _Shared(token, reads, timeout, retry),
+        _shared = _Shared(carried(token), reads, timeout, retry),
         _idempotencyKey = null,
         _wait = null,
         _reading = false,
@@ -212,9 +226,9 @@ class FennecRemote {
   RetryPolicy? get retry => _shared.retry;
 
   /// The token the requests carry; set a fresh one for the requests from
-  /// here on.
+  /// here on, read as [Fennec.connect]'s is.
   String? get token => _shared.token;
-  set token(String? t) => _shared.token = t;
+  set token(String? t) => _shared.token = carried(t);
 
   /// The furthest change an answer from home -- a write's, a read-only
   /// batch's -- left the database at (`Fennec-Seq`), through this connection

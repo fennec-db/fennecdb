@@ -8,7 +8,11 @@ namespace FennecDb;
 /// <summary>How a <see cref="FennecClient"/> reaches its server.</summary>
 public sealed class FennecClientOptions
 {
-    /// <summary>Sent as <c>Authorization: Bearer</c>: the server's --http-token, or a JSON Web Token held to its policy.</summary>
+    /// <summary>Sent as <c>Authorization: Bearer</c>: the server's --http-token, or a JSON Web Token held to its
+    /// policy. The white space around it is none of it, as a file read whole ends in a line break, and an empty one is
+    /// none. One no request carries, with a control character inside it or a letter outside ASCII, which the client's
+    /// own HttpClient cannot send, is an <see cref="ArgumentException"/> of <see cref="FennecClient"/>'s constructor.
+    /// The error names the token and never shows it.</summary>
     public string? Token { get; init; }
 
     /// <summary>Sends every request under <c>/t/&lt;tenant&gt;/</c>: a tenant of a node started with --dir, or of a fennec-shard router.</summary>
@@ -131,7 +135,7 @@ public sealed partial class FennecClient : IDisposable
         options ??= new FennecClientOptions();
         _root = url.TrimEnd('/');
         _base = options.Tenant is null ? _root : $"{_root}/t/{Uri.EscapeDataString(options.Tenant)}";
-        _token = options.Token;
+        _token = TokenOf(options);
         _timeout = options.Timeout;
         if (options.Retry is { } r && (r.Attempts < 1 || r.MaxWait < TimeSpan.Zero))
             throw new ArgumentOutOfRangeException(nameof(options), $"bad retry: {r}");
@@ -142,6 +146,22 @@ public sealed partial class FennecClient : IDisposable
         _http = options.HttpClient ?? new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         _seq = new Position();
         _near = options.ReadsNearest;
+    }
+
+    // The token as requests carry it, null for none, refused here where none does: HttpClient refused it at every
+    // request. A caller's HttpClient may send a letter outside ASCII (RequestHeaderEncodingSelector).
+    static string? TokenOf(FennecClientOptions options)
+    {
+        var token = options.Token?.Trim(' ', '\t', '\n', '\f', '\r');
+        if (string.IsNullOrEmpty(token)) return null;
+        foreach (var c in token)
+            if (c is < ' ' and not '\t' or '\u007f')
+                throw new ArgumentException(
+                    "the token holds a line break or another control character, which no request can send", nameof(options));
+        if (options.HttpClient is null && token.Any(c => c > '\u007f'))
+            throw new ArgumentException(
+                "the token holds a letter outside ASCII, which HttpClient cannot send", nameof(options));
+        return token;
     }
 
     FennecClient(FennecClient from, long after, string? key, TimeSpan wait, bool read)
