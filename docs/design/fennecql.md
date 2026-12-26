@@ -310,9 +310,9 @@ reading for every record, a definition holding a `\u00e9`, a `get`'s `order by
 said `defined`, each call was 409, and a bound one's collection took no write.
 The corpus holds an entry for each text of
 the repository's that was read and is refused now: `tests/meant.rs`'s own,
-Rust templates such as `get t where {}`, and two tests' that v0.2.0's frozen
-one holds, `EVERY 1M` and a default `$n int = 1e300`. The three changed
-readings it does not show, no text of the repository's writing a `\u00e9`, a
+Rust templates such as `get t where {}`, and three tests' that v0.2.0's frozen
+one holds, `EVERY 1M`, a default `$n int = 1e300` and a key `order 1 + 1`. The
+three changed readings it does not show, no text of the repository's writing a `\u00e9`, a
 `get`'s `order by 1` or a page's `distinct` in a subquery whole: one that did
 would move a digest read afresh, which [its rule](#the-corpus) takes only with
 the grammar epoch raised. The epoch stays 4, since what it guards, a stored
