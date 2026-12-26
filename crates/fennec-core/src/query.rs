@@ -620,7 +620,7 @@ impl Expr {
     /// 110 ms, 100 000 took 95.8 ms and take 10.9. The filter still tests
     /// each row after it, so the floor need only be no higher than any
     /// match; it is taken from a whole number alone, which is what a page
-    /// passes. Native only: the browser module leaves it out.
+    /// passes. The browser module leaves it out, a Durable Object's does not.
     pub fn conjunct_id_floor(&self, params: &[Value]) -> Option<u64> {
         match self {
             Expr::And(a, b) => match (a.conjunct_id_floor(params), b.conjunct_id_floor(params)) {

@@ -229,6 +229,29 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
     }
   });
 
+  // A term that fails, a field no collection has, fails at the first row
+  // tested: which rows an index or an id leaves to be tested is what the
+  // statement answers, and not only how long it takes.
+  test('which rows a filter tests, where one of its terms fails at a row', async () => {
+    const terms = [
+      ['n = "x"'], ['n != "x"'], ['n = $1', '["x"]'], ['at = true'], ['n between 40 and 50'], ['n = 9007199254740993'],
+      ['code = "none"'], ['lang in ("none", "neither")'], ['meta.src = 5'], ['id = 99'], ['id in (98, 99)'],
+      ['id > 30'], ['id > 29'], ['id >= 31'], ['id > $1', '[30]'], ['31 <= id'], ['id > 30.5'], ['id > 30 and n > 3'], ['id between 40 and 50'], ['id < 1'],
+    ];
+    for (const [term, params] of terms) {
+      for (const query of [`get docs where nope != 1 and ${term}`, `get docs where nope != 1 and ${term} count`, `get docs where ${term}`, `get docs where ${term} order lang limit 2`]) {
+        await p.q(query, params);
+        await p.q(`explain ${query}`, params);
+      }
+    }
+    for (const term of ['doc = 1 and stars = "x"', 'doc = 1 and stars != "x"', 'doc = 1 and stars > 9007199254740993', 'doc = "x"', 'doc in (1, "x") and stars > 2', 'stars = true', 'stars = 9007199254740993', 'ratio = "x"']) {
+      for (const query of [`get notes where nope != 1 and ${term}`, `get notes where ${term} order id`]) {
+        await p.q(query);
+        await p.q(`explain ${query}`);
+      }
+    }
+  });
+
   test('numbers, texts and values, in a text, in parameters and in an answer', async () => {
     await p.q('create collection v (i int, f float, t text, b bool, ts timestamp, j json, xs [int], fs [float], e vector<3>, h vector<2, f16>)');
     let took = 0;
@@ -1217,6 +1240,10 @@ describe('what a database is held to', { skip }, () => {
         await q(query);
       }
       assert.equal((await q('get t where a = 99')).status, 400, 'ten of eleven');
+      // A page read from where the last one ended tests the rows from there.
+      for (const query of ['get t where id > 1 and a = 99', 'get t where id > 8 limit 3', 'get t where id >= 9 and a > 0 order id limit 3']) {
+        assert.equal((await q(query)).status, 200, query);
+      }
       // A batch's statements share them, and a refusal in one puts it back.
       await batch(['get t where h = 1', 'get t where h = 0']);
       await batch(['get t where h = 1', 'get t where h = 1']);
@@ -1761,6 +1788,36 @@ test("a caller's kept keys take its part of the room, and nobody else's", { skip
   assert.equal(again.request('query', line('insert t {a: 5}'), { key: 'owner' }).status, 200);
 });
 
+// A list that repeats a value many rows hold, a caller's or an inner `get`'s,
+// lays their bucket down once: a thousand times, it was 240 MB of ids for a
+// statement of 51 bytes, and the module stopped at it.
+test('a list that repeats a value many rows hold', { skip }, async () => {
+  const p = await pair();
+  try {
+    await p.q('create collection t (k text @hash, n int, x int)');
+    await p.q('create index on t (n, x) @sorted');
+    await p.q('create collection s (k text)');
+    const rows = (n, doc) => JSON.stringify([Array.from({ length: n }, (_, i) => doc(i))]);
+    for (let i = 0; i < 3; i++) await p.q('insert t $1', rows(10_000, (j) => ({ k: 'a', n: 1, x: j % 3 })));
+    await p.q('insert t [{k: "b", n: 2, x: 1}, {k: "c", n: 2, x: 2}]');
+    await p.q('insert s $1', rows(1_000, (j) => ({ k: j % 500 ? 'a' : 'b' })));
+    const list = JSON.stringify([[...Array(1_000).fill('a'), 'b', 'none', 'b']]);
+    for (const [query, params] of [
+      ['get t where k in (get s select k) count'],
+      ['get t where k in $1 count', list],
+      [`get t where k in ('b', ${Array(1_000).fill("'a'").join(', ')}) order id limit 3`],
+      ['get t where k in $1 and x = 1 order id desc limit 3', list],
+      ['get t where k in $1 limit 1 facet k', list],
+      ['get t where n in $1 and x in $2 count', JSON.stringify([Array(1_000).fill(1), Array(1_000).fill(2)])],
+      ['set t {x: 9} where k in $1 and n = 2 returning id', list],
+    ]) {
+      assert.equal((await p.q(query, params)).status, 200, query);
+    }
+  } finally {
+    p.stop();
+  }
+});
+
 // Many small rows, and rows whose texts are most of them: what a read makes
 // of each -- a key to order by, a group, a facet's value -- comes to the
 // memory's end a row at a time or in one list, and is refused either way,
@@ -1900,6 +1957,7 @@ test('statements put together at random', { skip }, async (t) => {
       () => `id in (get s select r where x > ${below(5)})`,
       () => `c ~ ${one('"r"', '"é"')}`,
       () => `not (${f} = ${bound(params, value(f))})`,
+      () => `id ${one('>', '>=', '<')} ${bound(params, String(below(40)))}`,
     )();
   };
   const where = (params, always) => (always || below(3) ? ` where ${some(() => condition(params)).join(one(' and ', ' or '))}` : '');

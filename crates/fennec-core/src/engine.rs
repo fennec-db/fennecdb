@@ -14105,13 +14105,13 @@ impl Database {
             // No index: the full scan, read lazily so a cap stops it early,
             // from the lowest id the filter lets through.
             None => {
-                // The browser leaves it out: 0.4 KB brotli of its module,
-                // for collections it holds in memory.
-                #[cfg(not(target_arch = "wasm32"))]
+                // The page's module leaves it out, 0.4 KB brotli of it, for
+                // collections it holds in memory.
+                #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 let from = f.conjunct_id_floor(params).unwrap_or(0);
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 let ids = c.store.iter_ids_from(from);
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
                 let (from, ids) = (0, c.store.iter_ids());
                 let rows = c.store.len();
                 each += self.apart(c);
@@ -14262,7 +14262,7 @@ impl Database {
             // rows, as only a list that repeats one can: `in ('a', 'a',
             // ...)`, 7 KB of a value half a million rows hold, laid its
             // bucket down a thousand times, 4 GB of ids.
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             let mut met: Option<HashIndex> = None;
             for v in vals {
                 // The same coercion the single equality needs, and for the
@@ -14274,7 +14274,7 @@ impl Database {
                     break;
                 };
                 if let Some(bucket) = map.get(&key) {
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                     if let Some(met) = &mut met {
                         if met.get(&key).is_some() {
                             continue;
@@ -14288,7 +14288,7 @@ impl Database {
                         ends.push(union.len());
                     }
                     union.extend(bucket.iter());
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                     if union.len() > c.store.len() && met.is_none() {
                         union.sort_unstable();
                         union.dedup();
@@ -22587,9 +22587,9 @@ fn composed(
 /// which is the answer: `true`. Left to be tested row by row, it read
 /// every row of a span a count was answered from -- a scoped count over 5
 /// 000 of 200 000 rows took 285 us where the server token's took 0.85,
-/// and takes 1.3 now; over 500 of 20 000, 31 us -> 1.4. Natively alone,
-/// as `by_kind` is.
-#[cfg(not(target_arch = "wasm32"))]
+/// and takes 1.3 now; over 500 of 20 000, 31 us -> 1.4. Not in the page's
+/// module, as `by_kind` is not.
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn by_kinds(
     comp: &Composite,
     ix: &CompositeIndex,
@@ -22623,7 +22623,7 @@ fn by_kinds(
     none
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
 fn by_kinds(
     _: &Composite,
     _: &CompositeIndex,
@@ -22759,31 +22759,31 @@ fn sorted_range(
 }
 
 /// The keys either side of an int no float holds, against a `float` field
-/// or a json path ([`SortedIndex::beside`]). Natively alone, as `by_kind`:
-/// the browser module tests such a comparison row by row, as it did; with
+/// or a json path ([`SortedIndex::beside`]). Not in the page's module, as
+/// `by_kind` is not: it tests such a comparison row by row, as it did; with
 /// these and the composite's (`CompositeIndex::beside`) it was 960 bytes
 /// larger.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn beside(ty: &DataType, v: &Value) -> Option<(crate::sorted::Key, crate::sorted::Key)> {
     SortedIndex::beside(ty, v)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
 fn beside(_: &DataType, _: &Value) -> Option<(crate::sorted::Key, crate::sorted::Key)> {
     None
 }
 
 /// What a comparison of a typed field with a value of another kind is of
 /// every row ([`SortedIndex::by_kind`]): true, no bound; false, no row.
-/// Natively alone: what writes such a literal is a scoped token's rule
-/// (`fennec_http::access`), which the browser module has none of, and there
-/// it was 611 bytes; it evaluates such a comparison row by row, as before.
-#[cfg(not(target_arch = "wasm32"))]
+/// Not in the page's module: what writes such a literal is a scoped token's
+/// rule (`fennec_http::access`), which it has none of, and there it was 611
+/// bytes; it evaluates such a comparison row by row, as before.
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn by_kind(ty: &DataType, op: CmpOp, v: &Value) -> Option<bool> {
     SortedIndex::by_kind(ty, op, v)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
 fn by_kind(_: &DataType, _: CmpOp, _: &Value) -> Option<bool> {
     None
 }
