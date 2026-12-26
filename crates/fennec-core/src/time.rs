@@ -120,9 +120,15 @@ fn names_zone(name: &str) -> bool {
 ///
 /// Every other text is refused, never read as the nearest of them: a wrong
 /// time is stored and not seen again. `+99:00` was four days off, `+garbage03`
-/// was `+03`, `28-02-26` the year 28 and `10:-5:00` five to ten.
+/// was `+03`, `28-02-26` the year 28 and `10:-5:00` five to ten. The refusal
+/// shows the form by a time of it, the least that says it: 32 bytes of the
+/// browser module, none of them once it is compressed.
 pub fn parse(text: &str) -> Result<i64> {
-    read(text.trim()).ok_or_else(|| Error::Type(format!("invalid timestamp: `{text}`")))
+    read(text.trim()).ok_or_else(|| {
+        Error::Type(format!(
+            "invalid timestamp: `{text}`, not like `2026-12-25T07:00:00Z`"
+        ))
+    })
 }
 
 fn read(t: &str) -> Option<i64> {
@@ -475,7 +481,10 @@ mod tests {
             "300000000-1-1",
         ] {
             let e = parse(s).expect_err(s).to_string();
-            assert_eq!(e, format!("type error: invalid timestamp: `{s}`"));
+            assert!(
+                e.starts_with(&format!("type error: invalid timestamp: `{s}`, ")),
+                "{e}"
+            );
         }
         for (s, same) in [
             ("2026-05-03T10:00:00+23:59", "2026-05-02T10:01:00Z"),
@@ -495,6 +504,20 @@ mod tests {
         ] {
             assert_eq!(format_iso(parse(s).expect(s)), same, "{s}");
         }
+    }
+
+    /// A refusal shows the form by a time of it, one this reads:
+    /// ``invalid timestamp: `yesterday` `` alone left whoever met it to guess
+    /// what is taken.
+    #[test]
+    fn a_refusal_shows_a_time_that_is_read() {
+        let e = parse("yesterday").unwrap_err().to_string();
+        let shown = "2026-12-25T07:00:00Z";
+        assert_eq!(
+            e,
+            format!("type error: invalid timestamp: `yesterday`, not like `{shown}`")
+        );
+        assert_eq!(format_iso(parse(shown).unwrap()), shown);
     }
 
     /// What names the zone after the offset takes nothing from the time, and
