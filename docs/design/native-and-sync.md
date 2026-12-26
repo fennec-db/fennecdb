@@ -746,7 +746,9 @@ device answered an error from the day the server's gained `stem=en`.
 - A server goes on listing what an earlier one listed in the same words. An
   index's settings in another order, or a default it left out written out, is
   another text to every replica, and each makes the collection again and is
-  sent it whole once more.
+  sent it whole once more. `crates/fennec-http/tests/listing.rs` holds the
+  words of every type, index, setting and member there is, and grows by those
+  a release adds.
 - A field the server fills when a write leaves it out is listed with a
   `default`, whatever fills it: that member, and not `required`, is what an
   older replica reads.
