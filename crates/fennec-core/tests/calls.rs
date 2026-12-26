@@ -517,12 +517,15 @@ fn a_check_s_text_beside_a_time_names_one() {
         "create statement until($s text) public check $s > now() as insert entries {amount: 1};
          create statement before($s text, $at timestamp) public check $at < $s as insert entries
            {amount: 1};
-         create statement any($d json) public check $d < 'x' as insert entries {amount: 1}",
+         create statement any($d json) public check $d < 'x' as insert entries {amount: 1};
+         create statement over($d json) public check $d > 5 as insert entries {amount: 1};
+         create statement soon($d json) public check $d > now() as insert entries {amount: 1}",
     )
     .unwrap();
     for (call, beside) in [
         ("until('forever')", "now(...)"),
         ("before('forever', 0)", "$at"),
+        ("soon('forever')", "now(...)"),
     ] {
         let e = run(&mut db, &format!("call {call}")).unwrap_err();
         let name = call.split('(').next().unwrap();
@@ -533,10 +536,40 @@ fn a_check_s_text_beside_a_time_names_one() {
         assert_eq!(e, Error::Query(want), "{call}");
     }
     assert_eq!(entries(&db), 0);
-    for call in ["until('2999-01-01')", "before('2999-01-01', 0)", "any(5)"] {
+    // A json parameter is of any kind, as a path into a json field is, and
+    // orders as it does: an int below every text, a text past every number.
+    for call in [
+        "until('2999-01-01')",
+        "before('2999-01-01', 0)",
+        "soon('2999-01-01')",
+        "any(5)",
+        "over('x')",
+    ] {
         run(&mut db, &format!("call {call}")).unwrap();
     }
-    assert_eq!(entries(&db), 3);
+    assert_eq!(entries(&db), 5);
+}
+
+/// A body is asked at each call, whatever its definition was: its collection
+/// made again under it, the name of its field kept, holds another kind.
+/// Mutation: what a body is asked known as its text is read (`Asks`).
+#[test]
+fn a_body_is_held_to_the_kinds_its_fields_have_at_the_call() {
+    let mut db = ledger();
+    let low = "create statement low($n int) as get accounts select id where balance < $n";
+    run(&mut db, low).unwrap();
+    let r = run(&mut db, "call low(100)").unwrap();
+    assert_eq!(r.rows().unwrap().rows.len(), 1);
+    let again = "drop collection accounts;
+                 create collection accounts (owner text @hash, balance text);
+                 put accounts {owner: 'alice', balance: '100'}";
+    db.begin().unwrap();
+    run(&mut db, again).unwrap();
+    db.commit().unwrap();
+    let e = run(&mut db, "call low(100)").unwrap_err();
+    let want = "statement `low`, statement 1 of its body: `balance` is text, and $n is int: \
+                `<` between them holds for every row or for none";
+    assert_eq!(e, Error::Query(want.into()));
 }
 
 /// `near`, `match` and a `lookup`'s children are charged to a call's rows

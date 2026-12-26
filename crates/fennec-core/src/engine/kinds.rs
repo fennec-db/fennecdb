@@ -97,6 +97,22 @@ pub(super) fn condition_held(
     asked.expr(&Over::row(""), e)
 }
 
+/// Whether [`condition_held`] may refuse `e` at a run of its definition:
+/// where its types do already, a definition stored before they were asked,
+/// or where a text a run hands it stands beside a time. Of any other its
+/// types answer for every run.
+#[cfg(feature = "statements")]
+pub(super) fn condition_asks(e: &Expr, declared: Declared) -> bool {
+    let asked = Asked {
+        of: &|_| None,
+        params: &[],
+        named: &placed,
+        declared: Some(declared),
+        met: Cell::new(false),
+    };
+    asked.expr(&Over::row(""), e).is_err() || asked.met.get()
+}
+
 /// [`Database::kinds_held`] of a condition alone over a collection of
 /// `schema`, no database at hand: an importer's `--where`.
 pub fn kinds_held_over(schema: &Schema, filter: &Expr) -> Result<()> {
@@ -235,7 +251,9 @@ struct Asked<'a, 't> {
     /// `insert`s write. A statement's own two values are asked nothing, their
     /// comparison one answer for every row by any kinds.
     declared: Option<Declared<'a, 't>>,
-    /// Whether a value was compared by order ([`compares_kinds`]).
+    /// Whether a value was compared by order ([`compares_kinds`]); of a
+    /// definition's own, whether one was whose answer hangs on what a run
+    /// hands it ([`condition_asks`]).
     met: Cell<bool>,
 }
 
@@ -487,7 +505,8 @@ impl<'a, 't> Asked<'a, 't> {
     /// may be ([`beside`]), and where two sides read off a row, or worked out
     /// of what was handed over, can be of none in common ([`meet`]). A json
     /// path, of any, orders as it does. A definition's parameter is of the
-    /// type it declares, and a text a call hands it beside a time names one.
+    /// type it declares, a json one of any too, and a text a run hands it
+    /// beside a time names one.
     fn ordered(&self, over: &Over, op: CmpOp, a: &Expr, b: &Expr) -> Result<()> {
         // A declared parameter is told beside the field, as a value is.
         let handed = |e: &Expr| matches!(e, Expr::Lit(_) | Expr::Param(_));
@@ -497,7 +516,9 @@ impl<'a, 't> Asked<'a, 't> {
             _ if handed(a) && !handed(b) => (b, a),
             _ => (a, b),
         };
-        self.met.set(true);
+        if !self.defines() {
+            self.met.set(true);
+        }
         let of = self.kinds(over, side);
         let held = match self.given(other) {
             Some(v) => beside(of, v),
@@ -508,11 +529,14 @@ impl<'a, 't> Asked<'a, 't> {
         }
         if self.defines() {
             for (time, text) in [(side, other), (other, side)] {
-                let v = match text {
-                    Expr::Param(_) => self.value(text),
-                    _ => None,
-                };
-                if v.is_some_and(|v| v.as_text().is_some() && !beside(self.kinds(over, time), v)) {
+                let of = self.kinds(over, time);
+                let handed = matches!(text, Expr::Param(_)) && self.kinds(over, text) & TEXT != 0;
+                if !handed || of & TIME == 0 || of & (TEXT | BYTES) != 0 {
+                    continue;
+                }
+                self.met.set(true);
+                let v = self.value(text).filter(|v| v.as_text().is_some());
+                if v.is_some_and(|v| !beside(of, v)) {
                     return Err(self.refused(over, op, time, text));
                 }
             }
@@ -791,5 +815,53 @@ fn cut(t: &str) -> String {
     match t.char_indices().nth(40) {
         Some((at, _)) => format!("{}...", t.get(..at).unwrap_or_default()),
         None => t.to_string(),
+    }
+}
+
+#[cfg(all(test, feature = "statements"))]
+mod tests {
+    use super::*;
+
+    /// What a call asks its `check` again is what it may be refused for: a
+    /// comparison its types refuse, and a text beside a time. Of the rest
+    /// its types answered as its text was read, and a call pays nothing.
+    #[test]
+    fn a_condition_is_asked_at_a_run_where_a_value_may_be_refused() {
+        let cmp = |op, a: Expr, b: Expr| Expr::Cmp(op, Box::new(a), Box::new(b));
+        let lit = |v: Value| Expr::Lit(v);
+        let now = || Expr::Call("now".into(), Vec::new());
+        let text = || Value::Text("2026-01-01".into());
+        let (n, s, at, j) = (
+            Expr::Param(0),
+            Expr::Param(1),
+            Expr::Param(2),
+            Expr::Param(3),
+        );
+        let types = [
+            DataType::Int,
+            DataType::Text,
+            DataType::Timestamp,
+            DataType::Json,
+        ];
+        let asks = |e: &Expr| condition_asks(e, &|i| types.get(i));
+        for (e, asked) in [
+            (cmp(CmpOp::Gt, n.clone(), lit(Value::Int(0))), false),
+            (cmp(CmpOp::Ne, n.clone(), lit(text())), false),
+            (cmp(CmpOp::Lt, n.clone(), lit(text())), true),
+            (cmp(CmpOp::Lt, s.clone(), lit(text())), false),
+            (cmp(CmpOp::Lt, s.clone(), now()), true),
+            (cmp(CmpOp::Ge, at.clone(), s.clone()), true),
+            (cmp(CmpOp::Ge, at.clone(), now()), false),
+            (cmp(CmpOp::Ge, n.clone(), at.clone()), false),
+            (cmp(CmpOp::Gt, j.clone(), lit(Value::Int(5))), false),
+            (cmp(CmpOp::Gt, j.clone(), s.clone()), false),
+            (cmp(CmpOp::Gt, j.clone(), now()), true),
+            (cmp(CmpOp::Lt, now(), lit(Value::Text("soon".into()))), true),
+        ] {
+            assert_eq!(asks(&e), asked, "{e:?}");
+            let and = |a, b| Expr::And(Box::new(a), Box::new(b));
+            let held = cmp(CmpOp::Eq, n.clone(), n.clone());
+            assert_eq!(asks(&and(held, e.clone())), asked, "{e:?} beside another");
+        }
     }
 }

@@ -536,7 +536,9 @@ fn judge_one(
     ctx: &EvalCtx,
 ) -> Result<Option<Callee>> {
     if let Some(c) = &h.condition {
-        super::call::condition_kinds(def, "where", c, &[])?;
+        if s.asks.hook {
+            super::call::condition_kinds(def, "where", c, &[])?;
+        }
         if !truthy(&eval(c, &mut EventRow(e), ctx)?) {
             return Ok(None);
         }
@@ -564,6 +566,7 @@ fn judge_one(
         def: Arc::clone(def),
         values,
         slot: None,
+        asks: s.asks,
     }))
 }
 

@@ -44,6 +44,40 @@ pub struct Callee {
     /// of its schedule at or before the call's `now()`; `None` for every
     /// other statement. Such a call marks no slot.
     pub slot: Option<i64>,
+    pub(super) asks: Asks,
+}
+
+/// What of a definition each run of it is asked ([`Database::callee_kinds`]),
+/// known once, as its text is read. A condition it holds beside its body
+/// reads no collection, so nearly always its types answer for every run
+/// (`condition_asks`); its body reads fields, which a schema change may give
+/// another type, and is asked where it compares by order at all.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Asks {
+    pub(super) check: bool,
+    /// Its hook's condition.
+    pub(super) hook: bool,
+    pub(super) body: bool,
+}
+
+impl Asks {
+    /// Of a text this build has not read.
+    pub(super) const ALL: Asks = Asks {
+        check: true,
+        hook: true,
+        body: true,
+    };
+
+    pub(super) fn of(def: &Definition) -> Asks {
+        let asks = |e: Option<&Expr>| {
+            e.is_some_and(|e| super::kinds::condition_asks(e, &|i| declared(def, i)))
+        };
+        Asks {
+            check: asks(def.check.as_ref()),
+            hook: asks(def.hook.as_ref().and_then(|h| h.condition.as_ref())),
+            body: def.body.iter().any(super::compares_kinds),
+        }
+    }
 }
 
 /// A call that reads, answered ([`Database::read_call_json`]): its last
@@ -146,6 +180,7 @@ impl Database {
             def: Arc::clone(def),
             values,
             slot,
+            asks: s.asks,
         })
     }
 
@@ -401,17 +436,23 @@ impl Database {
     /// What `callee` compares by order held to its kinds
     /// ([`Database::kinds_held`]) before a call, an event or a run of the
     /// clock's runs anything of it: its `check`, by the types it declares,
-    /// and its body, by the values handed. A definition stored before was
-    /// asked neither, and a text names a time or none by what it holds.
+    /// and its body, by the values handed, each where a run may be refused
+    /// for it ([`Asks`]). A definition stored before was asked neither, and a
+    /// text names a time or none by what it holds.
     ///
     /// Not in [`Self::callee`], whose refusals a scoped token is told as they
     /// are: these name the statement's own literals and fields.
     pub(super) fn callee_kinds(&self, callee: &Callee) -> Result<()> {
-        let Callee { def, values, .. } = callee;
-        if let Some(check) = &def.check {
+        let Callee {
+            def, values, asks, ..
+        } = callee;
+        if let (true, Some(check)) = (asks.check, &def.check) {
             condition_kinds(def, "check", check, values)?;
         }
-        self.body_kinds(def, values, None)
+        match asks.body {
+            true => self.body_kinds(def, values, None),
+            false => Ok(()),
+        }
     }
 
     /// Each statement of `def`'s body held to the kinds of the fields it

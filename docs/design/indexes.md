@@ -1146,17 +1146,29 @@ own two values are one answer whatever row is read, and are asked nothing. It
 is asked again at each call, scheduled run and webhook event
 (`callee_kinds`), its body with the values handed and its `check` by the
 types it declares and those: a text argument names a time or none by what it
-holds. A hook's condition is asked before it is asked of the event, since one
-that holds for none passes every event over with a 200. So a definition
-stored before opens as it was, and its call, its run or its event is refused
-in the words its definition now is, nothing of it run and no event's key
-kept -- a purge that took every row had better say so than go on. They name
-the statement's literals and fields, so a scoped caller is told that it could
-not run (`told_call`: the `check`'s is asked past `callee`, whose refusals
-are told whole) and an event's sender that the log says why (`hooks::told`).
-Until the candidate's sentences were run one by one an event's body was asked
-nothing -- `{"s":"5"}` to a `del t where n < $s` took every row, where `call`
-refused it -- and a `check` was asked only as it was defined.
+holds, and a json one is of any kind, as a path into a json field is. A hook's
+condition is asked before it is asked of the event, since one that holds for
+none passes every event over with a 200.
+
+What no run changes is known once, as the text is read (`Asks`). A condition
+beside the body reads no collection, so its types answer for every run, but
+where they refuse it or a text stands beside a time; a body reads fields, which
+a collection made again under it gives another type, and is walked where it
+compares by order at all. Walked at every call, `check $n >= 0 and $id > 0` was
+543 instructions; with this its call takes 30 675 where it took 30 619 before a
+`check` was asked, a call that compares nothing by order 25 455 where it took
+25 579, and an event 21 more of the engine's own (callgrind, in process).
+
+So a definition stored before opens as it was, and its call, its run or its
+event is refused in the words its definition now is, nothing of it run and no
+event's key kept -- a purge that took every row had better say so than go on.
+They name the statement's literals and fields, so a scoped caller is told that
+it could not run (`told_call`: the `check`'s is asked past `callee`, whose
+refusals are told whole) and an event's sender that the log says why
+(`hooks::told`). Until the candidate's sentences were run one by one an
+event's body was asked nothing -- `{"s":"5"}` to a `del t where n < $s` took
+every row, where `call` refused it -- and a `check` was asked only as it was
+defined.
 
 One bound to writes, stored before, runs as it did, nothing being asked a
 row; defined again, it is refused. So the server says each stored statement
