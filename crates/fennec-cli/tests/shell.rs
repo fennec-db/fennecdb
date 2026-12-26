@@ -441,7 +441,7 @@ fn the_statements_beside_a_refused_one_run() {
     ] {
         let out = piped(
             &f,
-            &format!(
+            format!(
                 "put notes {{body: \"before\"}}\n{refused}\nput notes {{body: \"after\"}}\n\
                  put notes {{body: \"last\"}}\n"
             ),
@@ -524,7 +524,7 @@ fn the_body_of_a_refused_definition_is_not_run() {
     ] {
         let out = piped(
             &f,
-            &format!("put notes {{body: \"before\"}}\n{script}\nput notes {{body: \"after\"}}\n"),
+            format!("put notes {{body: \"before\"}}\n{script}\nput notes {{body: \"after\"}}\n"),
         );
         let said = text(&out.stderr);
         assert!(said.contains(says), "{script}: {said}");
@@ -542,7 +542,7 @@ fn the_body_of_a_refused_definition_is_not_run() {
     // not to have run.
     let out = piped(
         &f,
-        &format!("{begun}del notes wher topic = $t;\n  del notes where true;\nput notes {{body: \"after\"}}\n"),
+        format!("{begun}del notes wher topic = $t;\n  del notes where true;\nput notes {{body: \"after\"}}\n"),
     );
     let said = text(&out.stderr);
     assert!(said.contains("found `wher`"), "{said}");
