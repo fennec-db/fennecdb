@@ -180,9 +180,9 @@ binding.</p>
 <table>
 <thead><tr><th><code>limits</code></th><th class="n">unless set</th><th>past it</th></tr></thead>
 <tbody>
-<tr><td><code>memory</code>, the module's, 24 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is refused, 8 MiB short of the end so that the database opens again in it, and reads go on; one that no longer opens in it is compacted in a larger one</td></tr>
+<tr><td><code>memory</code>, the module's, 24 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and its text can be searched; reads and deletes go on. One that does not open in it all the same is compacted in a larger one</td></tr>
 <tr><td><code>data</code>, the live records; a collection counts 1 KiB and 128 bytes a field, a named statement 1 KiB and its text five times</td><td class="n">10 000 000 bytes</td><td>a write that adds is a 507; reads, deletes and drops go on</td></tr>
-<tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it</td><td class="n">2 500 000 bytes, some 19 000</td><td>a write under a key is a 507; without one it is made</td></tr>
+<tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it, half the token's own and half its users', one user a tenth of theirs</td><td class="n">2 500 000 bytes: some 15 600 the token's, 9 300 its users', 1 000 one user's</td><td>a write under a key is a 507 for whoever is past their share; without a key it is made</td></tr>
 <tr><td><code>answer</code></td><td class="n">1 000 000 bytes</td><td>413</td></tr>
 <tr><td><code>body</code>, a request's</td><td class="n">1 000 000 bytes</td><td>413</td></tr>
 <tr><td><code>rows</code> examined by one request</td><td class="n">1 000 000</td><td>400</td></tr>
@@ -673,6 +673,33 @@ history tells a replica or a cursor of the one from the other's.</p>
 four indexes. Objects of one class share an isolate, and its 128 MB with it.
 For more, use a <code>fennec-server</code> server or spread a tenant over more
 objects.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Filled until a write was refused, 64 MiB and 10 MB</th><th class="n">rows</th><th>what refused it</th></tr></thead>
+<tbody>
+<tr><td>two integers and a word, <code>@hash</code> and <code>@sorted</code></td><td class="n">314 000</td><td>the memory, at 6.5 MB</td></tr>
+<tr><td>an application's table, four indexes</td><td class="n">89 000</td><td><code>data</code></td></tr>
+<tr><td>texts of 60 words, <code>@text</code></td><td class="n">32 200</td><td><code>data</code></td></tr>
+<tr><td>vectors of 128 dimensions, <code>@hnsw</code></td><td class="n">19 200</td><td><code>data</code></td></tr>
+<tr><td>vectors of 768 dimensions, <code>@hnsw</code></td><td class="n">3 240</td><td><code>data</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<p><b>Ask <code>near</code> for the exact answer.</b> At this size
+<code>near e $1 exact limit 10</code> reads every vector in about a millisecond:
+0.9 ms over 18 000 of 128 dimensions and 0.7 over 3 000 of 768, on a laptop,
+against 0.3 and 0.7 by the graph, which may miss some. <code>near</code> needs
+its field declared <code>@hnsw</code>; asked so, declare the smallest graph,
+which costs a write little:</p>
+
+<pre data-lang="fennecql">create collection notes (body text, embed vector&lt;768&gt; @hnsw(cosine, m=4, ef_construction=8));
+get notes near embed $1 exact limit 10</pre>
+
+<p>In the module 18 000 vectors of 128 dimensions were written in 1.0 s so,
+against 20 with the graph as it is by default, and opened from their writes in
+0.6 s against 16.</p>
 
 <ul>
   <li><b>One writer an object.</b> Writes to one tenant go one after another,

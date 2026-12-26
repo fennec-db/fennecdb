@@ -1505,11 +1505,21 @@ and 128 bytes a field beside its name, a statement 1 KiB and its text five times
 (`Database::declared_bytes`), added up again by a block that changes one. Left
 out, 2 299 collections of 200 fields filled 64 MiB with `data` at 10 MB, and the
 database did not open again. The keys kept are counted apart, to a quarter as
-many bytes (`Held::keys`), some 19 000 a day of users at 10 MB, 33 000 of its own token: counted with the rows, a
-user's 62 551 calls that changed nothing, each under a key of its own, filled the
-database, and its owner, with no row to delete and `_idempotency` the database's
-own, could write nothing for a day. Past the quarter a write under a key is
-refused in words, and one without is made.
+many bytes (`Held::keys`): counted with the rows, a user's 62 551 calls that
+changed nothing, each under a key of its own, filled the database, and its owner,
+with no row to delete and `_idempotency` the database's own, could write nothing
+for a day.
+
+That quarter is shared, since no key goes before its day is over. Half is the
+database's own token's, some 15 600 keys at 10 MB, half its callers' with claims,
+some 9 300, and of theirs one caller has a tenth, some 1 000: with one share for
+all, 45 calls of one user whose answers were 55 KB each filled it, and until the
+next day no key was taken of another user's or the owner's. Each is counted by its
+frame, by who wrote the key (`Tally`), in the module and stored nowhere: a walk of
+the keys as the first is kept after an opening, 4 ms for 19 000, and again where
+some went or were put back. Past its share a write under a key is refused in words
+that name the share, and one without is made. A caller is who its token says it is:
+one who can sign up again has another tenth, up to the callers' half.
 
 *Its memory.* A Worker's isolate holds 128 MB, the module's memory among them,
 which grows and never gives back, and one past it ends every object beside it.
@@ -1525,7 +1535,8 @@ an application asks, 42 ways, under 20 MiB it stopped 24 times, one filling it.
 
 *What is stored opens again in the memory it was written in.* A block that adds
 is refused 8 MiB short of the end, and 16 bytes a row of the largest collection
-(`opens_again`): a load holds what is stored whole as it makes the rest, doubles
+(`opens_again`), from what is held or from what an opening would hold, whichever
+is more: a load holds what is stored whole as it makes the rest, doubles
 its lists beside all of it, where the writes doubled them beside half, and lays
 the ids out again beside the ids. Filled to the end by writes each answered 200, a
 database of 2 097 000 rows of an int, 19.9 MB, stopped the module that loaded it,
@@ -1538,6 +1549,46 @@ wrote 20 000 rows again, until it was opened again. A load is asked at each reco
 (`room::reads_on`), and refused in words where it has no room. `parity.test.js`
 fills 32 MiB seven ways, each opened again from its journal; by script sixteen
 shapes were, at 24, 32, 48 and 64 MiB.
+
+What is stored may be far more than what is held of it: a vector written over
+stays in the image's graph and in the log after it, its row in the log alone. So an
+opening is counted as what is held with the bytes stored in the place of the
+records held (`Database::stored_and_held`), lengths the engine keeps already: 1 to
+2 % of a small write, 4 to 11 beside 100 collections, compared in turn. Counted by
+what is held alone, 3 000 rows of 768 dimensions written over 10 750 times, opened
+again at each refusal, came to 42 MB stored that 64 MiB no longer opened, each write
+answered 200. Held against the height of each opening, over vectors, text, integers,
+five indexes and kilobyte rows, that sum was from 3 MB under it to 7 over, and the
+least memory that opened them 7 to 7.6 MB past the height, inside the 8 MiB. It
+holds because an opening makes nothing beside itself: a graph's vectors are read a
+row at a time (`room::links`), where a list of them all was 9.2 MB of 61.
+
+*And there is a way back.* A database refused is given room by a `del` and a
+`compact`, so a compact is made in the room there is (`room::room_in_place`): the
+graphs it builds again are let go of before the live records are copied and the
+graphs built, and where that is not enough so are the indexes a read builds again.
+With the old graph standing until the new was whole, 18 000 rows of 128 dimensions
+written over were refused a compact, and one after a `del` of 75 000 of 300 000 rows
+of an integer stopped the module. Rows of a kilobyte have nothing to let go of:
+10 000 written over until 52 MB were stored are refused a compact, after a `del` of
+half too, and only a new image, without the dead rows, gives the room back, which
+`maintain` takes long before. A graph the memory cannot build again after all stops
+the module, and its host opens the database as it is stored, the compact not made:
+to answer without its vectors would be to answer wrongly. An image with no room for
+a graph's record is whole without it, the graph built at the next opening.
+
+*What is stored can be searched.* A text's words are read off its rows by the first
+search after an opening, and take several times what the text does: a table of sixty
+words a row, never searched, stopped the module at its first `match` at 27 000 rows.
+So a block that adds asks whether the words would fit (`Database::readable`), by the
+most they come to: 8 times the rows' bytes, 18 where no space parts them, as often
+again for each prefix. Where that does not fit they are built, at the write, and
+counted as held from then on: one write after an opening takes what the first search
+would have, 1.3 s at 10 MB of text, 0.2 to 0.5 for shorter ones, and a write whose
+words have no room is refused, 507. An object's table of words grows by a quarter,
+asked first, where the page's doubles. Filled to 10 MB, or to where they were
+refused, with sentences, names, words of their own, prefixes, Chinese and long
+texts, each was searched, opened again and searched.
 
 A read met the end more often than a write. Each block that adds asks before it
 grows, while a read held what it made of its rows unasked: 65 798 orders, each
@@ -1589,8 +1640,8 @@ refusal under 64 MiB and 11 to its answer under 96, a `del` of them all 10 s
 under either, where a `set` of a field with no index took half a second.
 
 A write into a `@text` field asks as its words go in (`Shard::takes`,
-`takes_doc`), only where a list is full: the table of words doubles whole, 2.4 MB
-to 4.7 at 393 000 words, and the lists of the words every row holds all at one
+`takes_doc`), only where a list is full: the table of words, 4.7 MB at 393 000,
+grows in one piece, and the lists of the words every row holds all at one
 row. With 262 000 rows of three words, 6.4 MB stored, each insert had stopped the
 module, and after each opening the first one did again. A word left out for want
 of room refuses its write, whose document leaves the index whole; where putting a
@@ -1606,7 +1657,7 @@ A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 283 154 bytes, 560 524 as gzip and 465 406 as brotli,
+*What it weighs.* 1 290 244 bytes, 563 975 as gzip and 467 767 as brotli,
 against 905 705, 377 169 and 311 156 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its

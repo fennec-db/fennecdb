@@ -118,6 +118,38 @@ impl Database {
         (schemas.sum::<usize>() + statements.sum::<usize>()) as u64
     }
 
+    /// What the host of a Durable Object's module holds stored, `adds` bytes of
+    /// a block's record with it, and what the module holds of the memory for
+    /// its records: what opening the database again takes is what is held with
+    /// the one in the place of the other (fennec-wasm's `opens_again`). The two
+    /// part as an image is taken -- the dead records left out of it, the graphs
+    /// put in, a retired vector in each -- and as a compact drops the dead from
+    /// the memory alone. Lengths alone, a sum over the collections.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn stored_and_held(&self, adds: u64) -> (usize, usize) {
+        let mut held = (0usize, 0usize);
+        for c in self.collections.values() {
+            let (own, base) = c.store.frames_held();
+            held = (held.0.saturating_add(own), held.1.max(base));
+        }
+        let stored = self.stored().saturating_add(adds) as usize;
+        (stored, held.0.saturating_add(held.1))
+    }
+
+    /// The bytes the database's records came to since it was opened or an image
+    /// of it was made: what its host was handed to keep.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn stored(&self) -> u64 {
+        self.appended.load(Relaxed)
+    }
+
+    /// Says the host keeps `len` bytes: an image taken, and what was written
+    /// since it was begun.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn stored_as(&mut self, len: u64) {
+        *self.appended.get_mut() = len;
+    }
+
     /// An object's block asked of its limit as it lands, its documents in the
     /// stores: the one check a module makes, which spills nothing and charges
     /// no rate.

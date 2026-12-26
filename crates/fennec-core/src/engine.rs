@@ -71,9 +71,15 @@ mod hooked;
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod maintenance;
 mod room;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+use room::build_graph;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub use room::set_asks;
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(not(feature = "vector"), allow(unused_imports))]
 pub(crate) use room::short;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(crate) use room::spares;
 pub use room::{asked_back, read_on, refused, set_short};
 #[cfg(not(target_arch = "wasm32"))]
 pub use room::{charge, give_back, Charged, Values, PAST_VALUES};
@@ -3447,6 +3453,14 @@ pub trait ImageOut {
     fn write_kept(&mut self, kept: Kept) -> Result<()> {
         self.write(kept.bytes())
     }
+    /// Told the most an image takes before any of it is written, for an out that
+    /// keeps it in one piece to ask the memory for once: doubled as it was made,
+    /// a compact in a Durable Object's module held its image nearly three times.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    fn expect(&mut self, bytes: usize) -> Result<()> {
+        let _ = bytes;
+        Ok(())
+    }
     /// Bytes written so far, which is where the next one lands.
     fn at(&self) -> u64;
     /// Overwrites bytes written earlier, in place.
@@ -4266,6 +4280,12 @@ impl<T> Derived<T> {
     /// The index, if something has built it.
     pub fn built(&self) -> Option<&T> {
         self.0.get().and_then(|r| r.as_ref().ok())
+    }
+
+    /// Whether something read it since it was opened, built or not to be.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    fn asked(&self) -> bool {
+        self.0.get().is_some()
     }
 
     /// The index, built by `build` if nothing has read it yet: under a
@@ -8483,17 +8503,39 @@ impl Database {
                 // With no room, or once the module is short, the image is
                 // refused (`VectorIndex::serialize_graph_into`, which lets
                 // go of the record).
+                // An object's image is whole without it, and its graph built
+                // from the rows as it is next opened: refused, the writes
+                // since the last image went on beside it, and the vectors
+                // retired since, until every write was refused.
                 #[cfg(target_arch = "wasm32")]
                 if room::short() {
+                    #[cfg(feature = "statements")]
+                    continue;
+                    #[cfg(not(feature = "statements"))]
                     return Err(room::refused());
                 }
                 crate::codec::encode_str(&mut payload, field);
                 ix.serialize_graph_into(false, &mut payload);
                 #[cfg(target_arch = "wasm32")]
                 if payload.is_empty() || room::short() {
+                    #[cfg(feature = "statements")]
+                    continue;
+                    #[cfg(not(feature = "statements"))]
                     return Err(room::refused());
                 }
+                #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
                 put_record(out, REC_GRAPH, c.id, &payload)?;
+                // Held, not copied: the record a second time, beside the
+                // rows and the graph itself, was what an object's image
+                // most often had no room for.
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                {
+                    let mut w = Summed::begin(out, REC_GRAPH, c.id, payload.len())?;
+                    let len = payload.len();
+                    let whole = Arc::new(payload);
+                    w.write_kept(Kept { whole, at: 0, len })?;
+                    w.end()?;
+                }
             }
         }
         // After the collections they read, each with its version, epoch
@@ -9772,49 +9814,54 @@ impl Database {
                 let mut tail = written[from(field).unwrap_or(0).min(written.len())..].to_vec();
                 tail.sort_unstable();
                 tail.dedup();
-                let mut items: Vec<(DocId, Vec<f32>)> = Vec::new();
-                let mut gone = Vec::new();
-                let mut buf = Vec::new();
-                for &id in &tail {
-                    if c.store.read_vector_into(id, pos, &mut buf)? {
-                        items.push((id, buf.clone()));
-                    } else {
-                        gone.push(id);
-                    }
-                }
-                // Each document written after the record places a node at
-                // most, and may place one its writes did not -- they found a
-                // copy the tail's order took away. Where that may pass the
-                // bound the graph is made from the rows instead, counted as
-                // the graph places them.
-                #[cfg(target_pointer_width = "64")]
-                if (c.vectors.get(field))
-                    .is_some_and(|ix| ix.nodes() + items.len() > crate::vector::MAX_NODES)
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                room::links(c, pos, &tail, true)?;
+                #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
                 {
-                    if let IndexKind::Vector(spec) = c.schema.fields[pos].index {
-                        build_graph(c, pos, spec).map_err(as_damage)?;
+                    let mut items: Vec<(DocId, Vec<f32>)> = Vec::new();
+                    let mut gone = Vec::new();
+                    let mut buf = Vec::new();
+                    for &id in &tail {
+                        if c.store.read_vector_into(id, pos, &mut buf)? {
+                            items.push((id, buf.clone()));
+                        } else {
+                            gone.push(id);
+                        }
+                    }
+                    // Each document written after the record places a node at
+                    // most, and may place one its writes did not -- they found a
+                    // copy the tail's order took away. Where that may pass the
+                    // bound the graph is made from the rows instead, counted as
+                    // the graph places them.
+                    #[cfg(target_pointer_width = "64")]
+                    if (c.vectors.get(field))
+                        .is_some_and(|ix| ix.nodes() + items.len() > crate::vector::MAX_NODES)
+                    {
+                        if let IndexKind::Vector(spec) = c.schema.fields[pos].index {
+                            build_graph(c, pos, spec).map_err(as_damage)?;
+                            continue;
+                        }
+                    }
+                    let ix = c
+                        .vectors
+                        .get_mut(field)
+                        .expect("a restored field has its index");
+                    for id in gone {
+                        ix.remove(id);
+                    }
+                    if later {
+                        ix.defer_batch(&items);
                         continue;
                     }
-                }
-                let ix = c
-                    .vectors
-                    .get_mut(field)
-                    .expect("a restored field has its index");
-                for id in gone {
-                    ix.remove(id);
-                }
-                if later {
-                    ix.defer_batch(&items);
-                    continue;
-                }
-                ix.insert_batch(&items);
-                // A graph a server wrote before it had linked everything
-                // holds nodes still waiting: linked here, as the tail is.
-                if ix.unlinked() > 0 {
-                    let store = &c.store;
-                    ix.link_pending(usize::MAX, &mut |doc, out| {
-                        store.read_vector_into(doc, pos, out).unwrap_or(false)
-                    });
+                    ix.insert_batch(&items);
+                    // A graph a server wrote before it had linked everything
+                    // holds nodes still waiting: linked here, as the tail is.
+                    if ix.unlinked() > 0 {
+                        let store = &c.store;
+                        ix.link_pending(usize::MAX, &mut |doc, out| {
+                            store.read_vector_into(doc, pos, out).unwrap_or(false)
+                        });
+                    }
                 }
             }
 
@@ -9843,6 +9890,15 @@ impl Database {
             // been handed notes it, and the load is refused and run again
             // with the chunk (`collate::refuse`). Built by a read, the index
             // would keep the order it had without the chunk.
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            for field in fields.iter().filter(|f| !kept(f)) {
+                if let Some(pos) = c.schema.field_pos(field) {
+                    let ids = c.store.ids();
+                    room::links(c, pos, &ids, false)?;
+                }
+            }
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            let kept = |_: &str| true;
             for d in c.hashes.values_mut() {
                 *d = Derived::unbuilt();
             }
@@ -10045,6 +10101,10 @@ impl Database {
     /// The file is an image of the database as it stands, `len` bytes long:
     /// every graph in it is as saved as it can be.
     fn rewrote(&mut self, len: u64) {
+        // A Durable Object's module is held to what its host keeps
+        // (`limit.rs`).
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.stored_as(len);
         // A browser appends no graph, and its module carries none of this.
         if cfg!(target_arch = "wasm32") {
             return;
@@ -18109,8 +18169,14 @@ impl Database {
         // it were compacted already, their counters and their records'
         // places ahead of the file, and a compact refused there would be
         // asked again every few seconds by a server, meeting it each time.
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        let gone = self.room_in_place(targets, graphs)?;
         for name in targets {
             let c = self.collections.get_mut(name).unwrap();
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            if !c.store.worth_compacting() && !gone.contains(name) {
+                continue;
+            }
             let r = match mapped {
                 false => c.store.compact(),
                 true => c.store.reclaim(|_| Ok(())),
@@ -18136,6 +18202,9 @@ impl Database {
         // A graph the module's memory had no room to build again stands as
         // it was (`build_graph`), and with the reserve given up the rewrite
         // is refused at its record, asked of the memory (`image_into`).
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.graphs_again(&gone)?;
+        #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
         if graphs {
             self.rebuild_graphs_here(targets);
         }
@@ -18146,6 +18215,8 @@ impl Database {
         let r = {
             let mut sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
             sink.rewrite_with(&mut |out| {
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                out.expect(self.image_most())?;
                 self.image_into(out, compacting, &mut placed)?;
                 #[cfg(feature = "std-fs")]
                 self.note_after_image(out)?;
@@ -18242,6 +18313,7 @@ fn missing(cid: u32) -> Error {
 /// Not inlined, as `build_index` is: `compact` rebuilds a graph holding
 /// tombstones through it too, and a second inlined copy of `build_index`
 /// was 3 KB of the browser module.
+#[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
 #[inline(never)]
 fn build_graph(c: &mut Collection, pos: usize, spec: crate::schema::VectorIndexSpec) -> Result<()> {
     let field = &c.schema.fields[pos].name;
@@ -18433,6 +18505,12 @@ fn text_of(store: &Store, pos: usize, spec: crate::schema::TextIndexSpec) -> Res
     }
     #[cfg(all(target_arch = "wasm32", feature = "statements"))]
     stops()?;
+    // Its arrays made anew beside themselves: where a Durable Object's memory has
+    // no room for that, the index stands as it was built.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    if !spares(ix.memory_bytes()) {
+        return Ok(ix);
+    }
     ix.shrink_to_fit();
     Ok(ix)
 }

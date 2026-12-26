@@ -991,17 +991,19 @@ describe('what a database is held to', { skip }, () => {
       assert.equal(q(declare(0)).status, 200);
       db.load(image);
     }
-    // Keys are counted apart, to a quarter as many: a user's calls that
-    // change nothing fill neither the database nor its owner's way to it.
+    // Keys are counted apart, to a quarter as many, half of them the owner's
+    // and half its callers': a caller's fill neither the database nor the
+    // owner's way to it.
     db.hold({ data: 400_000 });
     q('create statement none($a int) public scans as del t where a = $a and a = 0');
     const call = (i) => q('call none $1', `[{"a": ${i}}]`, { key: `${i} ${'k'.repeat(200)}`, claims: { sub: 'u' } });
     let calls = 0;
     while (calls < 2000 && call(calls).status === 200) calls++;
-    assert.ok(calls > 200 && calls < 500, `${calls} keys of some 250 bytes`);
+    assert.ok(calls > 100 && calls < 250, `${calls} keys of some 250 bytes`);
     const full = JSON.parse(call(calls).text);
-    assert.deepEqual([full.quota, /keeps 100000 bytes of Idempotency-Keys/.test(full.error)], ['bytes', true], full.error);
+    assert.deepEqual([full.quota, /callers with claims keep 50000 bytes of Idempotency-Keys/.test(full.error)], ['bytes', true], full.error);
     assert.equal(call(0).replayed, true);
+    assert.equal(q('insert t {a: 1}', undefined, { key: 'mine' }).status, 200, 'the owner has keys of its own');
     for (let i = 0; i < 100; i++) assert.equal(q('insert t {a: 1}').status, 200, 'the rows have their bytes');
     // Not numbers that hold anything.
     for (const limits of [{ data: 0 }, { data: -1 }, { data: 1.5 }, { data: NaN }, { data: '5' }, { rows: null }, { bytes: 5 }]) {
@@ -1191,6 +1193,163 @@ test('a database filled until it is refused opens again in as much memory', { sk
       assert.ok(a.status === 200 || a.status === 507, `${name}, ${query}: ${text(a.body).slice(0, 200)}`);
     }
   }
+});
+
+/** Numbers that look drawn, the same at each run. */
+const drawn = (seed) => () => {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  return seed / 2 ** 32;
+};
+
+// A graph's file grows with each vector written over and its memory with the
+// arena; the opening read both at once, beside what it built of them. A write
+// answered left databases no module of the same memory opened again.
+test('vectors written over past their size open again, each time, and give the room back', { skip }, async () => {
+  const [memory, dim, rows, by] = [28 << 20, 768, 1500, 30];
+  const next = drawn(3);
+  const vector = () => Array.from({ length: dim }, () => Number((next() - 0.5).toFixed(4)));
+  let db = await Fennec.open(wasm, { memory });
+  const ask = (query, params) => {
+    const a = db.request('query', line(query, params && JSON.stringify(params)));
+    return { status: a.status, text: text(a.body) };
+  };
+  ask(`create collection t (n int @hash, e vector<${dim}> @hnsw(cosine, m=4, ef_construction=16))`);
+  let stored = [db.snapshot()];
+  db.journal();
+  db.drain();
+  /** What a host stores of what was just written. */
+  const keep = () => {
+    const { replace, bytes } = db.drain();
+    if (replace) stored = [];
+    if (bytes.length) stored.push(bytes);
+  };
+  const put = (from) => {
+    const a = ask('put t $1', [Array.from({ length: by }, (_, i) => ({ id: from + i + 1, n: from + i, e: vector() }))]);
+    keep();
+    return a;
+  };
+  const open = async (what) => {
+    db = await Fennec.open(wasm, { memory });
+    const length = stored.reduce((n, b) => n + b.length, 0);
+    await db.loadParts(length, () => stored).catch((e) => assert.fail(`${what}, ${length} bytes stored: ${e.message}`));
+    db.journal();
+  };
+  for (let n = 0; n < rows; n += by) assert.equal(put(n).status, 200);
+  /** Written over until it is refused, `most` times at most. */
+  const over = (most) => {
+    for (let made = 0; made < most; made += by) {
+      const a = put(Math.floor(next() * (rows / by)) * by);
+      if (a.status === 200) continue;
+      assert.equal(a.status, 507, a.text);
+      return made;
+    }
+    return most;
+  };
+  let written = 0;
+  for (let round = 1; round <= 9; round++) {
+    written += over(20_000);
+    await open(`round ${round}, ${written} written over`);
+    assert.equal(ask('get t count').text, `[{"count":${rows}}]`);
+    assert.equal(ask('get t select n near e $1 limit 3', [vector()]).status, 200);
+  }
+  assert.ok(written > 2 * rows, `${written} written over`);
+  // The way out of it: rows deleted, and a compact.
+  assert.equal(ask(`del t where n < ${rows / 2}`).status, 200);
+  keep();
+  const packed = ask('compact t');
+  assert.equal(packed.status, 200, packed.text);
+  keep();
+  assert.ok(over(rows) >= rows, 'the room is given back');
+  await open('compacted');
+  assert.equal(ask('get t select n near e $1 limit 3', [vector()]).status, 200);
+});
+
+// A text's index is made at its first search, and takes several times what
+// the text does: a table filled by a module that never searched it was past
+// what a search could build, and the search stopped the module.
+test('a text table filled is searched, by the module that filled it and one just opened', { skip }, async () => {
+  const memory = 28 << 20;
+  for (const [name, declared, size, doc] of [
+    ['texts of sixty words', '@text', 200, (next) => Array.from({ length: 60 }, () => `w${Math.floor(next() * 50_000).toString(36)}`).join(' ')],
+    ['words of their own', '@text', 1000, (next) => `${Math.floor(next() * 2 ** 31).toString(36)} ${Math.floor(next() * 2 ** 31).toString(36)}`],
+    ['prefixes', '@text(prefix=3)', 500, (next) => Array.from({ length: 4 }, () => Math.floor(next() * 2 ** 31).toString(36)).join(' ')],
+  ]) {
+    const next = drawn(7);
+    let db = await Fennec.open(wasm, { memory });
+    const ask = (query, params) => {
+      let a;
+      assert.doesNotThrow(() => (a = db.request('query', line(query, params && JSON.stringify(params)))), `${name}: ${query}`);
+      return { status: a.status, text: text(a.body) };
+    };
+    ask(`create collection t (s text ${declared})`);
+    const stored = [db.snapshot()];
+    db.journal();
+    db.drain();
+    const open = async () => {
+      db = await Fennec.open(wasm, { memory });
+      await db.loadParts(stored.reduce((n, b) => n + b.length, 0), () => stored);
+      db.journal();
+    };
+    let rows = 0;
+    let last;
+    // Opened again every so often, no search asked of it: its words are read
+    // off the rows by whoever needs them first.
+    for (let batch = 0; batch < 400; batch++) {
+      if (batch % 6 === 5) await open();
+      last = ask('insert t $1', [Array.from({ length: size }, () => ({ s: `common ${doc(next)}` }))]);
+      if (last.status !== 200) break;
+      stored.push(db.drain().bytes);
+      rows += size;
+    }
+    assert.equal(last.status, 507, `${name}, ${rows} rows: ${last.text}`);
+    const search = 'get t select id match s "common" limit 1';
+    assert.equal(ask(search).status, 200, `${name}, ${rows} rows`);
+    await open();
+    const found = ask(search);
+    assert.equal(found.status, 200, `${name}, ${rows} rows: ${found.text}`);
+    assert.equal(ask('get t count').text, `[{"count":${rows}}]`);
+  }
+});
+
+// The keys' room is shared, for each is kept its day: the owner's half is no
+// caller's, and a caller's tenth of the other no more than its own.
+test("a caller's kept keys take its part of the room, and nobody else's", { skip }, async () => {
+  const db = await Fennec.open(wasm, { memory: 64 << 20 });
+  const ask = (query, params, opts) => {
+    const a = db.request('query', line(query, params), opts);
+    return { ...a, text: text(a.body) };
+  };
+  ask('create collection t (a int, s text)');
+  ask(`insert t {a: 1, s: "${'x'.repeat(50_000)}"}`);
+  ask('create statement wide($a int) public as set t {a: $a} where id = 1 returning s');
+  db.hold({ data: 10_000_000 });
+  const call = (sub, key, a = 1) => ask('call wide $1', `[{"a": ${a}}]`, { key, claims: { sub } });
+  let kept = 0;
+  let last;
+  while (kept < 100 && (last = call('greedy', `g${kept}`)).status === 200) kept++;
+  // 125 000 bytes of the 1 250 000 the callers share, 50 KB an answer.
+  assert.deepEqual([kept, last.status, last.wrote], [2, 507, false], last.text);
+  const { error, quota } = JSON.parse(last.text);
+  assert.equal(quota, 'bytes');
+  assert.match(error, /one caller keeps 125000 bytes of Idempotency-Keys, each for a day, .* send the write without a key/);
+  // Its kept answers stay, and its writes without a key go on.
+  assert.equal(call('greedy', 'g0').replayed, true);
+  assert.equal(ask('call wide $1', '[{"a": 2}]', { claims: { sub: 'greedy' } }).status, 200);
+  assert.equal(call('modest', 'm').status, 200);
+  assert.equal(ask('insert t {a: 3}', undefined, { key: 'mine' }).status, 200);
+  // Many callers fill what is theirs together, and the owner's half is whole.
+  let callers = 0;
+  while (callers < 100 && (last = call(`c${callers}`, 'k')).status === 200) callers++;
+  assert.ok(callers > 15 && callers < 25, `${callers} callers more`);
+  assert.match(last.text, /callers with claims keep 1250000 bytes/);
+  assert.equal(ask('insert t {a: 4}', undefined, { key: 'mine too' }).status, 200);
+  // Moved to another module, the shares are as they were.
+  const again = await Fennec.open(wasm, { memory: 64 << 20 });
+  again.load(db.snapshot());
+  again.hold({ data: 10_000_000 });
+  const refused = again.request('query', line('call wide $1', '[{"a": 1}]'), { key: 'g9', claims: { sub: 'greedy' } });
+  assert.equal(refused.status, 507, text(refused.body));
+  assert.equal(again.request('query', line('insert t {a: 5}'), { key: 'owner' }).status, 200);
 });
 
 // Many small rows, and rows whose texts are most of them: what a read makes

@@ -79,6 +79,9 @@ struct Chunks {
     len: u64,
     /// The bytes handed out in chunks so far.
     taken: u64,
+    /// What the host held stored as the image was begun (`Database::stored`).
+    #[cfg(all(feature = "object", target_arch = "wasm32"))]
+    since: u64,
     /// The first part not taken whole, and how much of it has been.
     next: usize,
     head: usize,
@@ -133,9 +136,39 @@ impl Chunks {
     }
 }
 
+#[cfg(feature = "object")]
+impl Chunks {
+    /// One part more, its place in the list asked of the memory.
+    fn part(&mut self, part: Part) -> Result<()> {
+        if self.parts.try_reserve(1).is_err() {
+            return Err(fennec_core::engine::refused());
+        }
+        self.parts.push(part);
+        Ok(())
+    }
+}
+
 impl fennec_core::engine::ImageOut for Chunks {
     fn write(&mut self, mut bytes: &[u8]) -> fennec_core::error::Result<()> {
         self.len += bytes.len() as u64;
+        // A Durable Object's holds most records where they lie, and what is
+        // between two is a few bytes: a part of its own each, grown as it
+        // fills, where one of a mebibyte would be most of the image.
+        #[cfg(feature = "object")]
+        while !bytes.is_empty() {
+            if !matches!(self.parts.last(), Some(Part::Own(v)) if v.len() < CHUNK) {
+                self.part(Part::Own(Vec::new()))?;
+            }
+            if let Some(Part::Own(part)) = self.parts.last_mut() {
+                let n = (CHUNK - part.len()).min(bytes.len());
+                if part.try_reserve(n).is_err() {
+                    return Err(fennec_core::engine::refused());
+                }
+                part.extend_from_slice(&bytes[..n]);
+                bytes = &bytes[n..];
+            }
+        }
+        #[cfg(not(feature = "object"))]
         while !bytes.is_empty() {
             if !matches!(self.parts.last(), Some(Part::Own(v)) if v.len() < CHUNK) {
                 let mut part = Vec::new();
@@ -156,7 +189,18 @@ impl fennec_core::engine::ImageOut for Chunks {
 
     fn write_kept(&mut self, kept: Kept) -> fennec_core::error::Result<()> {
         self.len += kept.len as u64;
+        // One stretch where the last ends as this one begins.
+        #[cfg(feature = "object")]
+        if let Some(Part::Kept(k)) = self.parts.last_mut() {
+            if Arc::ptr_eq(&k.whole, &kept.whole) && k.at + k.len == kept.at {
+                k.len += kept.len;
+                return Ok(());
+            }
+        }
         if kept.len > 0 {
+            #[cfg(feature = "object")]
+            self.part(Part::Kept(kept))?;
+            #[cfg(not(feature = "object"))]
             self.parts.push(Part::Kept(kept));
         }
         Ok(())
@@ -263,6 +307,14 @@ impl ImageOut for Taking<'_> {
         self.0.resize(self.0.len() + head, 0);
         self.0.extend_from_slice(bytes);
         Ok(())
+    }
+
+    #[cfg(all(feature = "object", target_arch = "wasm32"))]
+    fn expect(&mut self, bytes: usize) -> Result<()> {
+        match self.0.try_reserve_exact(HEAD + bytes) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(fennec_core::engine::refused()),
+        }
     }
 
     fn at(&self) -> u64 {
@@ -989,7 +1041,13 @@ pub extern "C" fn fennec_snapshot_chunks(handle: u32) -> u32 {
     with_slot(handle, |s| {
         let mut out = Chunks::default();
         let n = match s.db.snapshot_into(&mut out) {
-            Ok(()) => (out.len as usize).div_ceil(CHUNK) as u32,
+            Ok(()) => {
+                #[cfg(all(feature = "object", target_arch = "wasm32"))]
+                {
+                    out.since = s.db.stored();
+                }
+                (out.len as usize).div_ceil(CHUNK) as u32
+            }
             Err(e) => {
                 out = Chunks::default();
                 match e {
@@ -1013,6 +1071,14 @@ pub extern "C" fn fennec_snapshot_chunk(handle: u32) -> *mut u8 {
     let chunk = with_slot(handle, |s| {
         let chunk = s.chunks.take();
         if chunk.is_none() {
+            s.chunks = Chunks::default();
+        }
+        // Handed out whole, it is what the host keeps, and what was written
+        // since it was begun after it.
+        #[cfg(all(feature = "object", target_arch = "wasm32"))]
+        if s.chunks.len > 0 && s.chunks.taken == s.chunks.len {
+            let after = s.db.stored().saturating_sub(s.chunks.since);
+            s.db.stored_as(s.chunks.len + after);
             s.chunks = Chunks::default();
         }
         chunk

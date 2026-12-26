@@ -495,7 +495,8 @@ the memory before it grows, and refused where the memory has no room:
   no longer spent on its inserts, from 32 where it answered from 26. What
   a build makes in one piece past the 4 MiB reserve -- a text index's table
   of words doubling -- still can: 300 000 distinct words stopped the module
-  with 20 to 26 MiB free. The guards cost the module 1 099 bytes, 365
+  with 20 to 26 MiB free, the page's; [an object's](js-client.md#an-objects-own-module)
+  asks at the write whether the words will fit. The guards cost the module 1 099 bytes, 365
   brotli, and those after the walk 1 392, 214 brotli; natively
   `keys_room` and `pushed` are `true` and a push, the builds as they were
   but for the `Result` they return.
