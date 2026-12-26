@@ -382,6 +382,11 @@ enum Builder {
         return asciiPath(field) ? field : nil
     }
 
+    /// What makes an expression an aggregate's: a call of one, any the
+    /// engine has.
+    private static let aggregateCall =
+        #"\b(count|sum|avg|min|max|first|last|approx_count_distinct|hll_accumulate|hll_combine)\s*\("#
+
     /// What a select list holds: a name made its text, or an expression,
     /// an aggregate's when it calls one.
     static func column(_ c: Column) throws -> (column: Column, aggregate: Bool) {
@@ -390,8 +395,7 @@ enum Builder {
             let (text, aggregate) = try column(name)
             return (Column(text), aggregate)
         case .expr(let sql, _, _):
-            let calls = sql.range(of: #"\b(count|sum|avg|min|max|first|last)\s*\("#, options: [.regularExpression, .caseInsensitive])
-            return (c, calls != nil)
+            return (c, sql.range(of: aggregateCall, options: [.regularExpression, .caseInsensitive]) != nil)
         }
     }
 

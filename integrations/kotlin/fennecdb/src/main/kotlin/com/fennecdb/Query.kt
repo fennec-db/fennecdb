@@ -306,8 +306,11 @@ internal object Builder {
         return if (asciiPath(field)) field else null
     }
 
-    // What makes an expression an aggregate's: a call of one.
-    private val AGGREGATE_CALL = Regex("\\b(count|sum|avg|min|max|first|last)\\s*\\(", RegexOption.IGNORE_CASE)
+    // What makes an expression an aggregate's: a call of one, any the engine has.
+    private val AGGREGATE_CALL = Regex(
+        "\\b(count|sum|avg|min|max|first|last|approx_count_distinct|hll_accumulate|hll_combine)\\s*\\(",
+        RegexOption.IGNORE_CASE,
+    )
 
     /** A select item: a name made its text, or an expression -- an aggregate's when it calls one. */
     fun column(c: Any?): Pair<Any, Boolean> = when {

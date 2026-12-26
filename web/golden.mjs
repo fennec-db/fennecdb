@@ -396,6 +396,7 @@ c('one-minute bars', ticks, ['select', { $as: [{ $bucket: ['at', '1m'] }, 'minut
 c('first and last without by, as written', ticks, ['select', 'first(px)', 'LAST(px)', { $first: ['meta.px'] }], Q);
 c('vwap: an expression over aggregates', ticks, ['select', 'sym', { $as: [{ $expr: ['sum(px * qty) / sum(qty)'] }, 'vwap'] }], ['group', 'sym'], ['order', 'vwap', 'desc'], Q);
 c('distinct users an hour', ['from', 'events'], ['select', { $as: [{ $bucket: ['at', '1h'] }, 'hour'] }, { $countDistinct: 'user' }], ['where', 'at', '>=', { $date: '2026-09-19T00:00:00.000Z' }], ['group', 'hour'], ['order', 'count(distinct user)', 'desc'], Q);
+c('a sketch of a day\'s users', ['from', 'events'], ['select', { $as: [{ $bucket: ['at', '1d'] }, 'day'] }, { $as: [{ $expr: ['hll_accumulate(user)'] }, 'users'] }], ['group', 'day'], Q);
 c('a day by a zone\'s clock, the zone a parameter', ['from', 'orders'], ['select', { $as: [{ $bucket: ['at', '1d', 'Europe/Istanbul'] }, 'day'] }, 'count(*)'], ['where', 'status', 'done'], ['group', 'day'], ['order', 'day'], Q);
 c('a bucket\'s zone is a name or an offset', ['from', 'orders'], ['select', { $as: [{ $bucket: ['at', '1d', ''] }, 'day'] }, 'count(*)'], ['group', 'day'], Q);
 c('group by several keys and an expression', ['from', 'events'], ['select', 'name', 'country', 'count(*)'], ['group', 'name', 'country', { $bucket: ['at', '1d'] }], Q);
@@ -428,6 +429,7 @@ c('lookup folds each parent\'s children', ['from', 'shops'], ['lookup', 'orders'
 c('lookup folds the children its order and limit pick', ['from', 'couriers'], ['lookup', 'orders', { on: 'courier', order: [['at', 'desc']], limit: 50, select: ['count(*)', 'avg(distance)'] }], Q);
 c('lookup groups each parent\'s children', ['from', 'shops'], ['lookup', 'lines', { on: 'shop', select: ['product', 'sum(qty)'], group: ['product'], order: [['sum(qty)', 'desc'], 'product'], limit: 3, offset: 1 }], Q);
 c('lookup folds an expression, its values bound in order', ['from', 'shops'], ['where', 'city', 'x'], ['lookup', 'orders', { on: 'shop', select: [{ $as: [{ $expr: ['sum(total) / ?', 2] }, 'half'] }, { $as: [{ $bucket: ['at', '1d'] }, 'day']}, 'count(*)'], group: ['day'], where: { status: 'paid' }, limit: 7 }], Q);
+c('lookup folds an estimate of each parent\'s children', ['from', 'shops'], ['lookup', 'visits', { on: 'shop', select: [{ $as: [{ $expr: ['approx_count_distinct(user)'] }, 'users'] }] }], Q);
 c('a lookup off a level\'s groups', ['from', 'shops'], ['lookup', 'orders', { on: 'shop', select: ['courier', 'count(*)'], group: 'courier' }], ['lookup', 'couriers', { on: 'user', parentKey: 'courier', required: true, select: ['name'] }], Q);
 c('lookup group needs an aggregate', ['from', 'shops'], ['lookup', 'orders', { on: 'shop', select: ['status'], group: ['status'] }], Q);
 c('lookup selects fields or aggregates', ['from', 'shops'], ['lookup', 'orders', { on: 'shop', select: [{ $as: [{ $expr: ['total * 2'] }, 'x'] }] }], Q);
@@ -461,6 +463,12 @@ c('first replaces the limit', docs, ['order', 'year', 'desc'], ['limit', 10], ['
 c('first over an aggregate is its one row', ['from', 'orders'], ['select', 'count(*)', 'sum(total)'], ['first']);
 c('first over an aggregate keeps the rows a limit folds', ['from', 'orders'], ['select', 'avg(km)'], ['order', 'at', 'desc'], ['limit', 50], ['first']);
 c('first over groups asks for one group', ['from', 'orders'], ['select', 'status', 'count(*)'], ['group', 'status'], ['first']);
+// Each aggregate the engine has, called in an expression: a list holding one
+// answers one row as it is, and `first` adds no limit. fennec.test.js holds
+// these to the engine's list, and each SDK's golden test its own list to these.
+for (const fn of ['count', 'sum', 'avg', 'min', 'max', 'first', 'last', 'approx_count_distinct', 'hll_accumulate', 'hll_combine']) {
+  c(`first over ${fn} in an expression is its one row`, ['from', 'visits'], ['select', { $as: [{ $expr: [`${fn}(seen)`] }, 'of_all'] }], ['first']);
+}
 c('count is a clause', docs, ['where', 'year', '>=', 2024], ['count']);
 c('count over a required lookup', ['from', 'products'], ['where', 'year', 2024], ['lookup', 'reviews', { on: 'product_id', required: true, where: { stars: 5 } }], ['count']);
 c('count needs a required lookup', ['from', 'products'], ['lookup', 'reviews', { on: 'product_id' }], ['count']);

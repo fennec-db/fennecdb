@@ -240,8 +240,10 @@ final _aggregate = RegExp(
         r')\)$',
     caseSensitive: false);
 
-// What makes an expression an aggregate's: a call of one.
-final _aggregateCall = RegExp(r'\b(count|sum|avg|min|max|first|last)\s*\(', caseSensitive: false);
+// What makes an expression an aggregate's: a call of one, any the engine has.
+final _aggregateCall = RegExp(
+    r'\b(count|sum|avg|min|max|first|last|approx_count_distinct|hll_accumulate|hll_combine)\s*\(',
+    caseSensitive: false);
 
 /// What JavaScript's `String.prototype.trim` takes off. Dart's own `trim`
 /// takes Unicode's White_Space, which holds U+0085 where JavaScript's does

@@ -245,7 +245,14 @@ these, one rule each in every language it touches.
   them, were every one. `select()` alone is every field still, so an empty list
   spread into it, Python's `select(*seen)`, is not told from it. `first` over a list that
   aggregates without `group` adds no `limit 1`: a limit there picks the rows
-  folded, and `select('count(*)').first()` counted one.
+  folded, and `select('count(*)').first()` counted one. A builder knows such a
+  list by the functions its expressions call, and the seven lists of them held
+  seven of the engine's ten: `first` over `approx_count_distinct`,
+  `hll_accumulate` or `hll_combine` still answered of one row, and a `group` or
+  a lookup's fold of one of the three alone, which the engine takes, was
+  refused. The golden file asks `first` over each of the ten, which every SDK's
+  test reads, and `web/fennec.test.js` holds it and JavaScript's list to the
+  engine's own (`AGGREGATES`): one the language gains fails there first.
 - **A number JSON has no word for is refused by its field.** `null` went for
   a NaN and an infinity from JavaScript, Swift, Kotlin and Dart, over the
   value an update found, and `del docs where x != $1` was every row that had

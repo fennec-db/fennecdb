@@ -223,8 +223,12 @@ func column(name string) (string, bool, error) {
 	return p, false, err
 }
 
-// aggregateCalls is what makes an expression an aggregate's: a call of one.
-var aggregateCalls = []string{"count", "sum", "avg", "min", "max", "first", "last"}
+// aggregateCalls is what makes an expression an aggregate's: a call of one,
+// any the engine has.
+var aggregateCalls = []string{
+	"count", "sum", "avg", "min", "max", "first", "last",
+	"approx_count_distinct", "hll_accumulate", "hll_combine",
+}
 
 // callsAggregate is the JS builder's /\b(count|sum|...)\s*\(/i: a name
 // after no ASCII word character, spaces, then a parenthesis.

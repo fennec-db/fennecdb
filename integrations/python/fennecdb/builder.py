@@ -158,9 +158,11 @@ _AGGREGATE = re.compile(
     rf"(count)\(\*?\)|count\({_SP}*distinct{_SP}+({_NAMES}){_SP}*\)|(sum|avg|min|max|first|last)\(({_NAMES})\)",
     re.ASCII | re.IGNORECASE,
 )
-# What makes an expression an aggregate's: a call of one.
+# What makes an expression an aggregate's: a call of one, any the engine has.
 _AGGREGATE_CALL = re.compile(
-    rf"(?<![A-Za-z0-9_])(count|sum|avg|min|max|first|last){_SP}*\(", re.ASCII | re.IGNORECASE
+    r"(?<![A-Za-z0-9_])(count|sum|avg|min|max|first|last|approx_count_distinct|hll_accumulate|hll_combine)"
+    rf"{_SP}*\(",
+    re.ASCII | re.IGNORECASE,
 )
 
 

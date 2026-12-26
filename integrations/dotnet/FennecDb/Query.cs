@@ -378,10 +378,14 @@ internal static class Builder
         return (FieldPath(name), false);
     }
 
-    static readonly string[] AggregateCalls = ["count", "sum", "avg", "min", "max", "first", "last"];
+    static readonly string[] AggregateCalls =
+    [
+        "count", "sum", "avg", "min", "max", "first", "last",
+        "approx_count_distinct", "hll_accumulate", "hll_combine",
+    ];
 
-    /// <summary>What makes an expression an aggregate's: a call of one, the JS builder's
-    /// <c>/\b(count|sum|...)\s*\(/i</c> -- a name after no ASCII word character, spaces, then a parenthesis.</summary>
+    /// <summary>What makes an expression an aggregate's: a call of one, any the engine has -- the JS builder's
+    /// <c>/\b(count|sum|...)\s*\(/i</c>: a name after no ASCII word character, spaces, then a parenthesis.</summary>
     public static bool CallsAggregate(string sql)
     {
         var low = AsciiLower(sql);
