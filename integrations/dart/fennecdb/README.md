@@ -63,11 +63,14 @@ is refused. `Computed.expr`'s text, and `Cond.raw`'s, is trusted FennecQL, writt
 statement as it is: the code's own, never a value from a user, which goes in
 as a `?`'s parameter.
 
-The package's classes gain members in 1.x. A test's stand-in for one
-extends `Fake` (`package:test/fake.dart`), or a mocking package's `Mock`,
-beside it -- `class FakeReplica extends Fake implements Replica` -- and goes
-on; one that writes out every member itself, `implements Replica` alone,
-stops compiling at the release that adds one.
+The package's classes gain members in 1.x, and a method may gain an option.
+A test's stand-in for one extends `Fake` (`package:test/fake.dart`), or a
+mocking package's `Mock`, beside it -- `class FakeReplica extends Fake
+implements Replica` -- and goes on when a member is added; one that writes
+out every member itself, `implements Replica` alone, stops compiling at the
+release that adds one. A stand-in of either kind that writes out a method
+which gained an option stops compiling until it takes the option too: the
+changelog names each.
 
 ## Sync with a server
 

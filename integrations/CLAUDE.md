@@ -26,12 +26,14 @@ as the list of their numbers, never base64. An SDK's public type grows in
 in .NET a record by an `init` property, never a positional member
 (`GrowthTests`), and a method or a constructor by an overload whose older
 form loses its defaults; in Python a result tuple keeps its items, what is
-new an attribute beside them (`test_growth.py`); in Kotlin 1.0's
-constructor, `copy` or function stays beside the new one as
-`@Deprecated(level = HIDDEN)`, `@JvmOverloads` on the old one alone, and no
-option follows a last lambda; in Swift and Dart an option goes anywhere,
-with a default. Go's and .NET's
-SDKs bound a request by its context or token, never the HTTP client's
+new an attribute beside them (`test_growth.py`); in Kotlin and Swift 1.0's
+declaration stays to the letter, Kotlin's defaults and `@JvmOverloads` with
+it, and the grown one stands beside it, the option without a default and
+before a last lambda, a data class's old `copy` alone hidden
+(`@Deprecated(level = HIDDEN)`: Java source sees no hidden form); in Dart a
+method grows by one beside it, or by an option the changelog names, which
+stops a stand-in that writes the method out. Go's and .NET's SDKs
+bound a request by its context or token, never the HTTP client's
 timeout; Python's, Go's and .NET's clients, and Swift's, Kotlin's and
 Dart's `FennecRemote`, send a request again by `FennecHttp`'s rule
 (web/CLAUDE.md). A replica's transport bounds each request and stream in

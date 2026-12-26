@@ -424,24 +424,49 @@ runs over.
   items, on a subclass of the tuple, as `os.stat_result` holds what came after
   its ten: all five go on, and pickling and copying keep it. `test_growth.py`
   holds the fields. An option is a keyword with a default.
-- **Kotlin: 1.0's signature stays beside the new one, hidden.** A function
-  with defaults, a data class's constructor and its `copy` are each one method
-  holding every parameter, so a library compiled over 1.0 finds none of them
-  once an option is added: `NoSuchMethodError` for `Shape(..)`, `near(.., ef =
-  64)`, `connect`, `toUpdate`, `SyncStatus(..)` and its `copy`, though its
-  source compiles again. With 1.0's form kept beside as `@Deprecated(level =
-  DeprecationLevel.HIDDEN)`, which the compiler no longer offers and a compiled
-  caller still finds, all of it held. `@JvmOverloads` moves to the hidden one:
-  on both, they declare the same shorter methods and clash. No option follows a
-  last lambda, `Fennec.sync`'s `tokenProvider`: `{ refusal -> .. }` after the
-  parentheses goes to the last parameter, an `argument type mismatch` where
-  that is an option, and it holds where the option stands before it.
-- **Swift and Dart: an option anywhere, with a default.** Both are built from
-  source with the app, which names an option by its label. Dart's classes are
-  interfaces too: a test's stand-in that `implements Replica` and writes out
-  every member stops compiling at the release that adds one, where one that
-  `extends Fake`, or a mocking package's `Mock`, goes on, as the README says.
-  And what the package's libraries share is no member of a class: `Fennec`'s
+- **Kotlin: 1.0's declaration as it stands, the grown one beside it.** A
+  function with defaults, a data class's constructor and its `copy` are each
+  one method holding every parameter, so a library compiled over 1.0 finds none
+  of them once an option is added in place: `NoSuchMethodError` for `Shape(..)`,
+  `near(.., ef = 64)`, `connect`, `toUpdate`, `SyncStatus(..)` and its `copy`,
+  though its source compiles again. So what 1.0 declared stays to the letter,
+  its defaults and its `@JvmOverloads` with it, and the form beside it takes the
+  option without a default: a call that leaves the option out has 1.0's to go
+  to and one that gives it the other, neither ambiguous. Grown again, the
+  newest option alone has no default. A data class grows so in its primary
+  constructor, 1.0's a second one. Its `copy` alone is kept as
+  `@Deprecated(level = DeprecationLevel.HIDDEN)`, which the compiler no longer
+  offers and a compiled caller still finds: the compiler writes the new `copy`
+  itself, defaults and all, and a call would fit both. An option stands before
+  a last lambda, `Fennec.sync`'s `tokenProvider`: `{ refusal -> .. }` after the
+  parentheses goes to the last parameter, and an option behind it cannot be
+  given in the same call. Rejected: 1.0's functions and constructors hidden too,
+  `@JvmOverloads` moved to them. Every compiled caller went on, and every Kotlin
+  source; but the package is Java's as well, and `javac` sees neither a hidden
+  function nor the shorter ones written of it: of a Java app's seven calls to
+  `near`, `Shape` and `Computed.bucket`, none compiled again. With 1.0's left to
+  stand all seven do (the SDK's own sources, Kotlin 2.0.21, JDK 17), Java giving
+  the option by writing the new form out. What stops compiling is Java source
+  that calls a grown class's `copy`, which Java always writes in full: it gives
+  the new member too.
+- **Swift: an overload beside, the option without a default.** An app is built
+  from source and names an option by its label, so its calls go on over an
+  option added in place. The method is another one, though: `run(_:params:)`
+  given a `timeout: Double? = nil` no longer met the protocol an app writes to
+  hand its tests a stand-in (`extension Fennec: Notes {}`), and was not there to
+  pass on as `db.run(_:params:)`. With 1.0's left and the one that takes the
+  option beside it, the calls, the protocol and the method passed on all compile
+  (the SDK's own sources, Swift 6.2.4). An initializer is a method here.
+- **Dart: a new method, or an option the changelog names.** There are no
+  overloads. An option leaves every call as it was, and a method passed on. But
+  a class is an interface too, and a test's stand-in that writes the method out
+  stops compiling without the option (`invalid_override`), whether it `extends
+  Fake` or not. A new method, as any member, reaches only a stand-in that writes
+  out every one, `implements Replica` alone; one that `extends Fake`, or a
+  mocking package's `Mock`, goes on. So a method a stand-in is likely to write
+  out, `Replica.ready`, grows by one beside it where that reads well, and else
+  the package's changelog says which took an option. The README says both. And
+  what the package's libraries share is no member of a class: `Fennec`'s
   `lives`, `writing` and `runQuiet` were public since `live.dart` is a library
   of its own, and 1.x would have kept them. They are an extension
   `lib/fennecdb.dart` leaves out (`Inside`), and a test holds them off the
