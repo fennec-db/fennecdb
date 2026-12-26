@@ -590,7 +590,8 @@ in the fields left as they were -- and the whole shape sent again. A server
 is upgraded before the app is, and a type, an index or a collation of its
 schema that the app's library does not read stops nothing: a field of such a
 type is held as <code>json</code>, compared and ordered as the JSON it came as,
-the rest is left out, the status's error naming each piece once, and the rows,
+the rest is left out, the status's error naming each piece until the
+collection is made with none left out, and the rows,
 the other collections and every write go on
 (<a href="sync.html#later-server">a server a release ahead of the app</a>).</p>
 <p>The file holds seven collections of the sync's own beside the
@@ -622,7 +623,7 @@ when the replica opens again, and the next stream seeds from its start.</p>
 <p>The browser's <code>sync</code> (<a href="sync.html">Sync</a>) is
 written apart -- this core in the browser module was 21 KB brotli more --
 and the two are held to one script: <code>integrations/sync-scenarios.json</code>,
-168 scenarios of shapes, writes, answers and server events, each step's
+179 scenarios of shapes, writes, answers and server events, each step's
 replica, queue and requests stated once and run against both. What is left
 between them is the platforms':</p>
 <ul>
@@ -916,7 +917,9 @@ wait on the replica ends at the close, or at once after it: Swift's
 <code>statuses()</code> and <code>refusals()</code> end, and with them
 <code>ready()</code> and <code>pushed()</code>, which return; Kotlin's
 <code>refresh()</code>, <code>ready()</code> and <code>pushed()</code> are
-refused as a call after the close is.</p>
+refused as a call after the close is. A live query still listened to ends
+with the close, in every language: the loop over it, or the
+<code>collect</code>, goes on past it.</p>
 
 <p>A phone ends an app in the background without a word, so an app opened
 with <code>noSync</code> calls <code>flush()</code> or <code>sync()</code>
@@ -976,9 +979,9 @@ is planned, measured first.</p>
 <table>
 <thead><tr><th>the native library, stripped</th><th class="n">size</th></tr></thead>
 <tbody>
-<tr><td>macOS, Apple silicon</td><td class="n">3.48 MB</td></tr>
-<tr><td>macOS, Intel</td><td class="n">3.81 MB</td></tr>
-<tr><td>Linux x86-64, with the JNI functions</td><td class="n">4.05 MB</td></tr>
+<tr><td>macOS, Apple silicon</td><td class="n">3.53 MB</td></tr>
+<tr><td>macOS, Intel</td><td class="n">3.84 MB</td></tr>
+<tr><td>Linux x86-64, with the JNI functions</td><td class="n">4.08 MB</td></tr>
 </tbody>
 </table>
 </div>

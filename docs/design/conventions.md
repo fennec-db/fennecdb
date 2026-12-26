@@ -684,7 +684,7 @@ outside the workspace; its seeds are fennec-wire's test certificates and
 a certificate's shape for each signature algorithm the walk tells
 apart) and `stream` (a primary's
 answer as a replica, `fennec archive` and `fennec backup` read it --
-`replication::read_head`, each message held to its kind's bound,
+`replication::past_head`, out of a proxy's chunks too, each message held to its kind's bound,
 `read_message`, and decoded, `Receiver::receive`, an image its hello
 promised taken as the follower takes one, `loaded`, and adopted by a copy
 mapped as a server's, `Database::adopt`'s `repoint` and `rebind` -- and a
@@ -1682,7 +1682,7 @@ fennec-http's `replication.rs`, fennec-archive's `node_archive.rs` and the wire'
 `client.rs` mix reading with a feed, a session or a connection, and deny
 it on each reading function or `impl`: a primary's and a node's messages
 (`read_head`, `kind_head`, `kind_body`, `read_kind`, `grown`, `decode`,
-`Receiver::receive`, `answered`, `taken_of`, `passed_over`, `arrived`,
+`Receiver::receive`, `past_head`, `taken_of`, `passed_over`, `arrived`,
 `loaded`, `read_answer`, `read_each`, `peer_words_within`), a follower's
 session and the lag its primary's stamps set (`Follower::session`,
 `Lag`), the feed's answers to a reader's place and the times a `W`
@@ -2972,14 +2972,20 @@ tried under the frozen rule 30 were, 20 of which broke no caller, and the only
 way in was an entry saying 2.0, which is false. So an entry of a later minor
 is taken where its change is one of those three and its reason starts with
 `grows: ` and says what was compiled (`grows: 'stddev' joins Aggregate;
-web/types/usage.ts and the docs' examples compile`). The scanner takes the
-word on trust, and review reads it: a return widened, an option made required
-or a union's case dropped is no growth, whatever it is called; a union an
-answer holds that gains a case is, a caller having been told that one may
+web/types/usage.ts and the docs' examples compile`), the word alone being
+refused. The scanner takes the word on trust, and review reads it: a return
+widened, an option made required or a union's case dropped is no growth,
+whatever it is called; a union an answer holds that gains a case is, a caller
+having been told that one may
 ([compatibility.md](compatibility.md#the-frozen-surfaces)). What is removed,
 reordered or made of another kind, and every change of the header, the CLI
 and the metrics, takes no such entry
-(`test_a_minor_takes_a_declaration_that_grew_and_nothing_else`). A candidate of 1.0.0 is written without the
+(`test_a_minor_takes_a_declaration_that_grew_and_nothing_else`). Nor does an
+overload dropped beside one added, which a count of them took for one that
+changed: the one that grew keeps its parameters' names, a call leaving out
+what comes after them, and where none that came is so, one was removed
+(`test_an_overload_dropped_beside_one_added_is_no_growth`). One of other types
+under the same names is review's to see. A candidate of 1.0.0 is written without the
 freeze (`tools/version.py`'s `guard`): by semver's order `1.0.0-rc.N` comes
 before 1.0.0, it carries no promise, and the freeze is the 1.0 tag's own
 step, so what holds a candidate's API is this check on its commit; a later

@@ -172,7 +172,7 @@ class FennecError(Exception):
     where it left the node's database, and a read sent after them once the
     tenant settles is answered by a primary holding the write and refused
     504 by one without it. Not the client's position, which this answer
-    does not move. None otherwise.
+    does not move. A string that later releases may add to; None otherwise.
 
     The body's `code` is `error_code`: "token_expired" on a 401 for a token
     past its `exp`, which a fresh token from its issuer cures. No other
@@ -775,8 +775,9 @@ class Client(_Keyholder):
         `consumer` stands, or from now with neither -- at most `limit`, each
         `{"seq", "at", "collection", "op", "id", "doc"}`. `op` is "put",
         "del", "create", "alter" or "drop", a string that later releases may
-        add to: pass over one you do not know. With `wait`, an answer with
-        nothing in it waits that many seconds for a write."""
+        add to. An "alter" changes rows and names none: at it, and at an `op`
+        it does not know, a copy reads that collection again. With `wait`, an
+        answer with nothing in it waits that many seconds for a write."""
         query = {"since": since, "consumer": consumer, "limit": limit}
         if wait is not None:
             query["wait"] = int(wait * 1000)
@@ -1207,10 +1208,12 @@ def _answer(status: int, raw: bytes) -> Any:
         ms = body.get("retry_after_ms")
         if isinstance(ms, (int, float)) and ms > 0:
             retry_after = ms / 1000
-        # A write a tenant's node answered after its lease lapsed: neither
-        # made nor refused, its position for a read once the tenant settles.
-        if body.get("outcome") == "unknown":
-            outcome, seq, history = "unknown", body.get("seq"), body.get("history")
+        # What became of a write, as the server words it. "unknown" is one a
+        # tenant's node answered after its lease lapsed: neither made nor
+        # refused, its position for a read once the tenant settles.
+        said = body.get("outcome")
+        if isinstance(said, str) and said:
+            outcome, seq, history = said, body.get("seq"), body.get("history")
     except (ValueError, AttributeError):
         message = raw.decode(errors="replace")
     raise FennecError(

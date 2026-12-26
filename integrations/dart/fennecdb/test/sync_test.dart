@@ -226,6 +226,27 @@ void main() {
     await db.close();
   });
 
+  // `await for` holds its stream while its body runs, and a stream's close
+  // completes once every listener has had its end: a loop that closed the
+  // database waited for itself, and a listener paused held it as long.
+  test('a close comes back while the app still listens, from its loop too', () async {
+    final s = await server('listen-close');
+    final path = await scratch('listen-close');
+    final db = await Fennec.openSynced(url: s.url, shapes: [open], path: path);
+    await db.replica!.ready();
+    db.replica!.refusals.listen((_) {}).pause();
+    Future<void> loop() async {
+      await for (final _ in db.replica!.statuses) {
+        await db.close();
+      }
+    }
+
+    final looped = loop();
+    db.replica!.setOnline(false);
+    await looped.timeout(const Duration(seconds: 10));
+    await (await Fennec.open(path)).close();
+  });
+
   test('a live query runs again on a server write', () async {
     final s = await server('live');
     final db = await Fennec.openSynced(url: s.url, shapes: [open], path: await scratch('live'));

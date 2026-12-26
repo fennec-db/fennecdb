@@ -1283,7 +1283,7 @@ export interface CallOptions extends CallClaims {
  * changed.
  */
 export type CallAnswer<R = Record<string, unknown>> =
-  | { rows: R[]; seq?: number | null; history?: string | null; replayed?: boolean }
+  | { rows: R[]; facets?: Facets; seq?: number | null; history?: string | null; replayed?: boolean }
   | { kind: 'affected'; count: number; seq: number | null; history: string | null; replayed: boolean };
 
 /**
@@ -1581,7 +1581,8 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * stream that ends is opened again and seeds again; one refused or ended
    * for its token (a `FennecError` of status 401 to `onError`, as the server
    * ends one at its token's `exp`) is not, nor one a server without streams
-   * refuses (501). Returns the function that stops it.
+   * refuses (501). An event of a kind this release does not know is passed
+   * over. Returns the function that stops it.
    */
   subscribe<K extends keyof S & string>(
     collection: K,
@@ -2132,6 +2133,12 @@ export interface ShapeStatus {
   connected: boolean;
   /** Writes the server has not answered yet. */
   pending: number;
+  /**
+   * The last error: a connection's until it is back, a refused write's until
+   * the next, the token's while one is wanted. With none of these, why the
+   * server's schema was not read, or a collection not made of it, until one
+   * is; or what one is kept without.
+   */
   error: string | null;
   /**
    * The tenant's quota the error names: a stream refused by the quota of

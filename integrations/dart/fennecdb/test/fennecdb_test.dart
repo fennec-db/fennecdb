@@ -259,6 +259,22 @@ void main() {
     }
   });
 
+  test('a live query still listened to ends at the close, in its own loop too', () async {
+    final db = await Fennec.open(scratch());
+    await db.execute('create collection t (a int @hash)');
+    var seen = 0;
+    final listening = db.liveText('get t').forEach((_) => seen++);
+    Future<void> loop() async {
+      await for (final _ in db.liveText('get t')) {
+        await db.close();
+      }
+    }
+
+    await loop().timeout(const Duration(seconds: 10));
+    await listening.timeout(const Duration(seconds: 10));
+    expect(seen, 1);
+  });
+
   // A call sent after the close's, whose answer the killed isolate never
   // sends: the worker's stop answers it, and every call made after.
   test("a call waiting at the worker's stop is answered as a closed handle's", () async {

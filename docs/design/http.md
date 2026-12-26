@@ -5415,7 +5415,9 @@ refuses an answer that is two alternatives of a `oneOf` at once. Read so, 8 of
 were both every write's, a batch's and a facet's, whose `affected`, `ok` and
 `results` neither named; and with one member more, 14 of 20 answers of the
 other routes. So every object an answer holds writes `additionalProperties:
-true`, one described in words alone too; no answer has an `enum`, its words
+true`, one described in words alone too, but for one: `facets` is a map by the
+field's name, each member a list of counts, and a facet of another shape comes
+as a member of its own beside it. No answer has an `enum`, its words
 told in the description with that a later server may name others; and the
 alternatives of a `oneOf` differ by their JSON type -- `Answer` is a list or one
 object, `AnswerObject`, which lists what any of its forms holds -- or each
@@ -5654,12 +5656,16 @@ is closed in the document too (`additionalProperties: false`: `Query`,
 `Call`, `Near`, `Description`, `Quota`, a consumer's), `Query` as two whole
 objects, one for each name of its text, so that a body holding both fits
 neither; fennec-server's `tests/openapi.rs` sends each closed body with a
-member `nosuch` and holds the 400 to name it, and each answer's status and
-JSON to what the document says of them. The bodies a router and a node send
-each other (`Promote`, `Follow`, `LeaseGrant`, `Reclaim`) are open on
-purpose, and say so: a router is upgraded before its nodes, and what a
+member `nosuch` and holds the 400 to name it, and each answer's status, media
+type and JSON to what the document says of them. The media type came last: a
+replica's stream was `application/octet-stream` in the document and
+`application/x-fennec-replication` on the wire, so a client that takes a body
+by its type refused it, and the 202 with no body that `/_mcp` answers a
+notification stood in no document. Version 5 says both. The bodies a router and
+a node send each other (`Promote`, `Follow`, `LeaseGrant`, `Reclaim`) are open
+on purpose, and say so: a router is upgraded before its nodes, and what a
 newer one adds an older one passes over. So is every answer, each of its
-objects saying so ([OpenAPI](#openapi)): a client reads
+objects but the map `facets` saying so ([OpenAPI](#openapi)): a client reads
 past a member it does not know. Seven of a node's
 26 bodies were a bare `{"type": "object"}` before, and a hook's event `{}`,
 in which a field made required or removed showed nothing. A body taking any field -- a

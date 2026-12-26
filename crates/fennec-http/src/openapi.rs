@@ -816,6 +816,7 @@ const OPS: &[Op] = &[
         flag: "--mcp",
         body: Body::Json(r##"{"$ref":"#/components/schemas/JsonRpc"}"##),
         answer: Answer::Json(200, r##"{"$ref":"#/components/schemas/JsonRpc"}"##, "The JSON-RPC answer"),
+        also: &[(202, "Taken")],
         ..DEFAULT
     },
     Op {
@@ -1395,7 +1396,7 @@ fn build_of(kind: Kind, table: &'static [Op]) -> String {
 /// `info.version`: the document's, not the binary's (see [`build`]). A
 /// break made on purpose moves it, its `BREAKS` entry in
 /// `tools/openapi_compat.py` naming the version it went out in.
-const DOCUMENT_VERSION: &str = "4";
+const DOCUMENT_VERSION: &str = "5";
 
 const ABOUT: &str = " A request takes `Authorization: Bearer` with the server's token \
 (--http-token) or a scoped JSON Web Token (--jwt-secret, --jwt-keys), held to the --policy \
@@ -1615,8 +1616,8 @@ fn answer_into(o: &mut String, answer: Answer, deprecated: Option<&Deprecated>, 
         Answer::Stream => (
             200,
             "A body with no end, the stream a replica reads",
-            "application/octet-stream",
-            r#"{"type":"string","contentMediaType":"application/octet-stream"}"#,
+            "application/x-fennec-replication",
+            r#"{"type":"string","contentMediaType":"application/x-fennec-replication"}"#,
             false,
         ),
         Answer::Image => (
@@ -1796,7 +1797,7 @@ const COMPONENTS: &str = r##"{
 "HookSecrets":{"type":"object","additionalProperties":false,"description":"A tenant's hook secrets whole, as GET .../hook-secrets answers them: a set holding a hook names its version.","properties":{"version":{"type":["string","null"],"pattern":"^[0-9a-fA-F]{16}$"},"hooks":{"type":"object","additionalProperties":{"type":"object","required":["scheme","secrets"],"additionalProperties":false,"properties":{"scheme":{"type":"string","enum":["stripe","github","standard"]},"secrets":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"string"}},"keep":{"type":["string","null"],"pattern":"^\\S+$"},"tolerance":{"type":["string","null"],"pattern":"^\\S+$"},"key":{"type":["string","null"],"enum":["body","delivery",null],"description":"A github hook's: body; delivery, 0.2.0's, kept as a set saved with it is, every event of its hook that verifies refused (409) until it is set again with body."},"max_body":{"type":["string","null"],"pattern":"^\\S+$"},"set":{"type":"integer","description":"When it was set, in ms since the epoch; left out, now."}}}},"tenant":{"description":"The answer's own, taken and not read."}}},
 "Documents":{"oneOf":[{"$ref":"#/components/schemas/Document"},{"type":"array","items":{"$ref":"#/components/schemas/Document"}}]},
 "Rows":{"type":"array","items":{"$ref":"#/components/schemas/Document"}},
-"Facets":{"type":"object","description":"Each facet's values and how many of the rows found hold each.","additionalProperties":{"type":"array","items":{"type":"object","properties":{"value":{},"count":{"type":"integer"}},"additionalProperties":true}}},
+"Facets":{"type":"object","description":"By the field it counts, each facet's values and how many of the rows found hold each. A map of such lists and nothing else: a facet of another shape, a later server's, comes beside facets.","additionalProperties":{"type":"array","items":{"type":"object","properties":{"value":{},"count":{"type":"integer"}},"additionalProperties":true}}},
 "Faceted":{"type":"object","properties":{"rows":{"$ref":"#/components/schemas/Rows"},"count":{"type":"integer"},"facets":{"$ref":"#/components/schemas/Facets"}},"additionalProperties":true},
 "Read":{"oneOf":[{"$ref":"#/components/schemas/Rows"},{"$ref":"#/components/schemas/Faceted"}]},
 "Outcome":{"type":"object","description":"What a write did.","properties":{"inserted":{"type":"integer"},"updated":{"type":"integer"},"deleted":{"type":"integer"},"written":{"type":"integer","description":"Of a PUT of one row."},"message":{"type":"string"}},"additionalProperties":true},
@@ -1842,6 +1843,7 @@ const COMPONENTS: &str = r##"{
 "RowNotModified":{"description":"The row is the one the If-None-Match tag names: no body.","headers":{"ETag":{"$ref":"#/components/headers/ETag"},"Cache-Control":{"$ref":"#/components/headers/NoTransform"}}},
 "RowMade":{"description":"The row was made: there was none of that id. Its ETag where the PUT was sent with a precondition.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"},"Fennec-Seq":{"$ref":"#/components/headers/FennecSeq"},"Fennec-History":{"$ref":"#/components/headers/FennecHistory"},"ETag":{"$ref":"#/components/headers/ETag"},"Cache-Control":{"$ref":"#/components/headers/NoTransform"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Outcome"}}}},
 "SchemaRefused":{"description":"Nothing applied: the plan, its refusals naming each difference and how to resolve it, or a refusal as any other's.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"oneOf":[{"$ref":"#/components/schemas/Plan"},{"$ref":"#/components/schemas/Error"}]}}}},
+"Taken":{"description":"A message that asks for no answer, a notification: taken, and answered with no body.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}}},
 "ConsumerThere":{"description":"There already, and left where it stands.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"},"Fennec-Seq":{"$ref":"#/components/headers/FennecSeq"},"Fennec-History":{"$ref":"#/components/headers/FennecHistory"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Consumer"}}}},
 "PreconditionFailed":{"description":"If-Match or If-None-Match did not hold for the row as the write lock found it: nothing written.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}}}"##;
 
@@ -2009,14 +2011,14 @@ mod tests {
 
     /// What a 1.x adds to an answer, a client made from today's document
     /// takes: a member more, since every object an answer holds says it is
-    /// open -- OpenAPI Generator, which the docs name, reads one saying
-    /// nothing of `additionalProperties` as closed -- a value more, since
-    /// none lists its values as an `enum`, which such a client holds an
-    /// answer to; and an answer of several forms is one of them whatever it
-    /// gains, the forms told apart by their JSON types or each by what it
-    /// requires. Two open objects requiring nothing are both met by any
-    /// object: a write's answer was `Faceted` and `Outcome` at once, which a
-    /// `oneOf` refuses.
+    /// open, all but the map `facets` -- OpenAPI Generator, which the docs
+    /// name, reads one saying nothing of `additionalProperties` as closed --
+    /// a value more, since none lists its values as an `enum`, which such a
+    /// client holds an answer to; and an answer of several forms is one of
+    /// them whatever it gains, the forms told apart by their JSON types or
+    /// each by what it requires. Two open objects requiring nothing are both
+    /// met by any object: a write's answer was `Faceted` and `Outcome` at
+    /// once, which a `oneOf` refuses.
     #[test]
     fn an_answer_takes_what_a_later_server_adds() {
         for kind in [Kind::File, Kind::Node, Kind::Router] {
@@ -2027,7 +2029,10 @@ mod tests {
                 if get(s, "enum").is_some() {
                     wrong.push(format!("{at} lists its values: name them in words"));
                 }
-                let open = get(s, "additionalProperties").is_some_and(|a| *a != Value::Bool(false));
+                // `facets` alone is a map: a member there is one more field's
+                // counts, so what is no list of them comes beside it.
+                let open =
+                    get(s, "additionalProperties") == Some(&Value::Bool(true)) || at == "Facets";
                 if takes_an_object(s) && !open {
                     wrong.push(format!("{at} does not say it is open"));
                 }

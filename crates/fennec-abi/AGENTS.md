@@ -58,13 +58,16 @@ shape ([beside a later
 server](../../docs/design/native-and-sync.md#beside-a-later-server)): each
 collection is made alone, in a block put back where it is refused, of the
 pieces its client reads (`shape::read`, the page's `schemaDDL` and `#create`),
-the rest told once. A type, an index kind, a setting or a collation the server
-gains owes what that section lists: the release that learns it makes such a
-collection again at its first start, and a field the server fills is listed
-with a `default`. A seed says nothing of the schema: after one, but the first
-of a collection just made, and after rows the replica refused, the listing is
-looked at once more, one request for every shape, and the collection made
-again only where it makes another text ([unsure of its
+a thousand tried at most (`TRIES`), the rest told once. One that cannot be
+made waits alone (`Shape::held`), and what the listing says of a collection is
+the status's error until a listing takes it back, never in a connection's
+place (`Shape::unmade`, `lacks`). A type, an index kind, a setting or a
+collation the server gains owes what that section lists: the release that
+learns it makes such a collection again at its first start, and a field the
+server fills is listed with a `default`. A seed says nothing of the schema:
+after one, but the first of a collection just made, and after rows the replica
+refused, the listing is looked at once more, one request for every shape, and
+the collection made again only where it makes another text ([unsure of its
 schema](../../docs/design/native-and-sync.md#unsure-of-its-schema)).
 
 **[A sync's event or action kind is drawn in the

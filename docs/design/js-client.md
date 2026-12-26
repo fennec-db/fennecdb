@@ -2498,6 +2498,14 @@ name), relays none: the write rejects then, its rows taken back, the stream
 bringing those the server holds (`UNSAID`). It answered the replica's own
 count, and a lock another held was taken for taken.
 
+The server says as little of a write whose answer passed the 64 KB it keeps,
+some 4 400 documents: sent again under its key, the first answer lost, it is
+answered with a note in that answer's place
+(`{"idempotent":"the first answer was 66023 bytes, more than is kept"}`). Read
+as one result without a count, every line of it was taken for written, and a
+row the server had passed over stood on the page until a whole seed. The write
+rejects, as over a leader that relays no body (`UNKEPT`).
+
 What is written behind such an insert goes to the server as it is written,
 and by the row's key only where it names the temporary id
 ([native-and-sync.md](native-and-sync.md#sync-core)): by the key beside it, a

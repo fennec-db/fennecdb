@@ -73,7 +73,7 @@
   "CallAnswer": {
    "kind": "type",
    "declarations": [
-    "type CallAnswer<R = Record<string, unknown>> = | {rows: R[]; seq?: number | null; history?: string | null; replayed?: boolean} | {kind: 'affected'; count: number; seq: number | null; history: string | null; replayed: boolean}"
+    "type CallAnswer<R = Record<string, unknown>> = | {rows: R[]; facets?: Facets; seq?: number | null; history?: string | null; replayed?: boolean} | {kind: 'affected'; count: number; seq: number | null; history: string | null; replayed: boolean}"
    ]
   },
   "CallClaims": {

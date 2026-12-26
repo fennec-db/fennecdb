@@ -256,6 +256,16 @@ pub(crate) mod sync_checks {
             if !rows_of(&self.client, "get _sync_seed").is_empty() {
                 return fail("liveness", "a seed's parts remain in _sync_seed");
             }
+            // Answered, a write leaves the file as it leaves the queue:
+            // the next start would send it again.
+            let left = rows_of(&self.client, "get _sync_queue select label");
+            if !left.is_empty() {
+                let left: Vec<_> = left.iter().map(|r| &r.values).collect();
+                return fail(
+                    "liveness",
+                    format!("answered writes remain in _sync_queue: {left:?}"),
+                );
+            }
             // S-end-2: convergence, the shape's rows projected to its
             // fields.
             let q = r#"get tasks where status = "open" select key, title, status, priority"#;

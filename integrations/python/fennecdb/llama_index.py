@@ -120,7 +120,9 @@ class FennecVectorStore(BasePydanticVectorStore):
             stray,
         )
         super().__init__(
-            collection=collection,
+            # `$` takes a line break after the name, as one read from a file
+            # has: no part of it, and the server's words quote the name without.
+            collection=collection.removesuffix("\n"),
             url=url,
             token=token,
             metric=metric,

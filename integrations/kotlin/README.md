@@ -133,7 +133,9 @@ and the `TokenRefusal` its `refusal`, the error the token's whatever else
 failed since -- a stream that ended, as streams end offline. An app that
 hands its tokens over with `setToken` rather than a provider does so at
 `ASKED`. A `FennecRemote` refusal names its body's code as
-`FennecException.errorCode`.
+`FennecException.errorCode`, null too where the JVM drops a `401`'s body, as
+`HttpURLConnection` does for a text run with no idempotency key: take a fresh
+token at any `401`.
 
 The same `Fennec`: reads and live queries are the file's, a write to a
 shape's collection shows at once and is sent -- queued in the file while

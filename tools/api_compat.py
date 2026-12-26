@@ -74,7 +74,10 @@ major version above the frozen one -- or a later minor, "1.1", where a
 declaration, its heading or a member changed so that every caller goes on
 compiling, its reason starting with `grows: ` and saying what was compiled:
 the scanner cannot tell that from a break, so the word is read in review.
-What was removed, reordered or made of another kind takes no such entry.
+What was removed, reordered or made of another kind takes no such entry, nor
+does an overload dropped beside one added: the one that grew is told by its
+parameters' names, which it keeps, and what comes after them a call may
+leave out.
 `make version` refuses 1.0.0 or later while the baselines are not frozen
 (RELEASING.md).
 
@@ -168,6 +171,9 @@ BREAKS = [
     {"surface": "fennec.d.ts", "symbol": "CallAnswer", "change": "declaration changed",
      "before": "e622e1112792", "after": "1c86f85ea8bf", "release": "1.0",
      "reason": "examples-small-gaps (wickfen's F12): a call's answer names the history its seq is a change of, history (a string, or null where the server names none), as run's and batch's do, so another client reads after it with { after: { seq, history } }. A member added to each half of the answer: a caller's code type-checks and runs as before, and changes nothing"},
+    {"surface": "fennec.d.ts", "symbol": "CallAnswer", "change": "declaration changed",
+     "before": "1c86f85ea8bf", "after": "4b7bce2a2634", "release": "1.0",
+     "reason": "sdks-open: a call whose statement ends in a read with facets answers them beside its rows, as run's answer names them, and its type named none: `out.facets` was an error to a caller whose answer held it. An optional member added: a caller's code type-checks and runs as before, and changes nothing"},
     {"surface": "cli", "symbol": "fennec exit 1", "change": "exit code meaning changed",
      "before": "e68467f6aecd", "after": "5dcc2beaf7c5", "release": "1.0",
      "reason": "freeze-copies (script-failures-exit-0): a script on stdin that a statement or a `.` command of failed runs on to its end as it did and exits 1 there, where it exited 0 and the cron that ran it was told that a migration refused half way went well; -c over the same text exits 1. A script that means to go on past a statement that may fail writes one that does not: `create collection if not exists`"},
@@ -188,34 +194,34 @@ BREAKS = [
      "reason": "freeze-nodes: a file's server, or a node, whose final sync fails as it stops exits 1, where both exited 0 under their own `sync error` and a supervisor read a clean stop over writes no disk holds. What exited 1 still does"},
     {"surface": "fennec.d.ts", "symbol": "FennecHttp.schemas", "change": "member changed",
      "before": "0425475f8bc1", "after": "bf58749f8520", "release": "1.0",
-     "reason": "#PR (answers-typed-false): over HTTP the listing is { rows }, as every list is, and was typed as two shapes it never has: read by either, a server that holds collections had none. A caller reads (await db.schemas()).rows"},
+     "reason": "#1024 (answers-typed-false): over HTTP the listing is { rows }, as every list is, and was typed as two shapes it never has: read by either, a server that holds collections had none. A caller reads (await db.schemas()).rows"},
     {"surface": "fennec.d.ts", "symbol": "BatchItem", "change": "declaration changed",
      "before": "81b7f2186023", "after": "e568319e837d", "release": "1.0",
-     "reason": "#PR (answers-typed-false): a batch's `collections` or `describe` line answers { collections }, which no case said, and a reader taking what is left for a `message` read undefined. Such a reader tests 'collections' in item first; the others change nothing"},
+     "reason": "#1024 (answers-typed-false): a batch's `collections` or `describe` line answers { collections }, which no case said, and a reader taking what is left for a `message` read undefined. Such a reader tests 'collections' in item first; the others change nothing"},
     {"surface": "fennec.d.ts", "symbol": "IndexDescription", "change": "declaration changed",
      "before": "5ce3eac3f76a", "after": "d82bcd6c4640", "release": "1.0",
-     "reason": "#PR (answers-typed-false): describe() of a @geo field answers { kind: 'geo' }, which the type left out. A switch over every kind gains a case; a comparison changes nothing"},
+     "reason": "#1024 (answers-typed-false): describe() of a @geo field answers { kind: 'geo' }, which the type left out. A switch over every kind gains a case; a comparison changes nothing"},
     {"surface": "fennec.d.ts", "symbol": "Query.run", "change": "member changed",
      "before": "1adf97f373da", "after": "9db40c9f1405", "release": "1.0",
-     "reason": "#PR (answers-typed-false): a server names no columns in a raw answer, so columns.length compiled and threw over HTTP; the page's own database names them as it did. A caller of the page's writes columns ?? [], and rows() and first() are as they were"},
+     "reason": "#1024 (answers-typed-false): a server names no columns in a raw answer, so columns.length compiled and threw over HTTP; the page's own database names them as it did. A caller of the page's writes columns ?? [], and rows() and first() are as they were"},
     {"surface": "fennec.d.ts", "symbol": "SchemaInfo.fields", "change": "member changed",
      "before": "91ac81eeb87c", "after": "d498b99e512c", "release": "1.0",
-     "reason": "#PR (answers-typed-false): a field with no index is index: null from a server, where the type said the member was left out, and a server says required, collate and nocase beside it. A caller that puts index into a string | undefined takes null too"},
+     "reason": "#1024 (answers-typed-false): a field with no index is index: null from a server, where the type said the member was left out, and a server says required, collate and nocase beside it. A caller that puts index into a string | undefined takes null too"},
     {"surface": "fennec.d.ts", "symbol": "FennecError.quota", "change": "member changed",
      "before": "94cfea0b04b1", "after": "47bd7783d63f", "release": "1.0",
-     "reason": "#PR (closed-answer-unions): a 1.x server may name another quota, and the client hands it on as it came: the type is open, as errorCode's is. A comparison and a Record read by it compile as they did; a caller that puts it into a closed type of its own gives the rest a name there"},
+     "reason": "#1024 (closed-answer-unions): a 1.x server may name another quota, and the client hands it on as it came: the type is open, as errorCode's is. A comparison and a Record read by it compile as they did; a caller that puts it into a closed type of its own gives the rest a name there"},
     {"surface": "fennec.d.ts", "symbol": "FennecError.outcome", "change": "member changed",
      "before": "e1cc1a3f85bd", "after": "b1e23fe02b92", "release": "1.0",
-     "reason": "#PR (closed-answer-unions): a 1.x server may name another outcome of a write, as its quota (above). A comparison compiles as it did: a caller changes nothing"},
+     "reason": "#1024 (closed-answer-unions): a 1.x server may name another outcome of a write, as its quota (above). A comparison compiles as it did; a caller that puts it into a closed type of its own, 'unknown' | null, gives the rest a name there"},
     {"surface": "fennec.d.ts", "symbol": "LastRun.outcome", "change": "member changed",
      "before": "575bd5d99319", "after": "a56d36a3b11a", "release": "1.0",
-     "reason": "#PR (closed-answer-unions): a 1.x server may name another outcome of a scheduled run, as its quota (above). A switch that returned from both cases gains a default"},
+     "reason": "#1024 (closed-answer-unions): a 1.x server may name another outcome of a scheduled run, as its quota (above). A switch that returned from both cases gains a default"},
     {"surface": "fennec.d.ts", "symbol": "SchemaRefusal.kind", "change": "member changed",
      "before": "1d53d34f60b2", "after": "fd52eeddc9c7", "release": "1.0",
-     "reason": "#PR (closed-answer-unions): a 1.x server's plan may refuse for a difference this release does not name, as its quota (above). A switch over every kind gains a default; the message and the fix say it whatever the kind"},
+     "reason": "#1024 (closed-answer-unions): a 1.x server's plan may refuse for a difference this release does not name, as its quota (above). A switch over every kind gains a default; the message and the fix say it whatever the kind"},
     {"surface": "fennec.d.ts", "symbol": "SyncOptions.locks", "change": "member changed",
      "before": "8488036f4e23", "after": "f02427c2972d", "release": "1.0",
-     "reason": "#PR (answers-typed-false): a lock manager written to the option's own words, whose request calls fn(null) where the lock is held, did not compile: fn was typed to take nothing. One that calls fn() and navigator.locks compile as they did"},
+     "reason": "#1024 (answers-typed-false): a lock manager written to the option's own words, whose request calls fn(null) where the lock is held, did not compile: fn was typed to take nothing. One that calls fn() and navigator.locks compile as they did"},
 ]
 
 
@@ -611,13 +617,36 @@ def in_order(old, new):
     return all(any(s == t for t in it) for s in old)
 
 
+def parameters(sig):
+    """A signature's parameters in order: each its name, and whether a call
+    may leave it out."""
+    at = next((i for i, c, d in walk(sig) if c == "(" and d == 0), None)
+    if at is None:
+        return []
+    end = next(i for i, c, d in walk(sig, at) if c == ")" and d == 0)
+    params = [re.match(r"(\.\.\.)?([^?:]*)(\?)?", p) for p in split_depth0(sig[at + 1 : end], ",")]
+    return [(p.group(2), bool(p.group(1) or p.group(3))) for p in params]
+
+
+def grown(old, new):
+    """Whether the parameters `new` are `old` grown: the names in their
+    places, and after them only what a call may leave out."""
+    names = [n for n, _ in old]
+    return [n for n, _ in new[: len(old)]] == names and all(free for _, free in new[len(old) :])
+
+
 def lost(old, new, changed):
     """The change from the signatures `old` to `new`, as (change, before,
     after) or None: one gone is an overload removed where `new` has fewer,
-    `changed` otherwise; all there but in another order is a reorder."""
+    `changed` otherwise; all there but in another order is a reorder. An
+    overload that changed is told by its parameters (`grown`): one that no
+    signature came for so was removed, whatever was written beside it."""
     before, after = "\n".join(old), "\n".join(new)
-    if [s for s in old if s not in new]:
-        return ("overload removed" if len(new) < len(old) else changed, before, after)
+    gone = [parameters(s) for s in old if s not in new]
+    if gone:
+        came = [parameters(s) for s in new if s not in old]
+        kept = len(old) == 1 or all(any(grown(p, c) for c in came) for p in gone)
+        return (changed if kept and len(new) >= len(old) else "overload removed", before, after)
     if not in_order(old, new):
         return ("overload order changed", before, after)
     return None
@@ -807,8 +836,9 @@ GROWS = "grows: "
 
 
 def grows(entry):
-    """Whether an entry says a declaration grew, every caller compiling."""
-    return entry["change"] in GROWN and entry["reason"].startswith(GROWS)
+    """Whether an entry says a declaration grew, every caller compiling, and
+    how: `GROWS` and nothing after it says neither."""
+    return entry["change"] in GROWN and entry["reason"].strip().startswith(GROWS)
 
 
 def later_minor(release, frozen):
@@ -833,7 +863,7 @@ def well_formed(entries, frozen=None):
             wrong.append(f"BREAKS[{i}]: every key holds text")
         elif not all(re.fullmatch(r"[0-9a-f]{12}", e[k]) for k in ("before", "after")):
             wrong.append(f"BREAKS[{i}]: before and after are the 12 hex digits the failure printed")
-        elif e["reason"].startswith("<"):
+        elif e["reason"].startswith("<") or e["reason"].strip() == GROWS.strip():
             wrong.append(f"BREAKS[{i}]: no reason given")
         elif not re.fullmatch(r"\d+\.\d+", e["release"]):
             wrong.append(f"BREAKS[{i}]: release {e['release']!r} is not a MAJOR.MINOR version")
@@ -842,7 +872,7 @@ def well_formed(entries, frozen=None):
         elif frozen is not None and later_minor(e["release"], frozen) and not grows(e):
             wrong.append(
                 f"BREAKS[{i}]: release {e['release']!r}: a minor takes a {', '.join(GROWN)} alone, every caller still "
-                f"compiling and its reason starting with {GROWS!r}; anything else is a major version's"
+                f"compiling and its reason starting with {GROWS!r} and saying what was compiled; anything else is a major version's"
             )
     return wrong
 
