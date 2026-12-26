@@ -2273,7 +2273,8 @@ impl Answer {
     }
 
     /// The transfer coding its head names, every `Transfer-Encoding` line
-    /// one list (RFC 9110 §5.3): a proxy's, for no node names one.
+    /// one list (RFC 9110 §5.3): a proxy's, for no node names one. `identity`,
+    /// which HTTP/1.1 once had for a body as it is, is none.
     pub fn coding(&self) -> Option<String> {
         let mut named = String::new();
         for (_, v) in (self.headers.iter()).filter(|(k, _)| k.eq_ignore_ascii_case(CODING)) {
@@ -2282,7 +2283,7 @@ impl Answer {
             }
             named.push_str(v.trim());
         }
-        (!named.is_empty()).then_some(named)
+        (!named.is_empty() && !named.eq_ignore_ascii_case("identity")).then_some(named)
     }
 
     /// [`Answer::read_body`], the answer kept for its head: the connection
@@ -2445,7 +2446,7 @@ impl Answer {
     /// the proxy does with the connection, and the connection ending
     /// before that one is an error, as a chunk that is none is.
     pub fn relay(self, pool: &Pool, client: &Client) -> io::Result<Relayed> {
-        let chunked = self.header(CODING).is_some();
+        let chunked = self.coding().is_some();
         let mut reader = self.streamed(pool)?;
         let mut out = client;
         // Over TLS the session may hold what the socket shows no more: a

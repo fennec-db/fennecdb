@@ -513,8 +513,8 @@ with a 4 KiB buffer). The chunks are taken off as the answer is copied
 (`Answer::relay`), by the reader a bucket's answers and `fennec mcp`'s are
 read with (`fennec_http::http::answer`, fuzzed by `bucket_answer`): each
 piece goes on as it comes, the last chunk is the end, a `HEAD`'s answer
-ends with its head, and one that breaks off before its last chunk ends its
-client's connection as a stream cut short does. Refused at the head in a
+and a 304 end with their head, and one that breaks off before its last chunk
+ends its client's connection as a stream cut short does. Refused at the head in a
 502 instead, as it first was before 1.0, live queries stopped for whoever
 runs a mesh: the build's own example moves a room to a node behind a Node
 relay (`examples/collab`, *a room moved between nodes*) and failed on it. A

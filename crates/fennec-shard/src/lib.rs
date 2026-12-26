@@ -3709,9 +3709,10 @@ impl Router {
         let written = out.write_all(head.as_bytes());
         metrics::timed(tenant_route(req), arrived.elapsed());
         fennec_http::trace::end(status);
-        // A `HEAD`'s answer ends with its head, whatever that says of a
-        // body: a proxy keeps the connection it came on open behind it.
-        if written.is_err() || head_only {
+        // A `HEAD`'s answer, a 204's and a 304's end with their head,
+        // whatever it says of a body (RFC 9112 §6.3): a proxy keeps the
+        // connection it came on open behind it.
+        if written.is_err() || head_only || matches!(status, 204 | 304) {
             return false;
         }
         let _ = out.set_read_timeout(None);

@@ -772,9 +772,9 @@ fn a_node_answering_an_admin_call_with_no_length_is_a_502_and_the_router_goes_on
 /// and then nothing, the proxy keeping its connection open, as the stand-in
 /// here does until the router lets go of it, and an event cut across two
 /// chunks was no JSON. A stream comes through an event at a time, as it is
-/// sent, and ends at its last chunk; a `HEAD`'s answer at its head; one cut
-/// before its last chunk ends where it was cut. A coding the router does
-/// not take off is a 502 in words.
+/// sent, and ends at its last chunk; a `HEAD`'s answer and a 304 at their
+/// head; one cut before its last chunk ends where it was cut. A coding the
+/// router does not take off is a 502 in words, `identity` none.
 #[test]
 fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
     fennec_http::audit::set_delay(0);
@@ -820,6 +820,10 @@ fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
                     "/t/acme/collections" => {
                         head("application/json", "gzip, chunked") + "0\r\n\r\n"
                     }
+                    "/t/acme/_schema" => head("application/json", "identity") + "{}",
+                    "/t/acme/notes/1" => {
+                        head("application/json", "chunked").replace("200 OK", "304 Not Modified")
+                    }
                     // Broken off in its second chunk, the connection ended.
                     "/t/acme/_info" => {
                         let _ = write!(
@@ -832,6 +836,9 @@ fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
                     _ => head("application/json", "chunked") + "a\r\n[{\"id\":1}]\r\n0\r\n\r\n",
                 };
                 let _ = c.write_all(answer.as_bytes());
+                if answer.contains("identity") {
+                    return;
+                }
                 while let Ok(1..) = c.read(&mut buf) {}
             });
         }
@@ -860,6 +867,10 @@ fn an_answer_a_proxy_put_into_chunks_goes_on_without_them() {
     let get = r#"{"query":"get notes"}"#;
     let (status, head, body) = call(&front, "POST", "/t/acme/query", get, "");
     assert_eq!((status, body.as_str()), (200, r#"[{"id":1}]"#), "{head}");
+    let (status, _, body) = call(&front, "GET", "/t/acme/_schema", "", "");
+    assert_eq!((status, body.as_str()), (200, "{}"));
+    let (status, head, body) = call(&front, "GET", "/t/acme/notes/1", "", "");
+    assert_eq!((status, body.as_str()), (304, ""), "{head}");
     assert!(
         !head.to_ascii_lowercase().contains("transfer-encoding")
             && head.contains("Connection: close"),
