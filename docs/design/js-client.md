@@ -114,7 +114,10 @@ keeps a shape over a server -- a seed, then each change -- opened again with
 backoff and seeding again, stopped by a refusal that is the same however
 often it is asked, as `live` and its poll are (`stands`): a 401, and a 501,
 which a database in a Durable Object answers a stream with, asked again every
-15 s for good and told each time before. `sseEvents` is exported with
+15 s for good and told each time before. A loop stopped between two tries
+ends its wait (`idle`): left to run, it kept a Node program that was done with
+its live query alive for the rest of it, up to 15 s or as long as a `poll` or
+the server's `Retry-After` said. `sseEvents` is exported with
 it, the types beside (`ShapeFilter`, `ShapeEvent`, `SubscribeOptions`; a
 sync shape was `Shape` already), and an app bundling `connect`, rows and
 `live` went 7 905 -> 8 277 bytes brotli, `FennecHttp` one class a bundler

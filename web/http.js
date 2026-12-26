@@ -616,7 +616,7 @@ export class FennecHttp {
         if (stop.signal.aborted) return;
         if (proved(opened)) attempt = 0;
         // Never sooner than the server said (`Retry-After`): nothing ran.
-        await pause(Math.max(wait, Math.min(15000, 250 * 2 ** attempt)));
+        await idle(Math.max(wait, Math.min(15000, 250 * 2 ** attempt)), stop.signal);
       }
     };
     for (const c of collections) follow(c);
@@ -706,7 +706,7 @@ export class FennecHttp {
         if (stop.signal.aborted) return;
         if (proved(opened)) attempt = 0;
         heard(opts.onState, 'retry');
-        await pause(Math.max(wait, Math.min(15000, 250 * 2 ** attempt)));
+        await idle(Math.max(wait, Math.min(15000, 250 * 2 ** attempt)), stop.signal);
       }
     })();
     return () => stop.abort();
@@ -760,7 +760,7 @@ export class FennecHttp {
     (async () => {
       while (!stop.signal.aborted) {
         await round();
-        await pause(every);
+        await idle(every, stop.signal);
       }
     })();
     return () => stop.abort();
@@ -921,6 +921,13 @@ function pause(ms, signal) {
     else signal?.addEventListener('abort', stop);
   });
 }
+
+/**
+ * The wait of a loop between two tries, `ms` or until `signal` stops it: left
+ * to run, it kept a Node program that had stopped its live query alive, up to
+ * 15 s, or as long as the server or a `poll` said.
+ */
+const idle = (ms, signal) => pause(ms, signal).catch(() => {});
 
 /**
  * A stream's count of attempts starts again once it stayed open this long,

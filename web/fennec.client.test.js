@@ -7,6 +7,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { inspect } from 'node:util';
@@ -235,6 +237,37 @@ test('a server without streams is told to onError once, and not asked again', as
     await until(() => errors.length > 2);
     stop();
   }
+});
+
+// Between two tries each loop waited its whole wait out, stopped or not: a
+// program that was done with its live query ran on for up to 15 s more, or as
+// long as the server's `Retry-After` or its own `poll` said. Here an hour.
+test('a program ends once its live queries are stopped, whatever they were waiting for', async () => {
+  const program = `
+    const { connect } = await import(${JSON.stringify(new URL('./client.js', import.meta.url).href)});
+    const fetch = async (url, init) =>
+      init?.method === 'POST' ? new Response('[]') : new Response('{"error":"busy"}', { status: 503, headers: { 'retry-after': '3600' } });
+    const db = connect('http://db.test', { fetch, retry: false });
+    for (const start of [
+      (told) => db.live('get docs', () => {}, { collections: ['docs'], onError: told }),
+      (told) => db.subscribe('docs', {}, () => {}, { onError: told }),
+      (told) => db.live('get docs', told, { poll: 3600000 }),
+    ]) {
+      let stop;
+      await new Promise((told) => (stop = start(told)));
+      // The loop goes on to its wait before a timer fires.
+      await new Promise((r) => setTimeout(r));
+      stop();
+    }
+    console.log('stopped');`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', program], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let said = '';
+  child.stdout.on('data', (d) => (said += d));
+  const late = setTimeout(() => child.kill('SIGKILL'), 30000);
+  const [code, signal] = await once(child, 'close');
+  clearTimeout(late);
+  assert.equal(said, 'stopped\n');
+  assert.deepEqual([code, signal], [0, null], 'it ran on once all three were stopped');
 });
 
 // A shape's subscription through the client: Trellis and its tests each
