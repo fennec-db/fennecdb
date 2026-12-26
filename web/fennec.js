@@ -104,7 +104,7 @@ function held(list, names) {
   // takes an object of a class.
   const one = list.every(([, params]) => params === list[0][1]);
   const named = inOrder(list, false, (sql, params, at) => {
-    const set = (lists[one || JSON.stringify(params, (_, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v))] ??= new Set());
+    const set = (lists[one || JSON.stringify(params.map((v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)))] ??= new Set());
     for (const i of names[at]) set.add(i);
     return set;
   });
