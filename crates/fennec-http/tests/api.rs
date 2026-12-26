@@ -3649,8 +3649,10 @@ fn an_empty_list_to_spare_is_taken_at_query() {
 
 /// A native replica of 0.2.0 or 1.0.0-rc.1 sends one statement to `/query` with
 /// the list its app made, which its own release took whatever it held past the
-/// text's places. Told by the key a replica makes, it is held to what the text
-/// names and no more: refused, the write was put back on the device and lost.
+/// text's places, and the line left of a text whose `put` was handed no
+/// documents with the text's. Told by the key a replica makes, it is held to
+/// what the text names and no more: refused, the write was put back on the
+/// device and lost.
 #[test]
 fn a_replica_s_statement_is_taken_with_the_list_its_app_made() {
     let h = start(Config::default());
@@ -3660,17 +3662,20 @@ fn a_replica_s_statement_is_taken_with_the_list_its_app_made() {
         call_with(h.port, "POST", "/query", Some(&body), &key)
     };
     let set = "set articles {year: year + $2} where id = $1";
-    for (n, params) in [
-        r#"[1, 1, "spare"]"#,
-        "[1, 1, null]",
-        "[1, 1, []]",
-        "[1, 1, 2, 3]",
+    // Of `insert remarks $1 if absent; set articles ...`.
+    let left = "set articles {year: year + $3} where id = $2";
+    for (n, (text, params)) in [
+        (set, r#"[1, 1, "spare"]"#),
+        (set, "[1, 1, null]"),
+        (set, "[1, 1, 2, 3]"),
+        (left, "[[], 1, 1]"),
+        (left, r#"[[{"id": 9}], 1, 1]"#),
     ]
     .into_iter()
     .enumerate()
     {
         let key = format!("fennec-9b2f6c1e-0f7a-4b52-8a51-3f2d7c1e01{n:02}");
-        let r = send(&key, set, params);
+        let r = send(&key, text, params);
         assert_eq!((r.status, r.body.as_str()), (200, r#"{"affected":1}"#));
         let row = get(h.port, "/articles?id=1&select=year").body;
         assert_eq!(row, format!(r#"[{{"year":{}}}]"#, 2025 + n));

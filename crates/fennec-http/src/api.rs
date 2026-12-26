@@ -1906,10 +1906,13 @@ pub fn miscounted(body: &str, lines: &[Query], replicas: bool) -> Option<(usize,
             params: &q.params,
         })
         .collect();
-    // As [`parse_batch`] takes them, each with its place in the body.
-    let bodies: Vec<(usize, &str)> = (body.lines().enumerate())
-        .filter(|(_, l)| !l.trim().is_empty())
-        .collect();
+    // As [`parse_batch`] takes them, each with its place in the body: split
+    // again for a list to be read as written, or a refusal, and no other.
+    let bodies = std::cell::LazyCell::new(|| {
+        let lines = body.lines().enumerate();
+        let held = lines.filter(|(_, l)| !l.trim().is_empty());
+        held.collect::<Vec<(usize, &str)>>()
+    });
     // A line's list as written, a moment beside the one the request keeps, so
     // into a budget of values of its own; one past that is told from another
     // by its `f32`s.

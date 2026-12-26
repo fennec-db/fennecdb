@@ -578,9 +578,9 @@ impl<'a, 't> Asked<'a, 't> {
             return Err(self.refused(over, op, side, other));
         }
         if self.defines() {
-            for (time, text) in [(side, other), (other, side)] {
-                let of = self.kinds(over, time);
-                let handed = matches!(text, Expr::Param(_)) && self.kinds(over, text) & TEXT != 0;
+            let its = self.kinds(over, other);
+            for (time, of, text, its) in [(side, of, other, its), (other, its, side, of)] {
+                let handed = matches!(text, Expr::Param(_)) && its & TEXT != 0;
                 if !handed || of & TIME == 0 || of & (TEXT | BYTES) != 0 {
                     continue;
                 }
