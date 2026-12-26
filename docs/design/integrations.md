@@ -327,7 +327,7 @@ these, one rule each in every language it touches.
 ### What a later server says
 
 A 1.x server adds members to its answers and values to its strings, and the
-SDK that meets them is 1.0's, in an app nobody builds again (#PR). Each was
+SDK that meets them is 1.0's, in an app nobody builds again (#1024). Each was
 run against a server that says more, and these read it as something else.
 
 - **An object whose `rows` is a list is an answer, whatever stands beside.**
