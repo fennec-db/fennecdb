@@ -2401,6 +2401,13 @@ function listed(texts) {
     ? `"${v.replace(/["\\]/g, '\\$&')}"` : v)).join();
 }
 
+/**
+ * The pieces of one collection's schema a listing has tried, and those left
+ * out that are named, at most (the native core's `TRIES` and `TOLD`).
+ */
+const TRIES = 1000;
+const TOLD = 20;
+
 /** Whether a write here is asked for the server's field `f`: a `required` one, but not one listed with a `default`, which the server fills. */
 const required = (f) => f.required && (f.default ?? null) === null;
 
@@ -2414,12 +2421,19 @@ const required = (f) => f.required && (f.default ?? null) === null;
  * last states one at a time, and a value moved between two collided -- and
  * a unique index over several fields an ordered one.
  *
- * Of a later server's, each piece is kept where `reads` says its line reads
+ * Of a later server's, each piece is kept where `takes` says its line reads
  * with it, the rest told in `left`: what stands in for it is the native
  * core's (`sync/shape.rs`,
- * docs/design/native-and-sync.md#beside-a-later-server).
+ * docs/design/native-and-sync.md#beside-a-later-server), and so are the
+ * pieces asked at most, those of fields declared alike once.
  */
-function schemaDDL(schema, reads = () => true, left = []) {
+function schemaDDL(schema, takes, left = []) {
+  const asked = new Map();
+  const reads = (lines) => {
+    if (!takes) return true;
+    if (!asked.has(lines) && asked.size < TRIES) asked.set(lines, takes(lines));
+    return asked.get(lines) ?? false;
+  };
   // An older server's `@text` may list what no text may write now, written as it acts: a `b`
   // past 1 is 1, and a `prefix` under its `prefix_min` indexes none.
   const settled = (ix) =>
@@ -2432,15 +2446,16 @@ function schemaDDL(schema, reads = () => true, left = []) {
   const two = schema.fields.filter((f) => /^ttl/.test(f.index)).length > 1 && !reads('a timestamp @ttl(1h), b timestamp @ttl(1h)');
   const lines = schema.fields.map((f) => {
     const n = ident(f.name);
-    let line = `${n} ${f.type}`;
+    let line = f.type;
+    const alone = (more) => reads(`a ${line}${more}`);
     const add = (more) => {
-      const read = !(two && more.startsWith('@ttl')) && reads(`${line} ${more}`);
+      const read = !(two && more.startsWith('@ttl')) && alone(` ${more}`);
       if (read) line += ` ${more}`;
       return read;
     };
-    if (!reads(line)) {
+    if (!alone('')) {
       left.push(`the type \`${f.type}\` of \`${n}\`, held as json`);
-      line = `${n} json`;
+      line = 'json';
     }
     if (f.collate && !add(`collate ${f.collate}`)) {
       left.push(`the collation \`${f.collate}\` of \`${n}\``);
@@ -2454,27 +2469,32 @@ function schemaDDL(schema, reads = () => true, left = []) {
       const words = given.split(', ').filter(Boolean);
       const kept = [];
       const lost = [];
-      for (const w of words) (reads(`${line} @${kind}(${[...kept, w].join(', ')})`) ? kept : lost).push(w);
+      for (const w of words) (alone(` @${kind}(${[...kept, w].join(', ')})`) ? kept : lost).push(w);
       const by = words.find((w) => !w.includes('='));
       const made = kind === 'ttl' ? 'sorted' : kept.length ? `${kind}(${kept.join(', ')})` : kind;
       if ((kind === 'hnsw' && lost.includes(by)) || !add(`@${made}`) || kind === 'ttl') left.push(`the index \`${ix}\` of \`${n}\``);
       else left.push(...lost.map((w) => `the setting \`${w}\` of \`${n}\`'s index`));
     }
-    return line;
+    return `${n} ${line}`;
   });
+  // An index over several fields is asked with the indexes before it, and the fields they name.
+  const named = new Map(lines.map((l) => [l.split(' ')[0], l]));
+  const over = [];
   for (const ix of (schema.indexes ?? []).map(indexText)) {
     const line = `@${ix.replace(/^unique\(/, 'sorted(')}`;
-    if (reads([...lines, line].join(', '))) lines.push(line);
+    const beside = () => [...new Set(`${over}${line}`.match(/[\p{L}\p{N}_]+/gu))].flatMap((n) => named.get(n) ?? []);
+    if (!takes || (asked.size < TRIES && reads([...beside(), ...over, line].join(', ')))) over.push(line);
     else left.push(`the index \`${ix}\``);
   }
-  return `create collection if not exists ${ident(schema.name, 'collection')} (${lines.join(', ')})`;
+  return `create collection if not exists ${ident(schema.name, 'collection')} (${[...lines, ...over].join(', ')})`;
 }
 
 /** What of its server's schema (`left`) the collection `c` was made without, in the native core's words; null for nothing. */
 const lacking = (c, left) =>
   left.length
     ? `\`${c}\` is kept without what this client does not read of its server's schema: ` +
-      `${left.join(', ')}; a release of the app with a later client reads it`
+      `${left.slice(0, TOLD).join(', ')}${left.length > TOLD ? `, and ${left.length - TOLD} more` : ''}` +
+      '; a release of the app with a later client reads it'
     : null;
 
 function newKey() {

@@ -4960,7 +4960,7 @@ test('a module made without collations keeps a collection of what it reads, and 
       "`names` is kept without what this client does not read of its server's schema: " +
       'the collation `tr` of `name`, the `nocase` of `name`; a release of the app with a later client reads it';
     assert.deepEqual(told, [said]);
-    assert.equal(db.status()[0].error, said, 'the status says it until the next');
+    assert.equal(db.status()[0].error, said, 'the status says it while it stands');
     await db.from('names').insert({ key: 'c', name: 'Zeynep' });
     assert.deepEqual((await db.from('names').order('key').rows()).map((r) => r.name), ['Ali', 'Çiğdem', 'Zeynep']);
     assert.equal(db.local.schemas().find((x) => x.name === 'names').fields[1].index, 'sorted');
@@ -4968,6 +4968,46 @@ test('a module made without collations keeps a collection of what it reads, and 
     db?.close();
     s.close();
   }
+});
+
+// A listing no client reads much of is a hostile server's or a broken one's:
+// each piece tried in turn, 100 000 indexes held the page's thread four minutes.
+test("a listing's pieces are tried a thousand at most, fields declared alike once, and the rest are left out", opts, async () => {
+  const of = async (fields) => {
+    const local = await Fennec.open(wasm);
+    const run = local.run;
+    let tries = 0;
+    local.run = function (q, ...more) {
+      if (q.startsWith('create collection _sync_reads')) tries++;
+      return run.call(this, q, ...more);
+    };
+    const told = [];
+    const db = await sync({
+      url: 'http://127.0.0.1:1',
+      local,
+      leader: false,
+      shapes: [{ collection: 'tasks', key: 'f0' }],
+      onError: (e) => told.push(e.message),
+      fetch: async (u, init) => (String(u).endsWith('/collections') ? Response.json([{ name: 'tasks', fields }]) : streamOf(init.signal, [])),
+    });
+    try {
+      await until(() => told.length, 'the collection made', 60_000);
+      return [tries, told[0], local.describe().collections.find((c) => c.name === 'tasks').fields];
+    } finally {
+      db.close();
+      local.close();
+    }
+  };
+  const field = (i, more) => ({ name: `f${i}`, type: 'text', index: null, required: false, collate: 'de', ...more });
+  const [once, , alike] = await of(Array.from({ length: 600 }, (_, i) => field(i)));
+  assert.ok(once < 10, `${once} tries for fields declared alike`);
+  assert.equal(alike[599].collate, 'und');
+  // Two tries a field, but for what the first says of them all.
+  const face = (i) => ({ name: `f${i}`, type: 'vector<4>', index: `hnsw(l2, m=16, ef_search=${i + 1}, prune=${i})`, required: false });
+  const [tries, told, made] = await of(Array.from({ length: 600 }, (_, i) => face(i)));
+  assert.equal(tries, 1000);
+  assert.match(told, /schema: the setting `prune=0` of `f0`'s index, .*`prune=19` of `f19`'s index, and 682 more; a release of the app/);
+  assert.deepEqual([9, 497, 599].map((i) => made[i].index.ef_search), [10, 498, 100]);
 });
 
 test('sync opens the full module by default, and the module it is given', { ...opts, skip: skip || (liteWasm ? false : 'no web/fennec-lite.wasm (make wasm-lite)') }, async () => {

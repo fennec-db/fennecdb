@@ -695,9 +695,14 @@ line reads with it:
 The core asks its parser (`fennec_ql::parse_listed`, which holds a create to
 every rule the engine does); the page makes the line in a block put back,
 since a module built without a feature refuses its words only as they run. A
-field's line is asked alone, so a wide collection is read in one pass. What
+field's line is asked alone, under one name for all, so a wide collection is
+read in one pass and fields declared alike in one try; an index over several
+fields is asked beside those it names and the indexes before it. A thousand
+lines of a collection are asked at most (`TRIES`), what is left going as what
+does not read: a listing of 100 000 indexes no client knows held an app's
+thread 50 seconds and a page's 216, each asked beside every line before it. What
 was left out is told once, as the collection is made: each piece as the
-server lists it, and that a release of the app with a later client reads it
+server lists it, the first twenty (`TOLD`) and how many more, and that a release of the app with a later client reads it
 (`onError`; the status's error too, until a listing leaves nothing out,
 `Shape::lacks`: it stayed after the collection was whole again, and went at the
 first stream that dropped while it was not). A server of the replica's

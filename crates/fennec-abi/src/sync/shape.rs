@@ -7,6 +7,8 @@ use fennec_core::error::{Error, Result};
 use fennec_core::json;
 use fennec_core::query::Statement;
 use fennec_core::value::Value;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// A member of a JSON object, by name.
 pub fn member<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
@@ -306,12 +308,45 @@ pub struct Read {
     pub unread: Vec<String>,
 }
 
+/// The pieces of one collection's schema tried against the parser, at most,
+/// alike ones once: a listing with 100 000 indexes no parser knows held the
+/// app's thread 50 seconds. What is left untried goes as what does not read.
+const TRIES: usize = 1000;
+
+/// The pieces left out that are named to the app, at most.
+const TOLD: usize = 20;
+
+/// The lines asked of the parser, and whether each reads ([`TRIES`]).
+#[derive(Default)]
+struct Asked(RefCell<HashMap<String, bool>>);
+
+impl Asked {
+    /// Whether a collection of `lines` reads, `name` before the first.
+    fn reads(&self, name: &str, lines: &str) -> bool {
+        let text = format!("create collection t ({name}{lines})");
+        let mut asked = self.0.borrow_mut();
+        if let Some(&reads) = asked.get(&text) {
+            return reads;
+        }
+        if asked.len() == TRIES {
+            return false;
+        }
+        let reads = fennec_ql::parse_listed(&text).is_ok();
+        asked.insert(text, reads);
+        reads
+    }
+
+    fn done(&self) -> bool {
+        self.0.borrow().len() == TRIES
+    }
+}
+
 /// The collection this library makes of a schema of `GET /collections`.
 ///
 /// An app's replica is upgraded with the app, after its server, and one word
 /// of a listing it did not read stopped every shape's stream and every write
 /// for good. So the listing is read as it is ([`schema_ddl`]), whole, and
-/// only where that is refused a piece at a time ([`ddl`]).
+/// only where that is refused a piece at a time ([`ddl`]), [`TRIES`] of them.
 pub fn read(schema: &Value) -> Result<Read> {
     let text = schema_ddl(schema)?;
     if let Ok(create) = fennec_ql::parse_listed(&text) {
@@ -322,10 +357,12 @@ pub fn read(schema: &Value) -> Result<Read> {
             unread,
         });
     }
-    let reads =
-        |lines: &str| fennec_ql::parse_listed(&format!("create collection t ({lines})")).is_ok();
     let mut unread = Vec::new();
-    let text = ddl(schema, &reads, &mut unread)?;
+    let text = ddl(schema, Some(&Asked::default()), &mut unread)?;
+    if let Some(more @ 1..) = unread.len().checked_sub(TOLD) {
+        unread.truncate(TOLD);
+        unread.push(format!("and {more} more"));
+    }
     Ok(Read {
         create: fennec_ql::parse_listed(&text)?,
         text,
@@ -343,16 +380,17 @@ pub fn read(schema: &Value) -> Result<Read> {
 /// asked for by no write here: its server fills it, and an app written
 /// before the field had its own insert refused by its own replica.
 pub fn schema_ddl(schema: &Value) -> Result<String> {
-    ddl(schema, &|_| true, &mut Vec::new())
+    ddl(schema, None, &mut Vec::new())
 }
 
-/// [`schema_ddl`]'s text, each piece of it kept where `reads` says its line
-/// reads with it, what does not in `unread`: a type is `json` then, which
-/// holds a value as it came, a collation `und`, Unicode's order for every
-/// language, and an index goes by [`index`]. A field's line is asked alone,
-/// so a wide collection's are read in one pass; an index over several fields
-/// beside every line before it.
-fn ddl(schema: &Value, reads: &dyn Fn(&str) -> bool, unread: &mut Vec<String>) -> Result<String> {
+/// [`schema_ddl`]'s text, or, where the parser is `asked`, each piece of it kept
+/// where its line reads with it, what does not in `unread`: a type is `json`
+/// then, which holds a value as it came, a collation `und`, Unicode's order for
+/// every language, and an index goes by [`index`]. A field's line is asked
+/// alone, under one name for all, so a wide collection's are read in one pass
+/// and those declared alike in one try; an index over several fields beside the
+/// lines it needs ([`beside`]).
+fn ddl(schema: &Value, asked: Option<&Asked>, unread: &mut Vec<String>) -> Result<String> {
     let name = match member(schema, "name") {
         Some(Value::Text(n)) => ident(n, "collection")?,
         _ => return Err(Error::Query("a schema with no name".into())),
@@ -366,8 +404,8 @@ fn ddl(schema: &Value, reads: &dyn Fn(&str) -> bool, unread: &mut Vec<String>) -
     let ttl =
         |f: &&Value| matches!(member(f, "index"), Some(Value::Text(ix)) if ix.starts_with("ttl"));
     let two = list("fields").iter().filter(ttl).nth(1).is_some()
-        && !reads("a timestamp @ttl(1h), b timestamp @ttl(1h)");
-    let reads = &|l: &str| !(two && l.contains("@ttl")) && reads(l);
+        && asked.is_some_and(|a| !a.reads("", "a timestamp @ttl(1h), b timestamp @ttl(1h)"));
+    let alone = &|l: &str| asked.is_none_or(|a| !(two && l.contains("@ttl")) && a.reads("a ", l));
     let mut lines: Vec<String> = Vec::new();
     for f in list("fields") {
         let (Some(Value::Text(n)), Some(Value::Text(ty))) = (member(f, "name"), member(f, "type"))
@@ -377,24 +415,24 @@ fn ddl(schema: &Value, reads: &dyn Fn(&str) -> bool, unread: &mut Vec<String>) -
             )));
         };
         let n = ident(n, "field")?;
-        let mut line = format!("{n} {ty}");
-        if !reads(&line) {
+        let mut line = ty.clone();
+        if !alone(&line) {
             unread.push(format!("the type `{ty}` of `{n}`, held as json"));
-            line = format!("{n} json");
+            line = "json".into();
         }
         if let Some(Value::Text(c)) = member(f, "collate") {
-            if !add(&mut line, &format!("collate {c}"), reads) {
+            if !add(&mut line, &format!("collate {c}"), alone) {
                 unread.push(format!("the collation `{c}` of `{n}`"));
-                add(&mut line, "collate und", reads);
+                add(&mut line, "collate und", alone);
             }
         }
         let is = |word: &str| matches!(member(f, word), Some(Value::Bool(true)));
         // The replica's `=` and its indexes compare as the server's.
-        if is("nocase") && !add(&mut line, "nocase", reads) {
+        if is("nocase") && !add(&mut line, "nocase", alone) {
             unread.push(format!("the `nocase` of `{n}`"));
         }
         if is("required") && matches!(member(f, "default"), None | Some(Value::Null)) {
-            add(&mut line, "required", reads);
+            add(&mut line, "required", alone);
         }
         // Its own, and the `@text` beside it: a replica's `match` finds
         // what the server's does.
@@ -404,26 +442,43 @@ fn ddl(schema: &Value, reads: &dyn Fn(&str) -> bool, unread: &mut Vec<String>) -
         {
             let ix = index_text(ix);
             if ix != "null" && ix != "none" {
-                index(&mut line, &n, &ix, reads, unread);
+                index(&mut line, &n, &ix, alone, unread);
             }
         }
-        lines.push(line);
+        lines.push(format!("{n} {line}"));
     }
+    let named: HashMap<&str, &str> = (lines.iter())
+        .filter_map(|l| Some((l.split(' ').next()?, l.as_str())))
+        .collect();
+    let mut over: Vec<String> = Vec::new();
     for ix in list("indexes") {
         let ix = index_text(ix);
-        lines.push(match ix.strip_prefix("unique(") {
+        over.push(match ix.strip_prefix("unique(") {
             Some(keys) => format!("@sorted({keys}"),
             None => format!("@{ix}"),
         });
-        if !reads(&lines.join(", ")) {
-            lines.pop();
+        if asked.is_some_and(|a| a.done() || !a.reads("", &beside(&named, &over))) {
+            over.pop();
             unread.push(format!("the index `{ix}`"));
         }
     }
+    let lines: Vec<&str> = lines.iter().chain(&over).map(String::as_str).collect();
     Ok(format!(
         "create collection if not exists {name} ({})",
         lines.join(", ")
     ))
+}
+
+/// What the last index of `over` several fields is asked with: those before it
+/// and the lines of the fields they name.
+fn beside(named: &HashMap<&str, &str>, over: &[String]) -> String {
+    let over = over.join(", ");
+    let names = over.split(|c: char| c != '_' && !c.is_alphanumeric());
+    let mut lines: Vec<&str> = names.filter_map(|n| named.get(n).copied()).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines.push(&over);
+    lines.join(", ")
 }
 
 /// An index as a server lists it: a text, or a form a later one gives it.
@@ -815,6 +870,33 @@ mod tests {
                 "the index `sorted(a, c desc)`",
             ]
         );
+        // Pieces declared alike are one try, whatever the fields' names; past a
+        // thousand that are not, what is left goes as what does not read, and
+        // the app is told of the first and of how many more.
+        let field = |i: usize, more: &str| {
+            format!(r#"{{"name":"f{i}","type":"text","collate":"de"{more}}}"#)
+        };
+        let alike: Vec<String> = (0..1200).map(|i| field(i, "")).collect();
+        let (text, unread) = made(&alike.join(","), "");
+        assert!(text.ends_with("f1199 text collate und)"), "{text}");
+        assert_eq!(unread.len(), 21);
+        assert_eq!(
+            unread[19..],
+            ["the collation `de` of `f19`", "and 1180 more"]
+        );
+        let face = |i: usize| {
+            format!(
+                r#"{{"name":"f{i}","type":"vector<4>","index":"hnsw(l2, m=16, ef_search={}, prune={i})"}}"#,
+                i + 1
+            )
+        };
+        let apart: Vec<String> = (0..600).map(face).collect();
+        let (text, unread) = made(&apart.join(","), "");
+        assert!(text.contains("ef_search=10), f10 "), "{text}");
+        assert!(text.contains("ef_search=498), f498 "), "{text}");
+        assert!(text.ends_with("ef_search=100))"), "{text}");
+        assert_eq!(unread[0], "the setting `prune=0` of `f0`'s index");
+        assert_eq!(unread.last().unwrap(), "and 682 more");
         // What no text makes of it is refused, in the parser's words.
         let twice = r#"{"name":"t","fields":[{"name":"a","type":"text"},{"name":"a","type":"x"}]}"#;
         let e = read(&json::parse_json(twice).unwrap()).err().unwrap();

@@ -2523,6 +2523,43 @@
       ]
     },
     {
+      "name": "of many pieces left out of a collection the first twenty are named and the rest counted",
+      "covers": "sync.html#later-server: the status's error is a text an app shows, and fields declared alike are asked of the client once",
+      "shapes": [{"collection": "tasks", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "f01", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f02", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f03", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f04", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f05", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f06", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f07", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f08", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f09", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f10", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f11", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f12", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f13", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f14", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f15", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f16", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f17", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f18", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f19", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f20", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f21", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f22", "type": "text", "index": null, "required": false, "collate": "de"},
+            {"name": "f23", "type": "text", "index": null, "required": false, "collate": "de"}],
+           "indexes": ["sorted(f01, f02)", "sorted(f03, f01 desc)", "unique(f04, f03)"]}]},
+        {"do": "start", "expect": {"streams": [{"path": "/tasks/changes"}], "status_error": "`tasks` is kept without what this client does not read of its server's schema: the collation `de` of `f01`, the collation `de` of `f02`, the collation `de` of `f03`, the collation `de` of `f04`, the collation `de` of `f05`, the collation `de` of `f06`, the collation `de` of `f07`, the collation `de` of `f08`, the collation `de` of `f09`, the collation `de` of `f10`, the collation `de` of `f11`, the collation `de` of `f12`, the collation `de` of `f13`, the collation `de` of `f14`, the collation `de` of `f15`, the collation `de` of `f16`, the collation `de` of `f17`, the collation `de` of `f18`, the collation `de` of `f19`, the collation `de` of `f20`, and 3 more; a release of the app with a later client reads it"}},
+        {"do": "seed", "seq": 3, "rows": [{"f01": "zebra", "f23": "äpfel", "id": 1, "key": "a"}, {"f01": "ast", "f23": "zug", "id": 2, "key": "b"}], "expect": {
+          "reads": {"get tasks order f23 select id": [{"id": 1}, {"id": 2}]}, "ready": true}}
+      ]
+    },
+    {
       "name": "a required field the server gives a default is asked of no insert here",
       "covers": "compatibility.html, a replica of one release syncs with a server of another: an app written before the field inserts as it did, its replica not refusing what the server fills itself; a field with no default is asked for as before",
       "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
