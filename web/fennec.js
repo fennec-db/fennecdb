@@ -2806,6 +2806,8 @@ export class FennecSync {
   #schemaBusy = false;
   #schemaAttempt = 0;
   #schemaWaiting = false;
+  /** The next hello of a tab that waits for its leader's rows (`#hello`). */
+  #asks = null;
   /** Writes left from before go before the streams open, so what they bring holds them. */
   #flushing = false;
   #offline = false;
@@ -3739,8 +3741,8 @@ export class FennecSync {
     this.#schemaBusy = false;
     if (this.#closed) return;
     this.#news(news);
-    // A tab that follows can hold its rows now (`#onRelay`).
-    if (!this.#leader && !this.#allSeeded) this.#chan?.postMessage({ t: 'hello' });
+    // A tab that follows can hold its rows now.
+    this.#hello();
     this.#kick();
   }
 
@@ -4623,9 +4625,7 @@ export class FennecSync {
       this.#onRelay(e.data).catch((err) => this.#told(err));
     };
     // Ask an existing leader for a seed, so we can work without waiting
-    // for our turn at the lock. **Repeated**, because the leader may be
-    // downloading its own seed at that moment; it ignores the request then,
-    // and a one-shot hello would go unanswered forever.
+    // for our turn at the lock.
     this.#hello();
     this.#kick();
     // Granted to an election this tab has left since, the lock is let go.
@@ -4685,8 +4685,8 @@ export class FennecSync {
     const leading = this.#leader;
     if (!leading) this.#follow();
     this.#elect(leading);
-    // Asked of a tab elected there, which says so (`leader`, `unkept`).
-    if (leading) this.#chan?.postMessage({ t: 'hello' });
+    // Asked of a tab elected there, which says so (`leader`, `unkept`), and for no rows.
+    if (leading) this.#chan?.postMessage({ t: 'hello', c: [] });
   }
 
   /**
@@ -4858,12 +4858,21 @@ export class FennecSync {
     this.#persistSoon();
   }
 
-  /** Repeats the hello until the leader is seeded. */
+  /**
+   * Asks the leader for the rows of the shapes this tab has a collection for
+   * and none of, `c`, again every 400 ms until they came: the leader may be
+   * downloading them. Nothing while there is none such: `#schemas` asks once
+   * it has made one. A tab with a collection it could not make had the leader
+   * post every shape's rows to every tab each time, for as long as it was open.
+   */
   #hello() {
-    if (this.#closed || this.#leader || this.#allSeeded) return;
-    this.#chan?.postMessage({ t: 'hello' });
-    const t = setTimeout(() => this.#hello(), 400);
-    t.unref?.();
+    clearTimeout(this.#asks);
+    if (this.#closed || this.#leader) return;
+    const c = [...this.#shapes.values()].filter((s) => s.made && (!s.seeded || s.fresh)).map((s) => s.collection);
+    if (!c.length) return;
+    this.#chan?.postMessage({ t: 'hello', c });
+    this.#asks = setTimeout(() => this.#hello(), 400);
+    this.#asks.unref?.();
   }
 
   /** Opens `s`'s stream, unless one is open or waits to be, or its collection is to be made first. */
@@ -5059,9 +5068,10 @@ export class FennecSync {
         // temporary id is this replica's alone.
         // In parts as a stream's seed comes, read in this task so they are
         // one moment; then the parts of a seed it is being sent, which the
-        // new tab takes the rest of as they come.
+        // new tab takes the rest of as they come. Of the shapes it names:
+        // a tab of an earlier release names none, and gets them all.
         for (const s of this.#shapes.values()) {
-          if (!s.seeded) continue;
+          if (!s.seeded || (msg.c && !msg.c.includes(s.collection))) continue;
           const get = `get ${s.collection} where id > $1 and id < $2 limit $3`;
           for (let part = 0, after = -1; ; part++) {
             const rows = this.#local.run(get, [after, TEMP_BASE, HELLO_ROWS]).rows ?? [];
@@ -5100,9 +5110,9 @@ export class FennecSync {
       await this.#remake(s, msg.s, news, true);
       return this.#news(news);
     }
-    // The leader's rows come before the tab's own `GET /collections` does:
-    // with no collection to land in, they told `onError` "not found" in every
-    // second tab. It asks again once it has made it (`#schemas`).
+    // The leader's rows, sent for another tab, come before the tab's own
+    // `GET /collections` does: with no collection to land in, they told
+    // `onError` "not found". It asks once it has made it (`#schemas`).
     if (!s.made) return;
     if (msg.t === 'seed') await this.#seedPart(s, msg.data, true);
     // An incremental diff cannot be applied to an unseeded copy: we would
