@@ -1590,6 +1590,29 @@ asked first, where the page's doubles. Filled to 10 MB, or to where they were
 refused, with sentences, names, words of their own, prefixes, Chinese and long
 texts, each was searched, opened again and searched.
 
+*And read by each of its keys.* An opening builds no index of keys either, nor does
+a `put` after it, so an object asleep between its writes counted them as nothing:
+with two `@hash` fields and a `@sorted` one it took 565 000 rows, each answered 200,
+where one awake was refused at 229 000, and from then on every `get`, `set` and `del`
+by a key was a 507, opened again or compacted. The same ask counts them
+(`Collection::unread_keys`): a table's places and 64 bytes a row, an ordered index's
+entries, and the texts among the keys; and beside them what the largest makes on its
+way and 16 bytes a row for the pieces an opening leaves, built or not, since the next
+opening builds them again. An ordered index reads its rows one at a time here
+(`sorted_of`) and a table is made whole (`hash_of`), where the list of every row's
+value, 40 bytes a row in one piece, and the halves a table doubled through had no
+room beside two tables that did. Asleep or awake, that table is refused at 229 000
+rows now. By script seventeen schemas were filled at 24, 32, 40 and 64 MiB, awake and
+opened again every few writes, to the last row there was room for, and read just
+opened by each index in either order. Short of the end the ask builds nothing: over
+8.8 MB of rows under four indexes the first insert after an opening took 33 ms, its
+`@unique` table's, where it had taken 45, and those after it 23 us and 22 before.
+
+A `@unique` table is built by the first write that asks it for a clash, and now
+before the write asks for room (`room::uniques`): full to its last place near the
+memory's end, it doubled at the first key and stopped the module at the same `put`
+after each opening.
+
 A read met the end more often than a write. Each block that adds asks before it
 grows, while a read held what it made of its rows unasked: 65 798 orders, each
 with its shop's 1 000 items, copied the items for every order until the module
@@ -1652,12 +1675,14 @@ again by the next search (`Collection::texts_whole`).
 
 - *A body of some 9 MB*, a text, a row or a million numbers, read at 35 MiB of
   64: past the 1 MB an object reads (`body`), so no caller of one can send it.
+- *An `@inverted` field whose dimensions are nearly all one row's alone*, at the
+  memory's end: each has a list of its own, and the list of them doubles unasked.
 
 A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 291 187 bytes, 564 404 as gzip and 468 456 as brotli,
+*What it weighs.* 1 294 518 bytes, 565 547 as gzip and 469 500 as brotli,
 against 905 705, 377 169 and 311 156 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its
@@ -1989,7 +2014,7 @@ fifties for four days, were 31.5 MB of rows which 64 MiB refused at every
 opening: every request answered 500 for good, a `del` and a `drop` among them.
 The rule holds for that one now, which opens in 56 MiB, but it is measured and
 not proven, and a database may come larger than its memory by other ways: a
-class's `memory` lowered, a copy taken in. So one refused is opened in 112 MiB
+class's `memory` lowered. So one refused is opened in 112 MiB
 (`#restored`, `ROOM`) and there compacted, stored and opened again. The module is
 told both (`fennec_bound`): a write is held to the memory the database is to open
 in, a read and a compact to the one it is in. Told its own alone, the module
@@ -2002,10 +2027,17 @@ An event has 30 s of CPU, and a compact cut off would be begun again by every
 request. What each linking takes is reckoned first, 0.7 ms a vector of 128
 dimensions as measured there; past 20 s of it (`SPEND`) the image is stored
 with its graphs, which the next opening then need not link, the request is
-answered from the larger memory and the alarm compacts. A row in a table of its
+answered from the larger memory and the alarm compacts. An alarm that woke the object
+opened it twice in its own event, so it compacts in the next, set for at once
+(`#maintained`). A row in a table of its
 own (`fennec:short`) holds how many bytes were refused, so the next opening does
-not try the small memory again, and whether a compact of them was begun, so none
-is begun twice; other bytes are tried anew. What is alive may be more than the
+not try the small memory again, and how often a compact of them was begun and when:
+cut off -- by its time, a deploy, a neighbour -- it is begun again an hour after the
+last, by the alarm or an opening, four times in all (`TRIES`, `PAUSE`); other bytes
+are tried anew. Begun once for good, a database of 16.9 MB that compacts to 6.6 took
+no more writes. The net sets its alarm through the library's record of it
+(`alarmBy`) and asks what is due once it is done: set over it, the alarm for rows
+past their `@ttl` was lost until the next request. What is alive may be more than the
 memory holds: the object goes on in the larger one, its writes refused by the
 module's bound and what takes away landing, and opens in its own again once
 enough is gone. On an M1 beside other work the first took 11 s of CPU, the 18 000

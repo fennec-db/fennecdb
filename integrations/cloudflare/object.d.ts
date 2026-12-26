@@ -6,7 +6,7 @@ export type { Claims, FrontOptions, ObjectStub } from './front.js';
 
 /** What a `FennecObject` holds its database to; one set to `undefined` is no limit. */
 export interface Limits {
-  /** The bytes the module's memory may grow to: 64 MiB, and 20 at least. The objects of an isolate share 128 MB, and are all reset past it. */
+  /** The bytes the module's memory may grow to: 64 MiB, and 24 at least. The objects of an isolate share 128 MB, and are all reset past it. */
   memory?: number;
   /** The bytes of the live records, past which a write that adds is a 507 while a delete, a drop and a read go on: 10 000 000. */
   data?: number;

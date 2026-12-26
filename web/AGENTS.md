@@ -80,7 +80,7 @@ request never delivered by its words alone (`UNDELIVERED`), never by
 after that (`#retire`). A database its memory refuses is opened in a larger one
 (`ROOM`), held to its own, compacted and opened again, or read from there
 (`#restored`); what is tried is marked first (`setShort`), so an event cut off
-does not try it again on the same bytes. What an object does not do is refused in words, every
+does not try it again on the same bytes for an hour. What an object does not do is refused in words, every
 `Fennec-*` and conditional header among it. A change here runs
 `object.test.js` by seed (`SEEDS=200`) and beside a `fennec-server` (*every
 status, body and header*), and `object.worker.test.js`.

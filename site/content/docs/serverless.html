@@ -180,7 +180,7 @@ binding.</p>
 <table>
 <thead><tr><th><code>limits</code></th><th class="n">unless set</th><th>past it</th></tr></thead>
 <tbody>
-<tr><td><code>memory</code>, the module's, 24 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and its text can be searched; reads and deletes go on. One that does not open in it all the same is compacted in a larger one</td></tr>
+<tr><td><code>memory</code>, the module's, 24 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and is read by each of its indexes; reads and deletes go on. One that does not open in it all the same is compacted in a larger one</td></tr>
 <tr><td><code>data</code>, the live records; a collection counts 1 KiB and 128 bytes a field, a named statement 1 KiB and its text five times</td><td class="n">10 000 000 bytes</td><td>a write that adds is a 507; reads, deletes and drops go on</td></tr>
 <tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it, half the token's own and half its users', one user a tenth of theirs</td><td class="n">2 500 000 bytes: some 15 600 the token's, 9 300 its users', 1 000 one user's</td><td>a write under a key is a 507 for whoever is past their share; without a key it is made</td></tr>
 <tr><td><code>answer</code></td><td class="n">1 000 000 bytes</td><td>413</td></tr>
@@ -235,13 +235,15 @@ what keeps one tenant's writes from ending another's requests.</p>
 
 <p>A write is refused before what is stored outgrows <code>memory</code>. A
 database can still come to its object larger: a class whose
-<code>memory</code> was lowered, a copy taken in, a shape the count is short of.
+<code>memory</code> was lowered, a shape the count is short of.
 The object then opens it in 112 MiB, compacts it, stores the image and opens that in its own memory again; past some
-20 s of linking it answers first and leaves the compact to its alarm. Where
+20 s of linking it answers first and leaves the compact to its alarm, and one cut
+off half way is begun again an hour later, four times at most. Where
 what is alive is more than <code>memory</code> holds, it goes on in the larger
 one: reads, deletes and drops are answered, and a write that adds is a 507
 until enough is deleted. Each is one line in the Worker's log, with the
-sizes.</p>
+sizes. A copy <code>takeFrom</code> has no room to load is refused, and
+nothing of it stored.</p>
 </details>
 
 <details class="deep"><summary>A method of its own, and the Worker by itself</summary>

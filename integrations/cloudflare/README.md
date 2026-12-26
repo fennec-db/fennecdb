@@ -223,7 +223,7 @@ Durable Object's binding is asked for no token: `front` is the door.
 
 | `limits` | unless set | past it |
 | --- | ---: | --- |
-| `memory` | 64 MiB | what the module's memory may grow to, 24 MiB at least: a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and its text can be searched; reads and deletes go on. One that does not open in it all the same [is compacted in a larger one](#a-database-its-memory-no-longer-opens) |
+| `memory` | 64 MiB | what the module's memory may grow to, 24 MiB at least: a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and is read by each of its indexes; reads and deletes go on. One that does not open in it all the same [is compacted in a larger one](#a-database-its-memory-no-longer-opens) |
 | `data` | 10 000 000 bytes of live records, a collection counted 1 KiB and 128 bytes a field, a statement 1 KiB and its text five times | a write that adds is a 507; reads, deletes and drops go on |
 | a quarter of `data`, beside it | 2 500 000 bytes of `Idempotency-Key`s, each kept a day with its answer: half the token's own, some 15 600, half its users', some 9 300, of which one user has a tenth, some 1 000 | a write under a key is a 507 for whoever is past their share; without a key it is made |
 | `answer` | 1 000 000 bytes | 413 |
@@ -245,14 +245,16 @@ examined were 0.3 to 0.6 s of CPU on an M1, by the filter.
 
 A write is refused before what is stored outgrows `memory`, so this is for a
 database that came to its object larger: a class whose `memory` was lowered, a
-copy taken in, a shape the count is short of. The object then opens it in 112
+shape the count is short of. The object then opens it in 112
 MiB, held to `memory` as before, compacts it, stores the image and opens that in
 its own memory again. Past some 20 s of linking, two thirds of what an event may take,
-it answers from the larger memory and leaves the compact to its alarm. What is
+it answers from the larger memory and leaves the compact to its alarm. One cut off
+half way is begun again an hour later, four times at most. What is
 alive may be more than `memory` holds: the object then goes on in the larger
 one, where reads, deletes and drops are answered and a write that adds is a
 507, until enough is deleted. Each is one line in the Worker's log, with the
-sizes.
+sizes. A copy `takeFrom` has no room to load is refused and nothing of it
+stored: it needs a class with more `memory`.
 
 The memory is the isolate's, which other objects of the class may share, so a
 line of it in the log says to delete, or to give the class a larger `memory`.
