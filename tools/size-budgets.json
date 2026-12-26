@@ -334,7 +334,7 @@
       "fennecdb_flutter.tar.gz": {
         "of": "pub.dev's fennecdb_flutter, each platform's library inside once; CI's at 7477c513",
         "measured": 13809812,
-        "ceiling": 14900000,
+        "ceiling": 15400000,
         "held": "tools/flutter_archive_check.py's LIMIT_PACKED"
       }
     }

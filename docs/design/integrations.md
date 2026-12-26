@@ -3539,7 +3539,13 @@ On 22 December main's was 14 132 389 bytes and 26 350 453. The bound on what a
 statement makes over its rows (#996) and a row charged by its weight (#997)
 grew each library by about 100 KB, two thirds of it the second's
 ([quotas.md](quotas.md#a-rows-weight)): 14 694 916 and 27 362 345, and the
-ceilings are 14.9 MB and 27.7 MB, that and about 1% room.
+ceilings rose to 14.9 MB and 27.7 MB, that and about 1% room.
+
+What 1.0 refuses of a statement, a parameter and an option (#1019, #1021,
+#1023) grew each library by some 3.5%: 15 232 557 and 28 342 413 on
+26 December. The job that measures it needs a Mac runner and is not among the
+required ones, so the archive stood past its ceilings through three pull
+requests. They are 15.4 MB and 28.7 MB now.
 
 macOS takes a dylib, the owner's choice over a framework: a framework
 without versions is iOS's layout, which code signing on macOS refuses.
