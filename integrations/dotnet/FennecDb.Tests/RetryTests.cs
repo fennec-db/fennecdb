@@ -343,19 +343,22 @@ public sealed class RetryTests
         Assert.Equal([2L, 3L], events.Skip(1).Take(2).Select(e => e.Seq));
     }
 
-    // A subscription's head is bounded by the Timeout, its body for as long as it is read.
+    // A subscription's head is bounded by the Timeout, its body for as long as it is read. Two
+    // clients: the one whose head is held may be given up at once, while the other's head has seconds
+    // to come in, which 300 ms were not on a machine at work, and its first event comes after them.
     [Fact]
     public async Task ASubscriptionsTimeoutIsItsHeadAlone()
     {
         using var stub = new Stub(n => n == 1
             ? new(Hold: true)
-            : new(Headers: ["Content-Type: text/event-stream"], GapMs: 900,
+            : new(Headers: ["Content-Type: text/event-stream"], GapMs: 3500,
                 Pieces: [": hi\n\n", "event: seed\ndata: {\"seq\":1,\"rows\":[]}\n\n"]));
-        using var db = new FennecClient(stub.Url, new() { Timeout = TimeSpan.FromMilliseconds(300) });
+        using var held = new FennecClient(stub.Url, new() { Timeout = TimeSpan.FromMilliseconds(300) });
         await Assert.ThrowsAsync<TaskCanceledException>(async () =>
         {
-            await foreach (var _ in db.SubscribeAsync("docs")) break;
+            await foreach (var _ in held.SubscribeAsync("docs")) break;
         });
+        using var db = new FennecClient(stub.Url, new() { Timeout = TimeSpan.FromSeconds(3) });
         await foreach (var ev in db.SubscribeAsync("docs"))
         {
             Assert.Equal("seed", ev.Type);
