@@ -674,17 +674,23 @@ impl Value {
         // Natively the standard library's sort. The browser module puts
         // each member where a binary search finds its place: a copy of the
         // sort for these pairs, or a merge of our own, was 4.1 and 1.2 KB of
-        // it, and an object's members are a handful, mostly in order.
-        #[cfg(not(target_arch = "wasm32"))]
+        // it, and an object's members are a handful, mostly in order. A
+        // Durable Object's sorts them: whoever may call a statement sends an
+        // argument, and 900 KB of members in the other order took it 2.2 s.
+        // In place: beside them, their spare could pass the module's reserve.
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         {
             let mut members = members;
+            #[cfg(not(target_arch = "wasm32"))]
             members.sort_by(|a, b| a.0.cmp(&b.0));
+            #[cfg(target_arch = "wasm32")]
+            members.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             if let Some(w) = members.windows(2).find(|w| w[0].0 == w[1].0) {
                 return Err(twice(&w[0].0));
             }
             Ok(Value::Object(members))
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
         {
             let mut out: Vec<(String, Value)> = Vec::with_capacity(members.len());
             for m in members {

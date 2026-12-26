@@ -116,8 +116,12 @@ pub const MAX_LOOSE_CHARS: usize = 255;
 
 /// The distinct words of a query read loosely that each word of it is
 /// looked for among by a walk of them, a few nanoseconds; past them by its
-/// hash ([`TextIndex::loose_read`]).
-#[cfg(all(feature = "text", not(target_arch = "wasm32")))]
+/// hash ([`TextIndex::loose_read`]) -- but in a page's module, whose queries
+/// are its own user's.
+#[cfg(all(
+    feature = "text",
+    any(not(target_arch = "wasm32"), feature = "statements")
+))]
 const THROUGH: usize = 32;
 
 /// What a word found near a query's word counts for, by its distance: one
@@ -1277,8 +1281,10 @@ impl TextIndex {
         // A prefix of an index of them is no word.
         let mut words: Vec<(String, String, u32)> = Vec::new();
         // Where each stands in `words`, once those are too many to look
-        // through at each word the query holds.
-        #[cfg(not(target_arch = "wasm32"))]
+        // through at each word the query holds. A Durable Object's module
+        // keeps it too: 50 000 words, which a call's budget lets a caller
+        // send, were 2.5 s of it.
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         let mut at: Map<String, u32> = Map::default();
         let mut last = 0;
         self.read_words(query, reads, &mut |t, fold| {
@@ -1292,9 +1298,9 @@ impl TextIndex {
                     w.1 == t
                 })
             };
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
             let found = through(&words);
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             let found = match words.len() > THROUGH {
                 false => through(&words),
                 true => {
@@ -1312,7 +1318,7 @@ impl TextIndex {
                     i
                 }
                 None => {
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                     if !at.is_empty() {
                         at.insert(t.to_string(), words.len() as u32);
                     }

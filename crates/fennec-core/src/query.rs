@@ -4448,16 +4448,18 @@ fn picks_by_rows(list: &[Column], order: &[Sort]) -> Result<()> {
 /// those before it, a list of 100 000 aggregates took 11 s to read and as
 /// long again to run, so past [`FEW_NAMES`] natively they are looked up; a
 /// shorter list is looked through, holding nothing, and so is every one in
-/// the browser module, whose statements are its page's.
+/// the browser module, whose statements are its page's. A Durable Object's
+/// looks them up: a body is anyone's, and 900 KB of it, 82 500 names no request
+/// has, was read for 4.9 s and refused after.
 #[derive(Default)]
 pub(crate) struct Met<'a> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     many: Option<crate::maps::Map<&'a str, usize>>,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
     many: std::marker::PhantomData<&'a str>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 const FEW_NAMES: usize = 32;
 
 impl<'a> Met<'a> {
@@ -4471,7 +4473,7 @@ impl<'a> Met<'a> {
         name: impl Fn(&'a T) -> &'a str,
     ) -> bool {
         let this = name(&list[i]);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         if i >= FEW_NAMES {
             return self.known(this, i, &mut list[..i].iter().map(name));
         }
@@ -4480,7 +4482,7 @@ impl<'a> Met<'a> {
 
     /// Whether `this` is one of the names looked up, `before` it the first
     /// time; one of them from now on.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     #[inline(never)]
     fn known(
         &mut self,

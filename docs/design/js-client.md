@@ -1508,6 +1508,20 @@ them, as a server's do by keys of their own: 19 ms. It is 1 240 bytes; a row by 
 key takes 5.2 us where it took 5.0, one written 10.8 where 10.5, 1 000 groups of
 20 000 rows 9% more, and the index of as many keys is built in 5.8 ms, not 5.4.
 
+*A body is read in the time its length says.* An object reads up to 1 MB of any
+verified caller's before it asks anything of it, and answers nobody else
+meanwhile. What a page's module does name by name, its user's being a handful, is
+done here as natively: an argument's members are sorted (`Value::object`), and the
+names of a body (`query::Met`) and the words of a search read by `prefix` or
+`fuzzy` (`TextIndex::loose_read`) looked up. 82 500 members in the other order,
+900 KB, took 2.2 s, as many names no request has 4.9 s, and 50 000 words, which a
+call's budget lets through, 2.5 s; 9, 12 and 31 ms now, for 7 046 bytes.
+
+What stays a page's is speed alone: a `@hash` value's ids are one list here
+(`Bucket`), where a server cuts them into runs, so 45 000 of the 50 000 rows of one
+key are deleted in 0.2 s, 16 ms without the index, and twice the rows take four
+times as long.
+
 *Claims.* With `claims` -- of a token its host has verified -- a body is one
 `call <name> $1`, or `call <name>`, and runs with them; anything else is a 403,
 a `/batch` too. It is judged on the statement the parser read, never on the

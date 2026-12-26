@@ -1754,6 +1754,8 @@ fn document(
     // asked as it is sorted (`Value::object`). Each beside every one before
     // it, a body of 100 000 keys, 1 MB of them, held a server's thread for
     // 47 s.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    crate::engine::read_on()?;
     let mut met = crate::query::Met::default();
     for (n, (k, _)) in out.iter().enumerate() {
         if met.again(&out, n, |(k, _)| k) {

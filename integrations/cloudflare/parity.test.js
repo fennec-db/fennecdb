@@ -1151,6 +1151,70 @@ describe('a caller with claims', { skip }, () => {
   });
 });
 
+// Any caller whose token is good sends a body, and it is read before anything
+// is asked of it: names in the worst order, or that no request has, are read
+// in the time those in order are. Put where a search finds its place, or
+// looked for among those before it, 82 500 of them took a module 2.2 s and 4.9,
+// and 50 000 words of a search read by `prefix` 2.5.
+test('a body of many names or words is read in the time its length says', { skip }, async () => {
+  const p = await pair({ policy: 'keep  call\n', extra: ['--jwt-require-exp', 'off'] });
+  const claims = { sub: 'ann' };
+  const asAnn = { claims, token: minted(claims) };
+  const names = Array.from({ length: 108_000 }, (_, i) => `"${i.toString(36).padStart(4, '0')}":1`);
+  const other = [...names].reverse().join(',');
+  const body = (params, more = '') => `{"query":"call keep $1","params":[${params}]${more}}`;
+  const schema = [
+    'create collection t (owner text @hash, j json)',
+    'create statement keep($j json) claims (sub text) as insert t {owner: $jwt.sub, j: $j} returning id',
+    'create collection s (w text @text)',
+    'insert s [{w: "some words"}, {w: "words of 0001"}]',
+  ];
+  // Timed in a module of its own, which writes what it is sent: the least of
+  // three, so that what the machine does beside is in neither.
+  const timed = await Fennec.open(wasm, { memory: 64 << 20 });
+  for (const s of schema) timed.run(s);
+  const took = (sent, opts = { claims }) => Math.min(...Array.from({ length: 3 }, () => {
+    const from = performance.now();
+    timed.request('query', sent, opts);
+    return performance.now() - from;
+  }));
+  try {
+    for (const s of schema) await p.q(s);
+    const inOrder = body(`{"j":{${names.join(',')}}}`);
+    assert.equal((await p.ask('query', inOrder, asAnn)).status, 200);
+    const long = 10 * took(inOrder) + 2_000;
+    for (const [sent, status] of [
+      [body(`{"j":{${other}}}`), 200],
+      [body(`{${other}}`), 400],
+      [body('{"j":1}', `,${names.join(',')}`), 400],
+      [body('{"j":1}', `,${other}`), 400],
+      // One given twice is refused by its name, the first met again.
+      [body(`{"j":{${other},"0007":2,"0003":2}}`), 400],
+      [body('{"j":1}', `,${names.join(',')},"0007":2,"0003":2`), 400],
+    ]) {
+      const a = await p.ask('query', sent, asAnn);
+      assert.equal(a.status, status, a.text);
+      const ms = took(sent);
+      assert.ok(ms < long, `${sent.slice(0, 60)}..${sent.slice(-20)}: ${Math.round(ms)} ms, where ten times those in order and two seconds are ${Math.round(long)}`);
+    }
+    for (const params of ['{"j":{"b":1,"b":2,"a":1,"a":2}}', '{"j":1,"j":2}', '{"j":{"é":1,"e":1,"é":2}}']) {
+      assert.equal((await p.ask('query', body(params), asAnn)).status, 400, params);
+    }
+    assert.equal((await p.q('get t where owner = "ann" count')).text, '[{"count":2}]');
+    // By the database's own token, whose text no budget cuts short.
+    const words = Array.from({ length: 80_000 }, (_, i) => i.toString(36).padStart(4, '0')).join(' ');
+    const search = (how) => JSON.stringify({ query: `get s select id match w $1 ${how} order id limit 5`, params: [words] });
+    const most = 10 * took(search(''), {}) + 2_000;
+    for (const how of ['', 'prefix', 'fuzzy', 'fuzzy prefix']) {
+      assert.equal((await p.ask('query', search(how))).text, '[{"id":2}]', how);
+      const ms = took(search(how), {});
+      assert.ok(ms < most, `match ... ${how}: ${Math.round(ms)} ms, where ten times a plain one and two seconds are ${Math.round(most)}`);
+    }
+  } finally {
+    p.stop();
+  }
+});
+
 // A user who may write rows writes their keys. Under a hash everybody knows
 // (`Fx`, maps.rs) these are one, and each is told from every other in turn:
 // 50 000 took the first read after an opening 14 s, where others take 24 ms.
