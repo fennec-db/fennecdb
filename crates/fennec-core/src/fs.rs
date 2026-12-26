@@ -457,8 +457,7 @@ pub fn remove_left(side: &Path) -> Option<Swept> {
     if meta.is_dir() {
         return None;
     }
-    let kept =
-        !meta.file_type().is_symlink() && std::fs::symlink_metadata(beside(side, "lock")).is_ok();
+    let kept = is_a_database(side, &meta);
     if !kept {
         // As large as the database: let go of in steps where the open runs
         // beside others on the disk, a node's tenant opened while the rest
@@ -469,6 +468,30 @@ pub fn remove_left(side: &Path) -> Option<Swept> {
         path: side.to_path_buf(),
         bytes: meta.len(),
         kept,
+        taken: false,
+    })
+}
+
+/// Whether what `side`'s `lstat`, `meta`, found there is a database a user
+/// named so: no directory, no link, and a lock file beside it
+/// ([`remove_left`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn is_a_database(side: &Path, meta: &std::fs::Metadata) -> bool {
+    let of_its_own = !meta.is_dir() && !meta.file_type().is_symlink();
+    of_its_own && std::fs::symlink_metadata(beside(side, "lock")).is_ok()
+}
+
+/// What [`remove_left`] would keep at `side`, nothing removed, so that no
+/// lock need be held to ask: `None` where nothing is there, or what a
+/// removal under the lock would take -- a crash's leftover, or the file of a
+/// writer at work under it now.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn would_keep(side: &Path) -> Option<Swept> {
+    let meta = std::fs::symlink_metadata(side).ok()?;
+    is_a_database(side, &meta).then(|| Swept {
+        path: side.to_path_buf(),
+        bytes: meta.len(),
+        kept: true,
         taken: false,
     })
 }

@@ -355,9 +355,8 @@ impl Expr {
         r
     }
 
-    /// The aggregate it calls at its top, if it is one -- `count`, `sum`,
-    /// `avg`, `min`, `max`, `first` or `last` -- by the lowercased name the
-    /// parser gives every call.
+    /// The aggregate it calls at its top, if it is one ([`AGGREGATES`]), by
+    /// the lowercased name the parser gives every call.
     pub fn aggregate_name(&self) -> Option<&str> {
         match self {
             Expr::Call(name, _) if AGGREGATES.contains(&name.as_str()) => Some(name),
@@ -2411,6 +2410,8 @@ pub const PLAN_COLUMN: &str = "plan";
 /// The aggregates a select list may call, as the parser lowercases them.
 /// `count(*)` is a call with no argument, `count(distinct f)` one whose
 /// argument is a call of `distinct`, and `first(px by at)` one of two.
+/// Each SDK's builder holds these names too, to tell a list that folds its
+/// rows: `web/fennec.test.js` reads them here and fails for one they lack.
 pub const AGGREGATES: [&str; 10] = [
     "count",
     "sum",

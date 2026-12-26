@@ -3857,6 +3857,28 @@ test('the builder makes what integrations/builder-golden.json says, case by case
   }
 });
 
+// The builder tells a list that folds its rows by the names of the engine's
+// aggregates: over one it lacked, `first()` asked for `limit 1`, which picks the
+// rows folded, and `approx_count_distinct(user)` answered 1 of any number. The
+// names are read where the engine has them, and each has its golden case,
+// which every SDK's own test reads.
+test('first() asks for the one row of each aggregate the engine has, as it is', async () => {
+  const src = await readFile(new URL('../crates/fennec-core/src/query.rs', import.meta.url), 'utf8');
+  const [, count, list] = src.match(/pub const AGGREGATES: \[&str; (\d+)\] = \[([^\]]*)\];/) ?? [];
+  const names = [...(list ?? '').matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  assert.ok(names.length >= 10, `${names.length} aggregates read off query.rs`);
+  assert.equal(names.length, Number(count));
+  const { GOLDEN } = await import('./golden.mjs');
+  const firsts = JSON.parse(await readFile(GOLDEN, 'utf8')).filter((k) => k.steps.at(-1).op === 'first');
+  for (const name of names) {
+    let sent;
+    await from('visits').select(expr(`${name}(seen)`)).bind((sql) => ((sent = sql), { rows: [] })).first();
+    assert.equal(sent, `get visits select ${name}(seen)`, `${name}: AGGREGATE_CALL in web/builder.js lacks it`);
+    const text = `get visits select ${name}(seen) as of_all`;
+    assert.ok(firsts.some((k) => k.text === text), `${name}: web/golden.mjs has no \`first\` over it`);
+  }
+});
+
 test('a field called t is a field, not a condition node', () => {
   assert.deepEqual(q().where({ t: 'or' }).toFennecQL(), ['get articles where t = $1', ['or']]);
   assert.deepEqual(q().where(or({ t: 'not' }, { u: 1 })).toFennecQL(), [

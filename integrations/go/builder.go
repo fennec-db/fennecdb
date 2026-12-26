@@ -223,8 +223,12 @@ func column(name string) (string, bool, error) {
 	return p, false, err
 }
 
-// aggregateCalls is what makes an expression an aggregate's: a call of one.
-var aggregateCalls = []string{"count", "sum", "avg", "min", "max", "first", "last"}
+// aggregateCalls is what makes an expression an aggregate's: a call of one,
+// any the engine has.
+var aggregateCalls = []string{
+	"count", "sum", "avg", "min", "max", "first", "last",
+	"approx_count_distinct", "hll_accumulate", "hll_combine",
+}
 
 // callsAggregate is the JS builder's /\b(count|sum|...)\s*\(/i: a name
 // after no ASCII word character, spaces, then a parenthesis.
@@ -943,8 +947,8 @@ func render(c *node, b *binder, parent string) (string, error) {
 	text := ended(out.String())
 	// Beside another condition it is one of its own: an or in it, bare,
 	// took the rows the other had left out -- `del docs where owner = $1 and
-	// x = $2 or x = $3` was every owner's -- and a clause in it is refused
-	// where the parenthesis closes.
+	// x = $2 or x = $3` took anybody's whose x is $3 -- and a clause in it is
+	// refused where the parenthesis closes.
 	if parent != "" {
 		return "(" + text + ")", nil
 	}

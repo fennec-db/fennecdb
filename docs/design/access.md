@@ -870,16 +870,17 @@ once, where the `where` holds them all, else the `or` of the rules granting
 the field, since whether the one admits a row the other shows is no answer of
 this token's. The `where` alone did not hold it there. Its term over a field
 the row does not show is `(showing_f and term)`, false of the row, and so true
-of it under the rule's own `not`: beside `pay read(name, level)` and `pay read
-where level <= 5 and dept not in ("board")`, `select max(amount)` with that
-`where` answered the board's, an `order` named its row and a `set` copied its
-department into a note the token reads, and where a rule filters by a field
-another grants so did 0.2.0 and 1.0.0-rc.1. Two more went the same way, each
-in 0.2.0 too: a term that fails, written ahead of the rule's, ran over the
-rows kept out and told their values by failing, and a `match` over a field
-some rows withhold was scored over every row's words. And a disjunctive facet
-reaches the rows of its own filter, the `where` less its conditions on the
-facet's field: up to 1.0.0-rc.1 the whole `where` was asked, so under
+of it under the rule's own `not`, where the rule filters by a field another
+grants on some rows: beside `pay read(name, seen)`, `pay read(amount) where
+dept not in ("board")` and `pay read(dept) where owner = $jwt.sub`, `select
+max(amount)` with `where dept not in ("board")` answered the board's in 0.2.0
+and 1.0.0-rc.1, an `order amount` named its row and a `set`, under `pay
+update(seen)`, copied it into a field the token reads. Two more went the same
+way, each in 0.2.0 too: a term that fails, written ahead of the rule's, ran
+over the rows kept out and told their values by failing, and a `match` over a
+field some rows withhold was scored over every row's words. And a disjunctive
+facet reaches the rows of its own filter, the `where` less its conditions on
+the facet's field: up to 1.0.0-rc.1 the whole `where` was asked, so under
 `read(dept) where dept = $jwt.dept` a `get staff where dept = "ops" facet
 dept disjunctive` passed for a read of one's own department and answered
 every department's name and count

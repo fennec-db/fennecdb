@@ -1045,7 +1045,9 @@ fn meta(db: &mut Database, cmd: &str) -> Did {
 /// log gone first. Written in place, a reader that maps it (`--read-only`,
 /// `fennec types`) read past the end of a file cut short under it, and a log
 /// a crash left would be played over the new one. A name gone is met
-/// first as the open meets it (`fennec_core::fs::finish_swap`).
+/// first as the open meets it (`fennec_core::fs::finish_swap`), and a
+/// database at the name it is written at, one a user named `<path>.saving`,
+/// refuses the save in the words it refuses a backup or a restore in.
 fn save(db: &Database, path: &str) -> std::result::Result<(), String> {
     if READ_ONLY
         .get()
@@ -1053,10 +1055,17 @@ fn save(db: &Database, path: &str) -> std::result::Result<(), String> {
     {
         return Err(format!("{READ_ONLY_REFUSAL}; save to another path"));
     }
-    let _held = held::take(path, held::Way::Save)?;
     // Through a link, the file it leads to, as an open writes it: renamed
     // over, the link would be a file of its own.
-    let path = fennec_core::fs::resolved(Path::new(path));
+    let (given, path) = (path, fennec_core::fs::resolved(Path::new(path)));
+    let side = fennec_core::fs::beside(&path, "saving");
+    // Removed as a cut save's up to 1.0.0-rc.1, that database went with all
+    // it held. Before the lock, as a copy asks it: refused after, the save
+    // left `<path>.lock` beside no file.
+    if let Some(left) = fennec_core::fs::would_keep(&side) {
+        return Err(left.said(&path.display()));
+    }
+    let _held = held::take(given, held::Way::Save)?;
     // A name a power cut left half swapped is met as the database's open
     // meets it (`fennec_core::fs::finish_swap`), under the lock: a swap's
     // image that reads whole is the database there, finished and said, and
@@ -1070,7 +1079,6 @@ fn save(db: &Database, path: &str) -> std::result::Result<(), String> {
             eprintln!("{}", taken.said(&path.display()));
         }
     }
-    let side = fennec_core::fs::beside(&path, "saving");
     let written = (|| -> std::io::Result<()> {
         // Its owner's alone, or the mode of the file it replaces.
         let mut f = fennec_core::fs::create_like(&side, &path)?;

@@ -301,8 +301,11 @@ const AGGREGATE = new RegExp(
   `^(count)\\(\\*?\\)$|^count\\(\\s*distinct\\s+(${NAMES})\\s*\\)$|^(sum|avg|min|max|first|last)\\((${NAMES})\\)$`,
   'i',
 );
-// What makes an expression an aggregate's: a call of one.
-const AGGREGATE_CALL = /\b(count|sum|avg|min|max|first|last)\s*\(/i;
+// What makes an expression an aggregate's: a call of one, any the engine has
+// (`AGGREGATES`, which fennec.test.js holds this to). Without the last three,
+// `first()` over `approx_count_distinct(user)` added the `limit 1` that picks
+// the rows folded, and answered 1; and a `group` over one was refused.
+const AGGREGATE_CALL = /\b(count|sum|avg|min|max|first|last|approx_count_distinct|hll_accumulate|hll_combine)\s*\(/i;
 
 function column(name) {
   if (name !== null && typeof name === 'object' && name[TEXT] === 'an expr()') {
@@ -919,8 +922,8 @@ export function render(c, bind, parent = null) {
       }
       // Beside another condition it is one of its own: an `or` in it, bare,
       // took the rows the other had left out -- `del docs where owner = $1
-      // and x = $2 or x = $3` was every owner's -- and a clause in it is
-      // refused where the parenthesis closes.
+      // and x = $2 or x = $3` took anybody's whose x is $3 -- and a clause in
+      // it is refused where the parenthesis closes.
       return parent ? `(${out})` : out;
     }
     default:

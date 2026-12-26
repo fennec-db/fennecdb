@@ -3696,7 +3696,12 @@ archiver's backoff. An archive the thread cannot go on with (`InvalidData`:
 another line in the directory, a sealed one opened plain or with another
 key), a sync of its segment that failed, or a panic stops the server, exit 1, through the one shutdown
 (`Ending`, as the mirror's): a server answering with an archive that no
-longer moves would say so once, in its log.
+longer moves would say so once, in its log. A file where the directory goes,
+or one it is in, is refused with the flags, exit 2, before the file is opened
+(`in_the_way`): met as the directory was made, a mistyped path was refused
+with the database, its lock and its times made beside it
+(`archive_flags_are_refused_where_they_cannot_hold`). A directory this user
+may not make is still met there, exit 2 through the one shutdown.
 
 *A bucket.* A directory archive fences nothing; a bucket's line does. This
 version ships the bucket as a home: `--archive-to s3://`, `--restore-from`,

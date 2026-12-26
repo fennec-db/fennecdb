@@ -68,6 +68,17 @@ test('a tool made for one source finds in that one alone', { skip }, async () =>
   }
 });
 
+// A `sources` was passed over, and the model read every source.
+test('an option none of the three reads is refused by its name', { skip }, async () => {
+  const db = await Fennec.open(wasm);
+  const docs = { collection: 'docs', model };
+  assert.throws(() => searchTool(db, { ...docs, sources: 'blog' }), /^Error: searchTool takes .* and `source`, not `sources`$/);
+  await assert.rejects(retrieve(db, { ...docs, query: 'compact', limit: 2 }), /retrieve takes .* and `source`, not `limit`$/);
+  await assert.rejects(index(db, { ...docs, docs: documents }), /index takes .* and `documents`, not `docs`$/);
+  // One that is undefined is not given.
+  assert.ok(searchTool(db, { ...docs, sources: undefined }));
+});
+
 test('a model calls the search tool and answers from what it found', { skip }, async () => {
   const db = await Fennec.open(wasm);
   await index(db, { collection: 'docs', model, documents });

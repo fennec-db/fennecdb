@@ -140,7 +140,9 @@ as a break:</p>
     and gave the whole of one backup whatever <code>--to</code> said;
     <code>verify --tenants</code> of an empty directory passed
     (<a href="replication.html">Replication</a>); <code>fennec types -o</code>
-    wrote over a database, or over the schema it read. Each is refused now, in
+    wrote over a database, or over the schema it read, and the shell's
+    <code>.save app.fennec</code> removed a database named
+    <code>app.fennec.saving</code>. Each is refused now, in
     words that say what to
     write instead. A script piped to the shell runs to its end as before, and
     exits <code>1</code>, not <code>0</code>, where a statement or a command
@@ -298,12 +300,13 @@ as a break:</p>
     <code>insert(doc, { ifAbsent: true })</code> on a synced replica keeps
     the row that is there, and <code>first()</code> over a total answers the
     total, where it counted one row. <code>run</code> and
-    <code>batch</code> take <code>SendOptions</code>, and no more a builder's
+    <code>batch</code> take <code>RunOptions</code>, and no more a builder's
     <code>require</code>, in TypeScript too.</li>
   <li><b>The other SDKs do what they are given, or refuse it.</b> A
     <code>raw</code> beside another condition stands in parentheses in all
     seven builders: joined bare, <code>where("owner", me).where(raw("x = ? or
-    x = ?", 1, 2))</code> took every owner's rows. A builder's
+    x = ?", 1, 2))</code> took the caller's rows with the first value and
+    anybody's with the second. A builder's
     <code>like</code> is SQL's pattern, as FennecQL's is; the text anywhere,
     which it found, is <code>contains</code>. An <code>or</code> of no
     condition is refused, and a <code>select</code> of an empty list of
