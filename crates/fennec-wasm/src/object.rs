@@ -20,7 +20,7 @@
 use super::*;
 use fennec_core::engine::{self, CallRead, Callee, Landing, Limit};
 use fennec_core::named::{Args, Call};
-use fennec_core::query::{Expr, Params};
+use fennec_core::query::{spare, Expr, Params};
 use fennec_core::schema::IndexKind;
 use std::sync::atomic::AtomicU64;
 
@@ -577,6 +577,17 @@ struct Asked<'a> {
     named: Params,
 }
 
+/// The `params` of a body's members, taken from them: a list, or nothing.
+fn listed(members: &mut Vec<(String, Value)>) -> Result<Vec<Value>> {
+    let given = members.iter().position(|(k, _)| k == "params");
+    match given.map(|i| members.remove(i).1) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Object(none)) if none.is_empty() => Ok(Vec::new()),
+        Some(Value::List(items)) => Ok(items),
+        Some(_) => Err(Error::Query(json::PARAMS_LIST.into())),
+    }
+}
+
 /// The bytes a copy of `v` takes.
 fn weighs(v: &Value) -> usize {
     match v {
@@ -590,6 +601,29 @@ fn weighs(v: &Value) -> usize {
             whole(std::mem::size_of_val(members.as_slice())) + each.sum::<usize>()
         }
         _ => 0,
+    }
+}
+
+/// The refusal of what takes `times` pieces of `n` bytes more than is held, where
+/// the memory has no room for them: by what is held, and as pieces, made, looked
+/// at, or the compiler makes none, and let go of, since a memory at its bound may
+/// hold them in no piece as long. What the reserve holds is not asked for.
+fn holds(n: usize, times: usize) -> Result<()> {
+    let all = n.saturating_mul(times);
+    if all < RESERVE_LEN / 4 * 3 {
+        return Ok(());
+    }
+    let piece = |_| {
+        let mut c: Vec<u8> = Vec::new();
+        c.try_reserve_exact(n).is_ok().then_some(c)
+    };
+    let held = RESERVE.spares(all.saturating_add(ASIDE)) && {
+        let pieces: Option<Vec<_>> = (0..times).map(piece).collect();
+        std::hint::black_box(&pieces).is_some()
+    };
+    match held {
+        true => Ok(()),
+        false => Err(no_room()),
     }
 }
 
@@ -610,13 +644,7 @@ impl<'a> Asked<'a> {
     /// write made without it: `"require": 1` beside a `del` deleted every row.
     fn read(body: &'a str) -> Result<Asked<'a>> {
         let mut members = json::parse_object_listing(body, "params")?;
-        let given = members.iter().position(|(k, _)| k == "params");
-        let params = match given.map(|i| members.remove(i).1) {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Object(none)) if none.is_empty() => Vec::new(),
-            Some(Value::List(items)) => items,
-            Some(_) => return Err(Error::Query(json::PARAMS_LIST.into())),
-        };
+        let params = listed(&mut members)?;
         let unread = |(k, _): &&(String, Value)| !matches!(k.as_str(), "query" | "sql");
         if let Some((name, _)) = members.iter().find(unread) {
             return Err(Error::Query(format!(
@@ -654,14 +682,17 @@ impl<'a> Asked<'a> {
     }
 
     /// `fennec_http::api::alone`: a text sent alone, its list its own, a value
-    /// for each place it names and none besides but an empty list.
-    fn alone(db: &Database, body: &'a str) -> Result<Asked<'a>> {
-        let mut a = Asked::read(body)?;
-        let text = std::slice::from_ref(&a.stmt);
-        fennec_ql::held(&a.text, text, a.named, &a.params)?;
-        a.exactly(db)?;
-        a.copies()?;
-        Ok(a)
+    /// for each place it names and none besides but an empty list. One a replica
+    /// sent (`replicas`, [`Sent::replicas`]) is asked for a missing value alone.
+    fn alone(&mut self, db: &Database, replicas: bool) -> Result<()> {
+        match replicas {
+            true => self.named.found(self.params.len())?,
+            false => {
+                let stmts = std::slice::from_ref(&self.stmt);
+                fennec_ql::held(&self.text, stmts, self.named, &self.params)?;
+            }
+        }
+        self.exactly(db)
     }
 
     /// Whether the memory holds the copies a statement makes of its values,
@@ -670,9 +701,8 @@ impl<'a> Asked<'a> {
     /// field keeps it -- and another statement as many as it says
     /// (`engine::copies`): each made whole, with nothing asked between. The 16
     /// bytes a value takes are eight times a body of `1,1,1`: under 1 MB of it
-    /// stopped a full module. By what is held, and as pieces, made, looked at,
-    /// or the compiler makes none, and let go of: a memory at its bound may hold
-    /// them in no piece as long. Copies the reserve holds are not asked for.
+    /// stopped a full module. Asked once its key was looked for: the asking may
+    /// give the reserve up, and a module short of it finds no key.
     fn copies(&self) -> Result<()> {
         if self.body.len() < 64 << 10 {
             return Ok(());
@@ -685,22 +715,7 @@ impl<'a> Asked<'a> {
         let times = of.iter().copied().max().unwrap_or(0);
         let some = of.iter().zip(&self.params).filter(|(n, _)| **n > 0);
         let n: usize = some.map(|(_, v)| weighs(v)).sum();
-        let all = n.saturating_mul(times);
-        if all < RESERVE_LEN / 4 * 3 {
-            return Ok(());
-        }
-        let piece = |_| {
-            let mut c: Vec<u8> = Vec::new();
-            c.try_reserve_exact(n).is_ok().then_some(c)
-        };
-        let held = RESERVE.spares(all.saturating_add(ASIDE)) && {
-            let pieces: Option<Vec<_>> = (0..times).map(piece).collect();
-            std::hint::black_box(&pieces).is_some()
-        };
-        match held {
-            true => Ok(()),
-            false => Err(no_room()),
-        }
+        holds(n, times)
     }
 
     /// The lists of numbers a json field is handed read again as they were
@@ -784,19 +799,26 @@ impl<'a> Asked<'a> {
 /// `POST /query` over `db`: what `fennec_http`'s `run_query` answers the
 /// server's own token, or a caller of `claims`, and whether a compact ran.
 fn query(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bool) {
-    let mut asked = match Asked::alone(db, body) {
+    let request = ("/query", body);
+    let mut asked = match Asked::read(body) {
         Ok(a) => a,
-        Err(e) => return (refusal(&e), false),
+        Err(e) => return (refused_unread(db, sent, None, request, refusal(&e)), false),
     };
-    let caller = match &sent.claims {
-        None => None,
-        Some(claims) => match bound(db, &mut asked.stmt, claims) {
-            Ok(c) => Some(c),
-            Err(a) => return (a, false),
-        },
+    let fits = asked.alone(db, sent.replicas());
+    let claims = sent.claims.as_ref();
+    let caller = claims.map(|c| bound(db, &mut asked.stmt, c)).transpose();
+    let caller = match (fits, caller) {
+        (Ok(()), Ok(c)) => c,
+        (Ok(()), Err(a)) => return (a, false),
+        (Err(e), c) => {
+            drop(asked);
+            let caller = c.ok().flatten();
+            let a = refused_unread(db, sent, caller.as_ref(), request, refusal(&e));
+            return (a, false);
+        }
     };
     let key = match (&sent.key, asked.stmt.is_read_only()) {
-        (Some(given), false) => match Key::of(sent, given, caller.as_ref(), ("/query", body)) {
+        (Some(given), false) => match Key::of(sent, given, caller.as_ref(), request) {
             Ok(k) => Some(k),
             Err(a) => return (a, false),
         },
@@ -810,13 +832,17 @@ fn query(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
     if let Err(e) = asked.own_refused() {
         return (refusal(&e), false);
     }
+    // A call's that reads too: one a writing call kept, its statement since
+    // made to read.
+    if let Some(a) = key.as_ref().and_then(|k| k.answered(db)) {
+        return (a, false);
+    }
+    if let Err(e) = asked.copies() {
+        return (refusal(&e), false);
+    }
     let _rows = engine::examined_at_most(held.rows);
     if let Statement::Call(c) = &asked.stmt {
         if asked.reads(db) {
-            // One a writing call kept, its statement since made to read.
-            if let Some(a) = key.as_ref().and_then(|k| k.answered(db)) {
-                return (a, false);
-            }
             let r = judged(db, c, &asked.params, caller.is_some()).and_then(|callee| {
                 read_call(db, &callee, held.most()).map_err(|e| told(e, c, caller.is_some()))
             });
@@ -827,9 +853,6 @@ fn query(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
         let kinds = asked.kinds_held(db);
         let a = kinds.and_then(|_| read(db, &asked, held.most()));
         return (a.unwrap_or_else(|e| refusal(&e)), false);
-    }
-    if let Some(a) = key.as_ref().and_then(|k| k.answered(db)) {
-        return (a, false);
     }
     if !asked.stmt.fits_block() {
         let r = db.execute_with(&asked.stmt, &asked.params);
@@ -852,6 +875,42 @@ fn query(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
         rendered(&r, usize::MAX).map_err(|_| engine::refused())
     });
     (a.unwrap_or_else(|e| refusal(&e)), false)
+}
+
+/// `refused`, what a body is told that does not read -- a text that does not
+/// parse, a list that is not what its texts name, values the memory has no room
+/// for again -- or the answer its key kept, where it kept one of this very
+/// request (`fennec_http`'s `refused_unread`): its write landed, by a release
+/// before or while there was room, the answer was lost on the way, and told that
+/// it was refused, whoever sent it again had a write they were never told of.
+/// Another request's key says nothing of this one.
+///
+/// A caller's with claims is looked for once its statement is read, and `None`
+/// is refused as it is: which claims it reads is part of its request
+/// ([`Key::of`]), and without them the key looked for would be the owner's.
+///
+/// Called with what the body was read into let go of: the reserve it gave up is
+/// taken back, since a module short of it reads nothing, the key either.
+fn refused_unread(
+    db: &Database,
+    sent: &Sent,
+    caller: Option<&Caller>,
+    request: (&str, &str),
+    refused: Answer,
+) -> Answer {
+    let Some(given) = sent.key.as_deref() else {
+        return refused;
+    };
+    if sent.claims.is_some() && caller.is_none() {
+        return refused;
+    }
+    #[cfg(target_arch = "wasm32")]
+    RESERVE.take(core::arch::wasm32::memory_size(0));
+    let key = Key::of(sent, given, caller, request).ok();
+    match key.and_then(|k| k.answered(db)) {
+        Some(kept) if kept.replayed => kept,
+        _ => refused,
+    }
 }
 
 /// `run`'s writes as one block, `key`'s row and its answer among them, landed
@@ -938,14 +997,16 @@ fn no_room() -> Error {
 /// past the ceiling is refused once every line ran, so that one the engine
 /// refuses after it is told first, as a server tells it.
 fn batch(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bool) {
-    let lines = match lines(db, body) {
+    let request = ("/batch", body);
+    let lines = match lines(db, body, sent.replicas()) {
         Ok(l) => l,
-        Err(a) => return (a, false),
+        Err((a, true)) => return (refused_unread(db, sent, None, request, a), false),
+        Err((a, false)) => return (a, false),
     };
     let reads = lines.iter().all(|l| l.reads(db));
     // A batch of reads makes nothing to make once: its key is not asked.
     let key = match (&sent.key, reads) {
-        (Some(given), false) => match Key::of(sent, given, None, ("/batch", body)) {
+        (Some(given), false) => match Key::of(sent, given, None, request) {
             Ok(k) => Some(k),
             Err(a) => return (a, false),
         },
@@ -958,6 +1019,9 @@ fn batch(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
     }
     if let Some(a) = key.as_ref().and_then(|k| k.answered(db)) {
         return (a, false);
+    }
+    if let Err(e) = lines.iter().try_for_each(|l| l.copies()) {
+        return (refusal(&e), false);
     }
     let _rows = engine::examined_at_most(held.rows);
     let mut out = Lines::begun(lines.len(), held.most());
@@ -1028,11 +1092,19 @@ fn batch(db: &mut Database, held: &Held, body: &str, sent: &Sent) -> (Answer, bo
 }
 
 /// A `/batch`'s lines, each a `/query`'s body, read whole before any runs,
-/// and none missing a value it names: the list may be the batch's, and hold
-/// what another line names. Each in a box: a list of them doubled whole asked
-/// the memory for 20 MB at 16 384 lines, and trapped where it had none, while
-/// a line read past its end is refused in words (`read_on`).
-fn lines<'a>(db: &Database, body: &'a str) -> std::result::Result<Vec<Box<Asked<'a>>>, Answer> {
+/// none missing a value it names nor handed one that no line names
+/// ([`unnamed`]). Each in a box: a list of them doubled whole asked the memory
+/// for 20 MB at 16 384 lines, and trapped where it had none, while a line read
+/// past its end is refused in words (`read_on`).
+///
+/// A refusal says whether the batch was read, one that was not being asked for
+/// the answer its key kept ([`refused_unread`]).
+fn lines<'a>(
+    db: &Database,
+    body: &'a str,
+    replicas: bool,
+) -> std::result::Result<Vec<Box<Asked<'a>>>, (Answer, bool)> {
+    let unread = |a: Answer| (a, true);
     let mut out = Vec::new();
     for (i, line) in body.lines().enumerate() {
         if line.trim().is_empty() {
@@ -1042,27 +1114,74 @@ fn lines<'a>(db: &Database, body: &'a str) -> std::result::Result<Vec<Box<Asked<
             let why = match e {
                 Error::Query(m) => m,
                 // The memory's own refusal, told as one.
-                e @ Error::Quota(_) => return refusal(&e),
+                e @ Error::Quota(_) => return unread(refusal(&e)),
                 e => e.to_string(),
             };
-            Answer::refused(400, &format!("batch line {}: {why}", i + 1))
+            unread(Answer::refused(
+                400,
+                &format!("batch line {}: {why}", i + 1),
+            ))
         })?));
     }
     if out.is_empty() {
-        return Err(Answer::refused(400, "empty batch"));
+        return Err(unread(Answer::refused(400, "empty batch")));
     }
     for (at, l) in out.iter().enumerate() {
         let found = l.named.found(l.params.len());
-        found.map_err(|e| stopped(&e, 0, at))?;
+        found.map_err(|e| unread(stopped(&e, 0, at)))?;
+    }
+    if !replicas && !out.iter().all(|l| l.named.all(l.params.len())) {
+        // What they are told apart with: a table, up to 57 bytes a line in one
+        // piece and half as much again as it doubles, and beside it 36 a line and
+        // the places of its list. A module of 64 MiB nearly full, which had read
+        // 29 000 lines of 0.95 MB, stopped as the table outgrew the reserve.
+        let apart: usize = out.iter().map(|l| 128 + whole(l.params.len())).sum();
+        holds(apart / 2, 2).map_err(|e| unread(refusal(&e)))?;
+        let refused = unnamed(body, &out);
+        // Asked before what was found is told: a text read again with no room
+        // for it names nothing.
+        #[cfg(target_arch = "wasm32")]
+        engine::read_on().map_err(|e| unread(refusal(&e)))?;
+        if let Some((at, e)) = refused {
+            return Err(unread(stopped(&e, 0, at)));
+        }
     }
     for l in &mut out {
-        let r = l.exactly(db).and_then(|_| l.copies());
-        r.map_err(|e| refusal(&e))?;
+        // What was read reads again, but where the memory has no room for it.
+        l.exactly(db).map_err(|e| unread(refusal(&e)))?;
     }
     for l in &out {
-        l.own_refused().map_err(|e| refusal(&e))?;
+        l.own_refused().map_err(|e| (refusal(&e), false))?;
     }
     Ok(out)
+}
+
+/// Which line of a batch, from 0, is refused for a value that neither its text
+/// names nor another line's handed an equal list, and why
+/// (`fennec_http::api::miscounted`): `put docs $1` handed two documents, the
+/// list one `[ ]` short, wrote the first and said nothing of the second.
+fn unnamed(body: &str, lines: &[Box<Asked>]) -> Option<(usize, Error)> {
+    let held: Vec<fennec_ql::Line> = (lines.iter())
+        .map(|l| fennec_ql::Line {
+            text: &l.text,
+            stmt: &l.stmt,
+            named: l.named,
+            params: &l.params,
+        })
+        .collect();
+    // As the body writes it, where its numbers were read into `f32`s.
+    let written = |at: usize| {
+        let line = lines.get(at)?.body;
+        listed(&mut json::parse_object_listing_exact(line, "params").ok()?).ok()
+    };
+    let (at, i) = fennec_ql::unnamed(&held, &written)?;
+    let l = held.get(at)?;
+    let why = spare(l.params.len(), i, std::slice::from_ref(l.stmt), true);
+    // Told by the line of the body, from 1, as one that does not parse is.
+    let each = body.lines().enumerate();
+    let mut each = each.filter(|(_, l)| !l.trim().is_empty());
+    let line = each.nth(at).map_or(at, |(n, _)| n) + 1;
+    Some((at, Error::Query(format!("batch line {line}: {why}"))))
 }
 
 /// A `/batch`'s answer as it is written, `fennec_http::api::render_batch`:
@@ -1186,6 +1305,14 @@ impl Sent {
             },
         };
         Ok(Sent { key, claims, now })
+    }
+
+    /// Whether it is a write a replica queued, by the key it made for it
+    /// (`fennec_http::idempotent::a_replicas`): what its lists hold to spare is
+    /// not asked.
+    fn replicas(&self) -> bool {
+        let key = self.key.as_deref();
+        key.is_some_and(|k| k.starts_with("fennec-"))
     }
 }
 
@@ -1784,6 +1911,34 @@ mod tests {
             (r.0, r.3),
             (0, format!(r#"{{"error":"not found: handle {h}"}}"#))
         );
+    }
+
+    /// A write a replica queued, told by the key it made for it, is asked for a
+    /// missing value and no more, alone and in a batch, as a server asks it
+    /// (`fennec_http::idempotent::a_replicas`): its text's list is its app's, or
+    /// of a text sent in parts. `parity.test.js` sends no such key.
+    #[test]
+    fn a_replicas_write_is_not_asked_what_its_list_holds_to_spare() {
+        let h = fennec_open();
+        let q = |body: &str| ask(h, 0, body.as_bytes(), &[]);
+        assert_eq!(q(r#"{"query":"create collection t (a int)"}"#).0, 200);
+        let spare = br#"{"query":"insert t {a: $1}","params":[1,"memo"]}"#;
+        let short = br#"{"query":"insert t {a: $2}","params":[1]}"#;
+        for kind in [0, 1] {
+            for key in [None, Some("order-7"), Some("Fennec-7"), Some("a fennec-7")] {
+                let r = ask(h, kind, spare, &beside(key, ""));
+                assert_eq!((r.0, r.1 & WROTE), (400, 0), "{key:?}: {}", r.3);
+                assert!(r.3.contains("does not name `$2`"), "{key:?}: {}", r.3);
+            }
+            let key = |what: &str| format!("fennec-9b2f6c1e-{what}-{kind}");
+            let r = ask(h, kind, spare, &beside(Some(&key("spare")), ""));
+            assert_eq!((r.0, r.1), (200, WROTE | SEQ), "{}", r.3);
+            let r = ask(h, kind, short, &beside(Some(&key("short")), ""));
+            assert_eq!((r.0, r.1 & WROTE), (400, 0), "{}", r.3);
+            assert!(r.3.contains("parameter $2 is not bound"), "{}", r.3);
+        }
+        assert_eq!(q(r#"{"query":"get t count"}"#).3, r#"[{"count":2}]"#);
+        fennec_close(h);
     }
 
     /// The bytes a database is held to: a write past them put back, and what

@@ -53,6 +53,15 @@ async function serve({ extra = [], policy, file } = {}) {
   const child = spawn(SERVER, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const server = {
     url: null,
+    /** Its file, the server ended as an operator ends it. */
+    async file() {
+      const ended = new Promise((resolve) => child.once('exit', resolve));
+      child.kill('SIGTERM');
+      await ended;
+      const bytes = new Uint8Array(readFileSync(join(dir, 'data.fennec')));
+      server.stop();
+      return bytes;
+    },
     stop() {
       servers.delete(server);
       child.kill('SIGKILL');
@@ -102,10 +111,11 @@ function same(got, want, said) {
   assert.equal(got.replace(SCORE, '"_score":'), want.replace(SCORE, '"_score":'), said);
 }
 
-/** A database in each, and `ask`, which sends both the same and holds the module's answer to the server's. */
+/** A database in each, over the image `file` where one is given, and `ask`, which sends both the same and holds the module's answer to the server's. */
 async function pair(opts = {}) {
   const server = await serve(opts);
   const db = await Fennec.open(wasm, { memory: 64 << 20 });
+  if (opts.file) db.load(opts.file);
   const ask = async (kind, body, { key, claims, token } = {}) => {
     const said = `${kind} ${key === undefined ? '' : `under ${key} `}${typeof body === 'string' ? body : `${body.length} bytes`}`;
     const want = await asked(server, kind, body, { key, token });
@@ -135,6 +145,19 @@ function minted(claims) {
   const part = (v) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
   const head = `${part({ alg: 'HS256', typ: 'JWT' })}.${part(claims)}`;
   return `${head}.${createHmac('sha256', SECRET).update(head).digest('base64url')}`;
+}
+
+/**
+ * The number a request is kept under beside its key: FNV-1a over its method,
+ * its path and its body, as a server hashes it, and `reads`, the claims its
+ * statement reads, which the module hashes too.
+ */
+function hashed(kind, body, ...reads) {
+  let h = 0xcbf29ce484222325n;
+  for (const part of ['POST', `/${kind}`, body, ...reads]) {
+    for (const b of [...Buffer.from(part), 0xff]) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
+  }
+  return BigInt.asIntN(64, h);
 }
 
 // A schema of every kind of field, index and option, and rows of it.
@@ -449,12 +472,15 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
   });
 
   // A text's own list holds a value for each place it names and none besides
-  // (`fennec_ql::held`), counted before anything else is asked of it: a
-  // `del` whose `'$1'` was a text took every row, and a list of documents
-  // handed as many parameters wrote the first of them.
+  // but an empty list (`fennec_ql::held`), counted before anything else is
+  // asked of it: a `del` whose `'$1'` was a text took every row, and a list of
+  // documents handed as many parameters wrote the first of them.
   test('a value for each place a text names, and none besides', async () => {
     const rows = await p.q('get docs order id');
     const keyed = { key: 'miscounted' };
+    // Past the 32 places a server keeps beside a text.
+    const wide = `get docs where n in [${Array.from({ length: 39 }, (_, i) => `$${i + 2}`)}] count`;
+    const forty = (first) => `[${first}${', 1'.repeat(39)}]`;
     for (const [query, params, opts] of [
       ['put docs $1', '[{"title": "a"}, {"title": "b"}]'],
       ['put docs $1', '[{"title": "a"}, {"title": "b"}]', keyed],
@@ -494,6 +520,20 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       ['call nope $1', '[{}, {}]'],
       ['call nope $1', '[]'],
       ['gett docs', '[1]'],
+      // One too many beside an empty list, told by its own place; and what is
+      // nothing and no list.
+      ['set docs {n: $3} where lang = $2', '[0, "none", 1]'],
+      ['set docs {n: $3} where lang = $2', '[null, "none", 1]'],
+      ['set docs {n: $3} where lang = $2', '["", "none", 1]'],
+      ['set docs {n: $3} where lang = $2', '[{}, "none", 1]'],
+      ['set docs {n: $3} where lang = $2', '[[[]], "none", 1]'],
+      ['set docs {n: $3} where lang = $2', '[[], "none", 1, null]'],
+      ['set docs {n: $3} where lang = $2', '[[], "none", 1, [], "memo"]'],
+      ['set docs {n: $3} where lang = $2', '[[], "none"]'],
+      ['put docs $1', '[{"title": "a"}, [], {"title": "b"}]'],
+      ["get docs select id where lang = '$1'", '[[0]]'],
+      [wide, forty('0')],
+      [wide, forty('[]').replace(/1]$/, '1, 1]')],
     ]) {
       const a = await p.q(query, params, opts);
       assert.equal(a.status, 400, `${query}: ${a.text}`);
@@ -507,9 +547,18 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       ['get docs limit 1', '{}'],
       ['put docs $1', '[[]]'],
       ["get docs select id where lang = '$1' or n = $1", '[3]'],
+      // An empty list to spare holds nothing, wherever it stands.
+      ['set docs {n: $3} where lang = $2', '[[], "none", 1]'],
+      ['set docs {n: $3} where lang = $2', '[[], "none", 1, [], []]'],
+      ['get docs limit 1', '[[]]'],
+      ['put docs $1', '[[], []]'],
+      ['collections', '[[]]'],
+      ["get docs select id where lang = '$1'", '[[]]'],
+      [wide, forty('[]')],
     ]) {
       assert.equal((await p.q(query, params)).status, 200, query);
     }
+    assert.equal((await p.q('get docs order id')).text, rows.text);
   });
 
   // Two sides never of one kind have no order between them but by their
@@ -792,18 +841,20 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
     assert.equal((await p.q('get bb')).status, 404);
   });
 
+  /** A batch answered `status`: refused, at the line `at`, nothing of it made. */
+  const b = async (status, at, lines, opts) => {
+    const a = await (typeof lines === 'string' ? p.ask('batch', lines, opts) : p.batch(lines, opts));
+    const said = `${JSON.stringify(lines)}: ${a.text}`;
+    assert.equal(a.status, status, said);
+    if (status >= 300) assert.deepEqual([a.json().completed, a.json().at, a.wrote], [0, at, false], said);
+    return a;
+  };
+
   // A batch's lines may share one list: each is held to the places it names
   // (`query::Params::found`), every line before the first runs, whose writes
   // one holding a compact would leave.
   test('a batch: a value missing in any line, and an order of another kind', async () => {
     const list = '["a", 7, "b"]';
-    const b = async (status, at, lines, opts) => {
-      const a = await p.batch(lines, opts);
-      const said = `${JSON.stringify(lines)}: ${a.text}`;
-      assert.equal(a.status, status, said);
-      if (status >= 300) assert.deepEqual([a.json().completed, a.json().at, a.wrote], [0, at, false], said);
-      return a;
-    };
     await b(200, null, [['set b {v: $2} where k = $1', list], ['set b {v: $2} where k = $3', list], ['get b', list]]);
     const missing = ['get b where v > $1'];
     const put = ['insert b {k: $1, v: $2}', '["m", 1]'];
@@ -834,6 +885,87 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
     await b(400, 1, ['alter collection b add field w text', 'get b where w < 5']);
     await b(200, null, [['get b select k where v < $1', '[5]'], ['get b select k where v = $1', '["5"]']]);
     assert.equal((await p.q('get b select k order k')).text, '[{"k":"a"},{"k":"b"}]');
+  });
+
+  // A value a line's text does not name is one that another line handed an
+  // equal list names, or an empty list (`fennec_ql::unnamed`): `put b $1`
+  // handed two documents, the list one `[ ]` short, wrote the first of them and
+  // said nothing of the second.
+  test('a batch: a value that no line names', async () => {
+    const rows = (await p.q('get b order id')).text;
+    const docs = '[{"k": "m", "v": 1}, {"k": "n", "v": 2}]';
+    const [set, del] = ['set b {v: $2} where k = $1', 'del b where k = $1 and v = 0'];
+    const ones = (from, to) => `get b where v in [${Array.from({ length: to - from + 1 }, (_, i) => `$${from + i}`)}] count`;
+    const forty = `[${Array.from({ length: 40 }, (_, i) => i)}]`;
+    for (const [at, lines, words] of [
+      [0, [['put b $1', docs]], /^query error: batch line 1: 2 parameters were given and the text does not name `\$2`, nor does another line handed an equal list: a list of documents is one parameter, `\[docs\]`$/],
+      [0, [['put b $1', docs], ['put b $1', docs]], /batch line 1: /],
+      [1, ['get b count', ['put b $1', docs], ['put b $1', docs]], /batch line 2: /],
+      // By the body's line, blank ones counted; `at` counts the statements.
+      [1, `\n${line(del, '["x"]')}\n \r\n${line('put b $1', docs)}\n`, /batch line 4: /],
+      // Beside a line that names it, of another list.
+      [1, [[set, '["zz", 1]'], [del, '["zz", 2]']], /batch line 2: .*`\$2`/],
+      [0, [[del, '["zz", 2]'], [set, '["zz", 1]']], /batch line 1: .*`\$2`/],
+      [0, [["del b where k != '$1'", '["a"]']], /1 parameter was given .*in quotes, `'\$1'` is a text/],
+      [0, [["del b where k != '$1' and v > $2", '["a", 0]']], /`\$1`/],
+      [0, [['get b where v > $1 limit 1', '[1, 2]']], /`\$2`/],
+      [0, [['compact', '[1]']], /`\$1`/],
+      // A definition's places are its calls', and none of the line's.
+      [0, [['create statement s($a int) as get b select k where v = $a', '[1]']], /`\$1`/],
+      [1, ['create statement s($a int) as get b select k where v = $a', ['drop statement s', '[1]']], /batch line 2: /],
+      // Of a batch whose lines each land on their own.
+      [2, [['put b {k: $1}', '["landed"]'], ['compact', '[]'], ['put b {k: $1, v: $3}', '["a", 1, 2]']], /batch line 3: .*`\$2`/],
+      // Named by neither line of an equal list, and past the places kept.
+      [0, [['get b where v = $1 count', '[1, 2, 3]'], ['get b where v = $3 count', '[1, 2, 3]']], /`\$2`/],
+      [0, [[ones(1, 33), forty]], /`\$34`/],
+      [0, [[ones(34, 40), forty]], /`\$1`/],
+      // Told as what it is before another line is for what it runs.
+      [1, ['insert _mine {a: 1}', ['get b', '[1]']], /batch line 2: /],
+      [1, ['get nope', ['get b', '[1]']], /batch line 2: /],
+      [1, [['get b where k < $1', '[1]'], ['get b', '[1, 2]']], /batch line 2: /],
+      // One missing is told first, whatever another line has to spare.
+      [1, [['put b $1', docs], [set, '["a"]']], /parameter \$2 is not bound/],
+      // A list is another's by its numbers as they are written: 16777217 is the
+      // `f32` 16777216 is.
+      ...[['16777216', '16777217'], ['1234567890123', '1234567890124'], ['0.1', '0.10000000000000002'], ['1', '1.00000001'], ['9007199254740992', '9007199254740993']].map(
+        ([x, y]) => [0, [['get b where v in $1 count', `[[${x}], 7]`], ['get b where v = $2 count', `[[${y}], 7]`]], /batch line 1: .*`\$2`/],
+      ),
+    ]) {
+      // Again, as a server has their texts kept.
+      for (const opts of [undefined, { key: 'spare' }]) assert.match((await b(400, at, lines, opts)).json().error, words);
+    }
+    assert.equal((await p.q('get b order id')).text, rows);
+    for (const lines of [
+      // What one line leaves out, another handed an equal list names.
+      [[del, '["zz", 1]'], [set, '["zz", 1]']],
+      [['get b where v = $1 count', '[1, 2, 3]'], ['get b where v = $3 count', '[1, 2, 3]'], ['get b where v = $2 count', '[1, 2, 3]']],
+      [[ones(1, 20), forty], [ones(21, 40), forty]],
+      ['get b count', ['get b count', '[1, "x"]'], ['get b where v = $1 and k = $2 count', '[1, "x"]']],
+      [['get b where v in $1 count', '[[16777217], 7]'], ['get b where v = $2 count', '[[16777217], 7]']],
+      // However the two write its numbers.
+      [['get b where v in $1 count', '[[1, 2.5, 0], 7]'], ['get b where v = $2 count', '[[1.0, 2.50, -0.0], 7e0]']],
+      [['get b where v = $1 count', '[1, {"a": [1, {"b": null}], "c": "d"}]'], ['get docs where meta = $2 count', '[1, {"c": "d", "a": [1, {"b": null}]}]']],
+      // An empty list is no one's to name.
+      [['set b {v: $3} where k = $2', '[[], "nobody", 1]']],
+      [['get b count', '[[], []]']],
+    ]) {
+      for (const opts of [undefined, { key: `shared ${JSON.stringify(lines)}`.slice(0, 200) }]) await b(200, null, lines, opts);
+    }
+    assert.equal((await p.q('get b order id')).text, rows);
+    // Lines and lists put together by a seed: lists that are equal, that are but
+    // for one value, or as numbers and not as they are written.
+    const draw = drawn(11);
+    const one = (of) => of[Math.floor(draw() * of.length)];
+    const texts = ['get b where v = $1 count', 'get b where v = $2 count', 'get b where v in [$2, $3] count', 'get b where v = $2 and v != $3 count', 'get b where v = $3 or v = $1 or v = $2 count', 'get b where v = $2 or v = $1 count', 'get b count', "get b where k != '$1' and v = $2 count", 'get b where v in $4 count'];
+    const lists = ['[1, 2, 3]', '[1, 2.0, 3]', '[1, 2, 4]', '[1, 2]', '[1]', '[]', '[[], 2, 3]', '[[], 2, 3, []]', '[[1, 2], 2, 3]', '[[1.0, 2], 2, 3]', '[[16777217], 2, 3]', '[[16777216], 2, 3]', '[1, 2, 3, [0.1]]', '[1, 2, 3, [0.10000000000000002]]', '[{"a": 1}, 2, 3]', '[null, 2, 3]'];
+    const met = {};
+    for (let i = 0; i < 600; i++) {
+      const shared = one(lists);
+      const a = await p.batch(Array.from({ length: 1 + Math.floor(draw() * 4) }, () => [one(texts), draw() < 0.9 ? shared : one(lists)]));
+      const kind = a.status === 200 ? 'made' : /does not name/.test(a.text) ? 'to spare' : 'missing';
+      met[kind] = (met[kind] ?? 0) + 1;
+    }
+    assert.ok(met.made > 50 && met['to spare'] > 50 && met.missing > 50, JSON.stringify(met));
   });
 
   test('a compact is no block: the statements before one stay', async () => {
@@ -1397,6 +1529,48 @@ test('a full module answers a search of many words, or refuses it', { skip }, as
   }
 });
 
+// The lists of a batch are told apart in a table as long as it has lines, where
+// one of them holds a value to spare: 39 000 lines that a module of 32 MiB had
+// read, 29 000 that one of 64 nearly full had, stopped it there.
+test('a batch of a list a line is looked at whole, or refused for its memory', { skip }, async () => {
+  const met = {};
+  for (let n = 30_000; n <= 44_000; n += 500) {
+    const db = await Fennec.open(wasm, { memory: 32 << 20 });
+    db.run('create collection t (a int)');
+    const a = db.request('batch', Array.from({ length: n }, (_, i) => line('get t', `[${i}]`)).join('\n'));
+    assert.match(text(a.body), a.status === 400 ? /batch line 1: 1 parameter was given and the text does not name `\$1`/ : /the module's memory, \d+ MiB, has no room/, `${n} lines`);
+    met[a.status] = (met[a.status] ?? 0) + 1;
+    assert.equal(text(db.request('query', line('get t count')).body), '[{"count":0}]', `after ${n} lines`);
+  }
+  assert.deepEqual(Object.keys(met), ['400', '507'], JSON.stringify(met));
+});
+
+// A key's answer comes before what the module's memory refuses too, which no
+// server does: a write made while there was room, sent again once there is none to
+// read it in or to copy its values, was told that it was put back.
+test('a write its key kept is answered as it was by a module with no room to make it again', { skip }, async () => {
+  const rows = JSON.stringify([Array.from({ length: 500 }, (_, n) => ({ n, j: { n } }))]);
+  const met = new Set();
+  for (const long of [100_000, 140_000, 180_000, 220_000, 260_000]) for (const kind of ['query', 'batch']) {
+    const db = await Fennec.open(wasm, { memory: 24 << 20 });
+    db.run('create collection t (n int, j json)');
+    const body = line('insert t {n: -1, j: $1} returning id', `[[${Array(long).fill('1').join()}]]`);
+    const first = db.request(kind, body, { key: 'k' });
+    assert.deepEqual([first.status, first.wrote, first.replayed], [200, true, false], text(first.body));
+    while (db.request('query', line('insert t $1', rows)).status === 200);
+    for (const key of [undefined, 'another', 'k']) {
+      const a = db.request(kind, body, { key });
+      const said = `${kind} of ${long} under ${key}: ${text(a.body)}`;
+      if (key === 'k') assert.deepEqual([a.status, a.replayed, a.wrote, text(a.body)], [200, true, false, text(first.body)], said);
+      else assert.deepEqual([a.status, a.replayed, a.wrote], [507, false, false], said);
+      if (key !== 'k') met.add(/no room for (the write|what the statement reads)/.exec(text(a.body))?.[1]);
+    }
+    assert.equal(text(db.request('query', line('get t where n = -1 count')).body), '[{"count":1}]');
+  }
+  // As it is read, and as its values' copies are asked for.
+  assert.deepEqual([...met].sort(), ['the write', 'what the statement reads']);
+});
+
 // The 4 MiB a module holds aside were cut out of a longer piece, being aligned
 // past what its allocator is, and once let go never fitted again where they had
 // lain between two others: one long list of a caller's, refused, had each small
@@ -1700,6 +1874,118 @@ test('a file moved to a fennec-server keeps its keys, its statements and its row
     }
   } finally {
     server.stop();
+  }
+});
+
+// A write an older release read and landed, its answer lost on the way, and sent
+// again under its key once the text, or its list, is refused: answered as it was
+// (`refused_unread`), or its app had a write it was told was not made. Of the
+// very request alone: another body or another key is told what is wrong. What
+// that release kept is made here as it kept it, the answer beside a number for
+// the request it came with.
+test('a write kept before its body was refused is answered as it was', { skip }, async () => {
+  const spare = line('insert notes {owner: $1, t: $2}', '["alice", "a", "memo"]');
+  const short = line('insert notes $1', '[{"owner": "alice"}, {"owner": "alice"}]');
+  const missing = line('insert notes {owner: $1, t: $2}', '["alice"]');
+  const escape = line("insert notes {owner: 'alice', t: 'C:\\bin'}");
+  const of = [
+    ['query', spare, 400, /does not name `\$3`/],
+    ['batch', spare, 400, /does not name `\$3`/],
+    ['batch', `${line('get notes count')}\n${short}`, 400, /batch line 2: .*does not name `\$2`/],
+    ['query', missing, 400, /parameter \$2 is not bound/],
+    ['batch', missing, 400, /parameter \$2 is not bound/],
+    ['query', escape, 400, /unknown escape/],
+    ['batch', escape, 400, /batch line 1: .*unknown escape/],
+    ['query', 'nope', 400, /expected a JSON object/],
+    ['batch', `${line('get notes count')}\nnope`, 400, /batch line 2: .*expected a JSON object/],
+    ['query', '{"query":"get notes","limit":1}', 400, /holds `query` and `params`, not `limit`/],
+    // Read, and refused for what it would do, which no key is asked before.
+    ['query', line('insert _mine {a: 1}'), 403, /the server's own/],
+    ['batch', line('insert _mine {a: 1}'), 403, /the server's own/],
+  ];
+  const old = await Fennec.open(wasm, { memory: 64 << 20 });
+  old.run('create collection notes (owner text, t text)');
+  of.forEach(([kind, body], i) => {
+    const took = old.request(kind, line(`insert notes {owner: 'alice', t: '${i}'}`), { key: `order-${i}` });
+    assert.equal(took.status, 200, text(took.body));
+    old.run(`set _idempotency {request: ${hashed(kind, body)}} order id desc limit 1 require 1`);
+  });
+  const p = await pair({ file: old.snapshot() });
+  try {
+    for (const [i, [kind, body, status, words]] of of.entries()) {
+      const again = await p.ask(kind, body, { key: `order-${i}` });
+      const kept = status === 400;
+      assert.deepEqual([again.status, again.replayed, again.wrote], [kept ? 200 : status, kept, false], body);
+      // Another request, another key, none, and what is no key.
+      const wrong = [[`${body}\n`, `order-${i}`], [body, `order-${(i + 1) % of.length}`], [body, 'another'], [body, undefined]];
+      if (kept) wrong.push([body, ''], [body, 'x'.repeat(256)]);
+      for (const [sent, key] of wrong) {
+        const a = await p.ask(kind, sent, { key });
+        assert.deepEqual([a.status, a.replayed, a.wrote], [status, false, false], `${body} under ${key}`);
+        assert.match(a.text, words);
+      }
+    }
+    assert.equal((await p.q('get notes count')).text, `[{"count":${of.length}}]`);
+  } finally {
+    p.stop();
+  }
+});
+
+// A caller's with claims too, once its statement is read: which of them it reads
+// is part of the request its key is kept with. The file holds the row a server
+// kept for the caller, and the module's own.
+test("a caller's write kept before its list was refused is answered as it was", { skip }, async () => {
+  const u1 = { sub: 'u1', org: 7 };
+  const opts = { policy: 'accounts  read\nseen  call\n', extra: ['--call-rate', '0', '--jwt-require-exp', 'off'] };
+  const seen = line('call seen $1', '[{"n": 5}]');
+  const long = line('call seen $1', '[{"n": 5}, 2]');
+  const first = await pair(opts);
+  for (const s of [
+    'create collection accounts (owner text @hash, org int)',
+    'insert accounts [{owner: "u1", org: 7}, {owner: "u2", org: 7}]',
+    'create statement seen($n int) claims (sub text) as set accounts {org: $n} where owner = $jwt.sub returning owner, org',
+  ]) assert.equal((await first.q(s)).status, 200, s);
+  const made = await first.ask('query', seen, { key: 'k', claims: u1, token: minted(u1) });
+  assert.equal(made.status, 200, made.text);
+  const old = await Fennec.open(wasm, { memory: 64 << 20 });
+  old.load(await first.server.file());
+  assert.equal(text(old.request('query', seen, { key: 'k', claims: u1 }).body), made.text);
+  // And the owner's, for bodies that no longer read either: the caller's own, a
+  // text that is none, and one that is no call.
+  const owners = [long, line('gett accounts'), line('get accounts', '[1]')];
+  const key = (i) => ['k', 'none', 'no call'][i];
+  owners.forEach((_, i) => assert.equal(old.request('query', line('insert accounts {owner: "u3"}'), { key: key(i) }).status, 200));
+  const numbers = [hashed('query', long), hashed('query', long, '"sub"="u1"\n'), ...owners.map((body) => hashed('query', body))];
+  assert.deepEqual(old.run('get _idempotency select id order id').rows.map((r) => r.id), [1, 2, 3, 4, 5]);
+  numbers.forEach((n, i) => old.run(`set _idempotency {request: ${n}} where id = ${i + 1} require 1`));
+  const p = await pair({ ...opts, file: old.snapshot() });
+  const as = (claims, body, key) => p.ask('query', body, { key, claims, token: minted(claims) });
+  try {
+    const again = await as({ ...u1, exp: 4102444800 }, long, 'k');
+    assert.deepEqual([again.status, again.text, again.replayed, again.wrote], [200, made.text, true, false]);
+    // Another caller is not answered it, nor the owner's, nor is the caller
+    // for another list, another key or no key.
+    for (const [claims, body, key] of [
+      [{ sub: 'u2', org: 7 }, long, 'k'],
+      [{ org: 7 }, long, 'k'],
+      [{ sub: 5 }, long, 'k'],
+      [u1, line('call seen $1', '[{"n": 5}, 3]'), 'k'],
+      [u1, long, 'other'],
+      [u1, long, undefined],
+    ]) {
+      const a = await as(claims, body, key);
+      assert.deepEqual([a.status, a.replayed, a.wrote], [400, false, false], `${JSON.stringify(claims)} ${body} under ${key}`);
+      assert.match(a.text, /does not name `\$2`/);
+    }
+    // What the owner kept is the owner's, whoever sends its very body.
+    for (const [i, body] of owners.entries()) {
+      const owner = await p.ask('query', body, { key: key(i) });
+      assert.deepEqual([owner.status, owner.text, owner.replayed], [200, '{"affected":1}', true], body);
+      const caller = await as({ sub: 'u2', org: 7 }, body, key(i));
+      assert.deepEqual([caller.status, caller.replayed, caller.wrote], [400, false, false], body);
+    }
+  } finally {
+    p.stop();
   }
 });
 

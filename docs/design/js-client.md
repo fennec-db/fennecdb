@@ -1438,11 +1438,11 @@ compares it, and its memory imported, so that its host says how far it may
 grow. `integrations/cloudflare/module.js` calls them, which `object.js` alone
 loads: a page has no use for them, and its client is main's but for the one
 opening they go through (`Symbol.for('fennecdb.module')`, and `Fennec.open`
-taking an instance already made), 372 bytes of 346 768, 89 under brotli. In the
+taking an instance already made), 372 bytes of 350 053, 112 under brotli. In the
 crates it is `cfg(all(target_arch = "wasm32", feature = "statements"))`,
 which no other build is, and the page's module holds none of it: built from
 one path before and after, the two are one file but for where the panics below what
-the shared sources gained lie, 442 lines and a column in 927 001 bytes: the code and
+the shared sources gained lie, 442 lines and a column in 928 665 bytes: the code and
 every other section are the same to the byte.
 
 *Why the body goes in and the answer comes out.* An object that parsed a
@@ -1452,13 +1452,13 @@ statuses and its words were a second reading of the server's besides. The
 module reads the bytes the client sent and writes those it is sent, so a
 client meets one server wherever its database is. What decides an answer is
 shared already -- the parser, the engine, the rows' JSON, the schema's plan,
-the count of a text's list (`fennec_ql::held`, `Params::found`) and the kinds an
-order is asked of (`Database::kinds_held`), each called where a server calls it;
+the count of a text's list and of a batch's (`fennec_ql::held`, `unnamed`) and the
+kinds an order is asked of (`Database::kinds_held`), each called where a server calls it;
 `fennec-http`'s envelope around it is not, being written into a connection's
 buffers under a server's locks, with its headers, spans and counts, on paths
 held to instructions an op. So `object.rs` writes the envelope again, and
 `parity.test.js` sends one list of requests to a real `fennec-server` and to
-the module and compares every status and every byte: 1 174 requests by hand, and
+the module and compares every status and every byte: 1 369 requests by hand, and
 statements written by a seed (`SEED`, `ROUNDS`; 24 seeds of 600 before it was
 committed). An answer, a refusal or a limit either side gains is a case there.
 
@@ -1468,9 +1468,10 @@ systems; the bytes a compact says it won; the rows a request may examine,
 which its calls share, where a server gives each call `--call-max-rows` of
 its own; the bytes a database is held to, which are its live records' and not
 a file's; the words, never the status, of a parameter numbered past 2^32,
-which a 32-bit module cannot count to; and a group by an ordered field over a
+which a 32-bit module cannot count to; a group by an ordered field over a
 range of it, which a server counts off the index and the module from its rows,
-as `explain` says and `rows` is charged.
+as `explain` says and `rows` is charged; and the key of a caller with claims whose
+text does not parse, for which a server looks and the module cannot (*A key*, below).
 
 *What the page leaves out for its size is asked of this module again.* The
 engine builds some paths natively alone: a page's rows are few and its own
@@ -1510,9 +1511,10 @@ what is kept by a caller's keys, words and names -- a `@hash` or `@unique` index
 group, a `lookup`, a list of words or of names -- hashes by std's SipHash begun with
 them, as a server's do by keys of their own: 19 ms. It is 1 240 bytes; a row by its
 key takes 5.2 us where it took 5.0, one written 10.8 where 10.5, 1 000 groups of
-20 000 rows 9% more, and the index of as many keys is built in 5.8 ms, not 5.4. Two
+20 000 rows 9% more, and the index of as many keys is built in 5.8 ms, not 5.4. Three
 maps are std's own, whose number wasm32 draws from two addresses and not at random:
-an `@inverted` field's dimensions (`SparseIndex`), and the rows a `fuse` gathers.
+an `@inverted` field's dimensions (`SparseIndex`), the rows a `fuse` gathers, and the
+lists of a `/batch` (`fennec_ql::unnamed`), which the database's own token alone sends.
 
 *A body is read in the time its length says*, but for five lists below. An object
 reads up to 1 MB of any verified caller's, its statement's text too, before it asks
@@ -1574,6 +1576,21 @@ policy, and a caller past a move to one sends a new key. The claims the
 statement reads are the request's, as its body is, and hashed with it: named by
 them, one key of one caller ran `take`, which reads `sub`, and then `give`,
 which reads `org` too, each a 200, where a server answers the second 422.
+
+A body refused as it is read -- a text that does not parse, a list that is not its
+text's -- is answered what its key kept, where it kept one of that very request
+(`refused_unread`), as on a server ([http.md](http.md#idempotency-keys)): a release
+that read it may have landed its write, and its app was told that nothing was made. So
+is one the memory has no room to read again, which is the module's own refusal: of 90
+`insert`s and `del`s of 2 000 to 400 000 numbers, made in 24 and 32 MiB and sent again
+under their keys once those were full, 28 were a 507; none is now, and none ran twice.
+What the body was read into is let go of and the reserve taken back before the look,
+and the room for a statement's copies (`Asked::copies`) is asked after it: either may
+give the reserve up, and a module short of it reads no row, nor a key's. A caller's
+with claims is looked for once its text is read, though its list be refused: which
+claims its statement reads is part of what its key is kept with, and of a text that
+does not parse nobody knows. That one is refused as it is, and never looked for among
+the owner's keys.
 
 *What nothing here would run is refused as it is defined*: a statement bound to
 writes, one the clock runs, a webhook consumer. A file a server left holding
@@ -1770,6 +1787,11 @@ of 18 digits, over 60 000 rows in every memory a quarter of a MiB apart from 24 
 64: each was answered or refused, but for one below. The asking is 1 to 3 % of a long
 write and nothing of an `in`.
 
+*So is what a batch's lists are told apart with*, where a line of it holds a value to
+spare: a table as long as the batch, up to 57 bytes a line in one piece and half as
+much beside it as it doubles. Unasked, 29 000 lines of 0.95 MB that a module of 64 MiB
+nearly full had read stopped it there, and 39 000 one of 32 with nothing in it.
+
 Each statement alone, over a database of 10 MB opened again from the same
 storage and asked three small reads first -- 65 798 orders under five indexes,
 one of them of words, and 30 000 items; then 19 094 rows of 128 dimensions --
@@ -1831,7 +1853,8 @@ what was answered:
   memories from 37.5 to 39.5 MiB, and from 30.75 to 36.75 by the first statement after
   an opening, before the index of its `where` was built. And a call's list read back
   by `returning`, were it for the `id` alone: 985 KB of `""`, `[]` or `{}` at 50 to
-  57 MiB, and of `1` in a `set` at 57 to 64.
+  57 MiB, and of `1` in a `set` at 57 to 64. And 985 KB of `1` in a `set .. limit 3`
+  after forty bodies as long, by how the heap lay: 3 of 40 modules of 64 MiB.
 - *Many rows put back at once* where a table or a graph is full to its last place: a
   `del .. require n` whose count was not met, over 41 250 rows of a graph in 24 MiB, or
   229 376 of a `@unique` field in 64. A `del` that holds is not put back.
@@ -1845,8 +1868,8 @@ A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 360 089 bytes, 594 672 as gzip and 492 390 as brotli,
-against 927 001, 386 417 and 319 259 of the page's: named statements, a
+*What it weighs.* 1 370 166 bytes, 599 310 as gzip and 495 827 as brotli,
+against 928 665, 387 121 and 319 997 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its
 host makes, the page's at 1.2. Compiled in 1.7 ms and opened in 1.2, the page's
