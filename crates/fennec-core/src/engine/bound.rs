@@ -422,6 +422,7 @@ impl Database {
     /// bound to never comes here.
     #[cold]
     #[inline(never)]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn bind(&mut self, collection: &str, events: u8) -> Result<bool> {
         if self.unbound {
             return Ok(false);
@@ -463,6 +464,19 @@ impl Database {
         w.now = None;
         self.bound_due = true;
         Ok(true)
+    }
+
+    /// In a Durable Object's module, which runs no binding -- a run is timed,
+    /// and a module has no clock -- every such write is refused, in the words
+    /// the browser module refuses it in ([`Self::bound_refused`]).
+    #[cold]
+    #[inline(never)]
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn bind(&mut self, collection: &str, events: u8) -> Result<bool> {
+        match self.unbound {
+            true => Ok(false),
+            false => Err(self.bound_refused(collection, events)),
+        }
     }
 
     /// A row a `put` wrote, asked its bindings' conditions

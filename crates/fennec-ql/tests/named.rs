@@ -646,6 +646,7 @@ fn sql_s_routines_are_refused_naming_named_statements() {
     refused_at("CALL f(a)", "an argument is a value", "a)");
     refused_at("call f {a: b}", "`b` names a field", "{");
     refused_at("call f {a: 1, a: 2}", "`a` is given twice", "{");
+    refused_at("CALL f(a => 1, a => 2)", "`a` is given twice", "a => 2");
     refused_at(
         "CALL f(a => 1, 2)",
         "an argument by place goes before",
@@ -657,6 +658,92 @@ fn sql_s_routines_are_refused_naming_named_statements() {
         "`as` takes the claims a call is made with",
         "sub",
     );
+}
+
+/// However many arguments a call names, in either spelling, one given twice is
+/// refused by its name and where it stands, the first met again first; and as
+/// many are read in one pass, not each beside every other: 130 000 names, a
+/// megabyte any caller sends, held a server's thread for a minute.
+#[test]
+fn a_call_of_many_arguments_is_held_to_each_once() {
+    let braces = |names: &[String]| {
+        let pairs: Vec<_> = names.iter().map(|n| format!("{n}: 1")).collect();
+        format!("call f {{{}}}", pairs.join(", "))
+    };
+    let parens = |names: &[String]| {
+        let pairs: Vec<_> = names.iter().map(|n| format!("{n} => 1")).collect();
+        format!("CALL f({})", pairs.join(", "))
+    };
+    let wide: Vec<String> = (0..300).map(|i| format!("f{i}_")).collect();
+    for call in [&braces as &dyn Fn(&[String]) -> String, &parens] {
+        parse(&call(&wide)).unwrap();
+    }
+    for (n, m) in [(0, 299), (0, 16), (31, 32), (32, 33), (15, 40), (298, 299)] {
+        // The one of two met again first, wherever the other's first stands.
+        for more in [&[][..], &[n + 1], &[0]] {
+            let mut names = wide.clone();
+            names[m] = names[n].clone();
+            names.extend(more.iter().map(|&i| wide[i].clone()));
+            let says = format!("`{}` is given twice", wide[n]);
+            refused_at(&braces(&names), &says, "{");
+            let text = parens(&names);
+            let again = text.match_indices(&format!("{} =>", wide[n])).nth(1);
+            refused_from(&text, &says, again.expect("given twice").0);
+        }
+    }
+    let many: Vec<String> = (0..50_000).map(|i| format!("g{i}")).collect();
+    let took = |text: String| {
+        let from = std::time::Instant::now();
+        parse(&text).unwrap_or_else(|e| panic!("{e}"));
+        from.elapsed()
+    };
+    let list = vec!["1"; many.len()].join(", ");
+    let long = 10 * took(format!("call f {{a: [{list}]}}")) + std::time::Duration::from_secs(2);
+    for text in [braces(&many), parens(&many)] {
+        let (how, took) = (text[..12].to_string(), took(text));
+        assert!(
+            took < long,
+            "{how}..: {took:?}, where ten times a list's and two seconds are {long:?}"
+        );
+    }
+}
+
+/// What a Durable Object asks its memory for before a statement runs
+/// (`fennec-wasm`'s `Asked::copies`): a copy each time it names a value, one
+/// more where a field keeps it, two in a `set`, none of a list an `in` looks
+/// up. A `del` by its keys is the way back from a full memory, and asks for
+/// none.
+#[test]
+fn a_statement_says_how_often_it_copies_a_value() {
+    for (text, want) in [
+        ("get t where k in $1", &[0][..]),
+        ("get t where k in $1 and a > $2 order id limit 5", &[0, 1]),
+        ("del t where k in $1", &[0]),
+        ("del t where k in $1 and j != $2", &[0, 1]),
+        ("get t where j = $1 or l = $1", &[2]),
+        ("get t select id, $1 as x", &[1]),
+        ("get t where a in (get s select a where j = $1)", &[1]),
+        ("get t where j = $1 lookup s on a = b", &[1]),
+        ("insert t $1", &[1]),
+        ("put t $1 returning id", &[1]),
+        ("insert t {j: $1}", &[2]),
+        ("insert t {j: $2, a: 1}", &[0, 2]),
+        // The documents are all made before the first is written.
+        ("insert t [{j: $1}, {j: $1}, {j: $1}]", &[4]),
+        ("insert into t (j, l) values ($1, $2), ($1, 3)", &[3, 2]),
+        ("insert t {id: 1, j: $1} if absent else set {j: $1}", &[3]),
+        ("set t {j: $1} where id = 1", &[3]),
+        ("set t {j: $1} where k in $2", &[3, 0]),
+        ("update t set j = $1, l = $1 where id = 1", &[4]),
+        ("compact t", &[]),
+    ] {
+        let stmt = parse_one(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(
+            fennec_core::engine::copies(&stmt, want.len()),
+            want,
+            "{text}"
+        );
+    }
 }
 
 /// The design's transfer as written, each guard saying why: `require <n>

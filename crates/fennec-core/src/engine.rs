@@ -30,6 +30,8 @@ mod aggregate;
 pub(crate) mod bucket;
 mod weigh;
 pub use bucket::Bucket;
+#[cfg(feature = "statements")]
+pub use weigh::copies;
 #[cfg(not(target_arch = "wasm32"))]
 mod digest;
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,9 +40,9 @@ pub use digest::Digest;
 mod garbage;
 #[cfg(not(target_arch = "wasm32"))]
 mod handover;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 mod limit;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub use limit::{Landing, Limit};
 #[cfg(feature = "statements")]
 mod bound;
@@ -74,14 +76,20 @@ pub(crate) use kinds::answers_alike;
 pub use kinds::{compares_kinds, kinds_held_over};
 mod maintenance;
 mod room;
-#[cfg(target_arch = "wasm32")]
-pub use room::no_room_for_answer;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+use room::build_graph;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub use room::set_asks;
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(not(feature = "vector"), allow(unused_imports))]
 pub(crate) use room::short;
 pub use room::{asked_back, read_on, refused, set_short};
 #[cfg(not(target_arch = "wasm32"))]
 pub use room::{charge, give_back, Charged, Values, PAST_VALUES};
+#[cfg(target_arch = "wasm32")]
+pub use room::{no_room_for_answer, no_room_to_read};
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(crate) use room::{one_more, spares};
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -3450,6 +3458,14 @@ pub trait ImageOut {
     fn write_kept(&mut self, kept: Kept) -> Result<()> {
         self.write(kept.bytes())
     }
+    /// Told the most an image takes before any of it is written, for an out that
+    /// keeps it in one piece to ask the memory for once: doubled as it was made,
+    /// a compact in a Durable Object's module held its image nearly three times.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    fn expect(&mut self, bytes: usize) -> Result<()> {
+        let _ = bytes;
+        Ok(())
+    }
     /// Bytes written so far, which is where the next one lands.
     fn at(&self) -> u64;
     /// Overwrites bytes written earlier, in place.
@@ -4271,6 +4287,12 @@ impl<T> Derived<T> {
         self.0.get().and_then(|r| r.as_ref().ok())
     }
 
+    /// Whether something read it since it was opened, built or not to be.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    fn asked(&self) -> bool {
+        self.0.get().is_some()
+    }
+
     /// The index, built by `build` if nothing has read it yet: under a
     /// read lock too, a second reader waiting for the first one's build.
     /// In the browser module a build its memory had no room for is not
@@ -5011,6 +5033,18 @@ impl Collection {
         out
     }
 
+    /// Lets go of a text index a write left short of a word, or holding one
+    /// too many, for want of memory: the next read builds it again, or is
+    /// refused.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    fn texts_whole(&mut self) {
+        for t in self.texts.values_mut() {
+            if t.get_mut().is_some_and(TextIndex::missed) {
+                *t = Derived::unbuilt();
+            }
+        }
+    }
+
     /// Hash, text, ordered and sparse indexes; vectors are left to the batch
     /// path. A field `old` held as it is, `unindex_doc` left in place, and
     /// it is left here too.
@@ -5140,9 +5174,14 @@ impl Collection {
             if let Some(Value::Text(t)) = doc.get(name).filter(|_| !kept(name)) {
                 #[cfg(test)]
                 panic_in('-', &format!("{name}@text"));
+                // What a refused write left out goes with its document.
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                ix.missed();
                 ix.remove(doc.id, t);
             }
         }
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.texts_whole();
         for (name, ix) in self.sorted.iter_mut() {
             let Some(ix) = ix.get_mut() else { continue };
             if !kept(name) {
@@ -7386,7 +7425,7 @@ pub struct Database {
     fence: Option<Fence>,
     /// What a block of writes is held to as it lands, on a server holding
     /// a tenant to a quota ([`Self::set_limit`]).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     limit: Option<Limit>,
     /// The block of writes running, if one is: its writes are held back
     /// from the sink and the feed until it lands, and put back if it does
@@ -7706,7 +7745,7 @@ impl Database {
             watcher: None,
             #[cfg(not(target_arch = "wasm32"))]
             fence: None,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             limit: None,
             block: None,
             spare: Block::default(),
@@ -8478,17 +8517,39 @@ impl Database {
                 // With no room, or once the module is short, the image is
                 // refused (`VectorIndex::serialize_graph_into`, which lets
                 // go of the record).
+                // An object's image is whole without it, and its graph built
+                // from the rows as it is next opened: refused, the writes
+                // since the last image went on beside it, and the vectors
+                // retired since, until every write was refused.
                 #[cfg(target_arch = "wasm32")]
                 if room::short() {
+                    #[cfg(feature = "statements")]
+                    continue;
+                    #[cfg(not(feature = "statements"))]
                     return Err(room::refused());
                 }
                 crate::codec::encode_str(&mut payload, field);
                 ix.serialize_graph_into(false, &mut payload);
                 #[cfg(target_arch = "wasm32")]
                 if payload.is_empty() || room::short() {
+                    #[cfg(feature = "statements")]
+                    continue;
+                    #[cfg(not(feature = "statements"))]
                     return Err(room::refused());
                 }
+                #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
                 put_record(out, REC_GRAPH, c.id, &payload)?;
+                // Held, not copied: the record a second time, beside the
+                // rows and the graph itself, was what an object's image
+                // most often had no room for.
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                {
+                    let mut w = Summed::begin(out, REC_GRAPH, c.id, payload.len())?;
+                    let len = payload.len();
+                    let whole = Arc::new(payload);
+                    w.write_kept(Kept { whole, at: 0, len })?;
+                    w.end()?;
+                }
             }
         }
         // After the collections they read, each with its version, epoch
@@ -9437,6 +9498,8 @@ impl Database {
         by_id: &mut ById,
         restored: &mut Vec<(String, String, usize)>,
     ) -> Result<()> {
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::reads_on()?;
         if kind == REC_STATEMENT {
             return self.take_statement(body, false);
         }
@@ -9608,6 +9671,8 @@ impl Database {
         index: Option<&[u8]>,
         replay: &mut Replay<'_>,
     ) -> Result<u64> {
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::reads_on()?;
         // The name borrowed from `by_id`, which the load holds apart from
         // the collections: copied, it was an allocation and a free a record,
         // 306 instructions of `file-open`'s 1 551 a record on x86_64 musl.
@@ -9763,49 +9828,54 @@ impl Database {
                 let mut tail = written[from(field).unwrap_or(0).min(written.len())..].to_vec();
                 tail.sort_unstable();
                 tail.dedup();
-                let mut items: Vec<(DocId, Vec<f32>)> = Vec::new();
-                let mut gone = Vec::new();
-                let mut buf = Vec::new();
-                for &id in &tail {
-                    if c.store.read_vector_into(id, pos, &mut buf)? {
-                        items.push((id, buf.clone()));
-                    } else {
-                        gone.push(id);
-                    }
-                }
-                // Each document written after the record places a node at
-                // most, and may place one its writes did not -- they found a
-                // copy the tail's order took away. Where that may pass the
-                // bound the graph is made from the rows instead, counted as
-                // the graph places them.
-                #[cfg(target_pointer_width = "64")]
-                if (c.vectors.get(field))
-                    .is_some_and(|ix| ix.nodes() + items.len() > crate::vector::MAX_NODES)
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                room::links(c, pos, &tail, true)?;
+                #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
                 {
-                    if let IndexKind::Vector(spec) = c.schema.fields[pos].index {
-                        build_graph(c, pos, spec).map_err(as_damage)?;
+                    let mut items: Vec<(DocId, Vec<f32>)> = Vec::new();
+                    let mut gone = Vec::new();
+                    let mut buf = Vec::new();
+                    for &id in &tail {
+                        if c.store.read_vector_into(id, pos, &mut buf)? {
+                            items.push((id, buf.clone()));
+                        } else {
+                            gone.push(id);
+                        }
+                    }
+                    // Each document written after the record places a node at
+                    // most, and may place one its writes did not -- they found a
+                    // copy the tail's order took away. Where that may pass the
+                    // bound the graph is made from the rows instead, counted as
+                    // the graph places them.
+                    #[cfg(target_pointer_width = "64")]
+                    if (c.vectors.get(field))
+                        .is_some_and(|ix| ix.nodes() + items.len() > crate::vector::MAX_NODES)
+                    {
+                        if let IndexKind::Vector(spec) = c.schema.fields[pos].index {
+                            build_graph(c, pos, spec).map_err(as_damage)?;
+                            continue;
+                        }
+                    }
+                    let ix = c
+                        .vectors
+                        .get_mut(field)
+                        .expect("a restored field has its index");
+                    for id in gone {
+                        ix.remove(id);
+                    }
+                    if later {
+                        ix.defer_batch(&items);
                         continue;
                     }
-                }
-                let ix = c
-                    .vectors
-                    .get_mut(field)
-                    .expect("a restored field has its index");
-                for id in gone {
-                    ix.remove(id);
-                }
-                if later {
-                    ix.defer_batch(&items);
-                    continue;
-                }
-                ix.insert_batch(&items);
-                // A graph a server wrote before it had linked everything
-                // holds nodes still waiting: linked here, as the tail is.
-                if ix.unlinked() > 0 {
-                    let store = &c.store;
-                    ix.link_pending(usize::MAX, &mut |doc, out| {
-                        store.read_vector_into(doc, pos, out).unwrap_or(false)
-                    });
+                    ix.insert_batch(&items);
+                    // A graph a server wrote before it had linked everything
+                    // holds nodes still waiting: linked here, as the tail is.
+                    if ix.unlinked() > 0 {
+                        let store = &c.store;
+                        ix.link_pending(usize::MAX, &mut |doc, out| {
+                            store.read_vector_into(doc, pos, out).unwrap_or(false)
+                        });
+                    }
                 }
             }
 
@@ -9834,6 +9904,15 @@ impl Database {
             // been handed notes it, and the load is refused and run again
             // with the chunk (`collate::refuse`). Built by a read, the index
             // would keep the order it had without the chunk.
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            for field in fields.iter().filter(|f| !kept(f)) {
+                if let Some(pos) = c.schema.field_pos(field) {
+                    let ids = c.store.ids();
+                    room::links(c, pos, &ids, false)?;
+                }
+            }
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            let kept = |_: &str| true;
             for d in c.hashes.values_mut() {
                 *d = Derived::unbuilt();
             }
@@ -10036,6 +10115,10 @@ impl Database {
     /// The file is an image of the database as it stands, `len` bytes long:
     /// every graph in it is as saved as it can be.
     fn rewrote(&mut self, len: u64) {
+        // A Durable Object's module is held to what its host keeps
+        // (`limit.rs`).
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.stored_as(len);
         // A browser appends no graph, and its module carries none of this.
         if cfg!(target_arch = "wasm32") {
             return;
@@ -11348,18 +11431,18 @@ impl Database {
         if !self.statements.is_empty() {
             self.statements_hold(b)?;
         }
-        // The lease may have lapsed since the block's first write was let
-        // through: a block that lands after it would be a write the tenant's
-        // next primary never sees.
+        // The lease may have lapsed since the block's first write was let through: a block that
+        // lands after it would be a write the tenant's next primary never sees.
         self.fenced()?;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.held_live(b)?;
         // Its last change number short of `u64::MAX` ([`numbered`]): a
         // check and a branch a block, its refusal putting the block back.
         let seq = numbered(self.changes.seq(), b.heads.len() as u64)?;
         #[cfg(not(target_arch = "wasm32"))]
         let at = *self.appended.get_mut();
-        // How far the file was durable as the record goes in, asked once:
-        // an fsync that completes meanwhile on another thread would make
-        // the quota's length another than the record's.
+        // How far the file was durable as the record goes in, asked once: an fsync that completes
+        // meanwhile on another thread would make the quota's length another than the record's.
         #[cfg(not(target_arch = "wasm32"))]
         let claim = self.claim(at);
         #[cfg(target_arch = "wasm32")]
@@ -11601,6 +11684,8 @@ impl Database {
                         }
                         #[cfg(not(target_pointer_width = "64"))]
                         c.index_doc(before, now.as_ref());
+                        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                        c.texts_whole();
                     }
                 }
                 // Everything after it was put back before it, so its name is
@@ -11898,6 +11983,8 @@ impl Database {
     /// (the caller separates them first with [`Statement::is_read_only`]).
     pub fn query(&self, stmt: &Statement, params: &[Value]) -> Result<Response> {
         self.refuse_inexact(stmt, params)?;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.lists(stmt)?;
         let mut made = None;
         match self.answered(stmt, params, &mut made)? {
             Statement::Select(sel) => read_required(sel, self.select(sel, params)?),
@@ -11945,7 +12032,7 @@ impl Database {
     /// fennec-server took 66 us to decode and 44 to write out in Docker,
     /// where musl gave the blocks back to the system after each and
     /// faulted them in again the next time.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     pub fn query_json(
         &self,
         stmt: &Statement,
@@ -11961,7 +12048,7 @@ impl Database {
     /// never cut, `out` holding `most` bytes and the row that passed them
     /// at the most -- what a `get` with no `limit` over a large collection
     /// holds of the server's memory while it is refused.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     pub fn query_json_within(
         &self,
         stmt: &Statement,
@@ -12084,6 +12171,8 @@ impl Database {
                 out.push(',');
             }
             n += 1;
+            #[cfg(target_arch = "wasm32")]
+            crate::json::room_for_row(out)?;
             out.push('{');
             let doc = c.store.raw(id)?.unwrap_or_default();
             let (mut pos, mut at) = (0usize, 0usize);
@@ -12099,12 +12188,10 @@ impl Database {
                 }
                 // Past the payload's end nothing is skipped: a field added
                 // after the document was written reads as `null`.
-                // A dropped place is passed as any value: a test here for
-                // its `null` (`codec::skip_passing`) cost every other
-                // collection's page of 100 rows 150 to 518 instructions,
-                // held across the rows or asked of the collection, where a
-                // page passing one pays 47 a row without it
-                // (docs/design/storage.md#dropped-places).
+                // A dropped place is passed as any value: a test here for its `null`
+                // (`codec::skip_passing`) cost every other collection's page of 100 rows 150 to 518
+                // instructions, held across the rows or asked of the collection, where a page passing
+                // one pays 47 a row without it (docs/design/storage.md#dropped-places).
                 while at < want {
                     crate::codec::skip_field(doc, &mut pos)?;
                     at += 1;
@@ -12193,6 +12280,8 @@ impl Database {
 
     fn execute_inner(&mut self, stmt: &Statement, params: &[Value]) -> Result<Response> {
         self.refuse_inexact(stmt, params)?;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.lists(stmt)?;
         let mut made = None;
         match self.answered(stmt, params, &mut made)? {
             Statement::CreateCollection {
@@ -12815,6 +12904,8 @@ impl Database {
                     continue;
                 }
             }
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::one_more(&mut items)?;
             items.push(Expr::Lit(v));
             if items.len() > MAX_SUBQUERY_VALUES {
                 if seen.is_some() || at.is_none() {
@@ -13603,6 +13694,10 @@ impl Database {
         // of the collection looked up for it there, not looked up again here.
         #[cfg(target_arch = "wasm32")]
         let lone = built.len() == 1;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        if unique {
+            room::uniques(&self.collections[collection])?;
+        }
         #[cfg(target_arch = "wasm32")]
         if !lone {
             room::batch_holds(self.collections.get_mut(collection).unwrap(), &built)?;
@@ -13800,6 +13895,8 @@ impl Database {
                     #[cfg(target_arch = "wasm32")]
                     let frame = c.store.append(OP_PUT, doc.id, &payload);
                     c.index_scalar(&doc, old.as_ref());
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    room::room_for(collection)?;
                     #[cfg(not(target_arch = "wasm32"))]
                     if let Some(frame) = frame {
                         self.wal(REC_DATA, cid, &frame)?;
@@ -13950,7 +14047,10 @@ impl Database {
             self.examine(n.saturating_mul(1 + self.apart(c)))?;
             return Ok(match cap {
                 Some(k) => c.store.iter_ids().take(k).collect(),
+                #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
                 None => c.store.ids(),
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                None => room::every(&c.store)?,
             });
         };
 
@@ -14014,13 +14114,13 @@ impl Database {
             // No index: the full scan, read lazily so a cap stops it early,
             // from the lowest id the filter lets through.
             None => {
-                // The browser leaves it out: 0.4 KB brotli of its module,
-                // for collections it holds in memory.
-                #[cfg(not(target_arch = "wasm32"))]
+                // The page's module leaves it out, 0.4 KB brotli of it, for
+                // collections it holds in memory.
+                #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 let from = f.conjunct_id_floor(params).unwrap_or(0);
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 let ids = c.store.iter_ids_from(from);
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
                 let (from, ids) = (0, c.store.iter_ids());
                 let rows = c.store.len();
                 each += self.apart(c);
@@ -14121,7 +14221,10 @@ impl Database {
             let Some(key) = lookup_key(&c.schema, field, val) else {
                 continue;
             };
+            #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
             let bucket = map.get(&key).map_or_else(Vec::new, Bucket::to_vec);
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            let bucket = map.get(&key).map_or(Ok(Vec::new()), room::ids_of)?;
             if candidates
                 .as_ref()
                 .map(|c| bucket.len() < c.len())
@@ -14171,7 +14274,7 @@ impl Database {
             // rows, as only a list that repeats one can: `in ('a', 'a',
             // ...)`, 7 KB of a value half a million rows hold, laid its
             // bucket down a thousand times, 4 GB of ids.
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             let mut met: Option<HashIndex> = None;
             for v in vals {
                 // The same coercion the single equality needs, and for the
@@ -14183,7 +14286,7 @@ impl Database {
                     break;
                 };
                 if let Some(bucket) = map.get(&key) {
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                     if let Some(met) = &mut met {
                         if met.get(&key).is_some() {
                             continue;
@@ -14196,8 +14299,10 @@ impl Database {
                     if !union.is_empty() {
                         ends.push(union.len());
                     }
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    room::more(&mut union, bucket.len())?;
                     union.extend(bucket.iter());
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                     if union.len() > c.store.len() && met.is_none() {
                         union.sort_unstable();
                         union.dedup();
@@ -14221,7 +14326,11 @@ impl Database {
             // 233 and 166.
             if !ends.is_empty() {
                 ends.push(union.len());
-                match ends.len() <= 8 {
+                let few = ends.len() <= 8;
+                // The merge's second list, as long as the first.
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                let few = few && room::in_one::<DocId>(union.len());
+                match few {
                     true => merge_runs(&mut union, &mut ends),
                     false => union.sort_unstable(),
                 }
@@ -16358,6 +16467,8 @@ impl Database {
                 if group.len() >= limit {
                     break;
                 }
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                room::one_more(&mut group)?;
                 let mut values = Vec::with_capacity(sources.len());
                 for src in &sources {
                     values.push(match src {
@@ -16568,7 +16679,17 @@ impl Database {
         } else {
             let (ids, counted) =
                 self.page_ids(c, sel, params, &ctx, wants_facets, all, required)?;
-            scored = ids.into_iter().map(|id| (id, None)).collect();
+            #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
+            {
+                scored = ids.into_iter().map(|id| (id, None)).collect();
+            }
+            // Listed at once, 16 bytes a row, whatever the page asks for.
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            {
+                let mut page = room::holding!(ids.len());
+                page.extend(ids.into_iter().map(|id| (id, None)));
+                scored = page;
+            }
             if counted.is_some() {
                 facet_ids = counted;
             }
@@ -16612,6 +16733,8 @@ impl Database {
             if rows.len() >= limit {
                 break;
             }
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::one_more(&mut rows)?;
             let mut values = Vec::with_capacity(columns.len());
             if in_one_pass {
                 read.clear();
@@ -16912,8 +17035,10 @@ impl Database {
             });
         }
         let n = keys.len();
-        let mut flat: Vec<Value> = Vec::with_capacity(ids.len() * n);
+        let mut flat: Vec<Value> = room::holding!(ids.len() * n);
         for &id in ids {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::holds_more()?;
             let found = rd.read(id, &self.registry, self.clock)?;
             for (&at, &given) in slots.iter().zip(&given) {
                 flat.push(match found {
@@ -16940,6 +17065,8 @@ impl Database {
             }
         };
         plan(|| format!("order: keys worked out of each row, {} matches", ids.len()));
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::ordering(ids.len(), k)?;
         let idx = order_rows(&flat, n, ids.len(), keys, k, true);
         Ok(idx.into_iter().map(|i| ids[i]).collect())
     }
@@ -17157,7 +17284,7 @@ impl Database {
                 };
                 if !exact {
                     let test = Filter::new(c, f, ctx);
-                    let mut out = Vec::with_capacity(ids.len());
+                    let mut out = room::holding!(ids.len());
                     test_each::<false>(ids.into_iter(), usize::MAX, 0, &test, ctx, &mut out)?;
                     ids = out;
                 }
@@ -17308,7 +17435,13 @@ impl Database {
                     *member = Some(Members::of(ids));
                 }
                 let mut held = 0u64;
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                {
+                    counted = room::holding!(ix.len() + 1);
+                }
                 for (key, docs) in ix.iter() {
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    room::holds_more()?;
                     let mut n = docs.len() as u64;
                     if let (Some(set), false) = (&*member, all) {
                         n = set.count(docs.iter());
@@ -17352,7 +17485,14 @@ impl Database {
                 let mut index: crate::maps::Map<Vec<u8>, Bucket> = Default::default();
                 let mut last: Vec<usize> = Vec::new();
                 let mut key = Vec::new();
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                let mut full = false;
                 let mut count = |row: usize, v: &Value| {
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    if full || !room::counts(&mut counted, &mut index, &mut last) {
+                        full = true;
+                        return;
+                    }
                     key.clear();
                     encode_folded(&mut key, v, fold);
                     let at = match index.get(&key) {
@@ -17375,6 +17515,10 @@ impl Database {
                 // scan of 100 000 rows went 4.8 -> 5.2 ms.
                 #[cfg(target_arch = "wasm32")]
                 each_value(c, (pos, keys), ids, all, &mut count)?;
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                if full {
+                    return Err(room::no_room_to_read());
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let every;
@@ -17431,14 +17575,18 @@ impl Database {
                 (None, false, TextOrder::BYTES, None),
                 (None, true, text, None),
             ];
-            let mut flat = Vec::with_capacity(n * 2);
+            let mut flat = room::holding!(n * 2);
             for (v, k) in &counted {
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                room::holds_more()?;
                 flat.push(Value::Int(*k as i64));
                 flat.push(v.clone());
             }
             let k = f.top.map_or(n, |t| t.at(params)).min(n);
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::ordering(n, k)?;
             let picked = order_rows(&flat, 2, n, &order, k, true);
-            let mut values = Vec::with_capacity(picked.len());
+            let mut values = room::holding!(picked.len());
             for i in picked {
                 values.push(std::mem::replace(&mut counted[i], (Value::Null, 0)));
             }
@@ -17707,9 +17855,11 @@ impl Database {
         // Each row decoded whole, once: a page of them, where `select`'s
         // reading by places (`one_pass`) was 1.4 KB more of the browser
         // module, and took `one_pass` out of line from `select`.
-        let mut rows = Vec::with_capacity(ids.len());
+        let mut rows = room::holding!(ids.len());
         self.weighed(ids.len(), || weigh::COLUMN * columns.len())?;
         for (i, &id) in ids.iter().enumerate() {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::holds_more()?;
             // A row the write did not find is not answered: the count and
             // the rows agree.
             let Some(doc) = c.store.read(&c.schema, id)? else {
@@ -17804,6 +17954,12 @@ impl Database {
         }
 
         let (mut n, mut made) = (0, Made::default());
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.remembering(ids.len())?;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        if schema.has_unique() {
+            room::uniques(self.collection(collection)?)?;
+        }
         for &id in ids {
             let row = (id, wake);
             let over = (None, &mut made);
@@ -17906,6 +18062,8 @@ impl Database {
         let frame = c.store.append(OP_PUT, id, &payload);
         let grown = c.store.live_bytes().saturating_sub(was);
         c.index_doc(&doc, Some(&old));
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::room_for(collection)?;
         self.wal(REC_DATA, cid, &frame)?;
         self.note(cid, id);
         for h in hooks {
@@ -17969,7 +18127,11 @@ impl Database {
         };
         let hooks: Vec<_> = self.registry.hooks().to_vec();
         let n = ids.len();
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.remembering(n)?;
         for id in ids {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::takes_away()?;
             self.erase(collection, &schema, (id, wake), &hooks)?;
         }
         Ok(match rows {
@@ -18092,8 +18254,14 @@ impl Database {
         // it were compacted already, their counters and their records'
         // places ahead of the file, and a compact refused there would be
         // asked again every few seconds by a server, meeting it each time.
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        let gone = self.room_in_place(targets, graphs)?;
         for name in targets {
             let c = self.collections.get_mut(name).unwrap();
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            if !c.store.worth_compacting() && !gone.contains(name) {
+                continue;
+            }
             let r = match mapped {
                 false => c.store.compact(),
                 true => c.store.reclaim(|_| Ok(())),
@@ -18119,6 +18287,9 @@ impl Database {
         // A graph the module's memory had no room to build again stands as
         // it was (`build_graph`), and with the reserve given up the rewrite
         // is refused at its record, asked of the memory (`image_into`).
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.graphs_again(&gone)?;
+        #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
         if graphs {
             self.rebuild_graphs_here(targets);
         }
@@ -18129,6 +18300,8 @@ impl Database {
         let r = {
             let mut sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
             sink.rewrite_with(&mut |out| {
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                out.expect(self.image_most())?;
                 self.image_into(out, compacting, &mut placed)?;
                 #[cfg(feature = "std-fs")]
                 self.note_after_image(out)?;
@@ -18225,6 +18398,7 @@ fn missing(cid: u32) -> Error {
 /// Not inlined, as `build_index` is: `compact` rebuilds a graph holding
 /// tombstones through it too, and a second inlined copy of `build_index`
 /// was 3 KB of the browser module.
+#[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
 #[inline(never)]
 fn build_graph(c: &mut Collection, pos: usize, spec: crate::schema::VectorIndexSpec) -> Result<()> {
     let field = &c.schema.fields[pos].name;
@@ -18302,6 +18476,13 @@ fn hash_of(
     // the reserve given up -- rather than trap, as a `@hash` field's of
     // 120 000 keys did at 48 MiB once loaded, at 44 with the reserve a load
     // had given up, and at 51 as a key's run grew (`room.rs`).
+    // A Durable Object's makes it for every row at once: what the tables before
+    // it doubled left, in pieces, had no room for the list an ordered index is
+    // made from. One of few keys is cut to them after.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    if !ix.map.try_reserve(store.len()) || room::short() {
+        return Err(room::no_room_to_read());
+    }
     #[cfg(target_arch = "wasm32")]
     for id in store.iter_ids() {
         let v = match keys {
@@ -18310,10 +18491,14 @@ fn hash_of(
         };
         if let Some(v) = v {
             if !ix.map.try_reserve(1) || room::short() {
-                return Err(room::no_room_for_answer());
+                return Err(room::no_room_to_read());
             }
             ix.add(ix.key(&v), id);
         }
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    if ix.map.capacity() / 4 > ix.map.len() {
+        ix.map.shrink_to_fit();
     }
     Ok(ix)
 }
@@ -18376,7 +18561,7 @@ fn refuse_shared(c: &Collection, field: &str) -> Result<()> {
 pub(crate) fn stops() -> Result<()> {
     #[cfg(target_arch = "wasm32")]
     if room::short() {
-        return Err(room::no_room_for_answer());
+        return Err(room::no_room_to_read());
     }
     Ok(())
 }
@@ -18400,7 +18585,7 @@ fn build_ids(store: &Store) -> impl Iterator<Item = DocId> + '_ {
 fn rows_for<T>(n: usize) -> Result<Vec<T>> {
     // Refused as a read is, not as the write `list` refuses.
     #[cfg(target_arch = "wasm32")]
-    return room::list(n).map_err(|_| room::no_room_for_answer());
+    return room::list(n).map_err(|_| room::no_room_to_read());
     #[cfg(not(target_arch = "wasm32"))]
     Ok(Vec::with_capacity(n))
 }
@@ -18413,6 +18598,14 @@ fn text_of(store: &Store, pos: usize, spec: crate::schema::TextIndexSpec) -> Res
         if let Some(Value::Text(t)) = store.read_field(id, pos)? {
             ix.insert(id, &t);
         }
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    stops()?;
+    // Its arrays made anew beside themselves: where a Durable Object's memory has
+    // no room for that, the index stands as it was built.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    if !spares(ix.memory_bytes()) {
+        return Ok(ix);
     }
     ix.shrink_to_fit();
     Ok(ix)
@@ -18427,18 +18620,40 @@ fn sorted_of(
     pos: usize,
     keys: Option<&str>,
 ) -> Result<SortedIndex> {
-    let mut rows = rows_for(store.len())?;
-    for id in build_ids(store) {
-        stops()?;
-        rows.push((
-            id,
-            match keys {
-                None => store.read_field(id, pos)?,
-                Some(keys) => store.read_path(id, pos, keys)?,
-            },
-        ));
+    // A Durable Object's reads each as its key is made: the list of the rows'
+    // values, 40 bytes a row in one piece, was most of what the index takes, and
+    // had no room beside two tables that did.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    {
+        let mut failed = None;
+        let mut rows = (store.iter_ids().zip(0..store.len())).map_while(|(id, _)| {
+            let v = match keys {
+                None => store.read_field(id, pos),
+                Some(keys) => store.read_path(id, pos, keys),
+            };
+            v.map_err(|e| failed = Some(e)).ok().map(|v| (id, v))
+        });
+        let ix = SortedIndex::build(&field.ty, field.text_order(), &mut rows);
+        match failed {
+            Some(e) => Err(e),
+            None => ix,
+        }
     }
-    SortedIndex::build(&field.ty, field.text_order(), &mut rows.into_iter())
+    #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
+    {
+        let mut rows = rows_for(store.len())?;
+        for id in build_ids(store) {
+            stops()?;
+            rows.push((
+                id,
+                match keys {
+                    None => store.read_field(id, pos)?,
+                    Some(keys) => store.read_path(id, pos, keys)?,
+                },
+            ));
+        }
+        SortedIndex::build(&field.ty, field.text_order(), &mut rows.into_iter())
+    }
 }
 
 /// A build without ordered indexes holds none to build.
@@ -18560,6 +18775,10 @@ fn sparse_of(store: &Store, pos: usize) -> Result<SparseIndex> {
     for id in build_ids(store) {
         stops()?;
         if let Some(Value::Sparse(_, e)) = store.read_field(id, pos)? {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            if !ix.try_reserve(e.len()) {
+                return Err(room::no_room_to_read());
+            }
             ix.insert(id, &e);
         }
     }
@@ -18762,6 +18981,8 @@ fn test_each<const HELD: bool>(
             break;
         }
         tested += 1;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::one_more(out)?;
         if test.matches(id, ctx)? {
             out.push(id);
             if !every && out.len() >= want {
@@ -20341,7 +20562,14 @@ fn each_value(
     let every;
     let ids = match all {
         true => {
-            every = c.store.ids();
+            #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
+            {
+                every = c.store.ids();
+            }
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            {
+                every = room::every(&c.store)?;
+            }
             &every
         }
         false => ids,
@@ -20941,6 +21169,12 @@ fn in_set(c: &Collection, slot: Slot, values: &[Value]) -> Option<HashIndex> {
     }
     let mut set = HashIndex::default();
     for v in values {
+        // The scan is refused at its next row ([`test_each`]).
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        if room::holds_more().is_err() || !set.map.try_reserve(1) {
+            set_short(true);
+            return None;
+        }
         let mut key = Vec::new();
         crate::codec::encode_value(&mut key, v);
         set.add(key, 0);
@@ -21506,8 +21740,20 @@ impl<'q> Filter<'q> {
                         }
                     }
                 }
+                #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
                 let mut values = Vec::with_capacity(items.len());
+                // Copied beside the answer it is, the list went past the
+                // reserve. Read where it stands, the read is refused at its
+                // first row ([`test_each`]).
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                let Ok(mut values) = room::held(items.len()) else {
+                    return Test::Eval(e);
+                };
                 for it in items {
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    if room::holds_more().is_err() {
+                        return Test::Eval(e);
+                    }
                     match (it.cloned(), fold) {
                         (Some(v), Some(f)) => values.push(folded(f, v)),
                         (Some(v), None) => values.push(vectored(s, v)),
@@ -22391,9 +22637,9 @@ fn composed(
 /// which is the answer: `true`. Left to be tested row by row, it read
 /// every row of a span a count was answered from -- a scoped count over 5
 /// 000 of 200 000 rows took 285 us where the server token's took 0.85,
-/// and takes 1.3 now; over 500 of 20 000, 31 us -> 1.4. Natively alone,
-/// as `by_kind` is.
-#[cfg(not(target_arch = "wasm32"))]
+/// and takes 1.3 now; over 500 of 20 000, 31 us -> 1.4. Not in the page's
+/// module, as `by_kind` is not.
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn by_kinds(
     comp: &Composite,
     ix: &CompositeIndex,
@@ -22427,7 +22673,7 @@ fn by_kinds(
     none
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
 fn by_kinds(
     _: &Composite,
     _: &CompositeIndex,
@@ -22563,31 +22809,31 @@ fn sorted_range(
 }
 
 /// The keys either side of an int no float holds, against a `float` field
-/// or a json path ([`SortedIndex::beside`]). Natively alone, as `by_kind`:
-/// the browser module tests such a comparison row by row, as it did; with
+/// or a json path ([`SortedIndex::beside`]). Not in the page's module, as
+/// `by_kind` is not: it tests such a comparison row by row, as it did; with
 /// these and the composite's (`CompositeIndex::beside`) it was 960 bytes
 /// larger.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn beside(ty: &DataType, v: &Value) -> Option<(crate::sorted::Key, crate::sorted::Key)> {
     SortedIndex::beside(ty, v)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
 fn beside(_: &DataType, _: &Value) -> Option<(crate::sorted::Key, crate::sorted::Key)> {
     None
 }
 
 /// What a comparison of a typed field with a value of another kind is of
 /// every row ([`SortedIndex::by_kind`]): true, no bound; false, no row.
-/// Natively alone: what writes such a literal is a scoped token's rule
-/// (`fennec_http::access`), which the browser module has none of, and there
-/// it was 611 bytes; it evaluates such a comparison row by row, as before.
-#[cfg(not(target_arch = "wasm32"))]
+/// Not in the page's module: what writes such a literal is a scoped token's
+/// rule (`fennec_http::access`), which it has none of, and there it was 611
+/// bytes; it evaluates such a comparison row by row, as before.
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn by_kind(ty: &DataType, op: CmpOp, v: &Value) -> Option<bool> {
     SortedIndex::by_kind(ty, op, v)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
 fn by_kind(_: &DataType, _: CmpOp, _: &Value) -> Option<bool> {
     None
 }
@@ -22681,10 +22927,12 @@ fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Resul
         return Ok(Vec::new());
     }
     let n = keys.len();
-    let mut flat: Vec<Value> = Vec::with_capacity(ids.len() * n);
+    let mut flat: Vec<Value> = room::holding!(ids.len() * n);
     // The read stays inline: behind a closure returning `Result<Value>` the
     // same query measured 39 ms.
     for &id in ids {
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::holds_more()?;
         for (pos, _, _, path) in keys {
             flat.push(match (pos, path) {
                 (None, _) => Value::Int(id as i64),
@@ -22701,6 +22949,8 @@ fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Resul
             &unfolded
         }
     };
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    room::ordering(ids.len(), k)?;
     let idx = order_rows(&flat, n, ids.len(), keys, k, true);
     Ok(idx.into_iter().map(|i| ids[i]).collect())
 }

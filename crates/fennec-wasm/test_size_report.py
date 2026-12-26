@@ -949,7 +949,7 @@ class Names(unittest.TestCase):
     def makefile(self):
         """The cargo build the Makefile's `wasm` runs, as arguments."""
         with open(os.path.join(size.ROOT, "Makefile"), encoding="utf-8") as f:
-            recipe = re.search(r"^wasm:\n\t@\$\(CARGO\) (build .+?) \$\(WASM_FEATURES\)", f.read(), re.M)
+            recipe = re.search(r"^wasm:\n(?:\t@rm .*\n)?\t@\$\(CARGO\) (build .+?) \$\(WASM_FEATURES\)", f.read(), re.M)
         return recipe.group(1).split()
 
     def test_the_names_are_kept_by_a_flag_after_the_profile_s_and_never_by_a_profile(self):

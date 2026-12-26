@@ -34,7 +34,8 @@ pub struct Blocks {
     /// An odd number: a block falls at the high bits of its number times
     /// it. Drawn for each table natively, where one known would let a writer
     /// choose ids that all fall in one place, each lookup a walk of the
-    /// table; a page's rows are its own user's.
+    /// table, and of a Durable Object's number; a page's rows are its own
+    /// user's.
     by: u64,
     shift: u32,
 }
@@ -44,7 +45,9 @@ impl Blocks {
         let len = (ids.len() * 2).next_power_of_two().max(2);
         #[cfg(not(target_arch = "wasm32"))]
         let by = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), len) | 1;
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        let by = std::hash::BuildHasher::hash_one(&crate::maps::Keys::default(), len) | 1;
+        #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
         let by = 0x9e37_79b9_7f4a_7c15;
         let mut t = Blocks {
             slots: vec![(0, 0); len],

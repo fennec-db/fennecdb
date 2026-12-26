@@ -548,6 +548,7 @@ Covers `web/`; its retry rule binds Python's clients (`integrations/python/`), G
 - One module and a client entry, by where the queries run.
 - A Durable Object keeps a database as a file would.
 - An object's alarm keeps its database.
+- An object says what became of each request.
 - A live query learns what changed from the change ring.
 - A seed in parts lands in one task.
 - A page's IndexedDB calls share one connection, and let it go when asked.

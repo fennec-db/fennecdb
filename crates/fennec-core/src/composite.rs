@@ -624,9 +624,9 @@ impl CompositeIndex {
     /// The bytes of the floats either side of `v` on part `part`, where `v`
     /// is an int no float holds and the part keys its numbers as floats (a
     /// `float` part, a json one): what `narrow` says a comparison with it
-    /// by, where `literal` has no key (`SortedIndex::beside`). Natively
-    /// alone, as `SortedIndex::beside` is reached.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// by, where `literal` has no key (`SortedIndex::beside`). Not in the
+    /// page's module, where `SortedIndex::beside` is not reached.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     fn beside(&self, part: usize, v: &Value) -> Option<(Vec<u8>, Vec<u8>)> {
         let Value::Int(i) = v else { return None };
         crate::value::exact_float(*i).is_none().then_some(())?;
@@ -635,7 +635,7 @@ impl CompositeIndex {
         Some((key(below)?, key(above)?))
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
     fn beside(&self, _: usize, _: &Value) -> Option<(Vec<u8>, Vec<u8>)> {
         None
     }

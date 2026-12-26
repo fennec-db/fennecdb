@@ -1,0 +1,15 @@
+{
+  // The object example's Worker: a tenant's database behind HTTP, a Durable
+  // Object each.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "fennecdb-object-example",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-01",
+  "durable_objects": {
+    "bindings": [{ "name": "TENANT", "class_name": "Tenant" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }],
+  // The repository's own web client, which an app installs beside the
+  // package and names nowhere.
+  "alias": { "@fennecdb/web": "../../../web/fennec.js" }
+}

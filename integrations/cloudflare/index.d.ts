@@ -28,8 +28,9 @@ export interface Storage {
 
 /**
  * An object may hand one set of options to every call: each passes over
- * the ones the others read (`min`, `every`, `quiet`, `grace`, `sweep`). A
- * name none of them reads is refused, before anything is stored.
+ * the ones the others read (`min`, `every`, `quiet`, `grace`, `sweep`,
+ * `rebuild`). A name none of them reads is refused, before anything is
+ * stored.
  */
 export interface Options {
   /** Where in the storage the database is kept; `fennec` by default: the table `fennec:<gen>`, or keys under `fennec:`. */
@@ -54,7 +55,9 @@ export const PIECE: number;
  * Resolves once they are durable, to the bytes the flush carrying them
  * wrote, or to 0 when the call had none. Rejects when they were not
  * stored, and from then on: the database is then ahead of its storage, and
- * has to be opened again and restored.
+ * has to be opened again and restored. An error whose `outcome` is
+ * `'unknown'` came after the storage had taken the writes: they may be kept
+ * or not, and to make them again may make them twice.
  */
 export function persist(fennec: Fennec<any>, storage: Storage, options?: Options): Promise<number>;
 
@@ -91,8 +94,16 @@ export interface MaintenanceOptions extends Options {
   every?: number;
   /** Rows a `maintain` deletes at most, the rest left to the next alarm: 10 000. */
   sweep?: number;
-  /** Bytes the writes since the image reach before an image is worth writing: 64 KiB, as `checkpoint`'s. */
+  /** Bytes the writes since the image reach before their size owes another: 64 KiB, as `checkpoint`'s. */
   min?: number;
+  /**
+   * The most live vectors of 128 dimensions a graph may hold for `maintain`
+   * to build it again once the vectors written over or deleted have worn
+   * it, the object answering nothing meanwhile: 12 000, some 5 s on
+   * Cloudflare. One of 768 counts for two. 0 for never: the graph and its
+   * image then grow with every vector written over, until a `compact`.
+   */
+  rebuild?: number;
 }
 
 export interface Maintained {
@@ -104,10 +115,17 @@ export interface Maintained {
   image: number;
   /**
    * Whether the module holds enough dead records to be worth opening
-   * again: storage holds an image without them, and a new `Fennec`
-   * restored from it gives them back. Asked once a database.
+   * again, or built a graph again beside the one it replaced: storage holds
+   * an image without them, and a new `Fennec` restored from it gives them
+   * back. Asked once a database.
    */
   reload: boolean;
+  /**
+   * Whether an image was due and the module's memory had no room for it: the
+   * writes are stored, and what is dead stays until one is written, by a
+   * module that has more, or once rows are deleted.
+   */
+  refused: boolean;
   /** The alarm set for what comes due next, or null when nothing will, or it could not be set. */
   next: number | null;
   /**
@@ -120,9 +138,10 @@ export interface Maintained {
 
 /**
  * When `maintain` next has work, in milliseconds since the epoch: now when
- * an image or a reload is owed, else when the first row past its time is
- * `grace` past it (no sooner than `every` after the last sweep); null when
- * nothing will be.
+ * an image, a reload or a worn graph is owed, `every` after the last image
+ * where only what openings paid owes one, or when the first row past its
+ * time is `grace` past it (no sooner than `every` after the last sweep);
+ * null when nothing will be.
  */
 export function due(fennec: Fennec<any>, storage: Storage, options?: MaintenanceOptions): number | null;
 
@@ -130,19 +149,58 @@ export function due(fennec: Fennec<any>, storage: Storage, options?: Maintenance
  * Sets the object's alarm once `maintain` comes due, `quiet` after now at
  * the soonest (5 000 ms), unless one is set no later than `every` after
  * that: `setAlarm` is a row written. Resolves to the alarm set, or null
- * when nothing is due. Call it after a write. Called, a request folds the
- * writes into an image only once they outgrow the whole image, where it
- * did at half: `maintain` writes that image.
+ * when nothing is due. Call it after a write, and once after `restore`: an
+ * opening that read more writes than an image is worth sets the alarm that
+ * writes one, where a database only read would read them at every opening.
+ * Called, a request folds the writes into an image only once they outgrow
+ * the whole image, where it did at half: `maintain` writes that image.
  */
 export function schedule(fennec: Fennec<any>, storage: Storage, options?: MaintenanceOptions & { quiet?: number }): Promise<number | null>;
 
 /**
  * An alarm's work: deletes the rows past their time by `grace`, `sweep` at
  * most; writes a new image once the writes since the last reach half of
- * it (and `min`), or half of what storage holds is dead (and 1 MiB);
- * stores both; and sets the alarm again for what comes due next. Rejects
- * as `persist` does when storage fails, and the database must then be
- * opened again (`release`); an alarm it could not set is `error`, not a
- * rejection.
+ * it (and `min`), half of what storage holds is dead (and 1 MiB), or an
+ * opening read as many of them as an image is worth, 89 to 134 rows for a
+ * database of 1 to 10 MB; builds a worn graph again (`rebuild`); stores it
+ * all; and sets the alarm again for what comes due next. Rejects as
+ * `persist` does when storage fails, and the database must then be opened
+ * again (`release`); an alarm it could not set is `error`, not a rejection.
  */
 export function maintain(fennec: Fennec<any>, storage: Storage, options?: MaintenanceOptions): Promise<Maintained>;
+
+/** What `copyTo` uses of an R2 bucket's binding: a stream put whole, or not at all. `T` is what its `put` answers, an `R2Object`. */
+export interface CopiesInto<T = unknown> {
+  put(key: string, value: ReadableStream): Promise<T>;
+}
+
+/** What `takeFrom` uses of an R2 bucket's binding. */
+export interface CopiesFrom {
+  get(key: string, options?: { onlyIf?: { etagMatches?: string } }): Promise<{ size: number; etag: string; body: ReadableStream } | null>;
+}
+
+/**
+ * Copies the stored database into `bucket`, an R2 bucket's binding, as the
+ * object `object`: every write made before the call, in the bytes a
+ * `.fennec` file holds. Resolves to what the bucket's `put` does. An object
+ * of that name stands until the whole copy is in its place, and requests
+ * run on meanwhile. Rejects as `persist` does where the writes were not
+ * stored; a copy that fails otherwise fails nothing but itself.
+ */
+export function copyTo<T>(fennec: Fennec<any>, storage: Storage, bucket: CopiesInto<T>, object: string, options?: Options): Promise<T>;
+
+/**
+ * Takes the copy `object` of `bucket` in as the database kept under `key`:
+ * what `copyTo` put there, or any `.fennec` file. Resolves to false where
+ * the bucket holds none, to true once it is stored, and later `persist`
+ * calls go on from it. The database has a history of its own from then on.
+ *
+ * Into an empty object alone: `fennec` just opened and nothing written into
+ * it, nothing but an empty database kept under `key`. Rejects otherwise, and
+ * for a copy that is no database or is cut short, with nothing stored.
+ *
+ * Every other call on `fennec` is refused meanwhile: call it inside
+ * `blockConcurrencyWhile`, and catch its rejection there, as one thrown out
+ * of that callback resets the object.
+ */
+export function takeFrom(fennec: Fennec<any>, storage: Storage, bucket: CopiesFrom, object: string, options?: Options): Promise<boolean>;

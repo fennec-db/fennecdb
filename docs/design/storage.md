@@ -1578,7 +1578,7 @@ appended. One written or deleted among the others is put in its run,
 0.07 us among 100 000, for as long as walks read the list: once a sixteenth of it has
 changed with no walk between it is let go of, what those cost by then being
 about what sorting it again does, so a load in no order after a scan pays
-one sort at most. The browser module keeps one list, all of which a change
+one sort at most. A page's module keeps one list, all of which a change
 in the middle moves, and lets it go after 16. The ids alone, each looked up
 in the map as the walk gives it: with the locations beside them, as the
 list of the ids below the floor has them, every `set` would have had its
