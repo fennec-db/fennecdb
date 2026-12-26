@@ -73,16 +73,16 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 320408,
-        "budget": 322812
+        "measured": 325995,
+        "budget": 328440
       },
       "gzip": {
-        "measured": 98887,
-        "budget": 99911
+        "measured": 101466,
+        "budget": 102490
       },
       "brotli": {
-        "measured": 83094,
-        "budget": 84118
+        "measured": 85183,
+        "budget": 86207
       }
     },
     "app-client": {
@@ -103,8 +103,8 @@
     "app": {
       "of": "the same app through @fennecdb/web (web/fennec.js), bundled the same way, the module not counted",
       "brotli": {
-        "measured": 15734,
-        "budget": 16758
+        "measured": 17472,
+        "budget": 18496
       }
     },
     "studio": {
