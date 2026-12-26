@@ -496,7 +496,15 @@ delete refused (a 412, a 403) put it back for good -- on every reconnect
 of a scoped stream, which is seeded again whole. Before, an `insertNew` refused with a 409 for
 an id whose server row the stream had brought first deleted that row (the
 undo deleted the ids the insert made, unchecked), and an update refused
-after a change wrote the stale row back over the server's. A write's ids
+after a change wrote the stale row back over the server's. Its collection may
+have been made again since the write, a field of another type or gone: the
+rows that no longer fit are left as they are, the shape's seed on its way over
+them, every other step of the undo run, and the write leaves the queue all the
+same (`Sync::refused`; the page's undo goes a step at a time too). The core ran
+the undo whole or not at all, in the block that takes the write out of
+`_sync_queue`: the app was told of a refusal, and the write stayed in the file,
+each start sending it again -- refused again, or landed on the day the server
+no longer refused it. A write's ids
 are read from its undo the first time rows come while it waits and kept
 beside it (`Op::touched`), so a change reaching none of them rewrites
 nothing; one that does rewrites that write's `_sync_queue` row in the

@@ -2459,6 +2459,39 @@
       ]
     },
     {
+      "name": "a write refused once its collection was made again of other types is forgotten, what fits of it put back, and no later start sends it",
+      "covers": "sync.html#refusals-retries-and-offline, sync.html#schema: the rows a refused write would put back over a field of another type are left to the seed on its way, those of a collection left as it was are put back, and the write leaves the replica's file with its refusal, told once",
+      "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "schema", "collections": ["@tasks", "@notes"]},
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"body": "red fox", "id": 1, "key": "n"}]},
+        {"do": "write", "write": {"batch": [
+          {"update": "notes", "set": {"body": "grey wolf"}, "where": {"key": "n"}},
+          {"update": "tasks", "set": {"title": "uno"}, "where": {"key": "a"}}]}, "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1, "title": "uno"}, {"id": 2}], "notes": [{"id": 1, "body": "grey wolf"}]}}},
+        {"do": "schema", "collections": [
+          {"name": "tasks", "fields": [
+            {"name": "key", "type": "text", "index": "unique", "required": false},
+            {"name": "title", "type": "text", "index": null, "required": false},
+            {"name": "status", "type": "text", "index": "hash", "required": false},
+            {"name": "priority", "type": "text", "index": null, "required": false}]}, "@notes"]},
+        {"do": "change", "seq": 4, "puts": [], "dels": [], "schema": true, "expect": {
+          "requests": [{"path": "/collections"}], "streams": [{"path": "/tasks/changes"}], "status_error": null}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
+          "pending": 0, "refused": [403], "status_error": "not yours to write",
+          "rows": {"notes": [{"id": 1, "body": "red fox"}]}, "reads": {"get _sync_queue": []}}},
+        {"do": "restart", "expect": {
+          "pending": 0, "requests": [], "refused": [], "status_error": null,
+          "streams": [{"path": "/tasks/changes?since=0"}, {"path": "/notes/changes?since=3"}]}},
+        {"do": "seed", "seq": 4, "rows": [
+          {"id": 1, "key": "a", "priority": "low", "status": "open", "title": "one"},
+          {"id": 2, "key": "b", "priority": "high", "status": "open", "title": "two"}], "expect": {
+          "rows": {"tasks": [{"id": 1, "priority": "low", "title": "one"}, {"id": 2, "priority": "high"}]}, "ready": true}}
+      ]
+    },
+    {
       "name": "rows that name what the server's listing does not wait the backoff from the second time, the status saying why, and hold up no other shape",
       "covers": "sync.html#backoff: a name the replica has not got is a schema read too soon the first time, asked for again at once; again before any seed landed it is not, and asked at the network's speed was 207 asks in 1.8 s; with a token wanted nothing is asked nor waits, the token asking again",
       "shapes": [{"collection": "tasks", "key": "key"}, {"collection": "notes", "key": "key"}],

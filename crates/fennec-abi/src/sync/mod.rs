@@ -2093,6 +2093,12 @@ impl Sync {
     /// the tenant's quota where one refused it, so an app says "storage
     /// full" rather than "refused", and the reason a `require <n> else
     /// '<reason>'` gave, so it says "no seats left".
+    ///
+    /// Its collection may have been made again since, a field of another
+    /// type or gone ([`remake`]): the rows that no longer fit are left as
+    /// they are, their shape's seed on its way, and the write goes all the
+    /// same. Refused with them, the block kept the write in the file: each
+    /// start sent it again, its refusal's undo refused again.
     fn refused(&mut self, db: &mut Database, n: i64, status: u16, why: &str, said: Said) {
         let Said { quota, reason, .. } = said;
         let Some(at) = self.queue.iter().position(|o| o.n == n) else {
@@ -2102,9 +2108,9 @@ impl Sync {
         let mut rebased = Vec::new();
         let r = (|| -> Result<()> {
             db.begin()?;
-            if let Value::List(steps) = json::parse_json(&op.undo)? {
+            if let Ok(Value::List(steps)) = json::parse_json(&op.undo) {
                 for step in steps.iter().rev() {
-                    db.unbound(|db| self.undo_step(db, step))?;
+                    db.unbound(|db| self.undo_step(db, step)).ok();
                 }
             }
             rebased = self.rebase(db, &op.undo)?;
