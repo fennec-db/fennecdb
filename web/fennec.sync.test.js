@@ -1427,6 +1427,55 @@ test('a tab joining before the leader is seeded is not left hanging', opts, asyn
   }
 });
 
+// The leader answers a tab's hello with its rows before the tab has read the
+// server's collections, as it always is here: with no collection to land in,
+// they told `onError` "not found: collection `tasks`" in every second tab of
+// a page as it opened.
+test('a second tab is told nothing as it opens, and asks for its rows once it can hold them', opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  const Channel = globalThis.BroadcastChannel;
+  const wait = globalThis.setTimeout;
+  let handed;
+  const early = new Promise((r) => (handed = r));
+  globalThis.BroadcastChannel = class extends Channel {
+    set onmessage(f) {
+      super.onmessage = (e) => {
+        f(e);
+        if (e.data.t === 'seed') handed();
+      };
+    }
+  };
+  // The hello repeated every 400 ms, which brought the rows before, never comes.
+  globalThis.setTimeout = (f, ms, ...args) => (ms === 400 ? { unref() {} } : wait(f, ms, ...args));
+  const told = [];
+  let a;
+  let b;
+  try {
+    a = await open(s.url, { leader: 'auto', locks });
+    await a.ready();
+    b = await open(s.url, {
+      leader: 'auto',
+      locks,
+      onError: (e) => told.push(e.message),
+      fetch: async (u, init) => {
+        if (String(u).endsWith('/collections')) await early;
+        return fetch(u, init);
+      },
+    });
+    await until(() => b.status()[0].seeded, 'its rows, asked for once it can hold them', 30_000);
+    assert.deepEqual(told, []);
+    assert.deepEqual((await b.from('tasks').order('key').rows()).map((r) => r.title), ['one', 'two']);
+    assert.equal(b.status()[0].leader, false, 'fed by the first');
+  } finally {
+    globalThis.BroadcastChannel = Channel;
+    globalThis.setTimeout = wait;
+    a?.close();
+    b?.close();
+    s.close();
+  }
+});
+
 // ------------------------------------------------------------- outages
 //
 // A write is kept until the server answers it: no answer and a 5xx send it
@@ -4639,6 +4688,57 @@ test('a held claim over HTTP takes the job enqueued meanwhile, and a signal give
 // measures every vector as `exact` does.
 const liteWasm = await readFile(new URL('./fennec-lite.wasm', import.meta.url)).catch(() => null);
 needs(['web/fennec-lite.wasm', liteWasm, 'make wasm-lite']);
+
+// Each tab has an `onError` of its own: the one that leads reads the server's
+// schema, and hands it to the tabs that follow.
+test("a tab that follows is told what its collection is kept without, and one its onError closes nothing more", opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  // `due` as a later server lists it.
+  const later = async (u, init) => {
+    const r = await fetch(u, init);
+    if (!String(u).endsWith('/collections')) return r;
+    const as = (f) => (f.name === 'due' ? { ...f, type: 'decimal(12, 2)' } : f);
+    return Response.json((await r.json()).map((c) => ({ ...c, fields: c.fields.map(as) })));
+  };
+  const told = [[], [], []];
+  const tabs = [];
+  let opened;
+  const isOpen = new Promise((r) => (opened = r));
+  try {
+    for (const heard of told.slice(0, 2)) {
+      tabs.push(await open(s.url, { leader: 'auto', locks, fetch: later, onError: (e) => heard.push(e.message) }));
+      await tabs.at(-1).ready();
+    }
+    await s.run('alter collection tasks add due json');
+    await until(() => told[0].length && told[1].length, 'told in both tabs', 30_000);
+    tabs.push(
+      await open(s.url, {
+        leader: 'auto',
+        locks,
+        fetch: async (u, init) => {
+          if (!String(u).endsWith('/collections')) return fetch(u, init);
+          await isOpen;
+          return Response.json([]);
+        },
+        onError: (e) => {
+          told[2].push(e.message);
+          tabs[2].close();
+        },
+      }),
+    );
+    opened();
+    await until(() => told[2].length, 'told of a collection not listed', 30_000);
+    await new Promise((r) => setImmediate(r));
+    const said =
+      "`tasks` is kept without what this client does not read of its server's schema: " +
+      'the type `decimal(12, 2)` of `due`, held as json; a release of the app with a later client reads it';
+    assert.deepEqual(told, [[said], [said], ['the server has no `tasks` collection']]);
+  } finally {
+    for (const t of tabs) t.close();
+    s.close();
+  }
+});
 
 const minWasm = await readFile(new URL('./fennec-min.wasm', import.meta.url)).catch(() => null);
 needs(['web/fennec-min.wasm', minWasm, 'make wasm-min']);

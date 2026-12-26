@@ -3717,6 +3717,8 @@ export class FennecSync {
     }
     if (this.#closed) return;
     this.#news(news);
+    // A tab that follows can hold its rows now (`#onRelay`).
+    if (!this.#leader && !this.#allSeeded) this.#chan?.postMessage({ t: 'hello' });
     this.#kick();
   }
 
@@ -5024,6 +5026,10 @@ export class FennecSync {
       await this.#remake(s, msg.s, news);
       return this.#news(news);
     }
+    // The leader's rows come before the tab's own `GET /collections` does:
+    // with no collection to land in, they told `onError` "not found" in every
+    // second tab. It asks again once it has made it (`#schemas`).
+    if (!s.made) return;
     if (msg.t === 'seed') await this.#seedPart(s, msg.data, true);
     // An incremental diff cannot be applied to an unseeded copy: we would
     // be left with the changed rows only, the rest missing.

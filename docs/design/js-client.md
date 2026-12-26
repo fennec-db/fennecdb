@@ -1661,6 +1661,11 @@ chunks it named fetched, the seed lands again. The leader tab hands each part to
 came (`{t: 'seed', data}`), and a tab that missed one waits for the seed
 begun again; a new tab is handed what the leader holds as a seed in parts
 of 2 000 rows (`HELLO_ROWS`), posted in one task, so it lands them as one.
+They come before its own `GET /collections` is answered: with no collection
+to land in they are passed over, and it asks again once it has made it
+(`#onRelay`, `#schemas`). Landed on none, they told `onError` "not found:
+collection `tasks`" in every second tab a page opened, and its rows came at
+the next hello, 400 ms on.
 
 Measured in Node 26 on an M1 (load under 3), a process a run: a seed of
 155-byte rows handed to `sync()` by a stand-in `fetch` -- one event before,
