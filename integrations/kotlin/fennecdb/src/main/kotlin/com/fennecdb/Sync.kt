@@ -299,8 +299,11 @@ class Replica internal constructor(
 ) {
     private val url = url.trimEnd('/')
     private val handle = db.handle
+
+    /** The queue's one thread, where a collector with no dispatcher of its own is resumed ([stop]). */
+    @Volatile private var thread: Thread? = null
     private val queue: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "fennecdb-sync").apply { isDaemon = true }
+        Thread(r, "fennecdb-sync").apply { isDaemon = true }.also { thread = it }
     }
     private val connections = HashMap<Long, HttpURLConnection>()
     private val current = MutableStateFlow(SyncStatus.STARTING)
@@ -413,15 +416,20 @@ class Replica internal constructor(
 
     internal fun stop() {
         if (stopped) return
+        val stopping = Runnable {
+            feed(KIND_SIGNAL, 0, bytes = """{"stop":true}""".encodeToByteArray())
+            stopped = true
+            connections.values.forEach { it.disconnect() }
+            connections.clear()
+        }
         runCatching {
-            val stopping = queue.submit {
-                feed(KIND_SIGNAL, 0, bytes = """{"stop":true}""".encodeToByteArray())
-                stopped = true
-                connections.values.forEach { it.disconnect() }
-                connections.clear()
-            }
+            // A collector's close, of the status or the refusals, resumed where they are told
+            // (`Dispatchers.Unconfined`, a test's eager dispatcher): waiting for the queue there, it
+            // waited for itself, for good.
+            if (Thread.currentThread() === thread) return@runCatching stopping.run()
+            val asked = queue.submit(stopping)
             // Interrupted, the close went on while the queue was still in the library.
-            uninterruptibly { stopping.get() }
+            uninterruptibly { asked.get() }
         }
         queue.shutdownNow()
         ended.value = true
@@ -447,6 +455,8 @@ class Replica internal constructor(
     private fun perform(json: String) {
         val actions = runCatching { Json.parse(json) as List<*> }.getOrNull() ?: return
         for (a in actions) {
+            // Closed by a collector one of them told ([stop]): the rest is asked of nobody.
+            if (stopped) return
             val r = a as Row
             val id = r.long("id") ?: 0
             when (r.string("do")) {

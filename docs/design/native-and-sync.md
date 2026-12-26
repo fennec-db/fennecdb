@@ -193,7 +193,18 @@ refused at a replica's close and after it alike
 `a wait at the close or after it is refused`), each failing without the
 fix: Swift's past its time limit, the browser's past its runner's
 timeout, Kotlin's on the executor's refusal and on its wait at the close,
-which a bound ends. The
+which a bound ends. And a close waits for no listener. Swift's stop ended the
+streams still iterated under the lock each one's end takes (`onTermination`),
+so a screen that showed the status held the close, and the file, for good: it
+takes them out under the lock and ends them past it. Dart's waited for its two
+controllers' ends, which come once every listener has had its own: an `await
+for` that closed the database from its body, or a paused listener, never has.
+Kotlin's flows are collected on whichever thread their dispatcher names, the
+sync's own under `Dispatchers.Unconfined`, and a close from there waited for the
+queue it stood on: it stops the replica where it stands, what the engine had
+still asked for left undone. A test in each closes from a listener
+(`aCloseEndsTheStreamsStillListenedTo`, `a close comes back while the app still
+listens, from its loop too`, `aCloseFromACollectorOfTheStatusComesBack`). The
 libraries are built alone
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
 the shared one 4% larger. 3.48 MB stripped on aarch64-apple-darwin, 4.05 on
