@@ -562,6 +562,10 @@ impl Run {
                         data.push((k, v.clone()));
                     }
                 }
+                // Members no release writes there yet, a later server's.
+                if let Some(Value::Object(m)) = member(step, "after") {
+                    data.extend(m.iter().map(|(k, v)| (k.as_str(), v.clone())));
+                }
                 let name = text(member(step, "do"));
                 self.event(&c, &name, &obj(data));
             }

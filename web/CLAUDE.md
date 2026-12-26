@@ -44,8 +44,9 @@ ring.](../docs/design/js-client.md#live-queries)** `Query.reads` names each
 collection read (`Lives`), `fennec_changes` those written.
 
 **[A seed in parts lands in one task.](../docs/design/js-client.md#seeds-in-parts)**
-`FennecSync` holds a seed's parts as the text they came as (`#seedPart`),
-never in the module, and lands them once the last came, a part at a time
+`FennecSync` holds a seed's parts as the text they came as (`#seedPart`; one
+that does not end as this server's do is parsed whole, never taken for the
+last, `seedHead`), never in the module, and lands them once the last came, a part at a time
 with nothing awaited between the first write and the last (`#landParts`),
 never in a block, whose writes the module's memory would keep -- but one
 part into a collated collection (`#landSeed`), put back for the data it

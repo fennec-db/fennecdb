@@ -1602,7 +1602,12 @@ them in the task the last one came in (`#landParts`): each part parsed in
 turn, its rows written 500 a statement as a seed's always were
 ([The server's rows](#the-servers-rows)), then what the replica holds and
 the seed does not deleted, but the rows of writes not yet answered, and
-the cursor written. JavaScript runs a task at a time, and nothing is
+the cursor written. A part held is read by its head alone (`seedHead`), and
+only where its text ends as this server's does before the last,
+`],"more":true}`; any other is parsed whole, the last among them, which lands
+as it was parsed there. Taken for the last by any other end, a part a later
+server wrote a member after `more` in landed as the seed: 2 069 rows of
+6 000, `ready` and with a cursor. JavaScript runs a task at a time, and nothing is
 awaited from the first write to the last, so no read, write or live query
 of the page -- each its own task, a live query's run a frame's or a
 timer's -- comes between them, and a stream that ends before the last

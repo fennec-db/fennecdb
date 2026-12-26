@@ -2550,10 +2550,8 @@ function digestOf(text) {
  * stream already had. Written by a seed alone, never by a change.
  */
 const PUT_HISTORY = 'put _sync_history {id: $1, collection: $2, history: $3}';
-/** The history the last part of a seed names after its rows. */
-function seedHistory(last) {
-  return /,"history":"([^"\\]*)"\}$/.exec(last)?.[1] ?? null;
-}
+/** The history the last part of a seed names: a header's text, so none with a quote, an escape or a control in it. */
+const seedHistory = ({ history: h }) => (typeof h === 'string' && /^[^"\\\p{C}]+$/u.test(h) ? h : null);
 /**
  * The server's rows a statement writes into the replica (`#putRows`), as
  * `put <c> $1`'s one parameter or as the builder's text. A chunk bounds
@@ -2568,13 +2566,16 @@ const PUT_ROWS = 500;
  * A part of a seed sent in parts, its head read without its rows: the
  * server writes `{"seq":S,"part":N,"rows":[...],"more":true}`, `part` past
  * the first and `more` before the last, so a part held aside until the
- * last is parsed once, as the seed lands. Any other form is parsed whole.
+ * last is parsed once, as the seed lands. Any other is parsed whole, `msg`:
+ * the last, which lands as it was parsed here, and one with a member more
+ * after `more`, a later server's -- taken for the last by its end, a third of
+ * the rows was the seed.
  */
 function seedHead(data) {
-  const m = /^\{"seq":(\d+)(?:,"part":(\d+))?,"rows":\[/.exec(data);
-  if (m) return { seq: Number(m[1]), part: Number(m[2] ?? 0), more: data.endsWith('],"more":true}') };
+  const m = data.endsWith('],"more":true}') && /^\{"seq":(\d+)(?:,"part":(\d+))?,"rows":\[/.exec(data);
+  if (m) return { seq: Number(m[1]), part: Number(m[2] ?? 0), more: true };
   const msg = data ? JSON.parse(data) : {};
-  return { seq: msg.seq ?? 0, part: msg.part ?? 0, more: msg.more === true };
+  return { seq: msg.seq ?? 0, part: msg.part ?? 0, more: msg.more === true, msg };
 }
 /** The rows of a part the leader hands a new tab of what it holds. */
 const HELLO_ROWS = 2_000;
@@ -4041,7 +4042,7 @@ export class FennecSync {
     const texts = s.parts?.texts ?? [];
     s.parts = null;
     texts.push(data);
-    return this.#landSeed(s, head.seq, texts);
+    return this.#landSeed(s, head.seq, texts, head.msg);
   }
 
   /**
@@ -4062,7 +4063,7 @@ export class FennecSync {
    * put back whole where it is refused, the chunks it named fetched and the
    * seed landed again -- only those, as a write fetches them.
    */
-  async #landSeed(s, seq, texts) {
+  async #landSeed(s, seq, texts, last) {
     // Refused before its first write where the memory cannot grow by its
     // text, which a row stored takes as much as or more: a landing that ran
     // out would leave the shape emptied and the memory full of dead rows.
@@ -4087,7 +4088,7 @@ export class FennecSync {
       let landed;
       if (whole) block(this.#local, 0);
       try {
-        landed = this.#landParts(s, seq, texts, whole);
+        landed = this.#landParts(s, seq, texts, last, whole);
         if (whole) block(this.#local, landed ? 1 : 2);
       } catch (e) {
         if (whole) {
@@ -4108,7 +4109,7 @@ export class FennecSync {
       break;
     }
     s.cursor = seq;
-    s.history = seedHistory(texts.at(-1));
+    s.history = seedHistory(last);
     s.seeded = true;
     s.fresh = false;
     this.#afterApply(s, true);
@@ -4116,10 +4117,11 @@ export class FennecSync {
   }
 
   /**
-   * A seed landed, a part at a time, each parsed as it lands and its rows
-   * written in chunks (`PUT_ROWS`). Every part is the rows of one statement
-   * of the server's, its columns the same, so the first holding rows is the
-   * one that may name a field the replica has not got: false then, nothing
+   * A seed landed, a part at a time, each parsed as it lands -- the `last`
+   * as it came (`seedHead`) -- and its rows written in chunks (`PUT_ROWS`).
+   * Every part is the rows of one statement of the server's, its columns
+   * the same, so the first holding rows is the one that may name a field the
+   * replica has not got: false then, nothing
    * written. A replica in a file (`openFile`) holds each statement as it
    * lands, so there the shape's row says a landing is under way (`LANDING`)
    * from the first write to the last, which writes its cursor: a page that
@@ -4131,15 +4133,15 @@ export class FennecSync {
    * statement refused half way empties the shape at once, but `inBlock`,
    * which `#landSeed` puts back.
    */
-  #landParts(s, seq, texts, inBlock) {
+  #landParts(s, seq, texts, last, inBlock) {
     const c = s.collection;
     const held = (this.#local.run(`get ${c} select id`).rows ?? []).map((r) => r.id);
     const came = new Set();
     const mark = !inBlock && kept.has(this.#local);
     let begun = false;
     try {
-      for (const text of texts) {
-        const rows = JSON.parse(text).rows ?? [];
+      for (const [i, text] of texts.entries()) {
+        const rows = (i < texts.length - 1 ? JSON.parse(text) : last).rows ?? [];
         if (rows.length === 0) continue;
         if (!this.#fits(s, rows)) {
           if (!begun) return false;
@@ -4160,7 +4162,7 @@ export class FennecSync {
       // deleted is not held, so a seed lacking it names it too.
       if (this.#queue.length) this.#heard(c, null, keep);
       this.#local.run(PUT_SHAPE, [s.row, c, s.fingerprint, seq, true]);
-      this.#local.run(PUT_HISTORY, [s.row, c, seedHistory(texts.at(-1)) ?? '']);
+      this.#local.run(PUT_HISTORY, [s.row, c, seedHistory(last) ?? '']);
       return true;
     } catch (e) {
       if (begun && !inBlock) this.#emptyShape(s);

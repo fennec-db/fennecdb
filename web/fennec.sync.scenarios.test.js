@@ -385,7 +385,8 @@ class Run {
       case 'change': {
         const data = { seq: st.seq ?? 0 };
         for (const k of ['part', 'rows', 'puts', 'dels', 'schema', 'more', 'history']) if (k in st) data[k] = st[k];
-        this.event(st.shape ?? 0, st.do, data);
+        // Members no release writes there yet, a later server's.
+        this.event(st.shape ?? 0, st.do, { ...data, ...st.after });
         break;
       }
       // A `change` whose `data:` line goes on past the figure, a mebibyte
