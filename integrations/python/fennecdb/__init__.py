@@ -1093,7 +1093,7 @@ def _faceted(answer: Any) -> Any:
     for `facets` too, one given a page's token was a dict where every other
     read answers a list. A `/batch` answer is left as it came, each read's
     result `{"rows": ..., "facets": ...}`."""
-    if isinstance(answer, dict) and isinstance(answer.get("rows"), list):
+    if isinstance(answer, dict) and "rows" in answer and isinstance(answer["rows"], list):
         return _rows(answer)
     return answer
 
