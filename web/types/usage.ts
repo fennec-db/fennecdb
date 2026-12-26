@@ -288,6 +288,17 @@ export async function local(bytes: Uint8Array, module: WebAssembly.Module) {
   db.from('articles').toInsert({ title: 'x' }, { ifAbsent: 1 });
   // A write that must write one row, or its batch goes back.
   expect<number>(await db.from('articles').where('id', 1).update({ year: inc(-1) }, { require: 1 }));
+  // An int past 2^53 is a bigint, wherever a number goes; an answer's are numbers.
+  const big = 2n ** 53n + 1n;
+  await db.from('articles').insert({ title: 'x', year: big, meta: { views: [big] } });
+  await db.from('articles').where('id', 1).update({ meta: param({ views: big }) });
+  await db.from('articles').where('year', big).orWhere('year', 'in', [big, 2024]).update({ year: inc(big) });
+  expect<number | null>((await db.from('articles').where({ year: { gte: big, not: 3n } }).rows())[0].year);
+  db.from('articles').where('year', '>', param(big)).toDelete({ require: 1 });
+  // @ts-expect-error -- a text field takes no bigint
+  db.from('articles').where('title', big);
+  // @ts-expect-error -- a count is a number
+  db.from('articles').limit(10n);
   expect<number>(await db.from('articles').where('id', 1).delete({ require: 1 }));
   db.from('articles').toInsert({ title: 'x' }, { ifAbsent: true, require: 1 });
   db.from('articles').toUpdate({ year: 1 }, { all: true, require: 3 });

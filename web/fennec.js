@@ -104,7 +104,7 @@ function held(list, names) {
   // takes an object of a class.
   const one = list.every(([, params]) => params === list[0][1]);
   const named = inOrder(list, false, (sql, params, at) => {
-    const set = (lists[one || JSON.stringify(params.map((v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)))] ??= new Set());
+    const set = (lists[one || jsonOf(params.map((v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)), false)] ??= new Set());
     for (const i of names[at]) set.add(i);
     return set;
   });
@@ -501,9 +501,18 @@ export class Fennec {
     if (known) return this.#run(sql, params, known, quiet, parsed);
     // First: it refuses a cycle in words, which `written` would follow.
     // Not `jsonOf`: the module reads an int no double holds as the double
-    // it rounds to (`as_double`), and a look here cost every `run`.
-    const text = JSON.stringify(json);
+    // it rounds to (`as_double`), and a look here cost every `run`. Beside
+    // a BigInt, which `JSON.stringify` throws at, every number goes as every
+    // digit of its int, and a space ahead tells the module so.
+    let text;
+    try {
+      text = JSON.stringify(json);
+    } catch {
+      text = ` ${jsonOf(json, true)}`;
+    }
+    const was = bigs;
     if (!parsed) written(json, 'value');
+    if (bigs !== was && text[0] !== ' ') text = ` ${jsonOf(json, true)}`;
     const [sp, sl] = this.#write(sql);
     let pp = 0;
     let pl = 0;
@@ -1209,10 +1218,15 @@ function written(v, what, within) {
   }
 }
 
+/** The BigInts `written` met, which an app's own `BigInt.prototype.toJSON` makes a text of. */
+let bigs = 0;
+
 /** One value `written` stops at; `at` its place in a list within a value (`sent`). */
 function odd(x, what, at) {
-  if (x === null || typeof x !== 'object') sent(x, what, at);
-  else if (Array.isArray(x)) written(x, what, true);
+  if (x === null || typeof x !== 'object') {
+    sent(x, what, at);
+    if (typeof x === 'bigint') bigs++;
+  } else if (Array.isArray(x)) written(x, what, true);
   else if (x instanceof Date) {
     if (Number.isNaN(x.getTime())) throw new FennecError(`${what} is an invalid Date -- did you mean 'null'?`);
   } else if (ArrayBuffer.isView(x)) {
@@ -2636,6 +2650,22 @@ function paced(res, c, ms) {
 const keyText = (k) => (typeof k === 'string' ? k : JSON.stringify(k));
 
 /**
+ * `d`, its id and its shape's `key` the numbers a replica's rows are read
+ * back with: by a BigInt, no write found its row again.
+ */
+function numbered(d, key) {
+  if (typeof d?.id !== 'bigint' && typeof d?.[key] !== 'bigint') return d;
+  const out = { ...d };
+  for (const f of ['id', key]) {
+    const v = out[f];
+    if (typeof v !== 'bigint') continue;
+    out[f] = Number(v);
+    if (BigInt(out[f]) !== v) throw new FennecError(`${f} is ${v}, which no JavaScript number holds, and a replica finds its rows by numbers`);
+  }
+  return out;
+}
+
+/**
  * Query builder that goes through the optimistic write path.
  *
  * Because `Query` clones through `this.constructor`, every step of the
@@ -3179,7 +3209,7 @@ export class FennecSync {
       const docs = list.map((d) => {
         // Copied, a promise not awaited was a row of nothing but its key.
         if (!isSpec(d)) throw new FennecError('expected a document object');
-        const doc = Object.fromEntries(fieldsOf(d, 'a document'));
+        const doc = numbered(Object.fromEntries(fieldsOf(d, 'a document')), key);
         if (key && doc[key] == null) {
           delete doc[key];
           doc[key] = newKey();
@@ -3252,7 +3282,7 @@ export class FennecSync {
    * read first to put back.
    */
   #applyUpsert(c, base, key, [docs, patch], opts) {
-    const list = Array.isArray(docs) ? docs : [docs];
+    const list = (Array.isArray(docs) ? docs : [docs]).map((d) => numbered(d, key));
     if (list.length === 0) return null;
     const line = base.toUpsert(list, patch, opts);
     if (!list.every((d) => d.id != null || (key && d[key] != null))) {

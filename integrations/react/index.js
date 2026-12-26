@@ -32,6 +32,15 @@ export function useFennec() {
   return db;
 }
 
+/** `v` as a text to tell it by: a BigInt among its parameters, which `JSON.stringify` throws at, by its digits. */
+function textOf(v) {
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? `${x}n` : x));
+  }
+}
+
 /**
  * The rows of `query`, answered by the database in the page and given again
  * every time they change; `undefined` until the first answer. A query built
@@ -51,7 +60,7 @@ export function useLiveQuery(query, opts = {}) {
   const db = query?.context?.live ? query.context : provided;
   const reads = opts.collections ?? null;
   const key = query
-    ? JSON.stringify([typeof query === 'string' ? [query, []] : Array.isArray(query) ? query : query.toFennecQL(), reads])
+    ? textOf([typeof query === 'string' ? [query, []] : Array.isArray(query) ? query : query.toFennecQL(), reads])
     : null;
   const [state, setState] = useState({ key: null, rows: undefined, error: null });
 

@@ -267,7 +267,9 @@ that says how it is written, by a `toJSON` of its own, goes as that answers
 literal of functions, refused for one of them over HTTP and stored by the
 page. What answers `null` there, as a library's invalid day does, is
 refused. A stream's rows, which `JSON.parse` made, are walked by no one
-(`PARSED`).
+(`PARSED`). A BigInt, which `JSON.stringify` throws at, is a number where
+one holds it (`unsent`) and its digits past 2^53
+([indexes.md](indexes.md#sorted)).
 
 **What it costs.** An app that connects and reads a query's rows went 37 578
 -> 42 168 bytes minified through the client entry, 12 389 -> 13 827 brotli,

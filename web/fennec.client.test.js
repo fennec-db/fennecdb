@@ -544,6 +544,58 @@ test('a whole number from 2^53 to 2^63 goes out as every digit of it, anything e
   }
 });
 
+// `JSON.stringify` throws at a BigInt, "Do not know how to serialize a
+// BigInt", wherever it stood -- and where the app gave the type a `toJSON`,
+// as the snippet everyone copies does, it went out as a text, which no int
+// field takes.
+test('a BigInt goes out as its digits, and one past 64 bits is refused before anything is sent', async (t) => {
+  const { from, inc, raw, param, call } = await import('./builder.js');
+  const { db, sent } = noted();
+  const big = 2n ** 53n + 1n;
+  const params = (body) => /"params":(.*)\}$/.exec(body)[1];
+  const all = async () => {
+    const t0 = db.from('t');
+    const min = -(2n ** 63n);
+    for (const [name, run, want] of [
+      ['a text', () => db.run('put t {a: $1, b: $2, c: $3}', [5n, big, min]), '[5,9007199254740993,-9223372036854775808]'],
+      ['a document', () => db.run('put t $1', [[{ a: -5n, j: { deep: [big, 0.1, 'x', null] } }]]), '[[{"a":-5,"j":{"deep":[9007199254740993,0.1,"x",null]}}]]'],
+      // A number beside it is written as it always is.
+      ['a number beside', () => db.run('put t {a: $1}', [[big, 2 ** 60]]), '[[9007199254740993,1152921504606846976]]'],
+      ['a typed array', () => db.run('put t {a: $1}', [new BigInt64Array([1n, big])]), '[[1,9007199254740993]]'],
+      ['an insert', () => t0.insert({ a: 5n, b: big, c: new BigInt64Array([big]) }), '[5,9007199254740993,[9007199254740993]]'],
+      ['an update', () => t0.where('a', 'in', [1n, big]).update({ b: inc(big), a: inc(1n) }), '[9007199254740993,1,1,9007199254740993]'],
+      ['a condition', () => t0.where({ a: { gte: big } }).where(raw('b > ?', 7n)).where('c', param(big)).delete(), '[9007199254740993,7,9007199254740993]'],
+      ['a call', () => db.call('f', { a: 5n, b: big }), '[{"a":5,"b":9007199254740993}]'],
+      ['a batch', () => db.batch([['put t {a: $1}', [big]]]), '[9007199254740993]'],
+    ]) {
+      await run();
+      assert.equal(params(sent.pop().body), want, name);
+    }
+  };
+  await all();
+  // Numbers where one holds it, so what a caller does with a statement's
+  // parameters goes on.
+  assert.deepEqual(from('t').where('a', 5n).toFennecQL()[1], [5]);
+  assert.deepEqual(call('f', { a: 5n }).toCall()[1], [{ a: 5 }]);
+
+  const past = 2n ** 63n;
+  const words = (what, v) => ({ name: 'Error', message: `${what} is ${v}, past a 64-bit int, the widest integer fennecdb holds` });
+  await assert.rejects(db.run('put t {a: $1}', [past]), words('value', past));
+  await assert.rejects(db.run('put t $1', [{ a: { b: [0, -past - 1n] } }]), words('b[1]', -past - 1n));
+  assert.throws(() => db.from('t').toInsert({ a: past }), words('a', past));
+  assert.throws(() => db.from('t').toInsert({ a: new BigUint64Array([1n, past]) }), words('a[1]', past));
+  assert.throws(() => db.from('t').where('a', past).toFennecQL(), words('a', past));
+  assert.throws(() => inc('5'), { message: 'inc() takes a number: "5"' });
+  assert.equal(sent.length, 0);
+
+  // The app's own way of writing one.
+  t.after(() => delete BigInt.prototype.toJSON);
+  BigInt.prototype.toJSON = function () {
+    return this.toString();
+  };
+  await all();
+});
+
 /** A client whose requests are noted and answered as a write's are. */
 function noted(opts = {}) {
   const sent = [];
