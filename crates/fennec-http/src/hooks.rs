@@ -1379,10 +1379,12 @@ fn told(e: &Error, hook: &str) -> Response {
             "the event's write met an id or a unique value held already",
         ),
         Error::Query(m) | Error::Type(m) => {
+            // Of the event's own values alone. A part of the statement named
+            // after its name -- `, statement 1 of its body`, `, its `check`` --
+            // is refused by what the statement compares them with.
             let own = m
                 .strip_prefix("statement `")
-                .and_then(|r| r.split_once("`: "))
-                .map(|(_, r)| r)
+                .and_then(|r| r.split_once('`')?.1.strip_prefix(": "))
                 .filter(|r| r.starts_with("`$") || r.starts_with("its `check`"));
             let bound = [
                 "a call examines at most",
@@ -1700,6 +1702,37 @@ mod tests {
     const STANDARD_T: i64 = 1_614_265_330;
     const STANDARD_PAYLOAD: &str = "{\"test\": 2432232314}";
     const STANDARD_SIG: &str = "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=";
+
+    /// A sender is told what its own event holds or lacks, and that a `check`
+    /// does not hold for it: nothing of what the statement compares by order
+    /// between kinds, whose refusal names the statement's own literals.
+    #[test]
+    fn a_sender_is_told_of_its_own_values_alone() {
+        let every = "is text: `<` between them holds for every row or for none";
+        let told = |why: &str| {
+            let r = told(&Error::Query(why.into()), "gh");
+            (r.status, String::from_utf8(r.body.to_vec()).unwrap())
+        };
+        let own = [
+            "`$n` is int, and `event.n` holds text",
+            "`$n`, int, reads `event.n`, which the event does not hold",
+            "its `check` does not hold for this event",
+        ];
+        for own in own {
+            let want = (400, format!("{{\"error\":\"{own}\"}}"));
+            assert_eq!(told(&format!("statement `kd`: {own}")), want);
+        }
+        let log = "the event could not be taken: this server's log says why";
+        for part in ["its `check`", "its `where`", "statement 1 of its body"] {
+            assert_eq!(
+                told(&format!(
+                    "statement `kd`, {part}: `$n` is int, and '100' {every}"
+                )),
+                (400, format!("{{\"error\":\"{log}\"}}")),
+                "{part}"
+            );
+        }
+    }
 
     /// A secret file's contents, as a test names them: `file:<secret>`
     /// holds the secret written after it, and `/run/<n>` the `n`th of

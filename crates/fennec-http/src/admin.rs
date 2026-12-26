@@ -400,9 +400,8 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
         // before identities never answers here (404); 503 while an install
         // of the name is under way, which may put the file there yet.
         (Method::Post, ["tenants", t, "reclaim"]) => superseded(tenants, req)
-            .and_then(|_| {
-                instance::list_in(&String::from_utf8_lossy(&req.body)).map_err(|e| Refused(400, e))
-            })
+            .and_then(|_| members(&req.body))
+            .and_then(|m| instance::list_in(m).map_err(|e| Refused(400, e)))
             .and_then(|named| match tenants.reclaim(t, &named) {
                 Ok(took) => Ok(Response::json(
                     200,
@@ -636,14 +635,17 @@ fn proposed(req: &Request) -> Result<Option<u64>, Refused> {
     }
 }
 
-/// The members of the body a router sends with a freeze, a follow or a
-/// promotion: none of an empty one, as a router from before a member says
-/// nothing. Each says what the call is held to, so one of another kind is
-/// refused: dropped, a `lineage` that was a number promoted a copy of
+/// The members of the body a router sends with a freeze, a follow, a
+/// promotion or a reclaim: none of an empty one, as a router from before a
+/// member says nothing. Each says what the call is held to, so one of another
+/// kind is refused: dropped, a `lineage` that was a number promoted a copy of
 /// another tenant. One that is `null` is none given, whichever it is, as a
 /// router sends for a lineage it does not know. A member this node does not
 /// know is passed over: a router is upgraded before its nodes, and a move or
 /// a failover must not stop half way at one that reads less than it is sent.
+/// But a `dry_run`, whatever its value: passed over, the call does the very
+/// thing it asks not to do, a file deleted among them, and a router that
+/// learns one must not have an older node carry it out.
 fn members(body: &[u8]) -> Result<Vec<(String, Value)>, Refused> {
     let text = String::from_utf8_lossy(body);
     if says_nothing(&text) {
@@ -651,6 +653,13 @@ fn members(body: &[u8]) -> Result<Vec<(String, Value)>, Refused> {
     }
     let mut members = fennec_core::json::parse_object(&text)
         .map_err(|e| Refused(400, format!("the body is not a JSON object: {e}")))?;
+    if members.iter().any(|(k, _)| k == "dry_run") {
+        return Err(Refused(
+            400,
+            "a node takes no `dry_run`, and nothing was done: it makes the change it is sent"
+                .into(),
+        ));
+    }
     members.retain(|(_, v)| !v.is_null());
     Ok(members)
 }

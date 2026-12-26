@@ -982,6 +982,120 @@ fn check_holds_the_typed_values_and_now_is_the_taking() {
     );
 }
 
+/// An event's value is held to the kind it is compared with by order, as a
+/// call's argument is: `n < $s`, an int beside a text, took every row. It is
+/// asked before a row is read, of a statement stored before its definition
+/// was asked too -- its body, its `check` and its hook's condition, that one
+/// before it is asked of the event -- and nothing of the event is written,
+/// nor its key kept, so its retry is taken once the statement is mended.
+#[test]
+fn an_event_is_refused_a_comparison_between_kinds() {
+    let tap = Tap::default();
+    let mut db = orders(&tap);
+    run(
+        &mut db,
+        "create collection t (n int @sorted, at timestamp); put t [{n: 1}, {n: 50}, {n: 900}]",
+    )
+    .unwrap();
+    let every = "is text: `<` between them holds for every row or for none";
+    let time = "names no time: `at` is compared with an ISO time, `2026-12-25T07:00:00Z`, or \
+                epoch milliseconds";
+    // Before each body, a statement of the hook that writes: one refusal
+    // puts the whole event back.
+    run(
+        &mut db,
+        "create statement a_seen on hook gh as insert orders {ref: 'seen'}",
+    )
+    .unwrap();
+    let body = fennec_core::json::parse_json(r#"{"s": "5", "n": 500}"#).unwrap();
+    let mut e = event(&body, "k-1", 1);
+    e.hook = "gh";
+    let stored = [
+        (
+            "create statement kd($s text from event.s) on hook gh scans as del t where at < $s",
+            format!("statement `kd`, statement 1 of its body: `5` {time}"),
+        ),
+        (
+            "create statement kd($s text from event.s) on hook gh as del t where n < $s",
+            format!("statement `kd`, statement 1 of its body: `n` is int, and $s {every}"),
+        ),
+        (
+            "create statement kd($n int from event.n) on hook gh check $n < '100' as del t \
+             where n < $n",
+            format!("statement `kd`, its `check`: `$n` is int, and '100' {every}"),
+        ),
+        (
+            "create statement kd on hook gh where len(event.s) < 'x' as del t where n > 0",
+            format!("statement `kd`, its `where`: `len(...)` is a number, and 'x' {every}"),
+        ),
+        // One that would pass every event over, in silence.
+        (
+            "create statement kd on hook gh where 'x' < len(event.s) as del t where n > 0",
+            format!("statement `kd`, its `where`: `len(...)` is a number, and 'x' {every}"),
+        ),
+    ];
+    for (i, (text, why)) in stored.iter().enumerate() {
+        let mut hook = Vec::new();
+        encode_str(&mut hook, "gh");
+        let record = hooked_record("kd", text, &hook, db.change_seq() + 1);
+        let mut db = opened(&with_record(&db.snapshot(), &record));
+        db.set_clock(Some(t0()));
+        db.allow_hooks();
+        let kd = db.statements().get("kd").expect("the statement");
+        assert!(kd.tree.is_some() && kd.broken.is_none(), "{text}");
+        // The first compares a text with a time, and is a definition's to
+        // take: what it holds is the event's to say.
+        assert_eq!(db.misordered().len(), usize::from(i > 0), "{text}");
+        let seq = db.change_seq();
+        for _ in 0..2 {
+            let err = db.take_event(&e).unwrap_err();
+            assert_eq!(err, Error::Query(why.clone()), "{text}");
+        }
+        let judged = db.judge_event(&e).map(drop).unwrap_err();
+        assert_eq!(judged, Error::Query(why.clone()), "{text}");
+        assert_eq!(db.change_seq(), seq, "nothing written: {text}");
+        assert_eq!(db.event_kept(&e).unwrap(), None, "{text}");
+        assert_eq!(rows(&db, "get t count"), [[Value::Int(3)]], "{text}");
+        // Mended, the event's retry is taken.
+        run(
+            &mut db,
+            "create or replace statement kd on hook gh as del t where n < 100",
+        )
+        .unwrap();
+        assert_eq!(db.take_event(&e).unwrap(), Took::Ran(2), "{text}");
+        assert_eq!(rows(&db, "get t count"), [[Value::Int(1)]], "{text}");
+    }
+}
+
+/// A hook's condition stored before is asked so where an event comes to the
+/// comparison: one its first term passes over is passed over, as it was.
+#[test]
+fn an_event_passed_over_before_a_comparison_between_kinds_is_not_refused() {
+    let tap = Tap::default();
+    let mut db = orders(&tap);
+    run(&mut db, "create collection t (n int)").unwrap();
+    let text = "create statement kd on hook gh where event.n > 9 and len(event.s) < 'x' as \
+                insert t {n: 1}";
+    let mut hook = Vec::new();
+    encode_str(&mut hook, "gh");
+    let record = hooked_record("kd", text, &hook, db.change_seq() + 1);
+    let mut db = opened(&with_record(&db.snapshot(), &record));
+    db.set_clock(Some(t0()));
+    db.allow_hooks();
+    assert_eq!(db.misordered().len(), 1, "{:?}", db.misordered());
+    let body = |n: i64| fennec_core::json::parse_json(&format!(r#"{{"s": "5", "n": {n}}}"#));
+    let (over, met) = (body(9).unwrap(), body(10).unwrap());
+    let event = |body, key| Event {
+        hook: "gh",
+        ..event(body, key, 1)
+    };
+    assert_eq!(db.take_event(&event(&over, "k-1")).unwrap(), Took::Passed);
+    let err = db.take_event(&event(&met, "k-2")).unwrap_err();
+    let why = "statement `kd`, its `where`: `len(...)` is a number, and 'x' is text";
+    assert!(err.to_string().contains(why), "{err}");
+    assert_eq!(rows(&db, "get t count"), [[Value::Int(0)]]);
+}
+
 /// One `--call-max-rows` for every statement an event wakes: each alone
 /// within it, the two together past it.
 #[test]

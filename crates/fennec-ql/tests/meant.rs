@@ -805,7 +805,7 @@ fn an_escape_is_jsons_or_refused() {
         (r"\ud83ea", "\u{FFFD}a"),
         (r"\ud83e\u0041", "\u{FFFD}A"),
         (r"\udd8a\ud83e", "\u{FFFD}\u{FFFD}"),
-        (r"\b\f\n\t\r\0", "\u{8}\u{c}\n\t\r\0"),
+        (r"\n\t\r\0", "\n\t\r\0"),
         (r"\u0000\u001f", "\0\u{1f}"),
         // A mark after one is the mark, as it was, but for a pattern's two.
         (r#"\"\/\-\."#, "\"/-."),
@@ -841,6 +841,30 @@ fn an_escape_is_jsons_or_refused() {
                 ),
                 "{text}"
             );
+        }
+    }
+}
+
+/// JSON's `\b` and `\f` are its two characters in the double quotes it writes
+/// a text in, and refused in single ones as any other letter is: a path and a
+/// pattern hold them there, and `'C:\backup\files'` was a backspace and a form
+/// feed. `\u0008` writes one in either.
+#[test]
+fn a_backspace_is_an_escape_in_double_quotes_alone() {
+    let docs = |a: &str| read(&format!("put t {{a: {a}, b: [{a}], c: {{d: {a}}}}}"));
+    assert_eq!(docs(r#""x\by\f""#), docs(r"'x\u0008y\u000c'"));
+    for (head, tail) in [
+        ("put t {a: '", "'}"),
+        ("put t {a: ['ş', 'x", "']}"),
+        ("put t {a: {b: 'x", "'}}"),
+        ("get t where a like '", "%'"),
+        ("del t where a = 1 require 1 else '", "'"),
+    ] {
+        for (text, letter) in [(r"C:\backup\files", 'b'), (r"\files", 'f')] {
+            let whole = format!("{head}{text}{tail}");
+            let at = head.chars().count() + text.find('\\').unwrap();
+            let why = format!("unknown escape `\\{letter}`: a backslash itself is written `\\\\`");
+            assert_eq!(refused(&whole), (at, why), "{whole}");
         }
     }
 }
@@ -1451,6 +1475,10 @@ fn a_stored_definition_reads_as_it_did() {
         (
             r"get t where a = '\u00e9\d' select a",
             Some("get t where a = 'u00e9d' select a"),
+        ),
+        (
+            r"get t where a = 'C:\backup\files' select a",
+            Some("get t where a = 'C:backupfiles' select a"),
         ),
         (
             "get t select a where j #>> '{k}' = 'x'\n order a",

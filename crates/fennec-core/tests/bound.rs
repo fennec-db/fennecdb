@@ -266,7 +266,7 @@ fn a_binding_compares_a_field_with_its_own_kind() {
     for (text, why) in [
         (
             "after set orders where old.total < '100' as insert log {n: new.id}",
-            format!("statement `s`: `old.total` is int, and '100' {every}"),
+            format!("statement `s`, its `where`: `old.total` is int, and '100' {every}"),
         ),
         (
             "after insert orders where new.status = 'paid' as set items {n: 1} where n < new.status",
@@ -274,7 +274,7 @@ fn a_binding_compares_a_field_with_its_own_kind() {
         ),
         (
             "after set orders where new.total * 2 < 'x' as insert log {n: new.id}",
-            format!("statement `s`: `new.total * 2` is a number, and 'x' {every}"),
+            format!("statement `s`, its `where`: `new.total * 2` is a number, and 'x' {every}"),
         ),
         (
             "after insert orders as insert log {n: case when new.total < 'x' then 1 else 2 end}",
@@ -315,6 +315,84 @@ fn a_binding_compares_a_field_with_its_own_kind() {
            new.j.n < 'x' and new.j.n < 5 and coalesce(new.j.n, 0) < 'x' then 1 else 2 end}",
     )
     .unwrap();
+}
+
+/// A `set` of a body whose value no row could take is refused at the first
+/// row it would write, as it was where its definition was taken, and over
+/// none it passes: refused before a row is read, as any other statement's
+/// is, it was each write that wakes it after an upgrade. What it wakes, a
+/// call and the statement sent alone keep that rule.
+#[test]
+fn a_bound_set_no_row_could_take_is_refused_at_the_first_row_it_would_write() {
+    let mut db = database();
+    run(
+        &mut db,
+        "put orders {status: 'open', total: 1}; create statement s after set orders as insert \
+         other {n: new.total}",
+    )
+    .unwrap();
+    let none = "where id = 99";
+    for (set, why) in [
+        (
+            "{n: 'x'}",
+            Error::Type("field `n`: expected int, found text".into()),
+        ),
+        (
+            "{n: new.status}",
+            Error::Type("field `n`: expected int, found text".into()),
+        ),
+        (
+            "{n: nofn(1)}",
+            Error::Query("unknown function `nofn`".into()),
+        ),
+        ("{n: 1 / 0}", Error::Query("division by zero".into())),
+    ] {
+        for rows in [
+            none,
+            "where id > 9 order id limit 1",
+            "where id = 99 require 0",
+        ] {
+            run(&mut db, "drop statement s").unwrap();
+            let s = format!("create statement s after set orders as set log {set} {rows}");
+            run(&mut db, &s).unwrap();
+            let before = db.change_seq();
+            let wrote = run(&mut db, "set orders {total: 2} where id = 1");
+            assert_eq!(wrote, Ok(Response::Affected(1)), "{s}");
+            assert_eq!(db.change_seq(), before + 1, "{s}");
+        }
+        // The one row it would write: the write that woke it put back.
+        run(&mut db, "put log {id: 99, n: 9, kind: 'k'}").unwrap();
+        run(&mut db, "drop statement s").unwrap();
+        let s = format!("set log {set} {none}");
+        run(
+            &mut db,
+            &format!("create statement s after set orders as {s}"),
+        )
+        .unwrap();
+        let e = run(&mut db, "set orders {total: 3} where id = 1").unwrap_err();
+        assert_eq!((e, db.woken()), (why.clone(), Some("s")), "{set}");
+        assert_eq!(rows(&mut db, "get orders select total"), [[int(2)]]);
+        run(&mut db, "del log where id = 99").unwrap();
+        // Sent alone and called, over no rows too.
+        if !set.contains("new.") {
+            assert_eq!(run(&mut db, &s), Err(why.clone()), "{set}");
+            run(&mut db, &format!("create statement c() public as {s}")).unwrap();
+            assert_eq!(run(&mut db, "call c"), Err(why), "{set}");
+            run(&mut db, "drop statement c").unwrap();
+        }
+    }
+    // Its guard counts the rows it finds, none, whatever its values are.
+    run(&mut db, "drop statement s").unwrap();
+    run(
+        &mut db,
+        "create statement s after set orders as set log {n: 'x'} where id = 99 require 1 else 'no'",
+    )
+    .unwrap();
+    let e = run(&mut db, "set orders {total: 3} where id = 1").unwrap_err();
+    assert!(
+        matches!(&e, Error::Unmet(_)) && e.reason() == Some("no"),
+        "{e}"
+    );
 }
 
 #[test]

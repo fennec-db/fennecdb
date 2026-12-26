@@ -449,7 +449,7 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
   });
 
   // A text's own list holds a value for each place it names and none besides
-  // (`query::Params::held`), counted before anything else is asked of it: a
+  // (`fennec_ql::held`), counted before anything else is asked of it: a
   // `del` whose `'$1'` was a text took every row, and a list of documents
   // handed as many parameters wrote the first of them.
   test('a value for each place a text names, and none besides', async () => {
@@ -610,6 +610,8 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       // Escapes, PostgreSQL's operators over json, and a date with no quotes.
       "get docs select id where title like '50\\%'",
       "get docs select id where lang = 'C:\\Users'",
+      "get docs select id where lang = 'C:\\backup'",
+      "insert w {k: 'C:\\files'}",
       "set docs {meta: meta #- '{src}'} where id = 1",
       "get docs select id where meta #>> '{src}' = 'web'",
       'del docs where at < 2035-01-01',
@@ -665,7 +667,7 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       'get docs select id where n > 25 and lang',
       'get notes select id where not ok',
       'get docs select id where title like "50!%" escape "!"',
-      "insert w {k: '\\ud83d\\ude00\\b\\f\\/caf\\u00e9'} returning k",
+      'insert w {k: "\\ud83d\\ude00\\b\\f\\/caf\\u00e9"} returning k',
       'get docs select id limit 1 #- a note',
       'select id, n from docs order by 2 desc limit 2',
       'get docs select id where n > 2026 - 1 - 1',

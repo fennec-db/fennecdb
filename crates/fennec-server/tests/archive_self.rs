@@ -228,18 +228,24 @@ type Refused<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
 
 /// What a server refuses with the flags (2), before it opens or makes
 /// anything: each archive flag without `--archive-to`, a bucket, a node, no
-/// file, `--sync off` and an empty key file.
+/// file, `--sync off`, an empty key file, and a file where the archive's
+/// directory goes or one it is in, which was met once the database was made.
 #[test]
 fn archive_flags_are_refused_where_they_cannot_hold() {
     let file = tmp("archive-self-flags", "data.fennec");
     let dir = tmp("archive-self-flags", "archive");
     let node = tmp("archive-self-flags", "node");
+    let plain = tmp("archive-self-flags", "plain");
+    std::fs::write(&plain, b"not an archive").unwrap();
+    let under = plain.join("archive");
     let (f, d, n) = (
         file.to_str().unwrap(),
         dir.to_str().unwrap(),
         node.to_str().unwrap(),
     );
-    let cases: [Refused; 8] = [
+    let (p, u) = (plain.to_str().unwrap(), under.to_str().unwrap());
+    let no_directory = format!("{p} is there, and is no directory");
+    let cases: [Refused; 10] = [
         (
             &["--file", f, "--archive-keep", "7d"],
             &[],
@@ -278,7 +284,10 @@ fn archive_flags_are_refused_where_they_cannot_hold() {
             &[("FENNEC_KEY_FILE", "")],
             "the key file is empty",
         ),
+        (&["--file", f, "--archive-to", p], &[], &no_directory),
+        (&["--file", f, "--archive-to", u], &[], &no_directory),
     ];
+    let lock = std::path::PathBuf::from(format!("{f}.lock"));
     for (args, env, said) in cases {
         let (code, log) = crate::support::ended(
             crate::support::command_env(&[&["--http", "127.0.0.1:0"], args].concat(), env),
@@ -286,8 +295,10 @@ fn archive_flags_are_refused_where_they_cannot_hold() {
         );
         assert_eq!(code, 2, "{args:?}:\n{log}");
         assert!(log.contains(said), "{args:?} said:\n{log}");
-        assert!(!file.exists() && !dir.exists(), "{args:?} made a file");
+        let made = file.exists() || lock.exists() || dir.exists();
+        assert!(!made, "{args:?} made a file");
     }
+    assert_eq!(std::fs::read(&plain).unwrap(), b"not an archive");
     // The key read is the user's own file: refused by name where unreadable.
     let missing = tmp("archive-self-flags", "missing.key");
     let m = missing.to_str().unwrap();

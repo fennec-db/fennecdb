@@ -541,6 +541,57 @@ fn a_verified_event_is_answered_by_what_it_came_to() {
     assert_eq!(count(&keys), 1, "a key for the taken event alone: {keys}");
 }
 
+/// An event whose value names no time where its statement compares it with
+/// one -- in its body, in its `check` -- is refused (400) as any refusal of a
+/// body is: nothing written, no key kept, its sender told that the log says
+/// why and nothing of what the statement holds. `at < 'yesterday'` took every
+/// row.
+#[test]
+fn an_event_s_text_that_names_no_time_is_refused() {
+    let (server, _) = serve("kinds", &[]);
+    let mut http = server.http().with_token(ROOT);
+    http.run("create collection visits (at timestamp @sorted)");
+    http.run("put visits [{at: 1}, {at: '2020-01-01'}]");
+    http.run(
+        "create statement purge($s text from event.s) on hook github where event.what = 'purge' \
+         as del visits where at < $s",
+    );
+    http.run(
+        "create statement until($s text from event.s) on hook github where event.what = 'until' \
+         check $s > now() as insert visits {at: 2}",
+    );
+    for (what, s, why) in [
+        (
+            "purge",
+            "yesterday",
+            "statement `purge`, statement 1 of its body: `yesterday` names no time: `at` is \
+             compared with",
+        ),
+        (
+            "until",
+            "forever",
+            "statement `until`, its `check`: `forever` names no time: `now(...)` is compared with",
+        ),
+    ] {
+        let body = format!(r#"{{"what":"{what}","s":"{s}"}}"#);
+        let mac = hex(&hmac_sha256(GITHUB_SECRET.as_bytes(), body.as_bytes()));
+        let sig = format!("sha256={mac}");
+        let a = send(&server, "github", &[("X-Hub-Signature-256", &sig)], &body);
+        assert_eq!(
+            (a.status, a.body.as_str()),
+            (
+                400,
+                r#"{"error":"the event could not be taken: this server's log says why"}"#
+            ),
+            "{what}"
+        );
+        assert!(server.logged(why, Duration::from_secs(10)), "{what}");
+    }
+    assert_eq!(count(&http.run("get visits count")), 2);
+    let (status, _) = http.query("get _hook_events count").unwrap_err();
+    assert_eq!(status, 404, "no key kept");
+}
+
 /// Stripe may send two Event objects for one change: both are taken, the
 /// second meeting `stripe_paid`'s guard on the intent and writing what is
 /// there. Two statements on one hook take an event in name order, the

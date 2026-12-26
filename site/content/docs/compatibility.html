@@ -140,7 +140,9 @@ as a break:</p>
     and gave the whole of one backup whatever <code>--to</code> said;
     <code>verify --tenants</code> of an empty directory passed
     (<a href="replication.html">Replication</a>); <code>fennec types -o</code>
-    wrote over a database, or over the schema it read. Each is refused now, in
+    wrote over a database, or over the schema it read, and the shell's
+    <code>.save app.fennec</code> removed a database named
+    <code>app.fennec.saving</code>. Each is refused now, in
     words that say what to
     write instead. A script piped to the shell runs to its end as before, and
     exits <code>1</code>, not <code>0</code>, where a statement or a command
@@ -162,7 +164,9 @@ as a break:</p>
     request and an import too. A letter after a <code>\</code> lost it,
     <code>'C:\Users'</code>, and so did a pattern's <code>%</code>:
     <code>like '50\%'</code> took <code>500 euros</code>.
-    <code>\u00e9</code>, <code>\b</code> and <code>\f</code> are JSON's now
+    <code>\u00e9</code> is JSON's now, and <code>\b</code> and
+    <code>\f</code> in double quotes; in single quotes the two are refused,
+    <code>'C:\backup'</code> as <code>'C:\Users'</code> is
     (<a href="fennecql.html#escapes">Statements</a>). <code>1M</code> was a
     minute in <code>@ttl</code>, <code>bucket</code> and <code>every</code>.
     A text, a parameter, a number with no <code>by</code> or an expression
@@ -257,16 +261,18 @@ as a break:</p>
     <a href="fennecql-schema.html#kinds">field ordered beside a value of
     another kind</a> 400 on every route, in a shape and in
     <code>fennec import --where</code>, a parameter
-    <a href="fennecql.html#reference">the text does not name</a>, or one it
-    names and is not given, 400 at <code>/query</code>, in <code>run</code>
-    and in MCP's <code>search</code> — a batch's statements still share a
-    list — and <a href="fennecql-indexes.html#two-indexes"><code>if not
+    <a href="fennecql.html#reference">the text does not name</a>, an empty
+    list aside, or one it names and is not given, 400 at <code>/query</code>, in <code>run</code>
+    and in MCP's <code>search</code> — a <a href="http.html#batches">batch</a>'s
+    statements still share a list, and one value of it that none of them names
+    is refused — and <a href="fennecql-indexes.html#two-indexes"><code>if not
     exists</code></a> 409 where a <code>@unique</code>, a <code>@ttl</code>, an
     <code>@hnsw</code>'s metric or an <code>@text</code>'s words asked for are
     not what stands. A named statement defined before opens as
     it was, and is refused so when it is called, run by the clock or by a
-    hook; one bound to writes runs as it did, and the server names it on
-    stderr as it opens the file. So is a migration of a <a
+    hook, its <code>check</code> where it comes to the comparison; one bound to
+    writes runs as it did, and the server names it on stderr as it opens the
+    file. So is a migration of a <a
     href="javascript.html#schema">schema declared in code</a> where it is
     still to run: a database that ran it opens as it did, and one made new
     from the schema records it without running it, but one last opened before
@@ -295,12 +301,13 @@ as a break:</p>
     <code>insert(doc, { ifAbsent: true })</code> on a synced replica keeps
     the row that is there, and <code>first()</code> over a total answers the
     total, where it counted one row. <code>run</code> and
-    <code>batch</code> take <code>SendOptions</code>, and no more a builder's
+    <code>batch</code> take <code>RunOptions</code>, and no more a builder's
     <code>require</code>, in TypeScript too.</li>
   <li><b>The other SDKs do what they are given, or refuse it.</b> A
     <code>raw</code> beside another condition stands in parentheses in all
     seven builders: joined bare, <code>where("owner", me).where(raw("x = ? or
-    x = ?", 1, 2))</code> took every owner's rows. A builder's
+    x = ?", 1, 2))</code> took the caller's rows with the first value and
+    anybody's with the second. A builder's
     <code>like</code> is SQL's pattern, as FennecQL's is; the text anywhere,
     which it found, is <code>contains</code>. An <code>or</code> of no
     condition is refused, and a <code>select</code> of an empty list of
@@ -351,7 +358,10 @@ as a break:</p>
     <code>400</code> now, nothing done, naming what the route takes
     (<a href="sharding-reference.html#whole">Sharding reference</a>): a
     node's <code>promote?lineage=</code> and <code>reclaim?dry_run=1</code>
-    among them, whose query strings no change reads. So is a body or a
+    among them, whose query strings no change reads, and a
+    <code>dry_run</code> in the body of a node's <code>promote</code>,
+    <code>follow</code>, <code>freeze</code> or <code>reclaim</code>, which
+    pass over any other member they do not know. So is a body or a
     query string on a replica's <code>/_replication/promote</code>.</li>
   <li><b>A stop whose last writes are not on disk exits 1.</b>
     <code>fennec-server</code> exited 0 where its final sync failed, a file's

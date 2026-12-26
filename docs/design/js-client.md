@@ -182,7 +182,9 @@ Held so: the five writes, `lookup`, `near` and `match`; `run`, `batch` and
 `persist`, `restore`, `openFile` and `putState`; a sync shape; a relation and
 a vector's column of a schema in code; and by checks of their own, since they
 import nothing of the client, the LangChain store's constructor, `search` and
-`delete` and every call of `@fennecdb/cloudflare`. A refusal's hint goes by
+`delete`, every call of `@fennecdb/cloudflare` and the three functions of the
+AI SDK's file to copy (`rag.js`), whose `sources: 'blog'` answered every
+source. A refusal's hint goes by
 the name it answers (`hints`), never one for all a call does not take:
 `near(.., { limit: 5 })` was told that a filter is `where(...)`.
 Passed over still, which is the language's custom, where speed, order or a
@@ -202,7 +204,8 @@ write hands both on beside its `signal` (`heldOf`), where the types gave it
 a key no request carried. That type came of two interfaces named
 `WriteOptions`, which TypeScript makes one: `run` and `batch` took a
 builder's `{ require: 1 }` beside a text and passed it over, the write made
-whatever it reached. How a statement is sent is `SendOptions` now, and
+whatever it reached. How a statement is sent is `SendOptions` now, to which
+`run`'s and `batch`'s `RunOptions` add `read` and `after`, and
 `WriteOptions` the builder's own. A key is a text that is not empty or a
 number, `0` among them; `undefined` and `null` are no key; and an empty one,
 the `false` of `ready && key`, a NaN and an object are refused rather than
@@ -1449,7 +1452,7 @@ statuses and its words were a second reading of the server's besides. The
 module reads the bytes the client sent and writes those it is sent, so a
 client meets one server wherever its database is. What decides an answer is
 shared already -- the parser, the engine, the rows' JSON, the schema's plan,
-the count of a text's parameters (`Params::held`, `found`) and the kinds an
+the count of a text's list (`fennec_ql::held`, `Params::found`) and the kinds an
 order is asked of (`Database::kinds_held`), each called where a server calls it;
 `fennec-http`'s envelope around it is not, being written into a connection's
 buffers under a server's locks, with its headers, spans and counts, on paths

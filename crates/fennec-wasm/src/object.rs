@@ -654,11 +654,11 @@ impl<'a> Asked<'a> {
     }
 
     /// `fennec_http::api::alone`: a text sent alone, its list its own, a value
-    /// for each place it names and none besides.
+    /// for each place it names and none besides but an empty list.
     fn alone(db: &Database, body: &'a str) -> Result<Asked<'a>> {
         let mut a = Asked::read(body)?;
         let text = std::slice::from_ref(&a.stmt);
-        a.named.held(a.params.len(), text)?;
+        fennec_ql::held(&a.text, text, a.named, &a.params)?;
         a.exactly(db)?;
         a.copies()?;
         Ok(a)

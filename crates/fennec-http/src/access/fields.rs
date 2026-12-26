@@ -380,13 +380,14 @@ impl<'a> View<'a> {
     ///
     /// The `where` alone does not hold it there. Its terms over a field the
     /// row does not show were held out in their turn, and one under a `not`
-    /// is then true of the very rows the rule keeps out: beside `read(name)`
-    /// and `read(amount) where dept not in ("board")`, the `max(amount)` of
-    /// a `where` saying so was the board's. Nor does it hold what the server
-    /// puts beside a comparison to hold it to its value's kind, without
-    /// which a value of another kind stood among the rule's rows. And a term
-    /// that may fail, written ahead of the rule's, ran over the rows the
-    /// rule keeps out and told of them by failing.
+    /// is then true of the very rows the rule keeps out: beside `read(name)`,
+    /// `read(dept) where owner = $jwt.sub` and `read(amount) where dept not in
+    /// ("board")`, the `max(amount)` of a `where` saying the last was the
+    /// board's. Nor does it hold what the server puts beside a comparison to
+    /// hold it to its value's kind, without which a value of another kind
+    /// stood among the rule's rows. And a term that may fail, written ahead of
+    /// the rule's, ran over the rows the rule keeps out and told of them by
+    /// failing.
     ///
     /// The one rule's terms where the `where` holds them all or no other
     /// rule grants the field, each asked once; else the `or` of the filters

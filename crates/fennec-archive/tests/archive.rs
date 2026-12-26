@@ -2025,13 +2025,17 @@ fn a_copy_leaves_the_files_beside_its_own_as_they_are() {
     archive::backup(&upstream, &arch, None).unwrap();
     archive::backup(&upstream, &sealed, Some(&key)).unwrap();
     type Copy<'a> = &'a dyn Fn(&Path) -> std::io::Result<u64>;
-    let copies: [(&str, Copy); 3] = [
+    let restore: Copy = &|out| {
+        let restored = Archive::new(&arch)?.restore(out, Target::End)?;
+        Ok(restored.seq)
+    };
+    let unseal: Copy = &|out| archive::unseal(&sealed, &key, out);
+    let copies: [(&str, Copy); 5] = [
         ("copying", &|out| archive::backup(&upstream, out, None)),
-        ("restoring", &|out| {
-            let restored = Archive::new(&arch)?.restore(out, Target::End)?;
-            Ok(restored.seq)
-        }),
-        ("restoring", &|out| archive::unseal(&sealed, &key, out)),
+        ("restoring", restore),
+        ("restoring", unseal),
+        ("saving", restore),
+        ("saving", unseal),
     ];
     for (i, (suffix, copy)) in copies.into_iter().enumerate() {
         let d = d.join(format!("copy-{i}"));
@@ -2052,6 +2056,69 @@ fn a_copy_leaves_the_files_beside_its_own_as_they_are() {
         );
         assert!(whole(&d) == before, "{suffix}: a refused copy left a mark");
         assert_eq!(before["app.tmp"], b"another's");
+        let db = fennec_core::fs::open_read_only(&out).unwrap();
+        assert_eq!(rows(&db, "get c"), rows(&p.db.read().unwrap(), "get c"));
+    }
+}
+
+/// A database made at `<file>.saving` while a restore writes its file, from
+/// an archive or from a sealed backup, is met before that file is renamed
+/// there: the restore is refused, naming it, and it stays, as do the file at
+/// the name being restored and the times beside that one. Looked at as the
+/// restore began alone, the database made since went under the rename.
+#[test]
+fn a_database_made_at_a_restores_last_name_as_it_runs_is_kept() {
+    let key = fennec_archive::seal::Key::from_hex(&"5a".repeat(32)).unwrap();
+    let d = dir("saving-meanwhile");
+    let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
+    p.exec("create collection c (x int)");
+    p.exec("put c {x: 1}");
+    let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+    let (arch, sealed) = (d.join("archive"), d.join("sealed"));
+    std::fs::create_dir_all(&arch).unwrap();
+    archive::backup(&upstream, &arch, None).unwrap();
+    archive::backup(&upstream, &sealed, Some(&key)).unwrap();
+    let to = d.join("to");
+    std::fs::create_dir_all(&to).unwrap();
+    let out = to.join("app.fennec");
+    std::fs::write(&out, b"a database there").unwrap();
+    std::fs::write(to.join("app.fennec.times"), b"its times").unwrap();
+    let there = whole(&to);
+    let side = to.join("app.fennec.saving");
+    let make = || {
+        std::fs::write(&side, b"a database").unwrap();
+        std::fs::write(to.join("app.fennec.saving.lock"), b"").unwrap();
+    };
+    let from_archive = |make: &dyn Fn()| {
+        let arch = Archive::new(&arch)?;
+        let begun = arch.restore_begun(&out, arch.plan(Target::End)?, false)?;
+        make();
+        begun.finish().map(|r| r.seq)
+    };
+    let from_sealed = |make: &dyn Fn()| {
+        let bytes = archive::open_sealed(&sealed, &key)?;
+        archive::unseal_into_by(&sealed, &out, &mut |f| {
+            make();
+            std::io::Write::write_all(f, &bytes)
+        })
+    };
+    type Restore<'a> = &'a dyn Fn(&dyn Fn()) -> std::io::Result<u64>;
+    let restores: [(&str, Restore); 2] = [("archive", &from_archive), ("sealed", &from_sealed)];
+    for (what, restore) in restores {
+        let e = restore(&make).unwrap_err().to_string();
+        let kept = format!("{}: kept: a lock file beside it", side.display());
+        assert!(e.starts_with(&kept), "{what}: {e}");
+        let mut now = whole(&to);
+        assert_eq!(now.remove("app.fennec.saving").unwrap(), b"a database");
+        now.remove("app.fennec.saving.lock").unwrap();
+        // The restore's own file, whole, is its next run's to write anew.
+        now.remove("app.fennec.restoring").unwrap();
+        assert!(now == there, "{what}: a refused restore left a mark");
+        std::fs::remove_file(&side).unwrap();
+        std::fs::remove_file(to.join("app.fennec.saving.lock")).unwrap();
+    }
+    for (what, restore) in restores {
+        assert_eq!(restore(&|| ()).unwrap(), p.seq(), "{what}");
         let db = fennec_core::fs::open_read_only(&out).unwrap();
         assert_eq!(rows(&db, "get c"), rows(&p.db.read().unwrap(), "get c"));
     }

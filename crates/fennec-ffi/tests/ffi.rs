@@ -280,6 +280,11 @@ fn a_field_beside_another_kind_and_a_parameter_unnamed_are_refused() {
             "[1]",
             "parameter $2 is not bound",
         ),
+        (
+            "set t {a: a + $3} where a = $2",
+            "[[[]], 1, 1]",
+            "3 parameters were given and the text does not name `$1`",
+        ),
         ("compact", "[1]", "the text does not name `$1`"),
         ("compact t", "[1]", "the text does not name `$1`"),
         (
@@ -298,6 +303,14 @@ fn a_field_beside_another_kind_and_a_parameter_unnamed_are_refused() {
         "set t {a: $1} where a = $1; set t {a: $2} where a = $2",
         "[1, 2]",
     );
+    // An empty list is no value too many, in a statement's list and in one
+    // several share.
+    for sql in [
+        "set t {a: a + $3} where a = $2",
+        "set t {a: a - $3} where a = $2 + $3; get t count",
+    ] {
+        query(h, sql, "[[], 1, 1]");
+    }
     let r = query(h, "get t where a < 5 and at < '2027-01-01' count", "");
     assert!(r.contains(r#"[{"count":1}]"#), "{r}");
     let purge = r#"{"format":1,"collections":[],"migrations":["del t where at < 'yesterday'"]}"#;

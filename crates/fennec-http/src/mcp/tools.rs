@@ -655,7 +655,7 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
         stmt,
         params,
         orders,
-    } = match api::alone(ctx.db, &body) {
+    } = match api::alone(ctx.db, &body, || false) {
         Ok(v) => v,
         Err(e) => return crate::error_response(&e),
     };
@@ -887,18 +887,18 @@ fn fields(args: Args, schema: &Schema) -> Checked<Vec<String>> {
 /// `where` is ([`api::lone_condition`]). The condition goes into a statement
 /// built here, never its text, and its values are its own `$1`, `$2`: those
 /// of `params`, ahead of the ones the tool adds, one for each place it names
-/// and none besides, as a `query`'s are ([`api::alone`]).
-fn filter(schema: &Schema, raw: Option<&str>, given: usize) -> Checked<Option<Expr>> {
-    let holds = match given {
+/// and none besides, as a `query`'s are ([`fennec_ql::held`]).
+fn filter(schema: &Schema, raw: Option<&str>, params: &[Value]) -> Checked<Option<Expr>> {
+    let holds = match params.len() {
         1 => "`params` holds 1 value".to_string(),
         n => format!("`params` holds {n} values"),
     };
     let Some(raw) = raw.map(str::trim).filter(|r| !r.is_empty()) else {
-        return match given {
-            0 => Ok(None),
-            _ => Err(Outcome::refused(
+        return match fennec_ql::to_spare("", &[], Default::default(), params) {
+            None => Ok(None),
+            Some(i) => Err(Outcome::refused(
                 400,
-                format!("{holds}, and there is no filter to name $1"),
+                format!("{holds}, and there is no filter to name ${}", i + 1),
             )),
         };
     };
@@ -913,13 +913,15 @@ fn filter(schema: &Schema, raw: Option<&str>, given: usize) -> Checked<Option<Ex
         return Err(refused("it holds a clause past the condition".into()));
     }
     let named = fennec_ql::named(raw).map_err(|e| refused(e.to_string()))?;
-    let why = match (named.run as usize, named.highest as usize) {
-        (_, n) if n > given => format!("the filter names ${n}, and {holds}"),
-        (n, _) if n < given => {
-            let n = n + 1;
+    let why = match fennec_ql::to_spare(raw, &[], named, params) {
+        _ if named.highest as usize > params.len() => {
+            format!("the filter names ${}, and {holds}", named.highest)
+        }
+        Some(i) => {
+            let n = i + 1;
             format!("{holds}, and the filter does not name ${n}: in quotes, `'${n}'` is a text")
         }
-        _ => return Ok(cond),
+        None => return Ok(cond),
     };
     Err(Outcome::refused(400, why))
 }
@@ -1129,7 +1131,7 @@ fn search(ctx: &Ctx, args: Args) -> Checked<String> {
     let wanted = fields(args, &schema)?;
     // Pushed to below: its own.
     let mut params = params(args)?.to_vec();
-    let cond = filter(&schema, text(args, "filter")?, params.len())?;
+    let cond = filter(&schema, text(args, "filter")?, &params)?;
     let mut sql = format!("get {collection} select id");
     for f in &wanted {
         sql.push_str(", ");
@@ -1181,7 +1183,8 @@ fn query(ctx: &Ctx, args: Args) -> Checked<String> {
     body.push_str(",\"params\":");
     params_into(&mut body, given);
     body.push('}');
-    let api::Alone { stmt, params, .. } = api::alone(ctx.db, &body).map_err(|e| refusal(&e))?;
+    let api::Alone { stmt, params, .. } =
+        api::alone(ctx.db, &body, || false).map_err(|e| refusal(&e))?;
     if let Statement::Call(c) = &*stmt {
         return Err(called_by_its_tool(&c.name));
     }

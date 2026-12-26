@@ -3439,7 +3439,7 @@
     "required": [
      "instances"
     ],
-    "description": "Open on purpose: a member the node does not know, a newer router's, is passed over.",
+    "description": "Open on purpose: a member the node does not know, a newer router's, is passed over, but a dry_run, refused (400) whatever its value.",
     "properties": {
      "instances": {
       "$ref": "#/components/schemas/Instances"
@@ -3448,7 +3448,7 @@
    },
    "Freeze": {
     "type": "object",
-    "description": "Left out, a freeze whatever stands. Open on purpose: a member the node does not know, a newer router's, is passed over; one it knows of another type is refused (400).",
+    "description": "Left out, a freeze whatever stands. Open on purpose: a member the node does not know, a newer router's, is passed over, but a dry_run, refused (400) whatever its value; one it knows of another type is refused (400).",
     "properties": {
      "hold": {
       "type": "boolean",
@@ -3458,7 +3458,7 @@
    },
    "Promote": {
     "type": "object",
-    "description": "What the router knows of the tenant, which the copy is held to (409 where it differs); left out, nothing is said. Open on purpose: a member the node does not know, a newer router's, is passed over; one it knows of another type is refused (400).",
+    "description": "What the router knows of the tenant, which the copy is held to (409 where it differs); left out, nothing is said. Open on purpose: a member the node does not know, a newer router's, is passed over, but a dry_run, refused (400) whatever its value; one it knows of another type is refused (400).",
     "properties": {
      "lineage": {
       "$ref": "#/components/schemas/Lineage"
@@ -3509,7 +3509,7 @@
    },
    "Follow": {
     "type": "object",
-    "description": "Whom the tenant follows; left out, this node's upstream. Open on purpose: a member the node does not know, a newer router's, is passed over; one it knows of another type is refused (400).",
+    "description": "Whom the tenant follows; left out, this node's upstream. Open on purpose: a member the node does not know, a newer router's, is passed over, but a dry_run, refused (400) whatever its value; one it knows of another type is refused (400).",
     "properties": {
      "from": {
       "type": "string",

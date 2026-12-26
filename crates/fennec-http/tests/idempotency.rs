@@ -585,6 +585,68 @@ fn a_key_a_longer_ttl_brings_back_is_written_over() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A write an older release read and landed, sent again under its key once
+/// the server was upgraded to one that refuses to read it -- a value its text
+/// does not name, `\b` in single quotes -- is answered as it was: refused, the
+/// client whose answer was lost was told that a write it had made was not. Only
+/// the very request, its caller's: another body or another caller under the
+/// key, and the same without it, are told what is wrong with them.
+#[test]
+fn a_write_kept_before_its_text_was_refused_is_answered_as_it_was() {
+    let n = start(Duration::from_secs(3600));
+    let alice = n.access.mint("{\"sub\":\"alice\"}").unwrap();
+    let bob = n.access.mint("{\"sub\":\"bob\"}").unwrap();
+    let spare = r#"{"query":"insert notes {owner: $1, t: $2}","params":["alice","a","memo"]}"#;
+    let short = r#"{"query":"insert notes $1","params":[{"owner":"alice"},{"owner":"alice"}]}"#;
+    let escape = r#"{"query":"insert notes {owner: 'alice', t: 'C:\\bin'}"}"#;
+    let refused = [
+        ("/query", spare, "does not name `$3`"),
+        ("/batch", spare, "does not name `$3`"),
+        ("/batch", short, "does not name `$2`"),
+        ("/query", escape, "unknown escape"),
+        ("/batch", escape, "unknown escape"),
+    ];
+    for (i, (target, body, why)) in refused.into_iter().enumerate() {
+        for (token, other) in [(ROOT, alice.as_str()), (&alice, &bob)] {
+            let key = format!("order-{i}");
+            // Kept as that release kept it: the write's answer beside a hash
+            // of the request it came with, which is its own to hold.
+            let taken = r#"{"query":"insert notes {owner: 'alice'}"}"#;
+            let first = n.call(token, Some(&key), "POST", target, taken);
+            assert_eq!(first.status, 200, "{}", first.body);
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for part in ["POST", target, body] {
+                for b in part.bytes().chain([0xff]) {
+                    h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+            let its = "set _idempotency {request: $1} order at desc, id desc limit 1 require 1";
+            let its = fennec_ql::parse_one(its).unwrap();
+            let request = [Value::Int(h as i64)];
+            n.db.write().unwrap().execute_with(&its, &request).unwrap();
+            let rows = n.count("notes");
+            let again = n.call(token, Some(&key), "POST", target, body);
+            assert_eq!(
+                (again.status, again.replayed, again.body.as_str()),
+                (200, true, first.body.as_str()),
+                "{target} {body}"
+            );
+            let more = format!("{body}\n");
+            for (token, key, body) in [
+                (token, Some(key.as_str()), more.as_str()),
+                (other, Some(&key), body),
+                (token, Some("another"), body),
+                (token, None, body),
+            ] {
+                let r = n.call(token, key, "POST", target, body);
+                assert!(r.status == 400 && !r.replayed, "{key:?} {}", r.body);
+                assert!(r.body.contains(why), "{}", r.body);
+            }
+            assert_eq!(n.count("notes"), rows);
+        }
+    }
+}
+
 /// Keys kept as text -- the owner, `U+001F` and the key, from before a
 /// caller was the bytes of its digest -- are made again as bytes, the
 /// expiry the server keeps or not: no request names one of them now. The

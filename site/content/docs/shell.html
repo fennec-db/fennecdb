@@ -88,13 +88,14 @@ it. Into a name with nothing at it, <code>backup</code>, <code>restore</code>
 and <code>fennec import</code>, with <code>--force</code> or
 <code>--follow</code> too, take the lock once their source is open — the
 primary answered, the archive's restore worked out and its key tried, the
-sealed backup opened, the SQLite file or the PostgreSQL table read — so one
+sealed backup opened, the SQLite file or the PostgreSQL table found — so one
 their source refuses leaves no <code>.lock</code> file behind. A file another
 process makes at the name meanwhile is met as one there already — a backup or
 a restore refused, with <code>--force</code> too, which replaces only what was
 at the name when it began; an import adding to it — and never replaced. A lock
-file a write left after it began, or a deleted tenant's, stays: it is the
-name's for the next open. Where the lock cannot be taken at all, in a directory you may only read,
+file a write left after it began, as an import that stops at a row does, or a
+deleted tenant's, stays: it is the name's for the next open. Where the lock
+cannot be taken at all, in a directory you may only read,
 the refusal points to <code>--read-only</code>, which takes no lock and writes
 nothing: it reads the file as it stood at the open, beside a server writing it,
 and refuses every write and <code>.checkpoint</code>. It maps the file up to
@@ -132,7 +133,11 @@ the shell says so on stderr, a line each, in a server's words:
 left beside it as it ended</code>. A file at such a name with a lock file
 beside it is a database of its own and stays, said at every open
 (<code>notes.fennec.saving: kept: a lock file beside it, …</code>) until it and
-its lock file are deleted by hand. <code>--read-only</code> removes nothing and
+its lock file are deleted by hand; a <code>.save</code> or a restore into
+<code>notes.fennec</code>, which would take that name, is refused in the same
+words. Give no database of yours such a name: the next compact or checkpoint of
+<code>notes.fennec</code> still writes over one at
+<code>notes.fennec.compacting</code>. <code>--read-only</code> removes nothing and
 says nothing (<a href="file-format.html#maintenance-operations">how a compact rewrites the
 file</a>).</p>
 

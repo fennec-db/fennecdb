@@ -14,6 +14,8 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "statements")]
+use super::call::Asks;
 use crate::codec::{decode_str, encode_str, get_uvarint, len_at, put_uvarint};
 #[cfg(feature = "statements")]
 use crate::codec::{unzigzag, zigzag};
@@ -140,6 +142,9 @@ pub struct Stored {
     /// runs, and what a replacement is held to.
     #[cfg(feature = "statements")]
     pub tree: Option<Arc<crate::named::Definition>>,
+    /// What each run of `tree` is asked of what it compares by order.
+    #[cfg(feature = "statements")]
+    pub(super) asks: Asks,
     /// The tree its text reads to in this build where that is not the tree
     /// it was defined as (`its text reads as another statement`): what a
     /// call is judged by -- the claims, the arguments, `check` -- before
@@ -628,6 +633,8 @@ pub(super) fn decode(body: &[u8]) -> Result<Record> {
         broken: None,
         #[cfg(feature = "statements")]
         tree: None,
+        #[cfg(feature = "statements")]
+        asks: Asks::ALL,
         #[cfg(feature = "statements")]
         misread: None,
     }))
@@ -1190,6 +1197,7 @@ impl super::Database {
             t.all[i].broken = why;
         }
         for (i, tree) in trees {
+            t.all[i].asks = Asks::of(&tree);
             t.all[i].tree = Some(tree);
         }
         for (i, tree) in misreads {
@@ -1369,6 +1377,7 @@ impl super::Database {
             schedule,
             hook: def.hook.as_ref().map(|h| h.name.clone()),
             broken: None,
+            asks: tree.as_deref().map_or(Asks::ALL, Asks::of),
             tree,
             misread: None,
         };

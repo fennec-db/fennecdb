@@ -197,10 +197,11 @@ these, one rule each in every language it touches.
 
 - **A `raw` beside another condition is in parentheses.** `where owner = $1`
   joined with `raw('x = ? or x = ?')` was `owner = $1 and x = $2 or x = $3`;
-  `and` binds before `or`, so the delete it filtered was every owner's. The
-  parentheses are written whatever the raw holds, wherever it stands beside
-  another condition -- in an `or`, before an `orWhere`, in a lookup's `where`
-  -- and not where it stands alone or under a `not`, which has its own.
+  `and` binds before `or`, so the delete it filtered took anybody's rows with
+  the second value. The parentheses are written whatever the raw holds,
+  wherever it stands beside another condition -- in an `or`, before an
+  `orWhere`, in a lookup's `where` -- and not where it stands alone or under a
+  `not`, which has its own.
   Rejected: parentheses only where the raw holds an `or`, for which a builder
   would have to read FennecQL, strings and comments included. Five of the
   golden file's 551 texts moved by it, and none holds an `or`: each reads as
@@ -245,7 +246,14 @@ these, one rule each in every language it touches.
   them, were every one. `select()` alone is every field still, so an empty list
   spread into it, Python's `select(*seen)`, is not told from it. `first` over a list that
   aggregates without `group` adds no `limit 1`: a limit there picks the rows
-  folded, and `select('count(*)').first()` counted one.
+  folded, and `select('count(*)').first()` counted one. A builder knows such a
+  list by the functions its expressions call, and the seven lists of them held
+  seven of the engine's ten: `first` over `approx_count_distinct`,
+  `hll_accumulate` or `hll_combine` still answered of one row, and a `group` or
+  a lookup's fold of one of the three alone, which the engine takes, was
+  refused. The golden file asks `first` over each of the ten, which every SDK's
+  test reads, and `web/fennec.test.js` holds it and JavaScript's list to the
+  engine's own (`AGGREGATES`): one the language gains fails there first.
 - **A number JSON has no word for is refused by its field.** `null` went for
   a NaN and an infinity from JavaScript, Swift, Kotlin and Dart, over the
   value an update found, and `del docs where x != $1` was every row that had

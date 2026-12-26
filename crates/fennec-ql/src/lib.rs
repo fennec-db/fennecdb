@@ -13,15 +13,17 @@
 
 mod join;
 pub mod lexer;
+mod lines;
 pub mod parser;
 pub mod sqltypes;
 
+pub use lines::{held, to_spare, unnamed, Line};
 #[cfg(not(target_arch = "wasm32"))]
 pub use parser::{named, parse_one_listing, parse_one_naming, read_listed, Listing};
 pub use parser::{
     no_column, parse, parse_exact, parse_facet_list, parse_for, parse_group_list, parse_naming,
-    parse_one, parse_one_for, parse_select_list, reading, spans, Body, Reading, Refusal, Rest,
-    SelectList, MAX_EXPR_DEPTH,
+    parse_one, parse_one_for, parse_select_list, places, reading, spans, Body, Reading, Refusal,
+    Rest, SelectList, MAX_EXPR_DEPTH,
 };
 
 /// The grammar's epoch (`fennec_core::named::GRAMMAR_EPOCH`, beside the
@@ -828,11 +830,17 @@ mod tests {
                 3,
                 3,
             ),
+            ("get t where a = $32 and b = $1 and c = $33", 1, 33),
             // One no list holds asks no room of its own.
             ("get t where a = $1 and b = $4294967297", 1, u32::MAX),
         ] {
-            let named = parse_naming(q).unwrap().1;
+            let (stmts, named) = parse_naming(q).unwrap();
             assert_eq!((named.run, named.highest), (run, highest), "{q}");
+            // Which of the first 32, as its tokens say.
+            let first = (places(q, &stmts).unwrap().iter())
+                .filter(|i| **i < 32)
+                .fold(0, |first, i| first | 1u32 << i);
+            assert_eq!(named.first, first, "{q}");
         }
     }
 
@@ -1429,6 +1437,28 @@ mod tests {
             }
             for text in deeper {
                 assert!(refusal(&text).ends_with(TOO_DEEP), "{}", &text[..60]);
+            }
+            // A `check` whose text may stand beside a time is walked as it is
+            // worked out, a term of it worked out more than once.
+            install();
+            for check in [
+                format!("{}$s > now()", "$s = '' or ".repeat(509)),
+                format!("{}$s <= now()", "not ".repeat(509)),
+                shape(
+                    "case when $s = '' then false else ",
+                    " end",
+                    509,
+                    "$s > now()",
+                ),
+            ] {
+                let def = format!(
+                    "create or replace statement c($s text) public check {check} as get a count"
+                );
+                db.execute(&parse_one(&def).unwrap()).unwrap();
+                let call = |s: &str| parse_one(&format!("call c('{s}')")).unwrap();
+                db.query(&call("2999-01-01"), &[]).unwrap();
+                let e = db.query(&call("forever"), &[]).unwrap_err().to_string();
+                assert!(e.contains("names no time"), "{}: {e}", &check[..30]);
             }
         });
     }

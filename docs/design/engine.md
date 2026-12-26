@@ -278,10 +278,14 @@ is copied), a sealed backup opened whole with its key and held to a
 backup's role (`archive::open_sealed`), the import's source opened and its
 plan made, a follower's server reached, signed in to and asked for its
 `wal_level`, the table, its plan and whether the publication and the slot
-are there and fit, nothing made on it (`follow::ask`); the second halves
-(`backup_into`, `restore_planned`, `unseal_into`, the load,
-`follow::run_asked`, which makes the publication and the slot) write under
-the lock as before. Each took the lock first before, and a primary
+are there and fit, nothing made on it (`follow::ask`). A copy looks before
+any of it at the names it goes through, a backup's `.copying`, a restore's
+`.restoring` and `.saving`, and is refused where one is a database a user
+named so (`archive::sides_free`, in the words `side_of` refuses it in under
+the lock), as `.save` is at its `.saving`, looked at before its lock. The
+second halves (`backup_into`, `restore_planned`, `unseal_into`,
+the load, `follow::run_asked`, which makes the publication and the slot)
+write under the lock as before. Each took the lock first before, and a primary
 unreached, a token refused, an archive with no image or without the change
 or the moment asked for, a change in a gap between two archivers' runs, a
 wrong key or none, a tenant's line with no image, a SQLite file or a
@@ -290,9 +294,12 @@ PostgreSQL not there, followed or not, left `<file>.lock` beside no file
 naming its lock file on the code before; the gap, which needs an archiver
 stopped past a primary's buffer, in fennec-http's
 `an_archiver_stopped_goes_on_and_one_behind_takes_an_image`, the plan's
-refusal and no `.restoring` begun). Where something is at the name, the
-lock comes first as before: a file held is refused naming its holder, and
-one there unasked (exit 2) before a primary or an archive is asked. In the
+refusal and no `.restoring` begun; a copy refused at its side file's name,
+`a_copy_refused_for_a_database_at_its_side_name_leaves_no_lock_file`, a
+`.save`, `a_save_refused_for_a_database_at_its_side_name_leaves_it`). Where
+something is at the name, the lock comes first as before: a file held is
+refused naming its holder, and one there unasked (exit 2) before a primary
+or an archive is asked. In the
 window the source opens, a second process opening the name -- a shell, an
 app, a node -- is no longer refused: it makes the file and writes it, and
 the look under the lock meets it as a file there before, the copy refused
@@ -322,9 +329,12 @@ another's half-written image into the tenant's place --; a backup, a restore
 or a `.save` failing as it writes (a stream cut, a segment the plan read and
 the copy does not, an image sealed before version 3 whose key is first tried
 as it is copied, a disk full); an import failing once its open made the
-file, which it removes as one it made; a tenant's open or create that made
-its file and could not make it durable (`take_back_made`), and a delete; the
-open of a server, a router's directory, the shell, `mcp --file` or an app
+file, which it removes as one it made, a value its field cannot hold and an
+id met twice among them: only the rows say so, and asked first every import
+would read its source twice, and hold every id it met in memory; a tenant's
+open or create that made its file and could not make it durable
+(`take_back_made`), and a delete; the open of a server, a router's
+directory, the shell, `mcp --file` or an app
 failing as it makes its file; and a node's start sweeping a side file beside
 a name no lock file is beside -- which no holder of this protocol leaves, the
 lock file made before the side file -- under the lock it makes to look.

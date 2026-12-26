@@ -584,7 +584,9 @@ shell says each on stderr. A file at such a name with a lock file beside it
 once as one, and is left, said at every open as <code>kept: a lock file beside
 it</code>; if it is none, delete it and its lock file by hand. Until then a side
 file can be deleted by hand, while nothing has the file open to write it: one a
-running server is writing is a compaction under way. Where the file itself is
+running server is writing is a compaction under way. Give no database of yours
+such a name: the next checkpoint or compact of <code>data.fennec</code> still
+writes over one at <code>data.fennec.compacting</code>. Where the file itself is
 gone, what lies beside it is judged before anything is removed: NTFS logs a
 rename over a file other programs hold open in two steps, and a power cut
 between them leaves the file's name gone and the image beside it, every

@@ -3475,6 +3475,264 @@ fn a_parameter_no_text_names_is_refused_but_in_a_batch() {
     assert_eq!(get(h.port, "/articles?where=title%20!=%20'$1'").status, 200);
 }
 
+/// A value a `/batch`'s line is handed is named by its own text, or by
+/// another line's handed an equal list, or is an empty list; else the batch is
+/// refused before any of it runs, naming the line, the place and what to
+/// write. `put articles $1` handed two documents, the list one `[ ]` short,
+/// wrote the first and said nothing of the second, where `/query` refuses it.
+#[test]
+fn a_batch_s_value_no_line_names_is_refused() {
+    let h = start(Config::default());
+    let post = |body: &str| call(h.port, "POST", "/batch", Some(body));
+    let rows = || call(h.port, "GET", "/articles?order=id", None).body;
+    let before = rows();
+    let line = |text: &str, params: &str| format!(r#"{{"query":"{text}","params":{params}}}"#);
+    let docs = r#"[{"title":"a"},{"title":"b"}]"#;
+    let (year, title) = (
+        "set articles {year: $2} where title = $1",
+        "del articles where title = $1 and year = 0",
+    );
+    let nor = "nor does another line handed an equal list";
+    for (body, at, says) in [
+        (
+            line("put articles $1", docs),
+            0,
+            format!(
+                "batch line 1: 2 parameters were given and the text does not name `$2`, {nor}: \
+                 a list of documents is one parameter, `[docs]`"
+            ),
+        ),
+        // Named by the body's line, a blank one counted, as a text that does
+        // not parse is; `at` counts the statements.
+        (
+            format!(
+                "{}\n\n{}\n",
+                line(title, r#"["x"]"#),
+                line("put articles $1", docs)
+            ),
+            1,
+            format!("batch line 3: 2 parameters were given and the text does not name `$2`, {nor}"),
+        ),
+        // Beside a line that names it of another list.
+        (
+            format!(
+                "{}\n{}",
+                line(year, r#"["a", 1]"#),
+                line(title, r#"["a", 2]"#)
+            ),
+            1,
+            format!("batch line 2: 2 parameters were given and the text does not name `$2`, {nor}"),
+        ),
+        (
+            line("del articles where title != '$1'", r#"["a"]"#),
+            0,
+            format!(
+                "batch line 1: 1 parameter was given and the text does not name `$1`, {nor}: \
+                 in quotes, `'$1'` is a text"
+            ),
+        ),
+        // A read's, and one of a batch whose lines each land on their own.
+        (
+            line("get articles where year > $1 limit 1", "[1, 2]"),
+            0,
+            format!("does not name `$2`, {nor}"),
+        ),
+        (
+            format!(
+                "{}\n{}\n{}",
+                line("put articles {title: $1}", r#"["landed"]"#),
+                line("compact", "[]"),
+                line("put articles {title: $1, year: $3}", r#"["a", 1, 2]"#)
+            ),
+            2,
+            format!("batch line 3: 3 parameters were given and the text does not name `$2`, {nor}"),
+        ),
+    ] {
+        // As its texts are first read, and then as their statements are kept.
+        for _ in 0..2 {
+            let r = post(&body);
+            assert_eq!(r.status, 400, "{body}: {}", r.body);
+            assert!(r.body.contains(&says), "{body}: {}", r.body);
+            let stopped = format!(r#""completed":0,"at":{at}"#);
+            assert!(r.body.contains(&stopped), "{body}: {}", r.body);
+        }
+    }
+    // One too few is told as it was, whatever another line has to spare.
+    let r = post(&format!(
+        "{}\n{}",
+        line("put articles $1", docs),
+        line(year, r#"["a"]"#)
+    ));
+    assert!(
+        r.body.contains("query error: parameter $2 is not bound"),
+        "{}",
+        r.body
+    );
+    assert!(r.body.contains(r#""at":1"#), "{}", r.body);
+    assert_eq!(rows(), before);
+
+    // A list is another's by its numbers as written, whichever way they were
+    // read: 1234567890124 is the `f32` 1234567890123 is.
+    let apart = |a: &str, b: &str| {
+        let ids = line("get articles where id in $1 count", &format!("[[{a}], 7]"));
+        let year = line("get articles where year = $2 count", &format!("[[{b}], 7]"));
+        format!("{ids}\n{year}")
+    };
+    for (a, b) in [
+        ("1234567890123", "1234567890124"),
+        ("0.1", "0.10000000000000002"),
+    ] {
+        // Twice, the first line's list read as written at once from then on.
+        for _ in 0..2 {
+            let r = post(&apart(a, b));
+            assert_eq!(r.status, 400, "{a}, {b}: {}", r.body);
+            let says = format!(
+                "batch line 1: 2 parameters were given and the text does not name `$2`, {nor}"
+            );
+            assert!(r.body.contains(&says), "{}", r.body);
+            let r = post(&apart(a, a));
+            assert_eq!(r.status, 200, "{a}: {}", r.body);
+        }
+    }
+
+    // A list shared, one of its values a list of numbers: the line that names
+    // it reads it as written from its second request, the other as before.
+    let list = "[[1, 2], 1990]";
+    let shared = format!(
+        "{}\n{}",
+        line("get articles where id in $1 count", list),
+        line("get articles where year > $2 count", list)
+    );
+    let first = post(&shared);
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert_eq!(post(&shared).body, first.body);
+    // An empty list to spare.
+    let left = line(
+        "set articles {year: $3} where title = $2",
+        r#"[[], "nobody", 1]"#,
+    );
+    assert_eq!(post(&left).status, 200);
+}
+
+/// An empty list is no value too many of a text's own list, wherever it stands
+/// in it: it holds no document and no value to pass over in silence, and every
+/// release before took it. Any other is refused as it was, nothing written.
+#[test]
+fn an_empty_list_to_spare_is_taken_at_query() {
+    let h = start(Config::default());
+    let set = "set articles {year: year + $3} where id = $2";
+    let send = |params: &str| {
+        let body = format!(r#"{{"query":"{set}","params":{params}}}"#);
+        call(h.port, "POST", "/query", Some(&body))
+    };
+    let year = || get(h.port, "/articles?id=1&select=year").body;
+    for (n, params) in [(1, "[[], 1, 1]"), (2, "[[], 1, 1, [], []]")] {
+        let r = send(params);
+        assert_eq!((r.status, r.body.as_str()), (200, r#"{"affected":1}"#));
+        assert_eq!(year(), format!(r#"[{{"year":{}}}]"#, 2024 + n));
+    }
+    for (params, spare) in [
+        ("[0, 1, 1]", 1),
+        ("[null, 1, 1]", 1),
+        ("[[[]], 1, 1]", 1),
+        (r#"[[], 1, 1, "memo"]"#, 4),
+        ("[[], 1, 1, {}]", 4),
+    ] {
+        let why = why(send(params));
+        let says = format!("given and the text does not name `${spare}`: in quotes");
+        assert!(why.contains(&says), "{params}: {why}");
+    }
+    let why = why(send("[[], 1]"));
+    assert!(why.contains("parameter $3 is not bound"), "{why}");
+    assert_eq!(year(), r#"[{"year":2026}]"#);
+}
+
+/// A native replica of 0.2.0 or 1.0.0-rc.1 sends one statement to `/query` with
+/// the list its app made, which its own release took whatever it held past the
+/// text's places, and the line left of a text whose `put` was handed no
+/// documents with the text's. Told by the key a replica makes, it is held to
+/// what the text names and no more: refused, the write was put back on the
+/// device and lost.
+#[test]
+fn a_replica_s_statement_is_taken_with_the_list_its_app_made() {
+    let h = start(Config::default());
+    let send = |key: &str, query: &str, params: &str| {
+        let body = format!(r#"{{"query":"{query}","params":{params}}}"#);
+        let key = [("Idempotency-Key", key)];
+        call_with(h.port, "POST", "/query", Some(&body), &key)
+    };
+    let set = "set articles {year: year + $2} where id = $1";
+    // Of `insert remarks $1 if absent; set articles ...`.
+    let left = "set articles {year: year + $3} where id = $2";
+    for (n, (text, params)) in [
+        (set, r#"[1, 1, "spare"]"#),
+        (set, "[1, 1, null]"),
+        (set, "[1, 1, 2, 3]"),
+        (left, "[[], 1, 1]"),
+        (left, r#"[[{"id": 9}], 1, 1]"#),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("fennec-9b2f6c1e-0f7a-4b52-8a51-3f2d7c1e01{n:02}");
+        let r = send(&key, text, params);
+        assert_eq!((r.status, r.body.as_str()), (200, r#"{"affected":1}"#));
+        let row = get(h.port, "/articles?id=1&select=year").body;
+        assert_eq!(row, format!(r#"[{{"year":{}}}]"#, 2025 + n));
+    }
+    // Any other key's is counted, and none may miss a value.
+    let r = send("order-7", set, r#"[1, 1, "spare"]"#);
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(r.body.contains("the text does not name `$3`"), "{}", r.body);
+    let r = send("fennec-9b2f6c1e-0f7a-4b52-8a51-3f2d7c1e0199", set, "[1]");
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(r.body.contains("parameter $2 is not bound"), "{}", r.body);
+}
+
+/// A native replica, 0.2.0's and 1.0.0-rc.1's as today's, sends a text's `set`
+/// and `del` with the text's whole list beside an `insert` of a list of its
+/// own, and today's a patch of a row the server has not answered with that
+/// row's key past it (`fennec_abi::sync`). No line names what the others are
+/// handed, and the write is taken, told by the key a replica makes: refused,
+/// it was put back on the device and lost.
+#[test]
+fn a_replica_s_batch_is_taken_as_it_sends_it() {
+    let h = start(Config::default());
+    let send = |key: &str, body: &str| {
+        let key = [("Idempotency-Key", key)];
+        call_with(h.port, "POST", "/batch", Some(body), &key)
+    };
+    // `insert articles {title: $1}; set articles {year: year + $3} where
+    // title = $2`, and the last statement alone over a row inserted before.
+    let insert = concat!(
+        r#"{"query":"insert articles [{title: $1}]","params":["new"]}"#,
+        "\n",
+        r#"{"query":"set articles {year: year + $3} where title = $2","params":["new","nobody",1]}"#
+    );
+    let patch = concat!(
+        r#"{"query":"set articles {year: year + $1} where id = $2","params":[1,1000000000000000]}"#,
+        "\n",
+        r#"{"query":"set articles {year: year + $1} where title in [$3]","params":[1,1000000000000000,"new"]}"#
+    );
+    for (n, body) in [insert, patch].iter().enumerate() {
+        let r = send("order-7", body);
+        assert_eq!(r.status, 400, "{body}: {}", r.body);
+        assert!(r.body.contains("does not name `$"), "{}", r.body);
+        let r = send(
+            &format!("fennec-9b2f6c1e-0f7a-4b52-8a51-3f2d7c1e00{n:02}"),
+            body,
+        );
+        assert_eq!(r.status, 200, "{body}: {}", r.body);
+    }
+    // Held to what each names all the same.
+    let r = send(
+        "fennec-9b2f6c1e-0f7a-4b52-8a51-3f2d7c1e0003",
+        r#"{"query":"set articles {year: $2} where title = $1","params":["new"]}"#,
+    );
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(r.body.contains("parameter $2 is not bound"), "{}", r.body);
+}
+
 /// `limit $n`, `offset $n` and `top $n` over `/query` and a `/batch` line
 /// answer what the numbers written answer, through the plain `get`'s JSON
 /// path, `near`, a `lookup` level and a facet; a parameter the number

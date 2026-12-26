@@ -1540,6 +1540,121 @@ test('a run is refused a parameter its text does not name, and a batch may share
   assert.deepEqual(db.rows('get accounts order name').map((r) => r.balance), [100, 0]);
   // The batch over, a text's list is its own again.
   assert.throws(() => db.run('del accounts', [1]), /does not name `\$1`/);
+  // An empty list is no value too many, wherever it stands in it.
+  const set = 'set accounts {balance: balance + $3} where name = $2';
+  for (const params of [[[], 'a', 5], [[], 'a', 5, [], []]]) assert.equal(db.run(set, params).count, 1);
+  assert.throws(() => db.run(set, [[[]], 'a', 5]), /3 parameters were given and the text does not name `\$1`/);
+  assert.throws(() => db.run(set, [[], 'a', 5, null]), /4 parameters were given and the text does not name `\$4`/);
+  assert.deepEqual(db.rows('get accounts order name').map((r) => r.balance), [110, 0]);
+});
+
+test('a batch is refused a value no line of it names, and none of it is made', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection docs (name text @unique, n int, v vector<2> @hnsw(l2))');
+  const nor = 'nor does another line handed an equal list';
+  const first = ['insert docs {name: $1}', ['first']];
+  const two = [{ name: 'a' }, { name: 'b' }];
+  // The list one `[ ]` short: it wrote `a` and said nothing of `b`.
+  for (const [items, at, why] of [
+    [[first, ['insert docs $1', two]], 1, `query error: batch line 2: 2 parameters were given and the text does not name \`$2\`, ${nor}: a list of documents is one parameter, \`[docs]\``],
+    [[["del docs where name != '$1'", ['a']], first], 0, `query error: batch line 1: 1 parameter was given and the text does not name \`$1\`, ${nor}: in quotes, \`'$1'\` is a text`],
+    // Named by a line handed another list, and beside a compact, which opens no block.
+    [[['set docs {n: $2} where name = $1', ['a', 1]], ['del docs where name = $1', ['a', 2]]], 1, null],
+    [[first, 'compact', ['del docs where name = $1', ['a', 2]]], 2, null],
+    // One place named twice is no second.
+    [[first, 'compact', ['del docs where name = $1 or name = $1', ['a', 2]]], 2, null],
+  ]) {
+    const e = await db.batch(items).catch((x) => x);
+    if (why) assert.equal(e.message, why);
+    assert.match(e.message, /given and the text does not name `\$\d`, nor does another line/);
+    assert.deepEqual([e.at, e.completed], [at, 0]);
+  }
+  assert.equal(db.rows('get docs').length, 0);
+  // An equal list is one of equal values, a vector's however it is held, and
+  // an empty list is what a `put` of no documents left out leaves behind.
+  const near = [Float32Array.of(1, 0), 'a'];
+  const { results } = await db.batch([
+    ['insert docs {name: $2, v: $1}', near],
+    ['get docs near v $1 limit 1 select name', [[1, 0], 'a']],
+    ['set docs {n: $3} where name = $2', [[], 'a', 7]],
+  ]);
+  assert.deepEqual([results[1].rows[0].name, results[2]], ['a', { affected: 1 }]);
+  assert.deepEqual(db.rows('get docs select name, n'), [{ name: 'a', n: 7 }]);
+});
+
+test('a batch takes what a run does, looked at whole or not', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection docs (name text, n int); create collection log (what text)');
+  class Doc {
+    constructor(name) {
+      this.name = name;
+    }
+  }
+  const page = { name: new URL('http://a/b') };
+  const add = (...docs) => docs.map((doc) => ['insert docs $1', [doc]]);
+  const log = ['insert log {what: $1}', ['added']];
+  // Each list is written for the module, an object of a class as the fields it
+  // holds: beside a compact, where the lists are looked at before the first
+  // runs, once a text of it was looked at, and where two lines share one.
+  await db.batch([...add(new Doc('a'), page), log, 'compact']);
+  const shared = () => [new Doc('b'), 'added'];
+  await db.batch([['insert docs $1', shared()], ['insert log {what: $2}', shared()]]);
+  await db.batch([...add(new Doc('c'), page), log]);
+  assert.deepEqual(db.rows('get docs select name order id').map((r) => r.name), ['a', 'http://a/b', 'b', 'c', 'http://a/b']);
+  // What a run refuses is refused, and none of the batch made.
+  const e = await db.batch([...add(new Doc('d'), new Set()), 'compact']).catch((x) => x);
+  assert.deepEqual([e.message, e.at, e.completed], ['expected an object of fields as a value, not a Set', 1, 0]);
+  assert.equal(db.rows('get docs count')[0].count, 5);
+  db.close();
+});
+
+test('a batch is one block over a module of before, and one an older client begins may share its list', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const instantiate = WebAssembly.instantiate;
+  const ops = [];
+  /** `fennec.js` over a module whose `fennec_block` is `block(real, handle, op)`. */
+  const over = async (block) => {
+    WebAssembly.instantiate = async (src, imports) => {
+      const { exports } = await instantiate(src, imports).then((made) => made.instance ?? made);
+      const real = (handle, op) => ops.push(op) && exports.fennec_block(handle, op);
+      return { instance: { exports: { ...exports, fennec_block: (handle, op) => block(real, handle, op) } } };
+    };
+    try {
+      return await Fennec.open(wasm);
+    } finally {
+      WebAssembly.instantiate = instantiate;
+    }
+  };
+  const list = ['a', 'b', 30];
+  const transfer = [
+    ['set accounts {balance: balance - $3} where name = $1 require 1', list],
+    ['set accounts {balance: balance + $3} where name = $2 require 1', list],
+  ];
+  const nobody = ['set accounts {balance: 0} where name = $1 require 1', ['nobody']];
+  // As 1.0.0-rc.1's module takes a number past 2, which puts back and says
+  // nothing: the batch is begun with 0 then, as that release's client begins
+  // one, and its lines may be handed what they do not name.
+  const db = await over((real, handle, op) => real(handle, op > 2 ? 2 : op));
+  db.run('create collection accounts (name text @unique, balance int)');
+  db.run('put accounts [{name: "a", balance: 100}, {name: "b", balance: 0}]');
+  ops.length = 0;
+  const { results } = await db.batch(transfer);
+  assert.deepEqual([ops.splice(0), results], [[2, 0, 1], [{ affected: 1 }, { affected: 1 }]]);
+  // Whole or not at all.
+  const e = await db.batch([...transfer, nobody]).catch((x) => x);
+  assert.match(e.message, /wrote 0 rows, and requires 1/);
+  assert.deepEqual([e.at, e.completed], [2, 0]);
+  assert.deepEqual(db.rows('get accounts order name').map((r) => r.balance), [70, 30]);
+  db.close();
+  // Over its own, one number begins it.
+  const own = await over((real, handle, op) => real(handle, op));
+  own.run('create collection accounts (name text @unique, balance int)');
+  ops.length = 0;
+  await own.batch([['insert accounts {name: $1}', ['a']]]);
+  assert.deepEqual(ops, [5, 1]);
+  own.close();
 });
 
 test('a require that says why is refused with its reason, in the module and over HTTP', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
@@ -3821,6 +3936,28 @@ test('the builder makes what integrations/builder-golden.json says, case by case
   for (const k of cases) {
     const want = 'error' in k ? { error: k.error } : { text: k.text, params: k.params };
     assert.deepEqual(await run(k.steps), want, k.name);
+  }
+});
+
+// The builder tells a list that folds its rows by the names of the engine's
+// aggregates: over one it lacked, `first()` asked for `limit 1`, which picks the
+// rows folded, and `approx_count_distinct(user)` answered 1 of any number. The
+// names are read where the engine has them, and each has its golden case,
+// which every SDK's own test reads.
+test('first() asks for the one row of each aggregate the engine has, as it is', async () => {
+  const src = await readFile(new URL('../crates/fennec-core/src/query.rs', import.meta.url), 'utf8');
+  const [, count, list] = src.match(/pub const AGGREGATES: \[&str; (\d+)\] = \[([^\]]*)\];/) ?? [];
+  const names = [...(list ?? '').matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  assert.ok(names.length >= 10, `${names.length} aggregates read off query.rs`);
+  assert.equal(names.length, Number(count));
+  const { GOLDEN } = await import('./golden.mjs');
+  const firsts = JSON.parse(await readFile(GOLDEN, 'utf8')).filter((k) => k.steps.at(-1).op === 'first');
+  for (const name of names) {
+    let sent;
+    await from('visits').select(expr(`${name}(seen)`)).bind((sql) => ((sent = sql), { rows: [] })).first();
+    assert.equal(sent, `get visits select ${name}(seen)`, `${name}: AGGREGATE_CALL in web/builder.js lacks it`);
+    const text = `get visits select ${name}(seen) as of_all`;
+    assert.ok(firsts.some((k) => k.text === text), `${name}: web/golden.mjs has no \`first\` over it`);
   }
 });
 

@@ -472,9 +472,9 @@ usage: fennec-server [options]
 A flag given twice takes its last value, unless it is repeatable -- or one
 of those that hold one thing, each refused a second time: --policy, --hooks,
 --jwt-keys, --archive-to, --restore-from, --audit, --http-cors,
---studio-connect and --tls-ca. A flag standing where another's value was
-left out (--http-token $TOKEN --http-read-only with TOKEN unset) is refused,
-never taken for the value.
+--studio-connect, --tls-ca, --follow-table and --follow-where. A flag
+standing where another's value was left out (--http-token $TOKEN
+--http-read-only with TOKEN unset) is refused, never taken for the value.
 
 A token or key set empty in the environment is unset; one given empty as a
 flag is refused at the start, as is a variable that is not text, and a token
@@ -1526,6 +1526,16 @@ fn main() {
     if let (Some(b), Some(path)) = (&bucket, &file) {
         b.check(std::path::Path::new(path))
             .unwrap_or_else(|refused| fail(&refused.0));
+    }
+    if let Some(to) = &archive_to {
+        let to = std::path::Path::new(to);
+        if let Some(at) = fennec_server::archive_self::in_the_way(to) {
+            fail(&format!(
+                "--archive-to {}: {} is there, and is no directory",
+                to.display(),
+                at.display()
+            ));
+        }
     }
     let archive = archive_to.map(|to| fennec_server::archive_self::ArchiveTo {
         dir: to.into(),

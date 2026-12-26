@@ -373,11 +373,14 @@ pub fn json_operator(rest: &str) -> bool {
     }
 }
 
-/// The letter, the digit or `like`'s `%` or `_` after a `\` at byte `i`, none
-/// of `\n`, `\t`, `\r` and `\0`: the character it says, and how many bytes
-/// from it on it takes. JSON's `\b`, `\f` and `\u00e9` are JSON's, by the one
-/// reading of a `\u` ([`fennec_core::json::unicode_escape`]); every other was
-/// read as the letter, its `\` dropped -- what `json.dumps` wrote for `café`
+/// The letter, the digit or `like`'s `%` or `_` after a `\` at byte `i` of a
+/// text between `quote`s, none of `\n`, `\t`, `\r` and `\0`: the character it
+/// says, and how many bytes from it on it takes. JSON's `\u00e9` is JSON's,
+/// by the one reading of a `\u` ([`fennec_core::json::unicode_escape`]), and
+/// so are its `\b` and `\f` in the double quotes JSON writes a text in: in
+/// single quotes, which none does, a path and a pattern hold them, and
+/// `'C:\backup\files'` was a backspace and a form feed. Every other was read
+/// as the letter, its `\` dropped -- what `json.dumps` wrote for `café`
 /// stored as `cafu00e9`, `'C:\Users'` as `C:Users` -- and is refused, `\\`
 /// naming the `\` itself. So are `\%` and `\_`, PostgreSQL's in a pattern,
 /// where `like '50\%'` took `500 euros`. Any other mark after one stays the
@@ -385,12 +388,18 @@ pub fn json_operator(rest: &str) -> bool {
 /// (`crate::stored`).
 #[cold]
 #[inline(never)]
-fn escape(src: &str, chars: usize, counted: usize, i: usize, e: char) -> Result<(char, usize)> {
+fn escape(
+    src: &str,
+    (chars, counted): (usize, usize),
+    i: usize,
+    e: char,
+    quote: u8,
+) -> Result<(char, usize)> {
     let own = e.len_utf8();
     let read = match e {
         _ if crate::stored() => Some((e, 0)),
-        'b' => Some(('\u{8}', 0)),
-        'f' => Some(('\u{c}', 0)),
+        'b' if quote == b'"' => Some(('\u{8}', 0)),
+        'f' if quote == b'"' => Some(('\u{c}', 0)),
         // Past the `u` at `i`, inside the text.
         #[allow(clippy::arithmetic_side_effects)]
         'u' => fennec_core::json::unicode_escape(src.as_bytes().get(i + own..).unwrap_or_default()),
@@ -1635,7 +1644,7 @@ fn lex_with(
                             'r' => '\r',
                             '0' => '\0',
                             e if e.is_alphanumeric() || matches!(e, '%' | '_') => {
-                                let read = escape(src, chars, counted, i, e)?;
+                                let read = escape(src, (chars, counted), i, e, quote)?;
                                 elen = read.1;
                                 read.0
                             }
@@ -2296,8 +2305,8 @@ mod tests {
                                 't' => '\t',
                                 'r' => '\r',
                                 '0' => '\0',
-                                'b' => '\u{8}',
-                                'f' => '\u{c}',
+                                'b' if quote == '"' => '\u{8}',
+                                'f' if quote == '"' => '\u{c}',
                                 'u' => {
                                     let Some(mut code) = four(i + 1) else {
                                         return unknown;
