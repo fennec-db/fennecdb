@@ -514,7 +514,11 @@ with a 4 KiB buffer). The chunks are taken off as the answer is copied
 read with (`fennec_http::http::answer`, fuzzed by `bucket_answer`): each
 piece goes on as it comes, the last chunk is the end, a `HEAD`'s answer
 and a 304 end with their head, and one that breaks off before its last chunk
-ends its client's connection as a stream cut short does. Refused at the head in a
+ends its client's connection as a stream cut short does. Tried with a real nginx
+and a real Caddy between the router and a node, each answer ends and reads
+as the node wrote it, where 1.0.0-rc.1's router left its client waiting
+behind a 304, a preflight's 204 and a `HEAD` too, which Caddy passes on with
+no length. Refused at the head in a
 502 instead, as it first was before 1.0, live queries stopped for whoever
 runs a mesh: the build's own example moves a room to a node behind a Node
 relay (`examples/collab`, *a room moved between nodes*) and failed on it. A
