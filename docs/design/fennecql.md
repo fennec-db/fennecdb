@@ -1152,9 +1152,9 @@ nothing, so a line of theirs is a `run` to the module, and is refused what it
 does not name.
 
 In thousands of instructions a batch, a transfer's three statements in Node
-(`/usr/bin/time -l`, 2 000 batches, an M1), the medians of three runs: with a
-list each 855 against 857 before any of this, with one list for the three 896
-against 854, and 1 405 with the texts asked at every run.
+(`/usr/bin/time -l`, 8 000 batches past the first 500, an M1), the medians of
+five runs: with a list each 415 against 413 before any of this, with one list
+for the three 440 against 416, and 877 with the texts asked at every batch.
 
 A native replica's text of two writes goes as a `/batch` though one line is
 left of it (`insert tasks $1 if absent; set ...`, its `$1` an empty list), the
