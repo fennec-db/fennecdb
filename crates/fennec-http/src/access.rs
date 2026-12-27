@@ -5568,6 +5568,29 @@ mod tests {
         Access::new(SECRET, policy).unwrap()
     }
 
+    /// The fields a condition reads, each once and in the order it reads them,
+    /// few or many: past a few they are told apart by a set, and what the
+    /// first few hold is in it. An upsert's `new.` is no field of the row.
+    #[test]
+    fn a_conditions_fields_are_each_named_once() {
+        for n in [1, 31, 32, 33, 100] {
+            let names =
+                |of: std::ops::Range<usize>| of.map(|i| format!("f{i}")).collect::<Vec<_>>();
+            let twice = [names(0..n), names(0..n)].concat();
+            let terms: Vec<String> = twice.iter().map(|f| format!("{f}.k = id")).collect();
+            let text = format!("get t where {}", terms.join(" or "));
+            let Statement::Select(sel) = fennec_ql::parse_one(&text).unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(read_by(sel.filter.as_ref().unwrap(), false), names(0..n));
+        }
+        let upsert = "put t {k: 1, n: 1} if absent else set {n: n + new.n}";
+        let Statement::Put { else_set, .. } = fennec_ql::parse_one(upsert).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(read_by(&else_set.unwrap()[0].1, true), ["n"]);
+    }
+
     /// An inner `get` reads the time wherever it makes its list -- its
     /// filter, an `order` key, an item of its list, a group key, `having`,
     /// at any depth -- and a stream answers it again at every look then;

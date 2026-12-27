@@ -89,6 +89,7 @@ use fennec_core::query::{
     eval, param_list, too_deep, truthy, EvalCtx, Lookup, Pick, RowAccess, MAX_EXPR_DEPTH,
 };
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// What an answer must not show a token whose rules name fields: a level
@@ -139,21 +140,37 @@ fn fields_of(e: &Expr) -> Vec<String> {
 /// [`fields_of`], and where `upsert`, an upsert's `else set` value: its
 /// `new.` names the document written, the token's own, and is no field of
 /// the row.
+///
+/// Each once, in the order they are read. Past a few they are told apart by a
+/// set: a list searched at every name held a thread for 8.7 s over the 40 000
+/// of a 320 KB statement.
 pub(crate) fn read_by(e: &Expr, upsert: bool) -> Vec<String> {
-    fn walk(e: &Expr, upsert: bool, out: &mut Vec<String>) {
+    const FEW: usize = 32;
+    fn walk<'e>(e: &'e Expr, upsert: bool, out: &mut Vec<&'e str>, seen: &mut HashSet<&'e str>) {
         if let Expr::Field(name) = e {
             let b = base(name);
-            let new = upsert && name.starts_with(super::NEW);
-            if b != "id" && !new && !out.iter().any(|f| f == b) {
-                out.push(b.to_string());
+            if b == "id" || upsert && name.starts_with(super::NEW) {
+                return;
+            }
+            if out.len() < FEW {
+                if !out.contains(&b) {
+                    out.push(b);
+                }
+                return;
+            }
+            if seen.is_empty() {
+                seen.extend(out.iter().copied());
+            }
+            if seen.insert(b) {
+                out.push(b);
             }
             return;
         }
-        e.each_child(&mut |c| walk(c, upsert, out));
+        e.each_child(&mut |c| walk(c, upsert, out, seen));
     }
     let mut out = Vec::new();
-    walk(e, upsert, &mut out);
-    out
+    walk(e, upsert, &mut out, &mut HashSet::new());
+    out.into_iter().map(str::to_string).collect()
 }
 
 /// The terms of `e`'s top-level `and` chain.
