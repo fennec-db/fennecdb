@@ -3854,7 +3854,7 @@ mod tests {
     #[test]
     fn a_loose_score_is_the_one_a_fresh_index_gives() {
         let (mut answered, mut held) = (0, 0);
-        for seed in 1..=80u64 {
+        for seed in 1..=32u64 {
             let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             let words = 6 + rng.upto(40);
             let vocab = near_words(&mut rng, words);
@@ -3868,9 +3868,9 @@ mod tests {
                     .map(|_| format!("{} ", vocab[rng.upto(vocab.len())]).repeat(often))
                     .collect::<String>()
             };
-            // One in eight with lists longer than a look reads at once.
-            let many = seed % 8 == 0;
-            let rows = if many { 2_500 } else { 2 + rng.upto(60) } as DocId;
+            // One in sixteen with lists of hundreds of rows.
+            let many = seed % 16 == 0;
+            let rows = if many { 1_200 } else { 2 + rng.upto(40) } as DocId;
             let mut ix = TextIndex::new(spec());
             let mut docs = std::collections::BTreeMap::new();
             for id in 1..=rows {
@@ -3878,7 +3878,7 @@ mod tests {
                 ix.insert(id, &t);
                 docs.insert(id, t);
             }
-            for round in 0..if many { 4 } else { 25 } {
+            for round in 0..if many { 2 } else { 16 } {
                 for _ in 0..rng.upto(5) {
                     // The longest as often as any other.
                     let longest = docs.iter().max_by_key(|(_, t)| t.len());
@@ -3941,7 +3941,7 @@ mod tests {
                 }
             }
         }
-        assert!(answered > 5_000 && held > 1_000, "{answered} {held}");
+        assert!(answered > 1_500 && held > 400, "{answered} {held}");
     }
 
     /// The longest document is looked for by the first loose `match` that

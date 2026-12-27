@@ -299,8 +299,8 @@ fn a_row_deleted_leaves_no_trace_in_the_scores() {
     for (i, b) in [
         "the old harbor",
         "a harbour wall",
-        "harbours",
-        "harbor harbour",
+        "harbors",
+        "harborside, not harbour",
     ]
     .iter()
     .enumerate()
@@ -322,7 +322,7 @@ fn a_row_deleted_leaves_no_trace_in_the_scores() {
         })
     };
     let before = scored(&db);
-    assert_eq!(before[0].len(), 4);
+    assert_eq!(before.each_ref().map(Vec::len), [4, 3, 4]);
     let long = "harbour ".repeat(40) + &"word ".repeat(5_000);
     let row = [Value::Int(9), Value::Text(long)];
     exec(&mut db, "put n {n: $1, body: $2}", &row);
