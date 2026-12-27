@@ -1723,11 +1723,13 @@ fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
             r#"[{"a":1}]"#,
             r#"[{"a":1}]"#,
         ),
+        // One answer by two trees: made before, its key is an expression over
+        // the field, which folds since as the field itself does.
         (
             "num",
             "num() scans as select c as k from t order by 1",
             r#"[{"k":"A"},{"k":"b"},{"k":"C"}]"#,
-            r#"[{"k":"A"},{"k":"C"},{"k":"b"}]"#,
+            r#"[{"k":"A"},{"k":"b"},{"k":"C"}]"#,
         ),
     ];
     let bound = r#"b1 after insert t where new.b = "caf\u00e9" as insert log {n: new.a}"#;
