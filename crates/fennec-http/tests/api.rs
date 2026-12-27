@@ -2998,6 +2998,19 @@ fn a_chained_lookup_from_the_query_string() {
     );
     assert_eq!(r.status, 400, "{}", r.body);
     assert!(r.body.contains("itself"), "{}", r.body);
+
+    // Nor may a chain be longer than eight, told before a level of it is
+    // looked at: a request's head holds 11 000 names, each level built by
+    // reading the whole query string, and none of these is a collection.
+    let nine = "a,b,c,d,e,f,g,h,i";
+    let r = get(h.port, &format!("/shops?lookup={nine}&a.on=shop_id"));
+    assert_eq!(
+        (r.status, r.body.as_str()),
+        (
+            400,
+            r#"{"error":"`lookup` chained too deep: at most 8 levels"}"#
+        )
+    );
 }
 
 /// A key over several fields over the query string: `on` and `parent` list

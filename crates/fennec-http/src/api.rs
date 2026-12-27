@@ -618,6 +618,13 @@ fn lookup_from_query(db: &Database, parent: &Schema, req: &Request) -> Result<Op
     if names.is_empty() {
         return Err(Error::Query("`lookup` is empty".into()));
     }
+    // The chain first: a level built reads its clauses out of the whole query
+    // string, and of the 11 000 names a request's head holds all but eight
+    // were built only to be refused after, in 0.8 s and 205 MB of a 16 KB one
+    // under the read lock.
+    let mut chain_of = vec![parent.name.as_str()];
+    chain_of.extend(&names);
+    chain_held(&chain_of)?;
     // Built innermost-last, then linked from the back, so each level owns the
     // one below it.
     let mut levels: Vec<Lookup> = Vec::with_capacity(names.len());
@@ -1996,8 +2003,8 @@ fn level_of<'k>(of: &[&str], key: &'k str) -> (usize, &'k str) {
 
 /// The two refusals the engine makes of a `lookup` chain whatever its levels
 /// hold (`Select::check`), in its words and its order: past them
-/// [`fields_read`] has a few levels, each with a name of its own, where a
-/// request's head holds 11 000.
+/// [`lookup_from_query`] and [`fields_read`] have a few levels, each with a
+/// name of its own, where a request's head holds 11 000.
 fn chain_held(of: &[&str]) -> Result<()> {
     for (i, c) in of.iter().enumerate().skip(1) {
         if i > MAX_LOOKUP_DEPTH {
