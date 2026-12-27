@@ -730,7 +730,14 @@ missed slot costs a longer run, never a lost period.</p>
 makes — a guard's <code>require</code> unmet, a broken statement, a unique
 value taken, <code>--call-max-rows</code>, a statement bound to its writes
 refusing them — spends the slot, its status and the guard's
-<code>reason</code> noted, and the next slot runs as due. A refusal the
+<code>reason</code> noted, and the next slot runs as due. <span
+id="schedule-refused">So does a <a
+href="fennecql-schema.html#compared">comparison with a value of another
+kind</a></span>, <code>where n != 'x'</code> over an <code>int</code>, in a
+schedule defined before 1.0, which ran it: the server names the statement on
+stderr as it opens the file and again at each slot, <code>last</code> says
+<code>refused</code> with <code>400</code>, and nothing is written until it is
+defined again. A refusal the
 server's state makes — a tenant's quota, a storage error — leaves the slot
 due, tried again as the data or the limit changes, at most once a minute,
 and otherwise after a wait that doubles from a minute to fifteen; the next

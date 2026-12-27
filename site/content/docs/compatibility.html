@@ -291,13 +291,21 @@ as a break:</p>
     is refused — and <a href="fennecql-indexes.html#two-indexes"><code>if not
     exists</code></a> 409 where a <code>@unique</code>, a <code>@ttl</code>, an
     <code>@hnsw</code>'s metric or an <code>@text</code>'s words asked for are
-    not what stands. A named statement defined before opens as
-    it was, and is refused so when it is called, run by the clock or by a
-    hook, its <code>check</code> where it comes to the comparison; one bound to
-    writes runs as it did, and the server names it on stderr as it opens the
-    file. So is a migration of a <a
-    href="javascript.html#schema">schema declared in code</a> where it is
-    still to run: a database that ran it opens as it did, and one made new
+    not what stands. A named statement defined before opens as it was, and
+    the server names on stderr, as it opens the file, each that is refused
+    now: at its call, or at its hook's event, its <code>check</code> where it
+    comes to the comparison; one bound to writes runs as it did. One run by
+    the clock is refused at each slot and writes nothing: a line on stderr
+    says so, and <code>statements</code> has it under <code>last</code>,
+    <code>refused</code> with <code>400</code>, where <code>broken</code>
+    stays <code>null</code> (<a
+    href="fennecql.html#schedule-refused">Scheduled statements</a>). Define
+    each again with <code>create or replace statement</code>, its value as the
+    field holds it. A <a href="sharding-tenants.html#differing-types">query
+    across tenants</a> fails for the tenant whose field is of another type,
+    which was left out without a word. A migration of a <a
+    href="javascript.html#schema">schema declared in code</a> is refused so
+    where it is still to run: a database that ran it opens as it did, and one made new
     from the schema records it without running it, but one last opened before
     it was written is refused, <code>migration 3: …</code>, and its text
     cannot be mended, the databases that ran it holding it to what it was.
