@@ -1102,20 +1102,31 @@ pub(super) fn in_call() -> bool {
     ARMED.load(Relaxed) && CAP.get().1 == Of::Call
 }
 
+/// What sets the rows of a request and of a call, as the refusal past them
+/// says: a server's flags.
+#[cfg(not(target_arch = "wasm32"))]
+const SET_BY: [&str; 2] = ["--request-max-rows", "--call-max-rows"];
+
+/// The same in a Durable Object's module, which has no flags (`json::CEILING`):
+/// its class sets a request's, and nothing sets a call's
+/// ([`crate::named::CALL_MAX_ROWS`], [`hold_call`]).
+#[cfg(target_arch = "wasm32")]
+const SET_BY: [&str; 2] = ["limits.rows", "whatever limits.rows says"];
+
 /// A statement past its thread's budget: a query error naming the bound
-/// and the flag that set it, the block it ran in put back by whoever
-/// opened it.
+/// and what sets it, the block it ran in put back by whoever opened it.
 #[cold]
 #[inline(never)]
 fn past_rows() -> Error {
+    let [request, call] = SET_BY;
     match CAP.get() {
         (n, Of::Request) => Error::Query(format!(
-            "a request examines at most {n} rows (--request-max-rows), and this one reached \
-             for more: index what it filters, orders, counts or facets on, or narrow it; \
-             nothing it wrote landed"
+            "a request examines at most {n} rows ({request}), and this one reached for more: \
+             index what it filters, orders, counts or facets on, or narrow it; nothing it \
+             wrote landed"
         )),
         (n, _) => Error::Query(format!(
-            "a call examines at most {n} rows (--call-max-rows), and this one reached for more: \
+            "a call examines at most {n} rows ({call}), and this one reached for more: \
              nothing it wrote landed"
         )),
     }

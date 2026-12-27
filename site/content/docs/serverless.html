@@ -182,10 +182,10 @@ binding.</p>
 <tbody>
 <tr><td><code>memory</code>, the module's, 24 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and is read by each of its indexes; reads and deletes go on. One that does not open in it all the same is compacted in a larger one</td></tr>
 <tr><td><code>data</code>, the live records; a collection counts 1 KiB and 128 bytes a field, a named statement 1 KiB and its text five times</td><td class="n">10 000 000 bytes</td><td>a write that adds is a 507; reads, deletes and drops go on</td></tr>
-<tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it, half the token's own and half its users', one user a tenth of theirs</td><td class="n">2 500 000 bytes: some 15 600 the token's, 9 300 its users', 1 000 one user's</td><td>a write under a key is a 507 for whoever is past their share; without a key it is made</td></tr>
-<tr><td><code>answer</code></td><td class="n">1 000 000 bytes</td><td>413</td></tr>
-<tr><td><code>body</code>, a request's</td><td class="n">1 000 000 bytes</td><td>413</td></tr>
-<tr><td><code>rows</code> examined by one request</td><td class="n">1 000 000</td><td>400</td></tr>
+<tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it, half the token's own and half its users', one user a tenth of theirs</td><td class="n">2 500 000 bytes</td><td>a write under a key is a 507 for whoever is past their share, some 15 600 keys of the token's, 9 300 of its users' and 1 000 of one user's; without a key it is made</td></tr>
+<tr><td><code>answer</code>, a read's, or in a batch all its reads' together</td><td class="n">1 000 000 bytes</td><td>413; what the batch wrote is kept, and the refusal says so</td></tr>
+<tr><td><code>body</code>, a request's</td><td class="n">1 000 000 bytes</td><td>413; <code>front</code> passes on 16 MiB at most, whatever is set</td></tr>
+<tr><td><code>rows</code> examined by one request</td><td class="n">1 000 000</td><td>400; a <code>call</code> examines 100 000 at most, whatever is set</td></tr>
 </tbody>
 </table>
 </div>
@@ -195,11 +195,48 @@ binding.</p>
   static limits = { data: 40_000_000, memory: 100 &lt;&lt; 20 };
 }</pre>
 
-<p>What only a server does is refused in words (501), never passed over: the
-paths of the REST API, change streams and with them a <a
-href="/docs/sync">replica that syncs</a>, read replicas, a write held until it
-can be made. A live query over an object asks again, <code>live(query, cb, {
-poll: 1000 })</code>.</p>
+<p>A 507 says that something is full, and its <code>quota</code> says what.
+With one (<code>bytes</code>: in the body, in <code>Fennec-Quota</code> and on an
+official client's error) it is <code>data</code> or the keys' share of it; with
+none it is the module's memory, as at a server past its
+<code>--max-memory</code>.</p>
+<ul>
+  <li><b>With a <code>quota</code>:</b> delete rows, or raise
+    <code>data</code>. Where its words name <code>Idempotency-Key</code>s, send
+    the write without one, or raise <code>data</code>: the keys have a quarter
+    as much.</li>
+  <li><b>With none:</b> delete rows, or raise <code>memory</code>. What is
+    deleted may give its room back only as the object opens its database
+    again, which it does after a sleep. A read refused so asks for less of
+    it.</li>
+</ul>
+
+<h3 id="http-not">What it does not take</h3>
+
+<p>What only a server does is refused in words, never passed over: with a 501,
+or a 400 where the table says so. What it leaves out is refused too: any other
+path, a method a path does not take, and any other header whose name begins
+<code>Fennec-</code> or <code>If-</code>, but a poll's
+<code>If-None-Match</code>.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Refused</th><th>What to do instead</th></tr></thead>
+<tbody>
+<tr><td>the REST API: <code>/</code>, <code>/collections</code>, <code>/&lt;name&gt;</code> and what is under it (<code>/&lt;id&gt;</code>, <code>/all</code>, <code>/near</code>)</td><td>the same in FennecQL at <code>/query</code> or <code>/batch</code>, as the official clients send it</td></tr>
+<tr><td><code>If-Match</code> with a statement (400)</td><td>the condition in the statement, <code>set notes {n: 2} where id = 1 and n = 1 require 1</code>: a 412 where it does not hold</td></tr>
+<tr><td><code>/_call/&lt;name&gt;</code></td><td><code>call &lt;name&gt; $1</code> at <code>/query</code>, as <code>db.call</code> sends it</td></tr>
+<tr><td>change streams, <code>/&lt;name&gt;/changes</code>: <code>subscribe</code>, and <code>live</code> without <code>poll</code></td><td><code>live(query, cb, { poll: 30000 })</code>. Each asking is a request that runs the query again, 2 880 a day of a page left open</td></tr>
+<tr><td>a <a href="/docs/sync">replica that syncs</a>, in a page, an app or a server; <code>/_changes</code> and its consumers, <code>/_replication</code>, <code>/_digest</code></td><td>a <code>fennec-server</code>, started on <a href="#copies">a copy</a> of the database</td></tr>
+<tr><td>a read replica's marks, <code>Fennec-After</code>, <code>Fennec-History</code> and <code>Fennec-Read</code>: <code>{ after }</code>, <code>reads: 'nearest'</code></td><td>leave them out: an object is its database's one copy, and reads what it wrote</td></tr>
+<tr><td>a write held until it can be made, <code>Fennec-Wait</code>: <code>{ wait }</code></td><td>the write without it, sent again later</td></tr>
+<tr><td>webhook consumers, <code>/_hooks/&lt;name&gt;</code> and a statement <code>on hook</code> (400)</td><td>a route of the Worker that checks the signature and writes under the event's id as the <code>idempotencyKey</code>, which is kept a day</td></tr>
+<tr><td>a statement run by the clock, <code>every 1d</code> (400)</td><td>a Cron Trigger of the Worker that sends it</td></tr>
+<tr><td>a statement bound to writes, <code>after insert</code> (400)</td><td>its writes beside the one that would wake it, in one <code>/batch</code> or one named statement, <code>as begin … end</code></td></tr>
+<tr><td><code>/_mcp</code>, <code>/_studio/</code>, <code>/_whoami</code>, <code>/_metrics</code>, <code>/_stats/statements</code>, <code>/_ready</code>, <code>/_openapi.json</code></td><td><code>/_health</code> says that it answers</td></tr>
+</tbody>
+</table>
+</div>
 
 <details class="deep"><summary>When Cloudflare resets an object under a request</summary>
 <p>A deploy, a machine that goes, a memory or a CPU limit passed: each resets
@@ -268,6 +305,43 @@ from <code>@fennecdb/cloudflare/front</code>, which brings no module, and
 for a jurisdiction or a list of the names there are: <code>null</code> is a
 404. <code>integrations/cloudflare/example-object</code> is the Worker above in
 JavaScript, and its test runs it under <code>wrangler dev</code>.</p>
+</details>
+
+<details class="deep"><summary>Asking an object over its binding, with the official client</summary>
+<p>A Worker that holds the binding, whose class may be another script's, asks a
+database with the client an app has, and no <code>front</code> between:</p>
+
+<pre data-lang="ts">import { connect } from '@fennecdb/web/client';
+
+interface Env {
+  TENANT: DurableObjectNamespace;
+}
+
+/** The database `name`, whose object asks for no token. */
+const database = (env: Env, name: string) =&gt;
+  // Any host: an object does not look at it.
+  connect('https://fennec', {
+    // A stub each time, since one that threw is broken for good.
+    fetch: (url, init) =&gt; env.TENANT.getByName(name).fetch(url, init),
+  });
+
+/** A note, made once however often `id` is sent, and the latest of them. */
+export async function note(env: Env, name: string, id: string, title: string) {
+  const db = database(env, name);
+  await db.run('insert notes {title: $1}', [title], { idempotencyKey: id });
+  return db.from('notes').order('id', 'desc').limit(20).rows();
+}</pre>
+
+<p>An object may be reset under a request, and no <code>front</code> is there to
+send it again. The client does, three times in all, where it knows that a
+request may run twice: a read of its builder, and a write under an
+<code>Idempotency-Key</code>. Nothing else goes again after a reset, not even a
+text under <code>{ read: true }</code>, a word nothing checks. What the client
+then throws is the runtime's own error, such as <code>Network connection
+lost.</code>, with no <code>status</code> and no <code>outcome</code>: the
+request may have run. Send a read again, and read a write back, or give it a key
+before. A 503 is the object's own answer, said only where it kept nothing of the
+request: the client sends that again whatever it was.</p>
 </details>
 
 <h2 id="worker">A database a Durable Object</h2>
@@ -468,6 +542,13 @@ again. On Cloudflare a database asleep for an hour answered it in 0.07 s at 1
 MB, 0.18 at 20 and 0.31 at 50, plain rows of a kilobyte, medians of twelve.
 Vectors take longer where they were written after the last image: each is
 linked into its graph again.</p>
+
+<p>A deploy reaches a busy object late: Durable Objects <a
+href="https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/">“defer
+code updates”</a> for up to five minutes, in which an active one answers with
+the engine it began with, and <code>"code_update_strategy": { "mode":
+"immediate" }</code>, beside the <code>bindings</code> in
+<code>wrangler.jsonc</code>, resets it at once, with the requests in it.</p>
 
 <div class="tbl">
 <table>

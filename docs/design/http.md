@@ -4008,7 +4008,8 @@ allowed to read a big collection drove the process's memory to
 (review 6 #51), and `--max-memory` bounds what the data grows to, not an
 answer. A default page size was rejected: it cuts a `get` that asked for
 everything, a wrong answer believed, against the root's *Limits error, they
-do not truncate*. So the ceiling refuses, with the bound, the flag and how
+do not truncate*. So the ceiling refuses, with the bound, the flag (a
+Durable Object's module, which has none, its class's `limits.answer`) and how
 to page in its words -- `limit` and `offset`, or by id (`where id > <the
 last id> order id limit <n>`) -- the status the MCP tools' bytes and the
 router's fan-out already answer an answer past their bytes with

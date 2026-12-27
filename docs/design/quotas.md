@@ -289,7 +289,8 @@ instructions, not threads waiting on one another at the locks.
 `/batch`'s share one budget -- counted where a call's are (`examine`: a
 scan, an index or an ordered walk handing rows over, a `lookup`'s probes,
 `near`'s rows) and refused past it as a query error, 400, naming the bound
-and the flag; a write it stopped is put back as any statement's error puts
+and the flag (a Durable Object's module, which has none, its class's
+`limits.rows`); a write it stopped is put back as any statement's error puts
 it back, and nothing is cut. `--request-rate` bounds how often one caller
 asks, `--mcp-max-rows` and `--http-max-answer-bytes` what an answer
 holds; nothing bounded what one request reads to make it. A read token

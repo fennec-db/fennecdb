@@ -8,10 +8,18 @@
 // No module here: a Worker in front of a class another script exports needs
 // this file alone (`@fennecdb/cloudflare/front`).
 
-import { Refused, answer, bodyOf, exactly, idOf, later, onlyReads, pathOf, refusal, said, unknown } from './answers.js';
+import { BODY, Refused, answer, bodyOf, exactly, idOf, later, onlyReads, pathOf, refusal, said, unknown } from './answers.js';
 
 /** A database's name, as a tenant node takes one (fennec-http's `check_name`), so it can move there under it. */
 const NAME = /^[a-z0-9_-]{1,64}$/;
+
+/**
+ * What a refusal shows of a name that is none: all of it up to 40 characters,
+ * of a longer one the first 40 and how long it is, as the server shows a
+ * number it refuses (fennec-core's `num::shown`). The name is looked at before
+ * the token, so whoever asked was sent back all of a path of 16 KB.
+ */
+const shown = (name) => (name.length > 40 ? `${name.slice(0, 40)}... (${name.length} characters)` : name);
 
 /** The least bytes of a token a server takes past loopback, where a Worker always is: `openssl rand -hex 32`. */
 const TOKEN_LEAST = 32;
@@ -22,6 +30,13 @@ const TOKEN_LEAST = 32;
  * held whole here, in 128 MB every request of the isolate shares.
  */
 const BODY_MOST = 16 << 20;
+
+/**
+ * Whose that ceiling is, and what the object's is called: with 16 MiB alone
+ * in the refusal, a body made to fit it was refused again at 1 MB. What the
+ * class sets is not known here, where it may be another script's.
+ */
+const WHOSE = ` at the Worker in front of the database; the database's own is \`limits.body\`, ${BODY} unless its class sets it`;
 
 /**
  * How often a request that may run twice is sent, and how long between: a
@@ -147,7 +162,7 @@ async function routed(site, request, env, id, allowed) {
   if (!at) throw new Refused(refusal(404, 'a database is at /t/<name>: POST /t/<name>/query'));
   const name = at[1];
   const path = pathOf(at[2] ?? '');
-  if (!NAME.test(name)) throw new Refused(refusal(400, `invalid database name \`${name}\`: [a-z0-9_-], 1 to 64 characters`));
+  if (!NAME.test(name)) throw new Refused(refusal(400, `invalid database name \`${shown(name)}\`: [a-z0-9_-], 1 to 64 characters`));
   const who = await caller(site, request, env, name);
   if (request.headers.has(CLAIMS)) throw new Refused(refusal(400, 'Fennec-Claims is the word of the Worker, which checked them, and of no client'));
   const headers = { 'x-request-id': id };
@@ -156,7 +171,7 @@ async function routed(site, request, env, id, allowed) {
   if (who.claims) headers[CLAIMS] = exactly(who.claims).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
   // Whole, not as a stream: the runtime sends a call it never delivered
   // again on its own only where it holds the body, and so does this file.
-  const body = method === 'GET' || method === 'HEAD' ? undefined : await bodyOf(request, BODY_MOST);
+  const body = method === 'GET' || method === 'HEAD' ? undefined : await bodyOf(request, BODY_MOST, WHOSE);
   return sent(site, env, name, { method, path, search: url.search, headers, body });
 }
 

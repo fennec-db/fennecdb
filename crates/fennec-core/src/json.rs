@@ -329,6 +329,18 @@ pub fn rows_array_into(out: &mut String, rs: &ResultSet) {
 /// fennec-http answers 413 (`api::status_of`).
 pub const PAST_ANSWER: &str = "the answer passed ";
 
+/// Whose the ceiling is and what sets it, as the refusal says: a server's
+/// flag.
+#[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
+const CEILING: &str = "this server's ceiling (--http-max-answer-bytes)";
+
+/// The same in a Durable Object's module, whose class sets it
+/// (`integrations/cloudflare/object.js`): an object has no flags, and told of
+/// a server's, whoever asked one looked for it there. `parity.test.js` holds
+/// the two refusals alike but for these words.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+const CEILING: &str = "this object's ceiling (limits.answer)";
+
 /// The refusal of an answer that passed `most` bytes as it was written:
 /// refused rather than cut -- a cut answer is a wrong one believed -- with
 /// how to ask for it in pages.
@@ -336,9 +348,9 @@ pub const PAST_ANSWER: &str = "the answer passed ";
 #[inline(never)]
 pub fn past_answer(most: usize) -> Error {
     Error::Query(format!(
-        "{PAST_ANSWER}{most} bytes, this server's ceiling (--http-max-answer-bytes): refused \
-         rather than cut. Ask for it in pages, by `limit` and `offset` or by id (`where id > \
-         <the last id> order id limit <n>`), or for fewer fields"
+        "{PAST_ANSWER}{most} bytes, {CEILING}: refused rather than cut. Ask for it in pages, by \
+         `limit` and `offset` or by id (`where id > <the last id> order id limit <n>`), or for \
+         fewer fields"
     ))
 }
 

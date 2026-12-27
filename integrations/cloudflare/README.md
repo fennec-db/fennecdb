@@ -161,10 +161,14 @@ other's write it read. The object's alarm sweeps and keeps the database as
 
 What else a server does is refused in words (501), never passed over: the
 paths of the REST API and `/_call` (a `call` is a statement, sent to
-`/query`), change streams (`live(query, cb, { poll: 1000 })` asks again
-instead) and with them a replica in a page or an app that syncs, a write held
-until it can be made (`Fennec-Wait`), and the headers of a server with read
-replicas (`Fennec-After`, `Fennec-Read`), of which an object has none.
+`/query`), change streams (`live(query, cb, { poll: 30000 })` asks again
+instead, and each asking is a request: 2 880 a day of a page left open) and
+with them a replica in a page or an app that syncs, a write held until it can
+be made (`Fennec-Wait`), and the headers of a server with read replicas
+(`Fennec-After`, `Fennec-Read`), of which an object has none. A statement run by
+the clock, by another's writes or by a webhook is refused as it is defined
+(400). [The whole list](https://fennecdb.com/docs/serverless#http-not) says
+what to do instead of each.
 
 ### Who may ask
 
@@ -226,15 +230,27 @@ Durable Object's binding is asked for no token: `front` is the door.
 | `memory` | 64 MiB | what the module's memory may grow to, 24 MiB at least: a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and is read by each of its indexes; reads and deletes go on. One that does not open in it all the same [is compacted in a larger one](#a-database-its-memory-no-longer-opens) |
 | `data` | 10 000 000 bytes of live records, a collection counted 1 KiB and 128 bytes a field, a statement 1 KiB and its text five times | a write that adds is a 507; reads, deletes and drops go on |
 | a quarter of `data`, beside it | 2 500 000 bytes of `Idempotency-Key`s, each kept a day with its answer: half the token's own, some 15 600, half its users', some 9 300, of which one user has a tenth, some 1 000 | a write under a key is a 507 for whoever is past their share; without a key it is made |
-| `answer` | 1 000 000 bytes | 413 |
-| `body` | 1 000 000 bytes | 413 |
-| `rows` | 1 000 000 examined by one request | 400 |
+| `answer`, a read's, or in a batch all its reads' together | 1 000 000 bytes | 413; what the batch wrote is kept, and the refusal says so |
+| `body` | 1 000 000 bytes | 413; `front` passes on 16 MiB at most, whatever is set |
+| `rows` | 1 000 000 examined by one request | 400; a `call` examines 100 000 at most, whatever is set |
 
 ```js
 export class Tenant extends FennecObject {
   static limits = { data: 40_000_000, memory: 100 << 20 };   // undefined is no limit, for `memory` the isolate's 128 MB
 }
 ```
+
+A 507 says that something is full, and its `quota` says what. With one
+(`bytes`: in the body, in `Fennec-Quota` and on an official client's error) it is
+`data` or the keys' share of it; with none it is the module's memory, as at a
+server past its `--max-memory`.
+
+- With a `quota`: delete rows, or raise `data`. Where its words name
+  `Idempotency-Key`s, send the write without one, or raise `data`: the keys
+  have a quarter as much.
+- With none: delete rows, or raise `memory`. What is deleted may give its room
+  back only as the object opens its database again, which it does after a
+  sleep. A read refused so asks for less of it.
 
 Cloudflare puts objects of one class into one isolate as it sees fit, and they
 share its 128 MB; past it, all of them are reset. An object answers one
@@ -278,6 +294,40 @@ no answer came. A write may have been stored by then. So:
 
 A write that has to be made goes under a key, `db.run(text, params, {
 idempotencyKey })`, and is made once however often it is sent.
+
+### Asking it over its binding
+
+A Worker that holds the binding, whose class may be another script's, asks a
+database with the client an app has, and no `front` between:
+
+```js
+import { connect } from '@fennecdb/web/client';
+
+/** The database `name`, whose object asks for no token. */
+export const database = (env, name) =>
+  // Any host: an object does not look at it.
+  connect('https://fennec', {
+    // A stub each time, since one that threw is broken for good.
+    fetch: (url, init) => env.TENANT.getByName(name).fetch(url, init),
+  });
+
+/** A note, made once however often `id` is sent, and the latest of them. */
+export async function note(env, name, id, title) {
+  const db = database(env, name);
+  await db.run('insert notes {title: $1}', [title], { idempotencyKey: id });
+  return db.from('notes').order('id', 'desc').limit(20).rows();
+}
+```
+
+An object may be reset under a request, and no `front` is there to send it
+again. The client does, three times in all, where it knows that a request may
+run twice: a read of its builder, and a write under an `Idempotency-Key`.
+Nothing else goes again after a reset, not even a text under `{ read: true }`, a
+word nothing checks. What the client then throws is the runtime's own error,
+such as `Network connection lost.`, with no `status` and no `outcome`: the
+request may have run. Send a read again, and read a write back, or give it a key
+before. A 503 is the object's own answer, said only where it kept nothing of the
+request: the client sends that again whatever it was.
 
 ### A method of its own
 

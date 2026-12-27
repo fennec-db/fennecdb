@@ -111,7 +111,8 @@ open it again with a fresh token: its <code>errorCode</code> is
 missing where the server named no code -- which a fresh token from the
 issuer may cure as well (<a href="/docs/auth#expiry">Expiry</a>). It stops
 as well at a server without streams, as a database in a Durable Object is
-(501, told once): <code>{ poll: 1000 }</code> asks it every second instead.</p>
+(501, told once): <code>{ poll: 30000 }</code> asks it every half minute
+instead, each asking a request.</p>
 </details>
 
 <p>Each way in the table has a full example in the repository, the same Notes app:
