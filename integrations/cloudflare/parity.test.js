@@ -594,7 +594,7 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
   // Two sides never of one kind have no order between them but by their
   // kinds, every row on one side or none (`Database::kinds_held`): `del docs
   // where n < $1` handed `"5"`, as a form sends it, took them all.
-  test('an order asked of another kind, wherever a statement asks one', async () => {
+  test('a comparison with another kind, wherever a statement makes one', async () => {
     const rows = await p.q('get docs order id');
     const keyed = { key: 'kinds' };
     for (const [query, params, opts] of [
@@ -620,6 +620,15 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       ['get docs select id where at < $1', '["28-02-26"]'],
       ['get docs select id where at < $1', '["-000001-01-01T00:00:00Z"]'],
       ['del docs where at < "soon"'],
+      // Equality, a list no value of which may be met, and under a `not` any
+      // that may not.
+      ['get docs select id where n = "5"'],
+      ['del docs where n != $1', '["5"]'],
+      ['get docs select id where n in $1', '[["5"]]'],
+      ['get docs select id where not n in $1', '[[5, "5"]]'],
+      ['get docs select id where title in (get notes select stars)'],
+      // What a filter left out leaves, handed what is no time.
+      ["get docs select id where $1 = '' or at >= $1", '["soon"]'],
       // What is worked out of a field, and two fields.
       ['get docs select id where n * 2 < $1', '["5"]'],
       ['get docs select id where n < coalesce($1, 5)', '["5"]'],
@@ -648,21 +657,26 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       assert.equal(a.wrote, false, query);
     }
     assert.equal((await p.q('get docs order id')).text, rows.text);
-    // Its own kind, a `null`, equality, a json field's any kind, and what is
-    // refused for something else.
+    // Its own kind, a `null`, a list one value of which may be met, a filter
+    // left out, a json field's any kind, and what is refused for something else.
     for (const [query, params, status] of [
       ['get docs select id where n < 2.5', undefined, 200],
       ['get docs select id where n < $1', '[null]', 200],
-      ['get docs select id where n = "5"', undefined, 200],
-      ['get docs select id where n in $1', '[["5"]]', 200],
+      ['get docs select id where n = 5', undefined, 200],
+      ['get docs select id where n in $1', '[[5, "5"]]', 200],
+      ["get docs select id where $1 = '' or at >= $1", '[""]', 200],
+      ["get docs select id where $1 = '' or at >= $1", '["2026-01-01"]', 200],
       ['get docs select id where at < $1', '["2035-01-01T05:00:00Z"]', 200],
       ['get docs select id where at < $1', '["2035-01-01 05:00:00 +0000 UTC"]', 200],
       ['get docs select id where at < $1', '["2035-01-01T05:00:00+03:00[Europe/Istanbul]"]', 200],
       ['get docs select id where at < $1', '[2051240400000]', 200],
       ['get docs select id where meta.src < 5', undefined, 200],
       ['get docs select id where meta < $1', '["5"]', 200],
+      ['get docs select id where meta.src = $1', '[[["x", 1], [true]]]', 200],
       ['get notes select id where raw < $1', '[[104, 200]]', 200],
       ['get docs select id where nope < "5"', undefined, 404],
+      ['get docs select id where nope(n) = 5', undefined, 400],
+      ['get notes select id where expired()', undefined, 400],
       ['get nope where a < "5"', undefined, 404],
     ]) {
       assert.equal((await p.q(query, params)).status, status, query);
@@ -701,6 +715,8 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       'set w {n: "x"} where n > 1000',
       'set w {at: "2035-02-30"} where n > 1000',
       `${new_} {n: nope(1)}`,
+      'create statement unmade() public scans as set w {n: nope(1)} where n > 1000',
+      'create statement unmade() as get w select id where nope = 1',
       `${new_} {n: "x"}`,
       `${new_} {k: nope}`,
       'insert w {k: x}',
@@ -756,7 +772,7 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       'create table wide (id int identity(1,1) primary key, a varchar2(80 byte), b varchar(max), c nchar varying(80))',
       'describe wide',
       'drop collection wide',
-      'create statement unmade() public scans as set w {n: nope(1)} where n > 1000',
+      'create statement unmade() public scans as set w {n: 1 / 0} where n > 1000',
       'get w order id',
     ]) {
       assert.equal((await p.q(query)).status, 200, query);
@@ -883,7 +899,7 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
   // A batch's lines may share one list: each is held to the places it names
   // (`query::Params::found`), every line before the first runs, whose writes
   // one holding a compact would leave.
-  test('a batch: a value missing in any line, and an order of another kind', async () => {
+  test('a batch: a value missing in any line, and a comparison with another kind', async () => {
     const list = '["a", 7, "b"]';
     await b(200, null, [['set b {v: $2} where k = $1', list], ['set b {v: $2} where k = $3', list], ['get b', list]]);
     const missing = ['get b where v > $1'];
@@ -900,20 +916,21 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
     await b(400, 0, [missing, 'insert _mine {a: 1}']);
     await b(400, 1, [put, missing, missing], { key: '' });
     assert.equal((await p.batch([missing, 'gett b'])).json().at, undefined);
-    // A batch of reads is asked every line's orders before the first runs, one
-    // that writes each line's as it comes to it.
+    // A batch of reads is asked what every line compares, and the names it does,
+    // before the first runs, one that writes each line's as it comes to it.
     const kinds = ['get b select k where v < $1', '["5"]'];
     await b(400, 1, ['get b', kinds]);
     await b(400, 0, [kinds, 'get b']);
     await b(400, 1, ['get nope', kinds]);
-    await b(400, 1, ['get b where nope = 1', kinds]);
+    await b(404, 0, ['get b where nope = 1', kinds]);
+    await b(400, 1, ['get b', 'get b where nope(v)', kinds]);
     await b(400, 1, ['call nope', kinds]);
     await b(400, 1, [put, ['del b where v < $1', '["5"]'], 'get b']);
     await b(400, 1, [put, kinds], { key: 'missing' });
     await b(404, 1, [put, 'get nope', kinds]);
     await b(400, 1, ['create collection bk (a int)', 'get bk where a < "5"']);
     await b(400, 1, ['alter collection b add field w text', 'get b where w < 5']);
-    await b(200, null, [['get b select k where v < $1', '[5]'], ['get b select k where v = $1', '["5"]']]);
+    await b(200, null, [['get b select k where v < $1', '[5]'], ['get b select k where v = $1 or k = $1', '["5"]']]);
     assert.equal((await p.q('get b select k order k')).text, '[{"k":"a"},{"k":"b"}]');
   });
 
@@ -1146,7 +1163,7 @@ const STATEMENTS = [
   'create statement give() claims (sub text, org int) as set accounts {balance: balance + 1} where owner = $jwt.sub and org = $jwt.org returning balance',
   'create statement guarded() claims (sub text) as set accounts {balance: 0} where owner = $jwt.sub require 2',
   'create statement signup($email text) claims (sub text) as insert profiles {email: $email, owner: $jwt.sub} returning id',
-  'create statement wrong($n int) claims (sub text) as get accounts select id, substring(owner, 1, $n) as o where owner = $jwt.sub',
+  'create statement wrong($n int) claims (sub text) as get accounts select id, 1 / ($n + 1) as o where owner = $jwt.sub',
   'create statement rich($min int) as get accounts select owner where owner = "u2" and balance >= $min',
   'create statement under($v json) claims (sub text) as get accounts select id where owner = $jwt.sub and balance < $v',
 ];

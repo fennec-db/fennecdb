@@ -1646,7 +1646,7 @@ test('a field beside a value of another kind is refused in the module, over no r
     ['get people where id = $1', ['1'], /`id` is int, and \$1 is text: `=` between them/],
     ['get people where age = $1', ['30'], age('=', '\\$1')],
     ["get people where age in ('30')", [], age('=', "'30'")],
-    ['get people where age in $1', [[30, '30']], age('=', "'30' in \\$1")],
+    ['get people where age in $1', [['30', 'x']], age('=', "'30' in \\$1")],
     ['get people where done = 1', [], /`done` is bool, and 1 is int: `=` between them/],
     ["get people where at = 'soon'", [], /`soon` names no time: `at` is compared with an ISO time/],
     ["get people where tags = 'a'", [], /`tags` is \[text\], and 'a' is text: `=` between them/],
@@ -1657,7 +1657,14 @@ test('a field beside a value of another kind is refused in the module, over no r
     ['del people where age != $1', ['30'], age('!=', '\\$1')],
     ['del people where age < $1', ['30'], age('<', '\\$1')],
     ['del people where not age = $1', ['30'], age('=', '\\$1')],
-    ['set people {done: true} where age not in $1', [['30']], age('=', "'30' in \\$1")],
+    ['set people {done: true} where age not in $1', [[31, '30']], age('=', "'30' in \\$1")],
+    ['del people where not id in (get people select name)', [], /`id` is int, and `people\.name` is text: `=` between them/],
+    // A filter left out goes on, and one handed what names no time does not.
+    ["get people where $1 = '' or at >= $1", ['soon'], /`soon` names no time: `at` is compared with an ISO time/],
+    // What the first row would refuse.
+    ['get people where nope = 1', [], /not found: field `nope`/],
+    ['get people where nope(age)', [], /unknown function `nope`/],
+    ['get people where expired()', [], /this collection has no `@ttl`/],
   ];
   for (const rows of [0, 2]) {
     if (rows) db.run("put people [{id: 1, name: '30', age: 30, tags: ['a'], meta: {n: 1}}, {id: 2, name: 'b'}]");
@@ -1683,6 +1690,12 @@ test('a field beside a value of another kind is refused in the module, over no r
   const box = 'get people where age = $1 or name = $1 order id';
   assert.deepEqual([ids(box, [30]), ids(box, ['30']), ids(box, ['b']), ids(box, ['x'])], [[1], [1], [2], []]);
   assert.deepEqual(ids('get people where age in $1 or name in $1 order id', [['b', 30]]), [1, 2]);
+  assert.deepEqual(ids('get people where age in $1', [[30, '30']]), [1]);
+  const since = "get people where $1 = '' or at >= $1 order id";
+  assert.deepEqual([ids(since, ['']), ids(since, ['2026-01-01'])], [[1, 2], []]);
+  // Json holds any, however deep: the row's own value finds it.
+  db.run('set people {meta: $1} where id = 2', [{ n: [['x', 1], [true]] }]);
+  assert.deepEqual(ids('get people where meta.n = $1', [[['x', 1], [true]]]), [2]);
   assert.deepEqual(ids('get people where age = $1', [null]), [2]);
   assert.deepEqual([ids('get people where meta.n = $1', ['1']), ids('get people where meta.n = 1'), ids('get people where age = 30.0')], [[], [1], [1]]);
 });
