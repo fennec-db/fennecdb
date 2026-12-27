@@ -1808,18 +1808,14 @@ impl DocMap {
         self.get_apart(id)
     }
 
-    /// The greatest number held and how many hold it: a text index looking
-    /// for its longest document (`TextIndex::longest`). Two passes over the
-    /// array, each many numbers at a time, where one that kept both took
-    /// eleven instructions a document.
+    /// Every number held, in no order: a text index looking for its longest
+    /// document (`TextIndex::longest`), the one walk of it there is.
     #[cfg(feature = "text")]
-    pub fn greatest(&self) -> (u32, u64) {
-        let under = self.under.iter().flat_map(|u| u.values());
-        let all = self.dense.iter().chain(self.sparse.values()).chain(under);
-        match all.clone().fold(0, |most, &n| most.max(n)) {
-            // The array's 0 is an id it holds nothing for.
-            0 => (0, 0),
-            most => (most, all.filter(|n| **n == most).count() as u64),
+    pub fn each(&self, f: &mut dyn FnMut(u32)) {
+        self.dense.iter().filter(|n| **n != 0).for_each(|&n| f(n));
+        self.sparse.values().for_each(|&n| f(n));
+        if let Some(under) = &self.under {
+            under.values().for_each(|&n| f(n));
         }
     }
 

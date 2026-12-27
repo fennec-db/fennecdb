@@ -797,7 +797,7 @@ out of the scores of its own.
   bit), one coming with as many or more makes it exact. The longest document is
   kept with how many are as long, and let go of with the last of them.
 - *Who asks looks, once.* The first loose question that scales by the longest
-  document walks the lengths under its `OnceLock` (`DocMap::greatest`), whoever asks
+  document walks the lengths under its `OnceLock` (`DocMap::each`), whoever asks
   beside it waiting for that walk; a list's greatest count is looked for up to
   the first as great as the bound, which another row's often is, and written down
   (`List::settle`). A word no row holds as typed scales nothing and asks neither.

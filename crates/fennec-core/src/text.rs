@@ -650,8 +650,9 @@ struct Longest {
 #[cfg(feature = "text")]
 impl Longest {
     fn of(lengths: &DocMap) -> Longest {
-        let (terms, docs) = lengths.greatest();
-        Longest { terms, docs }
+        let mut it = Longest::default();
+        lengths.each(&mut |n| it.add(n));
+        it
     }
 
     /// One document of `n` terms more.
