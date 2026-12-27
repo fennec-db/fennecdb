@@ -386,8 +386,8 @@ impl Expr {
     /// `lower(..)`, `+` -- has none, so `status + '' = 'Paid'` asks for the
     /// bytes.
     ///
-    /// A field standing in it by its name is told so too, in a copy made for
-    /// the rows it is evaluated over: a plan reads the statement's own.
+    /// A field standing in it by its name is left as it is, its row saying
+    /// how it compares ([`RowAccess::text_order`]), and a plan reading it.
     ///
     /// One walk for every binder: how texts compare was asked of a bare
     /// field alone, and only where its row was at hand, so a select list,
@@ -464,12 +464,14 @@ impl Expr {
 
     /// Told, as a side of a comparison, how it compares there: by its own
     /// order, or by none where it is made of no field of the rows and
-    /// `beside` one that is ([`paired`]).
+    /// `beside` one that is ([`paired`]). A field's row says it.
     fn side(&mut self, (own, field): Said, beside: bool) {
-        self.say_order(match beside && !field {
-            true => TextOrder::BYTES,
-            false => own,
-        });
+        if !matches!(self, Expr::Field(_)) {
+            self.say_order(match beside && !field {
+                true => TextOrder::BYTES,
+                false => own,
+            });
+        }
     }
 
     /// Put under `by`, where that is not what it says as it stands.
@@ -493,27 +495,6 @@ impl Expr {
     #[inline(always)]
     fn says_order(&self) -> bool {
         matches!(self, Expr::Field(_) | Expr::By(..))
-    }
-
-    /// It with how its texts compare said in it ([`Expr::bind_orders`]), to
-    /// be evaluated over the rows a collection of `schema` stores, which are
-    /// not asked for an order: each field that has one is told it, and
-    /// `None` is where it reads none. Asked by the filter's row, both sides
-    /// of `s = name` were looked up by name at every row, for the bytes'
-    /// order of a collection that has no other.
-    pub(crate) fn ordered_whole(&self, schema: &Schema) -> Option<Expr> {
-        if !schema.orders_texts() {
-            return None;
-        }
-        let mut reads = Vec::new();
-        self.referenced_fields(&mut reads);
-        let ordered = |f: &crate::schema::Field| !f.text_order().is_bytes();
-        let any = reads.iter().any(|f| schema.field(f).is_some_and(ordered));
-        any.then(|| {
-            let mut e = self.clone();
-            e.bind_orders(&|e| named_order(schema, &[], e));
-            e
-        })
     }
 
     /// It with how its texts compare said in it ([`Expr::bind_orders`]), to

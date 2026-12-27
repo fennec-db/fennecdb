@@ -7223,9 +7223,6 @@ fn check_key_types(
 /// `TOLD`: a budget may hold it, which is told what each long value takes. A
 /// row of its own, so that a scan no budget holds asks nothing of what it
 /// reads: asked of each field, an expression over one took 2% more.
-///
-/// How its texts compare is said in what is evaluated over it
-/// ([`Expr::ordered_whole`]), and no field of it asked.
 struct StoreRow<'a, const TOLD: bool> {
     store: &'a Store,
     schema: &'a Schema,
@@ -7246,6 +7243,14 @@ impl<'a, const TOLD: bool> RowAccess for StoreRow<'a, TOLD> {
             true => told_of(self.id, read_source(self.store, self.id, at)),
             false => read_source(self.store, self.id, at),
         }
+    }
+    // Though a filter's copy could say every field's: what is evaluated past
+    // that copy -- an `and` its bucket answered whole ([`Chain::tests`]) --
+    // then compared a `nocase` field by its bytes, and lost its rows.
+    fn text_order(&self, name: &str) -> TextOrder {
+        self.schema
+            .field(name)
+            .map_or(TextOrder::BYTES, |f| f.text_order())
     }
 }
 
@@ -8217,7 +8222,7 @@ impl Database {
                 Some(&shape)
             }
         };
-        let bound = filter.and_then(|f| f.ordered_whole(&c.schema));
+        let bound = filter.and_then(|f| f.ordered(&c.schema, &[]));
         let filter = bound.as_ref().or(filter);
         changed_rows(
             c,
@@ -21416,9 +21421,9 @@ enum Test<'q> {
     #[cfg(feature = "statements")]
     Told(Slot, Box<Test<'q>>),
     Eval(&'q Expr),
-    /// [`Test::Eval`] of an expression that reads a `nocase` or a collated
-    /// field, how its texts compare said in a copy of its own
-    /// ([`Expr::ordered_whole`]).
+    /// [`Test::Eval`] of an expression that works a value out of a `nocase`
+    /// or a collated field and compares it, how its texts compare said in a
+    /// copy of its own ([`Expr::ordered`]).
     Bound(Box<Expr>),
 }
 
@@ -21736,7 +21741,7 @@ impl<'q> Filter<'q> {
     ) -> Test<'q> {
         let mut t = Filter::tested(c, e, ctx, used, paths, taking);
         if let Test::Eval(e) = t {
-            if let Some(e) = e.ordered_whole(&c.schema) {
+            if let Some(e) = e.ordered(&c.schema, &[]) {
                 t = Test::Bound(Box::new(e));
             }
         }
