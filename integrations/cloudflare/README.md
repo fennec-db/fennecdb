@@ -227,7 +227,7 @@ Durable Object's binding is asked for no token: `front` is the door.
 | `memory` | 64 MiB | what the module's memory may grow to, 24 MiB at least: a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and is read by each of its indexes; reads and deletes go on. One that does not open in it all the same [is compacted in a larger one](#a-database-its-memory-no-longer-opens) |
 | `data` | 10 000 000 bytes of live records, a collection counted 1 KiB and 128 bytes a field, a statement 1 KiB and its text five times | a write that adds is a 507; reads, deletes and drops go on |
 | a quarter of `data`, beside it | 2 500 000 bytes of `Idempotency-Key`s, each kept a day with its answer: half the token's own, some 15 600, half its users', some 9 300, of which one user has a tenth, some 1 000 | a write under a key is a 507 for whoever is past their share; without a key it is made |
-| `answer` | 1 000 000 bytes | 413 |
+| `answer`, a read's, or in a batch all its reads' together | 1 000 000 bytes | 413; what the batch wrote is kept, and the refusal says so |
 | `body` | 1 000 000 bytes | 413; `front` passes on 16 MiB at most, whatever is set |
 | `rows` | 1 000 000 examined by one request | 400 |
 
@@ -236,6 +236,18 @@ export class Tenant extends FennecObject {
   static limits = { data: 40_000_000, memory: 100 << 20 };   // undefined is no limit, for `memory` the isolate's 128 MB
 }
 ```
+
+Two ends are a 507, and one name tells them apart. With a `quota` (`bytes`, in
+the body, in `Fennec-Quota` and on an official client's error) it is `data` or
+the keys' share of it; with none it is the module's memory, as at a server past
+its `--max-memory`.
+
+- With a `quota`: delete rows, or raise `data`. Where its words name
+  `Idempotency-Key`s, send the write without one, or raise `data`: the keys
+  have a quarter as much.
+- With none: delete rows, or raise `memory`. What is deleted may give its room
+  back only as the object opens its database again, which it does after a
+  sleep. A read refused so asks for less of it.
 
 Cloudflare puts objects of one class into one isolate as it sees fit, and they
 share its 128 MB; past it, all of them are reset. An object answers one

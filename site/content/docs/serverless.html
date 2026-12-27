@@ -183,7 +183,7 @@ binding.</p>
 <tr><td><code>memory</code>, the module's, 24 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and is read by each of its indexes; reads and deletes go on. One that does not open in it all the same is compacted in a larger one</td></tr>
 <tr><td><code>data</code>, the live records; a collection counts 1 KiB and 128 bytes a field, a named statement 1 KiB and its text five times</td><td class="n">10 000 000 bytes</td><td>a write that adds is a 507; reads, deletes and drops go on</td></tr>
 <tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it, half the token's own and half its users', one user a tenth of theirs</td><td class="n">2 500 000 bytes: some 15 600 the token's, 9 300 its users', 1 000 one user's</td><td>a write under a key is a 507 for whoever is past their share; without a key it is made</td></tr>
-<tr><td><code>answer</code></td><td class="n">1 000 000 bytes</td><td>413</td></tr>
+<tr><td><code>answer</code>, a read's, or in a batch all its reads' together</td><td class="n">1 000 000 bytes</td><td>413; what the batch wrote is kept, and the refusal says so</td></tr>
 <tr><td><code>body</code>, a request's</td><td class="n">1 000 000 bytes</td><td>413; <code>front</code> passes on 16 MiB at most, whatever is set</td></tr>
 <tr><td><code>rows</code> examined by one request</td><td class="n">1 000 000</td><td>400</td></tr>
 </tbody>
@@ -194,6 +194,22 @@ binding.</p>
   // One set to undefined is no limit.
   static limits = { data: 40_000_000, memory: 100 &lt;&lt; 20 };
 }</pre>
+
+<p>Two ends are a 507, and one name tells them apart. With a
+<code>quota</code> (<code>bytes</code>, in the body, in
+<code>Fennec-Quota</code> and on an official client's error) it is
+<code>data</code> or the keys' share of it; with none it is the module's
+memory, as at a server past its <code>--max-memory</code>.</p>
+<ul>
+  <li><b>With a <code>quota</code>:</b> delete rows, or raise
+    <code>data</code>. Where its words name <code>Idempotency-Key</code>s, send
+    the write without one, or raise <code>data</code>: the keys have a quarter
+    as much.</li>
+  <li><b>With none:</b> delete rows, or raise <code>memory</code>. What is
+    deleted may give its room back only as the object opens its database
+    again, which it does after a sleep. A read refused so asks for less of
+    it.</li>
+</ul>
 
 <p>What only a server does is refused in words (501), never passed over: the
 paths of the REST API, change streams and with them a <a

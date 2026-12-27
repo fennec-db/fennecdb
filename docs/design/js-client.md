@@ -2311,6 +2311,13 @@ the module, 0.3 ms of CPU once compiled, and the restore: 3 ms of CPU at 1 MB,
 11 at 5 and 22 at 10, 175 500 rows of 57 bytes, and 1 to 4 more with 200
 single-row writes after the image (the median of nine, over node:sqlite).
 
+*Which 507* a program tells by one name. `data` and the keys' shares are `quota:
+"bytes"`, in the body and in `Fennec-Quota`, as a tenant's quota is; the module's
+memory is a 507 with neither, as a server's is past `--max-memory`. None was made
+up for it: the name of a quota is for good ([compatibility.md](compatibility.md)),
+and a server has none to go by. `object.test.js` brings each about, the shares of
+the keys among them.
+
 *How it is held.* `object.test.js` runs the class in Node over a stand-in for
 the runtime (`actors.js`): instances, an output gate, a reset that keeps what
 was not confirmed or loses it, an alarm tried again, storage that fails at a

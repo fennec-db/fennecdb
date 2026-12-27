@@ -34,7 +34,7 @@ const LIMITS = {
   memory: 64 << 20,
   /** The bytes of its live records, past which a write that adds is refused (507). */
   data: 10_000_000,
-  /** The bytes of a read's answer (413). */
+  /** The bytes of a read's answer, or of all a batch's reads together (413). */
   answer: 1_000_000,
   /** The bytes of a request's body (413). */
   body: BODY,

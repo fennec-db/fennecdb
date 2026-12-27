@@ -10,7 +10,7 @@ export interface Limits {
   memory?: number;
   /** The bytes of the live records, past which a write that adds is a 507 while a delete, a drop and a read go on: 10 000 000. */
   data?: number;
-  /** The bytes of a read's answer, past which it is a 413: 1 000 000. */
+  /** The bytes of a read's answer, or of all a batch's reads together, past which it is a 413, what the batch wrote kept: 1 000 000. */
   answer?: number;
   /** The bytes of a request's body, past which it is a 413: 1 000 000. */
   body?: number;

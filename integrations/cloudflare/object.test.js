@@ -498,6 +498,73 @@ test('a database is held to its limits, each refused as a server refuses it', { 
   });
 });
 
+// The page tells the two ends apart by this alone: a server has no name for a
+// module's memory, and a name is for good.
+test("a 507 names its quota where a limit refused it, and none where the module's memory did", { skip }, async () => {
+  const full = (r, quota, words) => {
+    assert.deepEqual([r.status, r.json.quota, r.headers['fennec-quota']], [507, quota, quota], r.text);
+    assert.match(r.json.error, words);
+  };
+  const row = (n) => ({ query: 'insert t {s: $1}', params: ['x'.repeat(n)] });
+  const lines = (...all) => all.map((l) => JSON.stringify(l)).join('\n');
+  const collections = (n) => ({ format: 1, collections: Array.from({ length: n }, (_, i) => ({ name: `c${i}`, fields: [{ name: 'a', type: 'int' }] })) });
+
+  // `data`, however the write comes.
+  const past = /the write would take the database past its limit of 20000 bytes: delete rows, or raise the limit$/;
+  await over(class extends FennecObject { static limits = { data: 20_000 }; }, async ({ post, begun }) => {
+    await begun('create collection t (a int, s text)');
+    let r;
+    for (let i = 0; i < 30 && r?.status !== 507; i++) r = await post('/query', row(1000));
+    full(r, 'bytes', past);
+    full(await post('/batch', lines({ query: 'get t count' }, row(3000))), 'bytes', past);
+    full(await post('/query', row(3000), { 'idempotency-key': 'k' }), 'bytes', past);
+    full(await post('/_schema/apply', collections(30)), 'bytes', past);
+    await begun('del t limit 5');
+    assert.equal((await post('/query', row(1000))).status, 200);
+  });
+
+  // The kept keys, a quarter of it beside it: the token's half, one user's part
+  // of the users' half, and all of that half.
+  await over(class extends FennecObject {}, async ({ post, begun }) => {
+    await begun('create collection t (a int, s text)', 'insert t {s: "one"}', 'create statement wide($s text) public as set t {s: $s} where id = 1 returning s');
+    const keys = async (words, send) => {
+      let r;
+      for (let i = 0; i < 100 && r?.status !== 507; i++) r = await send({ 'idempotency-key': `k${i}` }, i);
+      full(r, 'bytes', words);
+      // As the page says of these: without a key the same write is made.
+      assert.equal((await send({}, 0)).status, 200);
+    };
+    // Each kept with its answer, 50 KB of it.
+    const s = 'y'.repeat(50_000);
+    const call = { query: 'call wide $1', params: [{ s }] };
+    const by = (sub, key) => post('/query', call, { ...key, 'fennec-claims': JSON.stringify({ sub }) });
+    await keys(/^the database's own token keeps 1250000 bytes of Idempotency-Keys, .*: send the write without a key, or raise the limit$/, (key) => post('/query', call, key));
+    await keys(/^one caller keeps 125000 bytes of Idempotency-Keys, /, (key) => by('greedy', key));
+    await keys(/^callers with claims keep 1250000 bytes of Idempotency-Keys, /, (key, i) => by(`u${i}`, key));
+  });
+
+  // The memory, which no quota is: 24 MiB of it, and nothing else said.
+  const memory = /the module's memory/;
+  await over(class extends FennecObject { static limits = { memory: 24 << 20, data: undefined, body: undefined }; }, async ({ actor, post, rows, begun }) => {
+    await begun('create collection t (a int, s text)');
+    for (const n of [1_000_000, 100_000]) {
+      let r;
+      for (let i = 0; i < 24 && r?.status !== 507; i++) r = await post('/query', row(n));
+      full(r, undefined, memory);
+    }
+    full(await post('/batch', lines({ query: 'get t count' }, row(1_000_000))), undefined, memory);
+    full(await post('/query', row(1_000_000), { 'idempotency-key': 'k' }), undefined, memory);
+    full(await post('/query', row(12_000_000)), undefined, /^the module's memory has no room for the request: /);
+    full(await post('/batch', lines(...Array(6).fill({ query: 'get t' }))), undefined, /ask for less of it$/);
+    full(await post('/_schema/apply', collections(12_000)), undefined, memory);
+    assert.equal((await rows('get t select a limit 1')).length, 1, 'less of it is read');
+    // The room of the rows deleted is back once the object opened again.
+    await begun('del t limit 2');
+    actor.reset(new Error('evicted'));
+    assert.equal((await post('/query', row(100_000))).status, 200);
+  });
+});
+
 test('limits that say nothing sensible are refused in words, and no database is opened', { skip }, async () => {
   for (const [limits, why] of [
     [{ date: 1 }, 'limits: there is no `date`: memory, data, answer, body, rows'],
@@ -1078,7 +1145,7 @@ test('a database whose live rows its memory cannot hold goes on in a larger one,
     assert.match(said, /compacted to 2\d\.\d MB, it goes on there$/);
     // What adds is refused as a memory's end is, and nothing else is.
     const add = await query('put u {n: 1}');
-    assert.deepEqual([add.status, /memory/.test(add.json.error)], [507, true], add.text);
+    assert.deepEqual([add.status, /memory/.test(add.json.error), add.json.quota], [507, true, undefined], add.text);
     assert.equal((await query('del t where n < 1000')).status, 200);
     assert.deepEqual(await rows('get t where n = 1000 select n'), [{ n: 1000 }]);
     // Opened again with what it was, it is not compacted once more.
