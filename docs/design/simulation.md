@@ -392,9 +392,9 @@ the liveness phase, as a deployment's choices are, not faults:
 
 - *A token.* Two seeds in five run a server that asks for none. The others
   run `--http-token`, which the harness's own requests carry, and an
-  issuer's HS256 tokens (`--jwt-secret`, the policy `tasks read,write`, the
-  subject `app`), each living 30 s, 5 minutes or an hour of the server's
-  clock: the issuer mints by it, as `--mint-token` does. Half the time the
+  issuer's HS256 tokens (`--jwt-secret`, the policy `tasks read,write` or a
+  narrower one, below, the subject `app`), each living 30 s, 5 minutes or an
+  hour of the server's clock: the issuer mints by it, as `--mint-token` does. Half the time the
   sync starts with a token, else its first request is refused 401 for
   having none. Each `token` action asks the issuer, one ask out at a time,
   answered 1 to 300 ms later with a token; with `token_failed` (0, 5% or
@@ -440,7 +440,14 @@ app's rows: its title, its status in or out of the shape, or its delete,
 while the app's own writes over that row may wait in its queue -- the race
 of two clients over one row the scenario file pins a step at a time
 (*two clients set one row, one of them offline* and the two after it), here
-under every fault.
+under every fault. And in half the seeds a fifth or a half of the app's sets
+and deletes name one of the other client's rows beside its own
+(`Faults::others`): where the server asks for a token its policy shows every
+row and lets the app write its own alone (`POLICY_OWN`), so the answer counts
+fewer rows than the replica changed and no change ever says which. S-end-2
+judges it: over the core before
+[a write's count was held to the replica's](native-and-sync.md#unwritten) two
+seeds in the first 60 ended with rows the server does not hold so.
 
 The faults: requests lost, answers lost and requests run twice as a
 proxy's retry runs them (0, 2% or 10% each); delays of 1 to 200 ms, or 1 to
