@@ -76,6 +76,10 @@ const FORGER_KEY: &[u8] = b"fennec-sim's key no server takes, 32 bytes";
 /// token, whose stream is seeded again at every resume and tells only the
 /// deletions of rows it was sent (`sse::Seen`).
 const POLICY: &str = "tasks read,write";
+/// Its policy where the app names the other client's rows (`Faults::others`):
+/// it reads every row, and changes its own.
+const POLICY_OWN: &str =
+    "tasks read,insert\ntasks update where priority >= 100\ntasks delete where priority >= 100";
 /// The token's subject, every token the same: its Idempotency-Keys are its
 /// own, the same across tokens (`idempotent::key`).
 const SUB: &str = "app";
@@ -139,6 +143,11 @@ pub struct Faults {
     /// than its own: a row two clients write, whose end S-end-3 judges by
     /// the last write the server ran (`Land`).
     pub shared: u64,
+    /// The app's sets and deletes, in 1 000, that name a row of the other
+    /// client's beside the app's own: where the server asks for a token its
+    /// policy filters that row out of them (`POLICY_OWN`), so the answer
+    /// counts fewer rows than the replica changed, and no change says which.
+    pub others: u64,
 }
 
 impl Faults {
@@ -175,6 +184,7 @@ impl Faults {
             request_rate: r.pick(&[fennec_http::rate::REQUEST_RATE, 20]),
             // Drawn last, so every field above is as it was drawn before.
             shared: r.pick(&[0, 200, 500]),
+            others: r.pick(&[0, 0, 200, 500]),
         }
     }
 
@@ -213,6 +223,7 @@ impl Faults {
             // The workload's, not a fault: the plan's entries, the other
             // client's writes among them, stop anyway.
             shared: self.shared,
+            others: self.others,
         }
     }
 }
@@ -597,11 +608,12 @@ impl Server {
     /// buckets, held to as each block lands (`quota::limit`).
     fn started(&mut self, f: &Faults, mut db: Database) {
         let tokens = f.token_life > 0;
+        let policy = if f.others > 0 { POLICY_OWN } else { POLICY };
         self.cfg = fennec_http::Config {
             sync_on_write: f.durable == Durable::Always,
             request_rate: f.request_rate,
             token: tokens.then(|| SERVER_TOKEN.to_string()),
-            access: tokens.then(|| Arc::new(Access::new(ISSUER_KEY, POLICY).expect("a policy"))),
+            access: tokens.then(|| Arc::new(Access::new(ISSUER_KEY, policy).expect("a policy"))),
             ..fennec_http::Config::default()
         };
         self.hub = sse::Hub::new();
@@ -2265,9 +2277,18 @@ impl World {
                 .filter(|n| model::reaches(&f, "priority", **n))
                 .map(|n| (*n, title.clone()))
                 .collect();
+            // By bits of the draw apart from the generator's own, so a seed
+            // drawing none runs as before.
+            let filter = match (d[1] >> 32) % 1000 < self.faults.others {
+                true => {
+                    let k = 1 + d[2] % self.next_other as u64;
+                    format!(r#"({}) or key = "o{k}""#, f.text())
+                }
+                false => f.text(),
+            };
             let sql = match del {
-                true => format!("del tasks where {}", f.text()),
-                false => format!(r#"set tasks {{title: "{title}"}} where {}"#, f.text()),
+                true => format!("del tasks where {filter}"),
+                false => format!(r#"set tasks {{title: "{title}"}} where {filter}"#),
             };
             let form = format!(
                 r#"{{"text": {}}}"#,
