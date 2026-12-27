@@ -4267,10 +4267,13 @@ fn handle_schema(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &
         }
         (Method::Post, ["_schema", "plan"]) if asked => {
             // A scoped token compares what it may read: a collection it may
-            // not is one the server does not have, for it.
+            // not is one the server does not have, for it, and which named
+            // statements it holds is not said either.
             let schemas = visible(&held::read(db));
             let schemas: Vec<_> = schemas.iter().collect();
-            fennec_abi::read(body).map(|d| fennec_abi::Outcome {
+            let held =
+                |name: &str, digest| full && fennec_abi::holds(&held::read(db), name, digest);
+            fennec_abi::read_held(body, &held).map(|d| fennec_abi::Outcome {
                 plan: fennec_core::declared::plan(
                     &schemas,
                     &d.collections,
@@ -4534,9 +4537,12 @@ fn own_declared(db: &mut Database, body: &str) -> Option<fennec_core::error::Err
 }
 
 /// [`own_declared`]'s first half, which reads the description alone and
-/// takes no lock: a collection of the server's own it declares.
+/// takes no lock: a collection of the server's own it declares. Its
+/// definitions are read as any database might hold them: refused here for one
+/// the plan then takes as this file's (`fennec_abi::holds`), the description
+/// went unasked.
 fn own_described(body: &str) -> Option<fennec_core::error::Error> {
-    let d = fennec_abi::read(body).ok()?;
+    let d = fennec_abi::read_held(body, &|_, _| true).ok()?;
     (d.collections.iter())
         .find(|s| fennec_core::declared::own(&s.name))
         .map(|s| access::own_refusal(&s.name))
@@ -4545,7 +4551,7 @@ fn own_described(body: &str) -> Option<fennec_core::error::Error> {
 /// [`own_declared`]'s second half, under the write lock: a migration still
 /// to run that reaches one.
 fn own_migrations(db: &mut Database, body: &str) -> Option<fennec_core::error::Error> {
-    let d = fennec_abi::read(body).ok()?;
+    let d = fennec_abi::read_held(body, &|_, _| true).ok()?;
     let texts = fennec_core::declared::migration_texts(&d).ok()?;
     let (pending, runs) = fennec_abi::unrecorded(db, &texts).ok()?;
     texts[pending]

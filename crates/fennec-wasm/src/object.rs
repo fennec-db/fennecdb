@@ -1783,7 +1783,7 @@ pub unsafe extern "C" fn fennec_request(
 pub(crate) fn followed(db: &Database, request: &str) -> String {
     use fennec_core::declared::{plan, Mode};
     let compared = || {
-        let d = fennec_abi::read(request)?;
+        let d = fennec_abi::read_for(db, request)?;
         let names = db.collection_names();
         let mut held = Vec::new();
         for n in &names {
@@ -1911,6 +1911,34 @@ mod tests {
         assert_eq!(
             (r.0, r.3),
             (0, format!(r#"{{"error":"not found: handle {h}"}}"#))
+        );
+    }
+
+    /// A description holding a definition whose text is refused since it was
+    /// made is followed by the object that holds that very one, and refused by
+    /// one that does not, as a server answers each.
+    #[test]
+    fn a_definition_refused_since_is_followed_where_it_is_held() {
+        let text = "create statement masked after del todos where old.id # 4 = 0\n \
+                    as insert hidden {x: old.id}";
+        assert!(fennec_ql::definition(text).is_err());
+        let schema = "create collection hidden (x int);\ncreate collection todos (title text);\n";
+        let mut said = String::from("{\"format\":1,\"fennecql\":");
+        json::escape_into(&mut said, &format!("{schema}{text}"));
+        said.push('}');
+        let mut db = engine::Database::new();
+        for s in fennec_ql::parse(schema).unwrap() {
+            db.execute(&s).unwrap();
+        }
+        let r = followed(&db, &said);
+        assert!(r.contains("error") && r.contains("begins a comment"), "{r}");
+        let (_, held) = fennec_ql::stored_definition(text).unwrap();
+        let made = fennec_core::query::Statement::CreateStatement(Box::new(held));
+        db.execute(&made).unwrap();
+        let r = followed(&db, &said);
+        assert!(
+            r.contains(r#""statements":[],"refusals":[]"#) && !r.contains("error"),
+            "{r}"
         );
     }
 

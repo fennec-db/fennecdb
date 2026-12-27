@@ -19,14 +19,27 @@ struct Node {
 }
 
 fn start() -> Node {
+    start_holding(&[])
+}
+
+/// A server whose file holds `stored`, definitions of a build before this one.
+fn start_holding(stored: &[&str]) -> Node {
     let access = Arc::new(Access::new(SECRET, "todos  read,write\n").unwrap());
     let mut db = Database::new();
+    // As a file's server's, which runs its schedules and takes its events.
+    db.allow_schedules();
+    db.allow_hooks();
     for sql in [
         "create collection todos (title text required, done bool @hash)",
         "create collection hidden (x int)",
         "put todos {title: \"a\", done: false}",
     ] {
         db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+    }
+    for text in stored {
+        let (_, def) = fennec_ql::stored_definition(text).unwrap();
+        db.execute(&Statement::CreateStatement(Box::new(def)))
+            .unwrap();
     }
     let cfg = Config {
         addr: "127.0.0.1:0".into(),
@@ -253,4 +266,103 @@ fn the_schema_is_described_as_the_statements_that_make_it() {
         plan.contains("the migration `drop index on todos (done, title)`"),
         "{plan}"
     );
+}
+
+/// A definition whose text is refused since it was made is what its file holds,
+/// and the server says it in its own description: sent back, as JSON or as
+/// FennecQL, it is a plan of nothing, and beside one field more of that field,
+/// where the whole description was refused. To a server that holds no such
+/// statement it would be one made now, and is refused as `create statement` is.
+#[test]
+fn a_description_of_a_definition_refused_since_is_a_plan_of_nothing() {
+    let held = [
+        // Bound, scheduled and a webhook's: a `\'` in single quotes, a word in
+        // double quotes beside no field, a `#` that is an XOR, and SQL's quoted
+        // column.
+        r"create statement tidied after insert todos as insert hidden {x: new.id} require 1 else 'don\'t'",
+        r#"create statement noted after set todos as update hidden set x = 2 where id = new.id and "a" = lower("b")"#,
+        "create statement masked after del todos where old.id # 4 = 0\n as insert hidden {x: old.id}",
+        r#"create statement nightly every 1d as update todos set title = "b" where id = 1"#,
+        r#"create statement taken($t text from event.title) on hook shop scans as update todos set title = "b" where title = $t"#,
+    ];
+    for text in held {
+        assert!(fennec_ql::definition(text).is_err(), "{text}");
+    }
+    // One a build takes, read as it is written.
+    let fresh =
+        "create statement counted after insert todos where new.done as insert hidden {x: 1}";
+    let n = start_holding(&[&held[..], &[fresh]].concat());
+    let user = n.access.mint(r#"{"sub":"u1"}"#).unwrap();
+    let none = r#""statements":[],"refusals":[]"#;
+    let described = ["/_schema", "/_schema?as=fennecql"].map(|target| {
+        let (status, all) = n.call(ROOT, "GET", target, "");
+        assert_eq!(status, 200, "{all}");
+        for name in ["tidied", "noted", "masked", "nightly", "taken", "counted"] {
+            assert!(all.contains(&format!("create statement {name}")), "{all}");
+        }
+        all
+    });
+    for all in &described {
+        for path in [
+            "/_schema/plan",
+            "/_schema/plan?mode=follow",
+            "/_schema/apply",
+        ] {
+            let (status, plan) = n.call(ROOT, "POST", path, all);
+            assert_eq!(status, 200, "{path}: {plan}");
+            assert!(plan.contains(none), "{path}: {plan}");
+        }
+        // No list of a server's statements for a token it tells none of them.
+        let (status, plan) = n.call(&user, "POST", "/_schema/plan?mode=follow", all);
+        assert_eq!(status, 400, "{plan}");
+    }
+    // One of another text by its name is another, refused as it is made.
+    let other = described[0].replace(
+        "title = \\\"b\\\" where id = 1",
+        "title = \\\"c\\\" where id = 1",
+    );
+    assert_ne!(other, described[0]);
+    // And to a server that holds none of them, each is. A collection of the
+    // server's own is refused beside those it holds, as beside any.
+    let bare = start();
+    let own = described[1].replacen(
+        "create collection hidden",
+        "create collection _hidden (x int)\\ncreate collection hidden",
+        1,
+    );
+    for (at, all, says, status) in [
+        (&n, &other, "nightly does not read: ", 400),
+        (&bare, &described[0], " does not read: ", 400),
+        (&bare, &described[1], "begins a comment", 400),
+        (&n, &own, "_hidden", 403),
+    ] {
+        for path in ["/_schema/plan", "/_schema/apply"] {
+            let (got, e) = at.call(ROOT, "POST", path, all);
+            assert_eq!(got, status, "{path}: {e}");
+            assert!(e.contains(says), "{path}: {e}");
+        }
+    }
+    // A field more, in either form: the field, and no statement again.
+    for (all, was, more) in [
+        (
+            &described[0],
+            r#"{"name":"x","type":"int"}"#,
+            r#"{"name":"x","type":"int"},{"name":"y","type":"int"}"#,
+        ),
+        (
+            &described[1],
+            "hidden (x int)",
+            "hidden (x int, y int, z int)",
+        ),
+    ] {
+        let more = all.replacen(was, more, 1);
+        assert_ne!(&more, all);
+        let (status, a) = n.call(ROOT, "POST", "/_schema/apply", &more);
+        assert_eq!(status, 200, "{a}");
+        assert!(
+            a.contains(r#""statements":["alter collection hidden add field "#)
+                && !a.contains("create"),
+            "{a}"
+        );
+    }
 }

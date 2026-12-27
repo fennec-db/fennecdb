@@ -89,7 +89,9 @@ writes each definition after the collections. Either body reads back
 through <code>POST /_schema/plan</code> and <code>/_schema/apply</code>, a
 plan reading the bindings listed; <code>events</code> may be left out, and
 a binding listed with events its <code>text</code> does not bind is
-refused (400). A scoped token sees no binding there, no
+refused (400). A definition whose text this version refuses, made by one
+before it, is taken where this server holds that very one, and refused (400)
+where it does not. A scoped token sees no binding there, no
 name and no text.</p>
 
 <p>Likewise, where the database holds a <a
