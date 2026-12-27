@@ -549,7 +549,9 @@ test("a 507 names its quota where a limit refused it, and none where the module'
     await begun('create collection t (a int, s text)');
     for (const n of [1_000_000, 100_000]) {
       let r;
-      for (let i = 0; i < 24 && r?.status !== 507; i++) r = await post('/query', row(n));
+      // As many as it could hold: how much a refused row of 1 MB leaves for
+      // smaller ones goes by where the module's memory last grew.
+      for (let i = 0; i < (24 << 20) / n && r?.status !== 507; i++) r = await post('/query', row(n));
       full(r, undefined, memory);
     }
     full(await post('/batch', lines({ query: 'get t count' }, row(1_000_000))), undefined, memory);
