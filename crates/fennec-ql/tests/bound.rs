@@ -464,11 +464,11 @@ fn a_binding_s_refusals() {
     );
     // Outside a binding `new.` and `old.` are what they were: a path into
     // a field of that name, and an upsert's document.
-    let d = definition("create statement s() public as insert t {a: new.a}");
-    let Statement::Put { docs, .. } = &d.body[0] else {
+    let d = definition("create statement s() public as set t {a: new.a} where id = 1");
+    let Statement::Update { set, .. } = &d.body[0] else {
         panic!()
     };
-    assert_eq!(docs[0][0].1, Expr::Field("new.a".into()));
+    assert_eq!(set[0].1, Expr::Field("new.a".into()));
     assert!(d.after.is_none());
     assert!(parse("get t where old.a = 1").is_ok());
 }

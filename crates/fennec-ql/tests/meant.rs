@@ -3188,6 +3188,33 @@ fn a_bound_bodys_insert_reads_no_bare_field() {
         // One stored before opens, and reads as it did.
         fennec_ql::stored_definition(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
     }
+    // Of a statement that is called, or that a schedule or a hook runs, each run
+    // was refused.
+    for (text, name) in [
+        ("($a int) public as insert log {k: $a, w: ~p}", "p"),
+        ("() public as insert into log (w) values (~p)", "p"),
+        ("() public as insert log {w: ~new.p}", "new.p"),
+        (
+            "() public as begin set log {w: p} where k = 1; insert log {w: ~meta.lang}; end",
+            "meta.lang",
+        ),
+        ("every 1h as insert log {w: ~p}", "p"),
+        (
+            "($ref text from event.id) on hook pay as insert log {k: $ref, w: ~p}",
+            "p",
+        ),
+    ] {
+        let text = format!("create statement s {text}");
+        let at = text.find('~').expect("a mark");
+        let text = text.replace('~', "");
+        let why = format!(
+            "`{name}`: a row being made has no field to read -- write `'{name}'` for the text, or \
+             `${}` for an argument",
+            name.split('.').next().unwrap()
+        );
+        assert_eq!(refused(&text), (at, why), "{text}");
+        fennec_ql::stored_definition(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+    }
     // The row a `set` writes over is read, and what an inner `get` reads;
     // a constant, `now()` and the row's own values are no field's name.
     for body in [

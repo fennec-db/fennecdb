@@ -3698,8 +3698,9 @@ impl<'s> Parser<'s> {
     /// bound statement's body the `new.id` it forgot to write -- where every
     /// other name there is refused as the value is worked out. In such a
     /// body that one is refused too: the statement was defined, and every
-    /// write to the collection it is bound to then refused by it. A stored
-    /// definition's stays, as does an inner `get`'s own.
+    /// write to the collection it is bound to then refused by it. So it is in
+    /// the body of any other statement being defined, whose every run was
+    /// refused. A stored definition's stays, as does an inner `get`'s own.
     #[cold]
     #[inline(never)]
     fn unmade(&mut self, name: &str) -> Result<()> {
@@ -3714,8 +3715,14 @@ impl<'s> Parser<'s> {
             }
             bound => bound.map(|_| ("new", "written")),
         };
+        #[cfg(feature = "statements")]
+        let defined = match self.def.as_deref() {
+            // `new.` and `old.` are refused there in words of their own.
+            Some(d) if d.scheduled || d.hooked != Hooked::No => row_field(name).is_none(),
+            d => d.is_some(),
+        };
         #[cfg(not(feature = "statements"))]
-        let row: Option<(&str, &str)> = None;
+        let (row, defined): (Option<(&str, &str)>, bool) = (None, false);
         let why = match row {
             Some((row, read)) if name == "id" => {
                 format!("the row has no id yet -- write `{row}.id`, the id of the row {read}")
@@ -3727,6 +3734,11 @@ impl<'s> Parser<'s> {
             None if name == "id" => "the row has no id yet -- write the number, or take the one \
                                      it is given with `returning id`"
                 .to_string(),
+            None if defined => format!(
+                "a row being made has no field to read -- write `'{name}'` for the text, or \
+                 `${}` for an argument",
+                name.split('.').next().unwrap_or(name)
+            ),
             None => return Ok(()),
         };
         // Back over the name `primary` stepped past.

@@ -261,6 +261,8 @@ as a break:</p>
     <code>new.id</code>. Any other name such a body's <code>insert</code>
     writes without its <code>new.</code> is refused as the statement is
     defined; it was taken, and every write to its collection refused after.
+    So is one in the <code>insert</code> of any other statement being
+    defined, whose every run was refused.
     A statement defined with one before reads as it did until it is defined
     again, and stays in the schema its server describes and takes back
     (<code>/_schema</code>)
