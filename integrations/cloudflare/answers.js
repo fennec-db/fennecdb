@@ -60,13 +60,17 @@ export const pathOf = (path) => `/${path.split('/').filter(Boolean).join('/')}`;
 /** What an error says, whatever was thrown. */
 export const said = (e) => e?.message || String(e);
 
+/** The bytes of a request's body an object takes unless its class says otherwise (`limits.body`): held to here, and named by the Worker in front, which is not told what a class says. */
+export const BODY = 1_000_000;
+
 /**
  * A request's body whole, refused past `most` bytes in the server's words: by
  * the length it names, before a byte of it is read, and where it names none
- * at the piece that passes the ceiling, so no more than that is held.
+ * at the piece that passes the ceiling, so no more than that is held. `whose`
+ * ends the words where the ceiling is not the database's own.
  */
-export async function bodyOf(request, most) {
-  const past = (n) => new Refused(refusal(413, `the body is ${n} bytes, the ceiling is ${most}`));
+export async function bodyOf(request, most, whose = '') {
+  const past = (n) => new Refused(refusal(413, `the body is ${n} bytes, the ceiling is ${most}${whose}`));
   const length = request.headers.get('content-length');
   if (Number(length) > most) throw past(length);
   if (!request.body) return new Uint8Array(0);
@@ -84,7 +88,7 @@ export async function bodyOf(request, most) {
     if (done) break;
     if ((n += value.byteLength) > most) {
       reader.cancel().catch(() => {});
-      throw new Refused(refusal(413, `the body passes the ceiling of ${most} bytes`));
+      throw new Refused(refusal(413, `the body passes the ceiling of ${most} bytes${whose}`));
     }
     parts.push(value);
   }

@@ -1520,10 +1520,15 @@ call `--call-max-rows` of its own; the bytes a database is held to, which are
 its live records' and not a file's; the words, never the status, of a parameter
 numbered past 2^32, which a 32-bit module cannot count to; a group by an ordered
 field over a range of it, which a server counts off the index and the module
-from its rows, as `explain` says and `rows` is charged; and the key of a caller
-with claims whose text does not parse, for which a server looks and the module
-cannot (*A key*, below). A `match`'s `_score` was one, in its last digit, until
-both took one logarithm ([text.md](text.md#one-ln-on-every-target)).
+from its rows, as `explain` says and `rows` is charged; the key of a caller with
+claims whose text does not parse, for which a server looks and the module cannot
+(*A key*, below); and what a refusal calls the limit passed, where a server names
+its flag, of which an object has none: its class's `limits.answer`
+(`json::CEILING`) and `limits.rows`, and of the 100 000 rows of a call that
+nothing sets them (`call::SET_BY`). `parity.test.js` has the two names of each
+(`CALLED`), and asks for the object's wherever a server says its own. A `match`'s
+`_score` was one, in its last digit, until both took one logarithm
+([text.md](text.md#one-ln-on-every-target)).
 
 *What the page leaves out for its size is asked of this module again.* The
 engine builds some paths natively alone: a page's rows are few and its own
@@ -2245,7 +2250,20 @@ not there, and every `Fennec-*` and conditional header. Passed over, a
 `Fennec-Wait` came back at once as if there were nothing to take, and a write
 sent as conditional was made as one that is not. An object gives no `ETag` and
 no `Fennec-History`, so a poll always runs, and a client has nothing to hand
-back as another's position.
+back as another's position. The serverless page lists what is refused, and what
+to do in its place.
+
+*Over its binding* a Worker asks an object with no `front` between, by the
+official client whose `fetch` is a stub's, a new one each time
+(`example-object/binding.js`). What goes again is then the client's rule alone
+([below](#retries)), and it knows a read by its builder where `front` knows one by
+its text's first word: `run('get ..')` is sent once, whatever its caller says of
+it. Of an object that was reset it throws what the stub threw, with no status and
+no outcome: an object calls a write `unknown` itself where its storage failed past
+the commit, but one that is gone says nothing, and only `front` says it in its
+place. So the README tells whoever catches such an error that the request may have
+run. `object.worker.test.js` resets the object under each first try of the README's
+own example, and `object.test.js` has the storage fail under the client.
 
 *A memory its database outgrew.* A write is held to what opens again in the
 memory it was written in (`opens_again`), the bytes stored among it. While only
@@ -2306,6 +2324,14 @@ isolate, which objects of one class share and are all reset past. An opening is
 the module, 0.3 ms of CPU once compiled, and the restore: 3 ms of CPU at 1 MB,
 11 at 5 and 22 at 10, 175 500 rows of 57 bytes, and 1 to 4 more with 200
 single-row writes after the image (the median of nine, over node:sqlite).
+
+*Which 507* a program tells by one name. `data` and the keys' shares are `quota:
+"bytes"`, in the body and in `Fennec-Quota`, as a tenant's quota is; the module's
+memory is a 507 with neither, as a server's is past `--max-memory`, and without
+the kind a `/batch` says before other words (`stopped_as`): `quota: the module's
+memory ..` named one where there is none. No name was made up for it: a quota's is
+for good ([compatibility.md](compatibility.md)), and a server has none to go by.
+`object.test.js` brings each about, the shares of the keys among them.
 
 *How it is held.* `object.test.js` runs the class in Node over a stand-in for
 the runtime (`actors.js`): instances, an output gate, a reset that keeps what
