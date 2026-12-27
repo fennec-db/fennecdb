@@ -1221,6 +1221,37 @@ fn a_joins_tables_are_held_to_the_grants_and_the_schema() {
     }
 }
 
+/// A JOIN's column worked out under the name of a field a rule withholds is no
+/// such field: shown as it is, and the field beside it withheld on the rows
+/// that do not show it.
+#[test]
+fn a_joins_worked_out_column_is_no_field_of_its_name() {
+    let n = start();
+    let rows = n.rows(
+        &n.courier(),
+        "SELECT upper(o.status) AS dropoff, o.dropoff AS door, s.place \
+         FROM orders o JOIN stops s ON s.order = o.id ORDER BY o.id",
+        "",
+    );
+    let row = |status: &str, door: Option<&str>, place: &str| {
+        let value = |v: Option<&str>| v.map_or(Value::Null, |v| Value::Text(v.into()));
+        Value::object(vec![
+            ("dropoff".into(), value(Some(status))),
+            ("door".into(), value(door)),
+            ("place".into(), value(Some(place))),
+        ])
+        .unwrap()
+    };
+    assert_eq!(
+        rows,
+        [
+            row("READY", None, "s1"),
+            row("READY", None, "D1"),
+            row("ASSIGNED", Some("D3"), "s3"),
+        ]
+    );
+}
+
 /// An inner `get`'s column is made of the rows showing it: a list of the
 /// ready orders' doors was the doors themselves, read through `in`.
 #[test]

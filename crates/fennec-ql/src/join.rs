@@ -985,6 +985,31 @@ fn bare(sel: &mut Select, from: &From, key: Option<(&str, &str)>) {
     }
 }
 
+/// The name of a column worked out of the first table's row in that row,
+/// `name` its answer's: one no field has, a `.` after it, where `fields`, the
+/// table's own that the list answers beside it, hold one of that name. Under
+/// the one name the row's column was the worked out, so that `t.n + 1 as n,
+/// t.n as was` answered the sum twice. A stored definition's text reads as it
+/// did (`crate::stored`). The fields are in order where they are looked up
+/// ([`LOOKED_UP`]).
+fn worked_out(name: &str, fields: &[String]) -> String {
+    let held = match LOOKED_UP {
+        true => {
+            let at = fields.binary_search_by(|f| {
+                crate::walked(1);
+                f.as_str().cmp(name)
+            });
+            at.is_ok()
+        }
+        false => fields.iter().any(|f| f == name),
+    };
+    let mut out = name.to_string();
+    if held && !crate::stored() {
+        out.push('.');
+    }
+    out
+}
+
 /// The join's rows as SQL answers them: a `lookup` from each table to the
 /// next, flat ([`Flat`]). The order is the first table's, whose rows the
 /// chain hangs off -- a joined table's would order each row's children
@@ -1018,6 +1043,22 @@ fn flat(
     let mut projects: Vec<Option<Vec<String>>> = Vec::with_capacity(n);
     for _ in 0..n {
         projects.push(Some(Vec::new()));
+    }
+    // The first table's fields the list answers as they are, where it works
+    // one out beside them ([`worked_out`]).
+    let mut fields = Vec::new();
+    if items.iter().any(|i| !matches!(i.expr, Expr::Field(_))) {
+        for i in &items {
+            if let Expr::Field(f) = &i.expr {
+                let (t, bare) = from.owner(f);
+                if t.unwrap_or(0) == 0 {
+                    fields.push(bare.to_string());
+                }
+            }
+        }
+        if LOOKED_UP {
+            fields.sort_unstable();
+        }
     }
     let mut columns = Vec::new();
     for mut i in items {
@@ -1059,16 +1100,17 @@ fn flat(
                 if projects[0].is_none() {
                     return Err("`o.*` beside a column worked out of the row: name the fields");
                 }
+                let column = worked_out(&i.name, &fields);
                 if let Some(p) = &mut projects[0] {
-                    p.push(i.name.clone());
+                    p.push(column.clone());
                 }
                 sel.computed.push(Column {
                     expr: e,
-                    name: i.name.clone(),
+                    name: column.clone(),
                 });
                 FlatColumn {
                     level: 0,
-                    column: i.name.clone(),
+                    column,
                     name: i.name,
                 }
             }
