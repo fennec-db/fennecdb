@@ -493,7 +493,7 @@ a lock held was told taken. The server passes over more -- a row outside the
 shapes, or made since, holds an id or a `@unique` value the replica knows
 nothing of -- and its answer counts each line. The row made here for one it
 did not write is taken back as a refused write's is, but where the server sent
-that id since (`passed_over`, the undo's step naming its line): no change ever
+that id since ([below](#unwritten)): no change ever
 names a row that was never the server's, so one under an id of its own stayed
 on the device for good. An answer that says nothing of its lines, the note a
 server keeps in place of one past 64 KB, takes back every row made here, the
@@ -503,6 +503,51 @@ count alone. A write of no documents, a list an app handed over empty, answers
 0 and sends nothing, as the page's does: written out, `insert tasks []` or an
 empty `/batch`, the server refused it (400), and the app was told of a write
 it lost.
+
+<a id="unwritten"></a>**What a write did here and the server did not is put
+back at its answer.** A policy filters another's row out of a `set` or a `del`
+as out of a read, and the server answers a 200 that counts none. No row
+changed, so no change ever names one: a replica under ann's token, which reads
+every note and writes her own, went on without bob's note once she deleted it,
+or with it changed, until its next whole seed, each write told made. A row
+another client changed or deleted meanwhile falls out the same way, its change
+on the way. So the undo of a `set`, a `del` and an upsert keeps what the answer
+is held to, `"count":[R,F,L]`: the rows it changed here, and the first and the
+last of the lines it went as, two where it names a row by its temporary id,
+their counts together. Where those lines say fewer, the step is run as a
+refused write's is, but for the ids the server sent since, in the block that
+takes the write out of `_sync_queue`, and the writes behind it are told as
+behind a refusal (`unwritten`, `#unwritten`; `rebase` below). The count does
+not say which row, so every row of the statement goes back: what the server
+did write comes with its change, or came before the answer and is kept. As
+many or more changes nothing, since a shape holds a part of the server's rows:
+a `set` that reached as many others there is not seen. Nor does an answer that
+says no count, a note in a long one's place among them. An answer lost and the
+write sent again under its key brings the first answer, and the same is done,
+after a restart too, the undo being in the file.
+
+A document `if absent` is 0 rows: its own line says whether it was written.
+Any other insert is written whole or refused; its step says so (`whole`) and
+its answer is not read. A step that says neither is what an earlier write's
+undo left this one to put back (`rebase`), and is run with any step of the
+write that is: that step alone would leave the row as the undone write had it.
+An insert `if absent` passed over behind a refused delete of its id ran its
+own step alone, and the row the server holds was gone from the device for
+good.
+
+A write an earlier release queued keeps no count and is held to none. An
+earlier release that opens this one's queue reads `c`, `del`, `put` and `kept`
+of a step and keeps the rest as it writes the undo again; its own `rebase`
+leaves a step that says neither, as this one's does. A queue was handed both
+ways between this and 1.0.0-rc.1, and in the page 0.2.0. The counts are kept
+beside the undo in memory (`Op::counts`, `op.counts`) and read from its text at
+a start alone: looked for in the text at each answer they cost the native
+library 4% of an update of 500 rows, and the undo parsed for them the page 1.2%
+of an update of one; an answer of counts alone is read as it stands
+(`counted`), 1.1% of a batch of 100 where it was parsed. No refusal is told,
+the server having refused nothing: a live query shows the row back, and the
+page's promise answers the server's count. An app that must know asks for it
+with `require`.
 
 A refusal
 puts back what the replica held before the write, but never over what the
@@ -1051,7 +1096,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 179 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 190 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the
