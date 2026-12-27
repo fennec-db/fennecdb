@@ -1685,13 +1685,13 @@ fn a_hidden_rounding_epoch_4_marks_a_stored_definition_broken() {
 }
 
 /// A text that says something else than it did before 1.0's last look at the
-/// language -- JSON's `\u00e9`, a `get`'s `order by 1`, a subquery's
-/// `distinct` beside a page -- is read back by the reading its record's
-/// digest is of (`fennec_ql::recorded_definition`). A definition made now
-/// runs as it reads now, at its call and after an open, where it was marked
-/// broken as it was made, and a bound one refused every write of its
-/// collection; one made before runs as it read then, until it is defined
-/// again.
+/// language -- JSON's `\u00e9`, a `get`'s `order by 1`, one of a field the
+/// list renames, a subquery's `distinct` beside a page -- is read back by the
+/// reading its record's digest is of (`fennec_ql::recorded_definition`). A
+/// definition made now runs as it reads now, at its call and after an open,
+/// where it was marked broken as it was made, and a bound one refused every
+/// write of its collection; one made before runs as it read then, until it is
+/// defined again.
 #[test]
 fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
     // Each past its `create statement`, since a whole one here would be a
@@ -1707,7 +1707,7 @@ fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
         ),
         (
             "esc",
-            r"esc() scans as get t where b = 'caf\u00e9' select a",
+            r#"esc() scans as get t where b = "caf\u00e9" select a"#,
             r#"[{"a":2}]"#,
             r#"[{"a":3}]"#,
         ),
@@ -1719,20 +1719,27 @@ fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
         ),
         (
             "com",
-            r"com() scans comment 'caf\u00e9' as get t where a = 1 select a",
+            r#"com() scans comment "caf\u00e9" as get t where a = 1 select a"#,
             r#"[{"a":1}]"#,
             r#"[{"a":1}]"#,
         ),
+        (
+            "num",
+            "num() scans as select c as k from t order by 1",
+            r#"[{"k":"A"},{"k":"b"},{"k":"C"}]"#,
+            r#"[{"k":"A"},{"k":"C"},{"k":"b"}]"#,
+        ),
     ];
-    let bound = r"b1 after insert t where new.b = 'caf\u00e9' as insert log {n: new.a}";
+    let bound = r#"b1 after insert t where new.b = "caf\u00e9" as insert log {n: new.a}"#;
     let whole = |text: &str| format!("create statement {text}");
     let tap = Tap::default();
     let mut db = tap.database();
     run(
         &mut db,
-        "create collection t (a int, b text); create collection u (n int);
-         create collection log (n int);
-         insert t {a: 1, b: 'x'}, {a: 2, b: 'café'}, {a: 3, b: 'cafu00e9'};
+        "create collection t (a int, b text, c text nocase);
+         create collection u (n int); create collection log (n int);
+         insert t {a: 1, b: 'x', c: 'b'}, {a: 2, b: 'café', c: 'A'},
+                  {a: 3, b: 'cafu00e9', c: 'C'};
          insert u {n: 1}, {n: 1}, {n: 2}",
     )
     .unwrap();

@@ -1556,9 +1556,44 @@ fn a_number_after_by_is_an_item_of_the_list() {
             "select lower(b) as l, count(*) group by 1",
             "select lower(b) as l, count(*) group l",
         ),
+        // One that renames a field is that field, its collation and its fold
+        // with it, and is looked for once.
+        (
+            "select a, b as who order by 2",
+            "select a, b as who order b",
+        ),
+        (
+            "select b as a, a as b order by 1, 2 desc",
+            "select b as a, a as b order b, a desc",
+        ),
+        (
+            "select j.k as k order by 1 collate tr",
+            "select j.k as k order j.k collate tr",
+        ),
     ] {
-        alike(&format!("get t {numbered}"), &format!("get t {named}"));
+        // `order a` after a list that renames `a` is the item `a`.
+        let written = parse_one(&format!("get t {named}")).unwrap();
+        let read = parse_one(&format!("get t {numbered}")).unwrap();
+        let (Statement::Select(mut read), Statement::Select(mut written)) = (read, written) else {
+            panic!("{numbered}")
+        };
+        if named.starts_with("select b as a") {
+            let fields = |s: &fennec_core::query::Select| -> Vec<String> {
+                s.order.iter().map(|k| k.field.clone()).collect()
+            };
+            assert_eq!(fields(&read), ["b", "a"], "{numbered}");
+            (read.order, written.order) = (Vec::new(), Vec::new());
+        }
+        assert_eq!(read, written, "{numbered}");
     }
+    alike(
+        "select distinct lower(a) as l from t order by 1",
+        "select distinct lower(a) as l from t order by l",
+    );
+    alike(
+        "select o.a as who from o join p on p.id = o.p_id and p.b = 1 order by 1",
+        "select o.a as who from o join p on p.id = o.p_id and p.b = 1 order by who",
+    );
     #[cfg(feature = "statements")]
     {
         let of = |by: &str| format!("create statement s() as get t select a order {by}1 desc");
@@ -1566,6 +1601,15 @@ fn a_number_after_by_is_an_item_of_the_list() {
         assert_eq!(stored, fennec_ql::stored_definition(&of("")).unwrap().0);
         let afresh = fennec_ql::definition(&of("by ")).unwrap().digest().unwrap();
         assert_ne!(stored, afresh);
+        // A renamed field's by its number was a key of what it works out.
+        let text = "create statement s() as select a as b from t order by 1";
+        let (before, _) = fennec_ql::stored_definition(text).unwrap();
+        let afresh = fennec_ql::definition(text).unwrap().digest().unwrap();
+        assert_ne!(before, afresh);
+        for digest in [before, afresh] {
+            let (read, _) = fennec_ql::recorded_definition(text, digest).unwrap();
+            assert_eq!(read, digest);
+        }
     }
     for (clauses, says) in [
         (

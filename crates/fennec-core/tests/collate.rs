@@ -375,6 +375,47 @@ fn a_collated_field_orders_and_compares_in_its_collation() {
     }
 }
 
+/// A field the list renames is the field where `order by` names it by its new
+/// name or by its place: its collation and its `nocase` go with it, and its
+/// index is walked. By its place it was an expression, ordered by the bytes.
+#[test]
+fn a_renamed_field_orders_as_the_field_it_is() {
+    for (extra, city) in [(" collate tr", ""), (" collate tr @sorted", " nocase")] {
+        let mut db = people(extra);
+        let made = format!("create collection towns (name text{city} collate und)");
+        exec(&mut db, &made, &[]);
+        for name in [
+            "oslo", "Oslo", "Ankara", "ankara", "Zürich", "zug", "Ålesund",
+        ] {
+            exec(&mut db, "insert towns {name: $1}", &[text(name)]);
+        }
+        for (table, tail) in [("people", ""), ("people", " desc limit 9"), ("towns", "")] {
+            let want = query(&db, &format!("get {table} order name{tail}"));
+            let want: Vec<u64> = want.rows.iter().map(|r| r.id).collect();
+            for key in ["1", "who"] {
+                for sql in [
+                    format!("select name as who, id from {table} order by {key}{tail}"),
+                    format!("select t.name as who from {table} t order by {key}{tail}"),
+                    format!("get {table} select name as who order by {key}{tail}"),
+                ] {
+                    let got = query(&db, &sql);
+                    let got: Vec<u64> = got.rows.iter().map(|r| r.id).collect();
+                    assert_eq!(got, want, "{extra}: {sql}");
+                }
+            }
+        }
+        let plan = query(
+            &db,
+            "explain select name as who from people order by 1 limit 5",
+        );
+        let walked = |s: &String| s.starts_with("order: walked the ordered index on name");
+        assert_eq!(
+            texts(&plan.rows, 0).iter().any(walked),
+            extra.ends_with("@sorted")
+        );
+    }
+}
+
 /// A `@sorted` index over a collated field is walked for its order -- named
 /// or not -- and answers a range; byte order is its bytes' no longer.
 #[test]

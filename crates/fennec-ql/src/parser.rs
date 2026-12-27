@@ -4207,9 +4207,12 @@ impl Parser {
                 continue;
             };
             let name = at(n)?;
-            // Over rows, a column worked out is ordered by what it works out.
+            // The item's name, read on as one written is: a field the list
+            // renames is ordered as that field, by its collation and its
+            // fold, where the item's expression was a key of plain text. A
+            // definition stored before has the tree its digest is of.
             s.expr = match sel.computed.iter().find(|c| c.name == name) {
-                Some(c) if !grouped => Some(c.expr.duplicate()),
+                Some(c) if !grouped && crate::stored() => Some(c.expr.duplicate()),
                 _ => None,
             };
             s.field = match s.expr {
