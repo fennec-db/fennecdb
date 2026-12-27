@@ -231,6 +231,17 @@ as a break:</p>
     <code>new.id</code>
     (<a href="fennecql-writing.html#writes">Writes that read the
     row</a>).</li>
+  <li><b>A list in one parameter is that list wherever it is asked.</b> In a
+    select list, an aggregate and its <code>filter</code>,
+    <code>having</code>, a key of <code>order</code> or <code>group</code>, a
+    <code>lookup</code> level's list and a join's, v0.2.0 read the list of
+    <code>status in $1</code>, or of a named statement's list argument, out
+    of a field of the row. Where that field held a list the answer was wrong
+    without a word, and a <code>delete</code> that picked its rows by it took
+    others; where it held none the statement was refused. A
+    <code>where</code> read it rightly, and each does now
+    (<a href="fennecql-reading.html#list-parameters">A list in one
+    parameter</a>).</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a

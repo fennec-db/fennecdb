@@ -1608,7 +1608,7 @@ impl Expr {
 /// [`Select::each_tree`] over what a select and a `lookup` level both
 /// hold, in one copy for both. A column and a key are taken apart with no
 /// `..`, as the select is.
-fn level_trees<'a>(
+pub(crate) fn level_trees<'a>(
     filter: &'a Option<Expr>,
     columns: &'a [Column],
     group: &'a [Expr],

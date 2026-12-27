@@ -152,7 +152,8 @@ teams a user is in, the tags a page's filter picked. The statement is one
 text however many values there are, and the client hands the list as one
 JSON array. It answers what the list written out with a parameter a value
 answers — <code>in [$1, $2, $3]</code> — row for row, through the same
-plan; <code>not in $1</code> keeps the rows the list does not hold.</p>
+plan, in a <code>where</code> and wherever else a comparison stands;
+<code>not in $1</code> keeps the rows the list does not hold.</p>
 
 <pre data-lang="fennecql">get products where id in $1
 get orders where status in $1 and customer = $2 order placed desc limit 20

@@ -241,9 +241,7 @@ impl<'q> Reader<'q> {
         e.rewrite(&mut |x| {
             *x = match x {
                 Expr::Field(n) if n != "id" => Expr::Param(self.slot(n)),
-                Expr::Param(i) if *i >= given => return Err(unbound(*i)),
-                Expr::Param(i) => Expr::Param(base + *i),
-                _ => return Ok(false),
+                _ => return past_slots(x, given, base),
             };
             Ok(true)
         })?;
@@ -789,6 +787,23 @@ enum Out {
     Expr(Expr),
 }
 
+/// `x`, where it names one of the statement's `given` parameters, naming it
+/// `slots` places on, past what a row or a group is read into: a value's
+/// `$n`, and the list of an `in $n` as well. Left where it was, that one read
+/// the slot of its number for its list -- the first field an item reads --
+/// and where the field was a list, answered by it with no word. Whether `x` is
+/// all answered for ([`Expr::rewrite`]): an `in`'s left side is yet to be.
+fn past_slots(x: &mut Expr, given: usize, slots: usize) -> Result<bool> {
+    let (Expr::Param(i) | Expr::InParam(_, i)) = x else {
+        return Ok(false);
+    };
+    if *i >= given {
+        return Err(unbound(*i));
+    }
+    *i += slots;
+    Ok(matches!(x, Expr::Param(_)))
+}
+
 /// The aggregates `e` calls, outside what is a group key.
 fn collect<'q>(e: &'q Expr, keys: &Keys, out: &mut Vec<&'q Expr>) {
     if key_of(keys, e).is_some() {
@@ -983,11 +998,7 @@ impl<'q> Folding<'q> {
                         turn += 1;
                         Expr::Param(nk + turn - 1)
                     } else {
-                        match x {
-                            Expr::Param(i) if *i >= given => return Err(unbound(*i)),
-                            Expr::Param(i) => Expr::Param(nk + ni + *i),
-                            _ => return Ok(false),
-                        }
+                        return past_slots(x, given, nk + ni);
                     };
                     Ok(true)
                 })?;
@@ -1020,9 +1031,7 @@ impl<'q> Folding<'q> {
                                 Some(i) => Expr::Param(nk + ni + given + i),
                                 None => return Ok(false),
                             },
-                            Expr::Param(i) if *i >= given => return Err(unbound(*i)),
-                            Expr::Param(i) => Expr::Param(nk + ni + *i),
-                            _ => return Ok(false),
+                            _ => return past_slots(x, given, nk + ni),
                         }
                     };
                     Ok(true)

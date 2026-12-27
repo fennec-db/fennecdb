@@ -19671,7 +19671,7 @@ fn sorts_need<'a>(
 /// What a `get` needs, by its collection's schema: every expression it
 /// holds -- its filter, a disjunctive facet's, `having`, `group`, each item
 /// of its list, each `order` key -- the point of a `near` over a point,
-/// and each `lookup` level's filter by the level's own collection. An
+/// and the same of each `lookup` level by the level's own collection. An
 /// inner `get` is walked where it is met, by its own.
 fn select_needs<'a>(of: &dyn Fn(&str) -> Known<'a>, k: Known<'a>, s: &Select, out: &mut Exactly) {
     if matches!(k, Known::Missing) {
@@ -19702,8 +19702,17 @@ fn select_needs<'a>(of: &dyn Fn(&str) -> Known<'a>, k: Known<'a>, s: &Select, ou
     let mut level = s.lookup.as_ref();
     while let Some(l) = level {
         let lk = of(&l.collection);
-        if let (Some(f), false) = (&l.filter, matches!(lk, Known::Missing)) {
-            expr_needs(of, lk, f, out);
+        if !matches!(lk, Known::Missing) {
+            // Its list, its groups and its order as its filter: an `in $1`
+            // there kept its list of ints a vector, and was refused for one.
+            level_trees(
+                &l.filter,
+                &l.aggregate,
+                &l.group,
+                &l.having,
+                &l.order,
+                &mut |e| expr_needs(of, lk, e, out),
+            );
         }
         level = l.next.as_deref();
     }
