@@ -7,6 +7,7 @@
 //! the fold under test -- in a plain text field, row for row.
 
 use fennec_core::case::{cmp_folded, cmp_to_folded, eq_folded, fold, CaseFold};
+use fennec_core::collate::{Collation, TextOrder};
 
 /// Python's fold of every code point it changes.
 fn python() -> std::collections::HashMap<u32, String> {
@@ -957,6 +958,228 @@ fn the_fold_survives_an_image_and_a_reopen() {
     }
     let schema = back.collection("nc").unwrap().schema.clone();
     assert!(schema.fields.iter().filter(|f| f.nocase).count() == 4);
+}
+
+/// A side of a comparison and the order its texts have: a `nocase` field's
+/// folds, a collated one's sorts, and one that is both does each by its
+/// language; what is worked out of a field has the field's.
+fn sides() -> [(&'static str, TextOrder); 10] {
+    let order = |coll, fold| TextOrder { coll, fold };
+    let (tr, folds) = (Some(Collation::Turkish), Some(CaseFold::Unicode));
+    [
+        ("st", order(None, folds)),
+        ("city", order(tr, None)),
+        ("both", order(tr, Some(CaseFold::Turkish))),
+        ("plain", TextOrder::BYTES),
+        ("coalesce(st, '')", order(None, folds)),
+        ("coalesce(city, st)", order(tr, folds)),
+        ("coalesce(st, city)", order(tr, folds)),
+        ("greatest(city, 'A')", order(tr, None)),
+        ("case when n > 5 then plain else st end", order(None, folds)),
+        ("lower(st)", TextOrder::BYTES),
+    ]
+}
+
+/// `t` with each field it reads as `f` writes it.
+fn fields(t: &str, f: impl Fn(&str) -> String) -> String {
+    let mut out = String::new();
+    for (i, part) in t.split('\'').enumerate() {
+        if i % 2 == 1 {
+            out.push_str(&format!("'{part}'"));
+            continue;
+        }
+        let mut word = String::new();
+        for c in part.chars().chain([' ']) {
+            if c.is_ascii_alphanumeric() {
+                word.push(c);
+                continue;
+            }
+            match ["st", "city", "both", "plain", "n"].contains(&word.as_str()) {
+                true => out.push_str(&f(&word)),
+                false => out.push_str(&word),
+            }
+            word.clear();
+            out.push(c);
+        }
+        out.pop();
+    }
+    out
+}
+
+/// Two sides compare by an order made of both: the fold of whichever has
+/// one, the collation of whichever has one, the first's where both do. So `=`
+/// answers the same both ways round, over a `nocase` field beside one with a
+/// collation alone too, whose bytes decided where it stood first: `where
+/// status = city` found a row `where city = status` did not. Asked of every
+/// pair of sides, each way round, in every place one is worked out.
+#[test]
+fn two_sides_compare_by_the_fold_and_the_collation_either_has() {
+    let mut db = Database::new();
+    for sql in [
+        "create collection u (name text)",
+        "create collection o (st text nocase, city text collate tr, both text collate tr nocase, \
+         plain text, n int, u int @hash, hit bool)",
+        "create collection src (st text nocase, city text collate tr, \
+         both text collate tr nocase, plain text, n int, r int)",
+        "create collection seen (r int, t int)",
+        "insert u [{name: 'x'}, {name: 'y'}]",
+    ] {
+        exec(&mut db, sql, &[]).unwrap();
+    }
+    let words = [
+        "Paid", "paid", "PAID", "Çağan", "çağan", "Dal", "dal", "zar", "ILIK", "ılık", "ilik",
+        "İnce", "ince",
+    ];
+    let mut rng = Rng(0x2D35_8DCC_AA6C_78A5);
+    for n in 0..32i64 {
+        let mut row = vec![Value::Int(n % 11), Value::Int(1 + n % 2)];
+        for _ in 0..4 {
+            row.push(match rng.below(12) {
+                0 => Value::Null,
+                _ => Value::Text(words[rng.below(words.len())].into()),
+            });
+        }
+        let put = "insert o {n: $1, u: $2, st: $3, city: $4, both: $5, plain: $6}";
+        exec(&mut db, put, &row).unwrap();
+    }
+    let all = rows(
+        &db,
+        "select id, n, st, city, both, plain from o order by id",
+    );
+    // Each side's own value, which is not what is asked here.
+    let sides = sides();
+    let mut held: Vec<Vec<Value>> = Vec::new();
+    for (side, _) in &sides {
+        let of = rows(&db, &format!("select id, {side} as v from o order by id"));
+        held.push(of.into_iter().map(|mut r| r.pop().unwrap()).collect());
+    }
+    let passes = |op: &str, a: &Value, b: &Value, by: TextOrder| match (a, b) {
+        (Value::Text(x), Value::Text(y)) => match (op, by.compare(x, y)) {
+            ("=" | "<=" | ">=" | "in" | "like", o) if o.is_eq() => true,
+            ("!=", o) => o.is_ne(),
+            ("<" | "<=", o) => o.is_lt(),
+            (">" | ">=", o) => o.is_gt(),
+            _ => false,
+        },
+        (Value::Null, Value::Null) => ["=", "in"].contains(&op),
+        _ => op == "!=",
+    };
+    let trues = |rs: Vec<Vec<Value>>| -> Vec<Value> {
+        let holds = |v: &Value| matches!(v, Value::Bool(true)) || *v == Value::Int(1);
+        let kept = rs.into_iter().filter(|r| holds(&r[1]));
+        kept.map(|mut r| r.swap_remove(0)).collect()
+    };
+    let mut asked = 0;
+    let mut bodies = Vec::new();
+    for (i, (a, x)) in sides.iter().enumerate() {
+        for (j, (b, y)) in sides.iter().enumerate() {
+            let by = TextOrder {
+                coll: x.coll.or(y.coll),
+                fold: x.fold.or(y.fold),
+            };
+            for (k, op) in ["=", "!=", "<", "<=", ">", ">=", "in", "like"]
+                .into_iter()
+                .enumerate()
+            {
+                let t = match op {
+                    "in" => format!("{a} in ('qq', {b})"),
+                    "like" => format!("({a} is not null and {b} is not null and {a} like {b})"),
+                    op => format!("{a} {op} {b}"),
+                };
+                let want: Vec<Value> = (0..all.len())
+                    .filter(|&r| passes(op, &held[i][r], &held[j][r], by))
+                    .map(|r| all[r][0].clone())
+                    .collect();
+                let place = |n: usize| -> String {
+                    let joined = fields(&t, |f| format!("o.{f}"));
+                    let largest = fields(&t, |f| format!("max({f})"));
+                    match n {
+                        0 => format!("select id, true as t from o where {t} order by id"),
+                        1 => format!("select id, {t} as t from o order by id"),
+                        2 => format!("select id, count(*) filter (where {t}) as t from o group by id order by id"),
+                        3 => format!("select id, sum(case when {t} then 1 else 0 end) as t from o group by id order by id"),
+                        4 => format!("select id, count(*) as t, st, city, both, plain, n from o group by id, st, city, both, plain, n having {t} order by id"),
+                        5 => format!("select id, count(*) as t from o group by id having {largest} order by id"),
+                        6 => format!("select id, {largest} as t from o group by id order by id"),
+                        7 => format!("select id, {t} as t, count(*) as c from o group by id, t order by id"),
+                        8 => format!("select o.id, {joined} as t from u join o on o.u = u.id order by o.id"),
+                        9 => format!("select id, true as t from o where id in (select id from o where {t}) order by id"),
+                        10 => format!("select id, true as t from o where id in (select max(id) from o group by id having max(case when {t} then 1 else 0 end) = 1) order by id"),
+                        _ => format!("select id, true as t from o where not (not {t}) order by id"),
+                    }
+                };
+                // Every place for `=`, three of them for the rest.
+                let places: Vec<usize> = match op {
+                    "=" => (0..12).collect(),
+                    _ => vec![0, 1 + (i + j + k) % 11, 1 + (i * 3 + j + k * 5) % 11],
+                };
+                for n in places {
+                    let sql = place(n);
+                    assert_eq!(trues(rows(&db, &sql)), want, "{sql}");
+                    asked += 1;
+                }
+                if !["=", "<", "in"].contains(&op) {
+                    continue;
+                }
+                // An `order`'s key, and what a `set` writes.
+                if !want.is_empty() {
+                    let sql = format!(
+                        "select id, true as t from o order by case when {t} then 0 else 1 end, id \
+                         limit {}",
+                        want.len()
+                    );
+                    assert_eq!(trues(rows(&db, &sql)), want, "{sql}");
+                }
+                exec(&mut db, &format!("set o {{hit: {t}}}"), &[]).unwrap();
+                let hit = rows(&db, "select id, hit from o order by id");
+                assert_eq!(trues(hit), want, "set o {{hit: {t}}}");
+                asked += 2;
+                bodies.push((fields(&t, |f| format!("new.{f}")), want));
+            }
+        }
+    }
+    assert_eq!(asked, 100 * (12 + 7 * 3 + 3 * 2));
+    // In a statement bound to writes, whose condition reads the row and whose
+    // body is handed its values.
+    #[cfg(feature = "statements")]
+    {
+        fennec_ql::install();
+        let names = ["r", "n", "st", "city", "both", "plain"];
+        let row = |r: &Vec<Value>| {
+            let of = names.iter().map(|n| n.to_string()).zip(r.iter().cloned());
+            Value::object(of.collect()).unwrap()
+        };
+        let every = Value::List(all.iter().map(row).collect());
+        let seen = |db: &mut Database, def: &str| {
+            for sql in ["del seen", &format!("create or replace statement w {def}")] {
+                exec(db, sql, &[]).unwrap_or_else(|e| panic!("{sql}: {e}"));
+            }
+            exec(db, "insert src $1", std::slice::from_ref(&every)).unwrap();
+            rows(db, "select t, r from seen order by t, r")
+        };
+        for some in bodies.chunks(10) {
+            let docs = some.iter().enumerate().map(|(k, (t, _))| {
+                format!("{{r: new.r, t: case when {t} then {k} else 0 - 1 end}}")
+            });
+            let docs: Vec<String> = docs.collect();
+            let def = format!(
+                "after insert src scans as insert seen [{}]",
+                docs.join(", ")
+            );
+            let got = seen(&mut db, &def);
+            for (k, (t, want)) in some.iter().enumerate() {
+                let of = got.iter().filter(|r| r[0] == Value::Int(k as i64));
+                let of: Vec<Value> = of.map(|r| r[1].clone()).collect();
+                assert_eq!(of, *want, "in a body: {t}");
+            }
+        }
+        for (t, want) in bodies.iter().step_by(3) {
+            let def = format!("after insert src where {t} scans as insert seen {{r: new.r, t: 0}}");
+            let got = seen(&mut db, &def);
+            let of: Vec<Value> = got.into_iter().map(|mut r| r.swap_remove(1)).collect();
+            assert_eq!(of, *want, "a binding's condition: {t}");
+        }
+    }
 }
 
 /// The rows of `sql`, each its values.

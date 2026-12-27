@@ -2365,14 +2365,10 @@ fn order_of(row: &dyn RowAccess, e: &Expr) -> TextOrder {
     }
 }
 
-/// The order `a` and `b`, the two sides of a comparison, compare by: that of
-/// the first that has one of its own.
+/// The order `a` and `b`, the two sides of a comparison, compare by.
 #[inline(never)]
 fn between(row: &dyn RowAccess, a: &Expr, b: &Expr) -> TextOrder {
-    match order_of(row, a) {
-        o if o.is_bytes() => order_of(row, b),
-        o => o,
-    }
+    order_of(row, a).or(order_of(row, b))
 }
 
 /// `l op r` as a filter takes it: a null equal only to a null and ordered

@@ -618,9 +618,10 @@ get users select name order name asc limit 20   -- in Turkish order, case aside
     one, <code>lower(email)</code> as <code>email || ''</code>, so
     <code>email || '' = 'Ada@x.com'</code> asks for the text as it was
     written.</li>
-  <li><b>Beside another field</b>, the first of the two that is
-    <code>nocase</code> decides, so it folds a plain one it is compared
-    with. In a bound statement's body <code>new.email</code> beside
+  <li><b>Beside another field</b> either being <code>nocase</code> folds
+    both; of two that fold or sort by other rules the first decides. A
+    <code>lookup</code> and a join match by the field they look up, as its
+    index finds it. In a bound statement's body <code>new.email</code> beside
     a field of the rows a statement reads is compared as that field is,
     whatever is made of either: <code>contact = coalesce(new.email,
     '')</code> goes by <code>contact</code>.</li>

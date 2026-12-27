@@ -234,14 +234,17 @@ impl TextOrder {
         self.coll.is_none() && self.fold.is_none()
     }
 
-    /// This order, or `other` where it is the bytes': what two sides of a
-    /// comparison compare by, and what a value picked among several does --
-    /// the first that has an order of its own.
+    /// This order and `other` put together, part by part: the fold of
+    /// whichever has one, the collation of whichever has one, this one's
+    /// where both do. What two sides of a comparison compare by, and what a
+    /// value picked among several does. The first with either part decided
+    /// alone before, and `city = status`, a field collated beside a `nocase`
+    /// one, went by the bytes where `status = city` folded.
     #[inline]
     pub fn or(self, other: TextOrder) -> TextOrder {
-        match self.is_bytes() {
-            true => other,
-            false => self,
+        TextOrder {
+            coll: self.coll.or(other.coll),
+            fold: self.fold.or(other.fold),
         }
     }
 

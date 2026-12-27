@@ -129,15 +129,27 @@ side of a comparison that has one under it: `Expr::By(e, order)`, a node no
 parser makes, so no text, no stored definition and no digest holds one, and
 it stands only in the copy a binder makes for one query. An order goes with
 a value nothing changed: through `coalesce`, `case`, `greatest` and `least`,
-which answer one of the values they are given (`answers`), the first that has
-an order deciding, as the first side of a comparison does. So
-`coalesce(email, '') = 'ada@x.com'` folds, which went by the bytes in a
-`where` too, and so do its groups, its distinct values and its order; a
-`greatest` chooses by the fold; and `'ada@x.com' in (email, alt)` is an `=`
-with each item, by that item's own. `lower(..)`, `+` and any other function
-make a text of their own and have none, as PostgreSQL's `citext` has it: its
-`||` and its `lower` answer `text`. That is how the bytes are asked for,
-`email || '' = 'Ada@x.com'`.
+which answer one of the values they are given (`answers`), as the order two
+of those would compare by. So `coalesce(email, '') = 'ada@x.com'` folds, which
+went by the bytes in a `where` too, and so do its groups, its distinct values
+and its order; a `greatest` chooses by the fold; and `'ada@x.com' in (email,
+alt)` is an `=` with each item, by the fold of that one. `lower(..)`, `+` and
+any other function make a text of their own and have none, as PostgreSQL's
+`citext` has it: its `||` and its `lower` answer `text`. That is how the bytes
+are asked for, `email || '' = 'Ada@x.com'`.
+
+**Two values compare by an order made of both, part by part**
+(`TextOrder::or`, asked by `query::paired`): the fold of whichever has one, the
+collation of whichever has one, the first's where both do. The first side with
+either decided alone before, in a `where` too, so `city = status`, `city`
+collated and `status` `nocase`, compared the bytes where `status = city`
+folded, and `coalesce(city, status)` where `coalesce(status, city)` did.
+`tests/nocase.rs` asks every ordered pair of ten sides -- a plain field, a
+`nocase`, a collated and one that is both, and six values made of them --
+under eight comparisons, `=` in every place, and in a bound statement's
+condition and body, for the answer that order gives whichever stands first.
+What is found by an index is left as it was: a `lookup` and a JOIN match by
+the field looked up, whose keys hold its folds or its bytes.
 
 Who binds: `Reader::lift` (the lists, the arguments, the keys, an `order`'s
 expressions), `Folding` (`having`, and a column worked out of keys and

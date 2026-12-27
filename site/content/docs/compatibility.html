@@ -220,7 +220,10 @@ as a break:</p>
     'paid')</code> counted fewer rows than the same <code>where</code> found;
     and <code>coalesce(status, '') = 'paid'</code> and <code>$1 in (get bans
     select email)</code>, or a rule's claim there, went by the bytes
-    everywhere. A named statement answers so too, whenever it was defined. To
+    everywhere. So did <code>city = status</code>, a collated field beside a
+    <code>nocase</code> one, where <code>status = city</code> folded: either
+    folds both now. A named statement answers so too, whenever it was
+    defined. To
     compare the text as it was written, <code>status || '' = 'Paid'</code>
     (<a href="fennecql-schema.html#nocase">Case-insensitive text</a>).</li>
   <li><b>A row being made has no <code>id</code> to read.</b> <code>insert
