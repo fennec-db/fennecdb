@@ -650,9 +650,8 @@ struct Longest {
 #[cfg(feature = "text")]
 impl Longest {
     fn of(lengths: &DocMap) -> Longest {
-        let mut it = Longest::default();
-        lengths.each(&mut |n| it.add(n));
-        it
+        let (terms, docs) = lengths.greatest();
+        Longest { terms, docs }
     }
 
     /// One document of `n` terms more.
@@ -1942,7 +1941,7 @@ fn union(lists: &[Postings]) -> List {
 #[cfg(feature = "text")]
 fn merged(a: Postings, b: Postings) -> List {
     let mut out = List::with_capacity(a.len() + b.len());
-    let (mut i, mut j) = (0, 0);
+    let (mut i, mut j, mut most) = (0, 0, 0);
     loop {
         let (doc, tf) = match (a.docs.get(i), b.docs.get(j)) {
             (Some(&x), Some(&y)) if x == y => {
@@ -1966,8 +1965,9 @@ fn merged(a: Postings, b: Postings) -> List {
         };
         out.docs.push(doc);
         out.tfs.push(tf);
-        out.raise(tf);
+        most = most.max(tf);
     }
+    out.raise(most);
     out
 }
 
