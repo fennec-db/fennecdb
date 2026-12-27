@@ -130,9 +130,13 @@ or another field never of its kind -- under `=`, `!=`, an order, `in`, `has`,
 through by the text, the types declared and the kinds handed over), of the
 statement as sent and once a token's rules let it through, never by the engine's
 entries, which the rules' own literals pass. Beside another in an `or`, with no
-`not` above, one that finds nothing stays an answer. A new way in owes its
-line, a function its row in `ANSWERS`, a new comparison its arm in
-`Asked::may`, a change of a type its `Retyped`.
+`not` above, one that finds nothing stays an answer. A side made of the
+statement's own values is worked out first and what it leaves is asked
+(`Asked::both`), so a definition is refused only where each call of it is. The
+same walk refuses over no rows what any row would: a name a `where` compares
+that no field has, a function nobody knows, `expired()` with no `@ttl`. A new
+way in owes its line, a function its row in `ANSWERS`, a new comparison its arm
+in `Asked::may`, a change of a type its `Retyped`.
 
 **[The shell runs a statement once nothing after it can go on with
 it](../../docs/design/fennecql.md#the-shell)** (`fennec_ql::reading`). A new

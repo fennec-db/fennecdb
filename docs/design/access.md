@@ -613,8 +613,9 @@ the statement's matching few, the rule now asked of every row -- 3.74 ->
 3.68 -> 4.90 for a page of 20 (two runs in turns, load under 2; a third
 over 2 left out). Asking a caller's plain comparison before the rule, as
 PostgreSQL asks a `LEAKPROOF` operator, would take it back, but a
-comparison naming a field the collection lacks, or a parameter not sent,
-fails at the first row it reaches (indexes.md, *Bound filters*), which
+comparison that fails for what a row holds, a `like` over a json number or a
+division by a field's zero, does at the first it reaches (indexes.md, *Bound
+filters*), which
 tells whether a hidden row got there; the rewrite holds no schema to tell
 those apart (`scoped()`), so it writes the rules first, and the engine,
 which binds with the schema, took the cost back (*The engine keeps the

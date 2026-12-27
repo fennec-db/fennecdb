@@ -107,6 +107,7 @@ del docs where a != $1          -- "5", as a form sends it, over an int `a`: eve
 get events where at = 'soon'    -- `soon` names no time: `at` is compared with an ISO time,
                                 -- `2026-12-25T07:00:00Z`, or epoch milliseconds
 get docs where tags = 'a'       -- tags [text]: `tags has 'a'` looks into the list
+get events where $1 = '' or at &gt;= $1   -- a filter left out: "" is every row, "2026-01-01" those from then on
 </pre>
 
 <p>Hand the value over as the field holds it: <code>5</code>, not
@@ -115,28 +116,48 @@ get docs where tags = 'a'       -- tags [text]: `tags has 'a'` looks into the li
 <ul>
   <li><b>What is asked</b> is <code>=</code>, <code>!=</code>,
     <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>,
-    <code>&gt;=</code> and <code>between</code>, each value an
-    <code>in</code> or a <code>not in</code> lists, and <code>has</code>,
-    <code>~</code> and <code>like</code> over a field that is no list or no
-    text. A vector and a point are asked their lengths too, and a list its
-    items' kind.</li>
+    <code>&gt;=</code> and <code>between</code>, <code>in</code> and
+    <code>not in</code>, and <code>has</code>, <code>~</code> and
+    <code>like</code> over a field that is no list or no text. A vector and a
+    point are asked their lengths too, and a list its items' kind.</li>
+  <li><b>A list</b> is the <code>or</code> of its values: <code>a in (5,
+    '5')</code> finds what <code>5</code> does, and is refused where none of
+    them can be met. Under <code>not in</code> each is asked, for one of
+    another kind keeps no row out.</li>
   <li><b>What is worked out of a row</b> is of the kind it comes to:
     <code>a * 2</code>, <code>len(t)</code> and <code>count(*)</code> are
     numbers, <code>at + 1000</code> and <code>bucket(at, 1d)</code> times,
     <code>t + 'x'</code> a text, <code>coalesce(a, 0)</code> what its values
     are. Two fields are asked as a field and a value are, those a
-    <code>lookup</code> and a <code>JOIN</code> join on among them.</li>
+    <code>lookup</code> and a <code>JOIN</code> join on among them, and the
+    one an <code>in (get …)</code> answers: <code>del docs where not id in
+    (get old select title)</code> would take every row.</li>
   <li><b>Beside another in an <code>or</code></b> a value of another kind
     finds nothing, and the other side goes on: <code>where n = $1 or name =
     $1</code>, one box searching two fields, takes any value, each field
     those of its kind, and <code>n in $1 or name in $1</code> a list of both.
     Not under a <code>not</code>, where what finds nothing takes every row,
     nor by <code>!=</code> or an order, which would let every row by.</li>
+  <li><b>A filter a caller may leave out</b> is written as it is meant,
+    <code>where $1 = '' or at &gt;= $1</code>. A side of an <code>or</code>
+    or an <code>and</code>, or a <code>case</code>'s condition, made of the
+    statement's own values is worked out first, and only what it leaves is
+    asked: <code>"soon"</code> there is refused still. In a <a
+    href="fennecql.html#named-statements">named statement</a> it is
+    <code>$from = '' or at &gt;= $from</code>, over a <code>$from text =
+    ''</code>.</li>
   <li><b>What may be of its kind stays an answer</b>: a <code>null</code>
     (<a href="fennecql.html#null-equals">what <code>=</code> finds beside
     one</a>), a path into a json field, an int and a float, a time and a
-    number, and what an <code>in (get …)</code> answers.</li>
+    number.</li>
 </ul>
+
+<p>What any row would refuse, whatever it holds, is refused over none too: a
+field the collection does not have, where a <code>where</code> compares it
+(<code>404</code>), a function there is none of, and <code>expired()</code>
+where no field is <code>@ttl</code> (<code>400</code>). <code>like</code>
+over a json field is asked row by row, since one may hold a text: the first
+row that holds another kind refuses it.</p>
 
 <p>Run in <a href="shell.html#quickstart">the shell</a>, answers and all; the timings are from one run.</p>
 
