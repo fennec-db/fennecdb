@@ -2325,10 +2325,11 @@ single-row writes after the image (the median of nine, over node:sqlite).
 
 *Which 507* a program tells by one name. `data` and the keys' shares are `quota:
 "bytes"`, in the body and in `Fennec-Quota`, as a tenant's quota is; the module's
-memory is a 507 with neither, as a server's is past `--max-memory`. None was made
-up for it: the name of a quota is for good ([compatibility.md](compatibility.md)),
-and a server has none to go by. `object.test.js` brings each about, the shares of
-the keys among them.
+memory is a 507 with neither, as a server's is past `--max-memory`, and without
+the kind a `/batch` says before other words (`stopped_as`): `quota: the module's
+memory ..` named one where there is none. No name was made up for it: a quota's is
+for good ([compatibility.md](compatibility.md)), and a server has none to go by.
+`object.test.js` brings each about, the shares of the keys among them.
 
 *How it is held.* `object.test.js` runs the class in Node over a stand-in for
 the runtime (`actors.js`): instances, an output gate, a reset that keeps what

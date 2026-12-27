@@ -544,7 +544,7 @@ test("a 507 names its quota where a limit refused it, and none where the module'
   });
 
   // The memory, which no quota is: 24 MiB of it, and nothing else said.
-  const memory = /the module's memory/;
+  const memory = /^the module's memory, \d+ MiB, has no room for /;
   await over(class extends FennecObject { static limits = { memory: 24 << 20, data: undefined, body: undefined }; }, async ({ actor, post, rows, begun }) => {
     await begun('create collection t (a int, s text)');
     for (const n of [1_000_000, 100_000]) {
@@ -555,7 +555,7 @@ test("a 507 names its quota where a limit refused it, and none where the module'
     full(await post('/batch', lines({ query: 'get t count' }, row(1_000_000))), undefined, memory);
     full(await post('/query', row(1_000_000), { 'idempotency-key': 'k' }), undefined, memory);
     full(await post('/query', row(12_000_000)), undefined, /^the module's memory has no room for the request: /);
-    full(await post('/batch', lines(...Array(6).fill({ query: 'get t' }))), undefined, /ask for less of it$/);
+    full(await post('/batch', lines(...Array(6).fill({ query: 'get t' }))), undefined, /^the module's memory, \d+ MiB, .*: ask for less of it$/);
     full(await post('/_schema/apply', collections(12_000)), undefined, memory);
     assert.equal((await rows('get t select a limit 1')).length, 1, 'less of it is read');
     // The room of the rows deleted is back once the object opened again.
