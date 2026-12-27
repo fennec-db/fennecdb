@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-fennec-core's text index's words -- the tokenizer's fold and the table of words -- for code in `crates/fennec-core/src/text/`, which binds `text.rs`'s tokenizer and its reading of a query (`text::grams`, `indexed_terms`, `read_words`, `loose_read`) too. The rest of fennec-core's rules, *Text*'s among them, are in [its CLAUDE.md](../../CLAUDE.md), the rules every change meets in the root's [CLAUDE.md](../../../../CLAUDE.md).
+fennec-core's text index's words -- the tokenizer's fold, the table of words and its sorted copy -- for code in `crates/fennec-core/src/text/`, which binds `text.rs`'s tokenizer and its reading of a query (`text::grams`, `indexed_terms`, `read_words`, `loose_read`) and `fuzzy.rs` too. The rest of fennec-core's rules, *Text*'s among them, are in [its CLAUDE.md](../../CLAUDE.md), the rules every change meets in the root's [CLAUDE.md](../../../../CLAUDE.md).
 
 ## Invariants
 
@@ -31,3 +31,10 @@ counts each list's allocation past its bytes (`ALLOC`). In a Durable Object's mo
 a word or a document's length its memory has no room for is left out and its write
 refused (`Terms::missed`), and a query's words read loosely are asked for as they
 come (`loose_read`, `maps::Places`).
+
+**[`fuzzy` and `prefix` walk a sorted copy of the
+words.](../../../../docs/design/text.md#fuzzy-and-prefix)** Every write keeps it up
+once built, never in the file, no chunk of it empty -- through its last word
+out and the next in (`Dictionary::sound`) -- and a panic's put-back lets it
+go (`forget_words`); a word reaching more than `MAX_EXPANSIONS` (10 000)
+words is refused, never cut.

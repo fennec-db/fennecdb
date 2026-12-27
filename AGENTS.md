@@ -302,9 +302,9 @@ Covers `crates/fennec-core/`; the browser module's rules bind `crates/fennec-was
 - `collate und` and `collate tr` are ICU's orders.
 - `nocase` text compares by its case fold wherever it compares.
 - `match` prunes with MaxScore.
+- One `ln` on every target.
 - Beside `order`, `count` or an aggregate, `match` is a filter: the rows its ranking scores above zero.
 - The text index is derived and never persisted.
-- `fuzzy` and `prefix` walk a sorted copy of the words.
 - `rerank` deliberately uses no index.
 - `fuse` adds ranks, not scores.
 - `highlight()` re-reads the text; `facet` counts beside the rows.
@@ -348,11 +348,12 @@ Covers `crates/fennec-core/src/fs.rs` and `src/fs/` but `fs/release.rs` (the eng
 
 ### `crates/fennec-core/src/text/CLAUDE.md`
 
-Covers `crates/fennec-core/src/text/`; its rules bind `text.rs`'s tokenizer and its reading of a query too.
+Covers `crates/fennec-core/src/text/`; its rules bind `text.rs` and `fuzzy.rs` too.
 
 *Text*
 - `@text` matches whole words unless told otherwise.
 - A text index's words are a table of their own (`text/terms.rs`).
+- `fuzzy` and `prefix` walk a sorted copy of the words.
 
 ### `crates/fennec-ql/CLAUDE.md`
 

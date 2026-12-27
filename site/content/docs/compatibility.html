@@ -368,6 +368,14 @@ as a break:</p>
     or a node's, its log saying the writes were synced. Now the last line says
     they are not on disk, and the code is a failure's
     (<a href="server.html#exit-codes">Exit codes</a>).</li>
+  <li><b>A <code>match</code>'s <code>_score</code> is one number on every
+    platform.</b> Up to 1.0.0-rc.1 its last digit was the operating
+    system's: a server on Linux or macOS gave a row another one than a page
+    did, and could put two rows that tie but for it in the other order. Now
+    every build gives the page's, so a server's <code>_score</code> may move
+    in its last digit: compare one you stored with some room
+    (<a href="fennecql-search.html#the-text-clause">The text
+    clause</a>).</li>
   <li><b>A policy holds what it says, or stops the start.</b> A claim
     inside a text (<code>owner = "$jwt.sub"</code>),
     <code>read,read(title)</code>, <code>ledger,docs append-only</code>,

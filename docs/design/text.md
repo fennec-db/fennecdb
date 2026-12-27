@@ -1,6 +1,6 @@
 # Text
 
-The long form of the invariants [crates/fennec-core/CLAUDE.md](../../crates/fennec-core/CLAUDE.md) lists under *Text*: collations, `nocase`, `match` and `match` as a filter, the text index, `fuzzy` and `prefix`, `rerank`, `fuse`, `highlight()` and facets. The tokenizer's and the term table's rules moved word for word to [crates/fennec-core/src/text/CLAUDE.md](../../crates/fennec-core/src/text/CLAUDE.md), beside `text/fold.rs` and `text/terms.rs`, to make room in fennec-core's for the order a filter's terms are tested in (indexes.md, *Bound filters*). Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
+The long form of the invariants [crates/fennec-core/CLAUDE.md](../../crates/fennec-core/CLAUDE.md) lists under *Text*: collations, `nocase`, `match`, its one logarithm and `match` as a filter, the text index, `fuzzy` and `prefix`, `rerank`, `fuse`, `highlight()` and facets. The tokenizer's and the term table's rules moved word for word to [crates/fennec-core/src/text/CLAUDE.md](../../crates/fennec-core/src/text/CLAUDE.md), beside `text/fold.rs` and `text/terms.rs`, to make room in fennec-core's for the order a filter's terms are tested in (indexes.md, *Bound filters*), and the rule of the sorted words `fuzzy` and `prefix` walk after them, for the one logarithm's (below). Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
 
 ## Collations
 
@@ -123,6 +123,87 @@ reads, not its lists' lengths
 ([quotas.md](quotas.md#a-match-is-charged-what-it-reads)): the loop is made
 twice natively, one of them told nothing, and the answers are the same to
 the bit (`a_budget_changes_no_answer_and_refuses_what_is_past_it`).
+
+## One ln on every target
+
+**A word's idf and a graph's levels are `num::ln`'s, the same bits on every
+target, never the platform's `ln`.** `idf` is
+`ln(1 + (n - df + 0.5) / (df + 0.5))`, and by `f32::ln` that was the `logf`
+the binary was linked with, each of which rounds the last bit its own way. It
+was the one step of a score that did: the rest is additions, multiplications
+and divisions, which IEEE 754 rounds one way. Each was asked for the logarithm
+of all 2^30 `f32`s from 1 up:
+
+| | Its `logf` | Other bits than the module's | Below 2^33 | Off by at most |
+| --- | --- | --- | --- | --- |
+| The browser module and a Durable Object's (wasm32, rustc 1.100.0) | FreeBSD's `e_logf.c`, in Rust's `compiler_builtins` | none | none | 0.835 ulp |
+| The published servers (musl 1.2.5, arm64 and x86-64), glibc 2.36 on arm64, 2.39 on x86-64 | Arm's, by a table and in `f64` | 6 784 495 | 1.83% | 0.818 ulp |
+| macOS 26.7.3 on Apple silicon | Apple's | 6 733 292 | 1.81% | 0.560 ulp |
+| macOS 26.7.3's x86-64, under Rosetta | another of Apple's | 6 731 874 | 1.81% | 0.500 ulp |
+
+Two differ by one ulp wherever they do, Linux from macOS too, in 203 799
+values on Apple silicon. None goes down as its number goes up and none is 0
+past 1, so no rarer word ever weighed less than a commoner one, and a `match`
+as a filter found the same rows everywhere. But of every `n` to 4 096 and `df`
+to `n`, 7.9% of the pairs weighed another number in the module than on Linux.
+
+*What it decided.* The order of rows that tie but for rounding, as a `fuzzy`
+match makes them. Of the ten rows `river stones`, `rivers stone`, three each
+of `river other` and `stone other` and two of `stones other`, `match t "river
+stone" fuzzy limit 1` was the first row at 1.0.0-rc.1's published server,
+where the first two score 1.6110361 alike, and the second in the module, where
+it scores 1.6110363. Of 31 552 such questions over small corpora 105 put their
+two rows in another order by the module's logarithm than by Linux's and by
+macOS's. v0.2.0's own fixture set held the difference unremarked: over one
+file its native build and its page answered four statements with the scores
+0.47908095 and 0.47908098 (`ACCEPTED_SCORES`).
+
+*Why the module's bits.* No page and no Durable Object sees a score move, and
+no version of a library or a system decides them, where macOS alone has two
+kinds. They are the shortest too: `f32`s alone and no table, 55 instructions
+on arm64, one of them a divide, and no branch. Arm's, which would have left
+the published servers' scores as they were, is a table of sixteen pairs of
+`f64`s and their arithmetic in every page. The value rounded once would have
+moved everyone's for an ulp that finds no better row. The module holds the one
+logarithm and is 108 bytes smaller (928 665 to 928 557, brotli 319 997 to
+319 576): the platform's had the cases of 0, a subnormal, a negative number, an
+infinity and a `NaN`, none of them a caller's.
+
+*What it costs.* A `match` takes one logarithm a word, six for two words read
+`fuzzy`, none a row.
+
+*A graph's levels.* A node's is the whole part of `-ln(r) / ln(m)`, `r` one of
+2^24 numbers (`random_level`). Of every `m` a schema takes and every `r` near a
+level's edge, the module, Linux and macOS put two nodes on different levels,
+each a level lower in the module: at `m` 47 node 80 985 of an index, counted
+from 0, and at `m` 13 923 node 7 283 031. The default moved nowhere, nor did a
+digest `tests/file_bytes.rs` pins. A graph a file keeps is restored with the
+levels it has; one made anew on Linux or macOS, with either `m` and past that
+node, has it a level lower than 1.0.0-rc.1 gave it.
+
+*What else of a platform's reaches an answer or the file.* Nothing found in
+fennec-core or fennec-ql: `geo.rs` has a `sin`, a `cos` and an `asin` of its
+own for this reason ([indexes.md](indexes.md#geo)), a square root is rounded
+exactly by IEEE 754, `to_radians` and `to_degrees` are one multiplication, and
+the `log2` in `store.rs` reckons the room a compact asks its volume for,
+natively alone, and stays the platform's.
+
+*What it leaves.* A `fuzzy` or a `prefix` match's score follows its index's
+history too: variants are scaled by the longest document and the largest `tf`
+the index has held ([below](#fuzzy-and-prefix)), both only raised, so a replica
+seeded afresh may score one apart from its server. Three rows, one of them
+written over a longer one, gave 1.4056507 where the three alone give 1.7678671;
+a plain `match` gave 0.9808292 over both.
+
+*How it was measured, and is held.* Each target's `f32::ln` was asked for every
+bit pattern from 1.0's up and its answers hashed, the two musl programs built
+by the release's own toolchain, x86-64 run emulated; Windows's, Android's and
+iOS's were not asked. `num::ln` then gave the module's old bits for all of them
+on macOS, on musl, both on arm64 and x86-64, and on wasm32.
+`ln_gives_the_same_bits_on_every_target` pins 44, thirty-one of which Linux's
+or macOS's gives otherwise, `a_word_weighs_the_same_on_every_target` the ten
+rows above, and `integrations/cloudflare/parity.test.js` holds a module's
+scores to a server's byte for byte, where it passed over their last digits.
 
 ## match as a filter
 

@@ -379,6 +379,12 @@ compares.](../../docs/design/text.md#nocase)** Every such place goes through
 add in `f64`; `pruning_never_changes_the_answer` holds it to an
 exhaustive merge.
 
+**[One `ln` on every
+target.](../../docs/design/text.md#one-ln-on-every-target)** A word's idf and
+a graph's levels take `num::ln`, the browser module's bits, never the
+platform's `ln`, whose last bit differs by target, so that a page and its
+server score a row alike; never a `mul_add` in it.
+
 **[Beside `order`, `count` or an aggregate, `match` is a filter: the rows
 its ranking scores above zero.](../../docs/design/text.md#match-as-a-filter)**
 `Select::match_ranks` tells the two apart. The set is `TextIndex::scored`,
@@ -396,13 +402,6 @@ refused.
 
 **[The text index is derived and never
 persisted.](../../docs/design/text.md#text-index-is-derived)**
-
-**[`fuzzy` and `prefix` walk a sorted copy of the
-words.](../../docs/design/text.md#fuzzy-and-prefix)** Every write keeps it up
-once built, never in the file, no chunk of it empty -- through its last word
-out and the next in (`Dictionary::sound`) -- and a panic's put-back lets it
-go (`forget_words`); a word reaching more than `MAX_EXPANSIONS` (10 000)
-words is refused, never cut.
 
 **[`rerank` deliberately uses no index.](../../docs/design/text.md#rerank)** It
 reorders `match`'s candidates by exact distance over stored vectors.
