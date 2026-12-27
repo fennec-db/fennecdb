@@ -104,7 +104,8 @@ pub(super) struct List {
 
 /// Over a list's `max_tf` where a document that held the term as often has
 /// gone since: whether another holds it so often no write asks, which would
-/// read the counts of a word every row holds.
+/// read the counts of a word every row holds. No count comes near the bit: a
+/// text holding a word that often is 4 GB of it.
 const PASSED: u32 = 1 << 31;
 
 impl List {

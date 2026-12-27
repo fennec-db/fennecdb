@@ -630,12 +630,12 @@ pub struct TextIndex {
     /// derived index is ([`crate::fuzzy`]). An index no `match` reads
     /// loosely never makes it.
     words: Lazy<Dictionary>,
-    /// The longest document, below whose score a word's variants are scaled
-    /// (`Reach`): looked for by the first `match` that asks either, kept up
-    /// by the writes from then on, and let go of with the last document as
-    /// long as it, for the next such `match` to look again. Only ever raised,
-    /// it left a row of 5 000 words, written and deleted, dividing every
-    /// variant's score by ten until the index was built again.
+    /// The longest document, below what a word adds to which its variants are
+    /// scaled (`Reach`): looked for by the first `match` that scales by it,
+    /// kept up by the writes from then on, and let go of with the last
+    /// document as long, for the next such `match` to look again. Only ever
+    /// raised, it left a row of 5 000 words, written and deleted, dividing
+    /// every variant's score by ten and more until the index was built again.
     longest: Lazy<Longest>,
 }
 
@@ -644,7 +644,7 @@ pub struct TextIndex {
 #[derive(Default)]
 struct Longest {
     terms: u32,
-    docs: u32,
+    docs: u64,
 }
 
 #[cfg(feature = "text")]
@@ -3850,8 +3850,7 @@ mod tests {
     /// one word dozens of times, among them, written over and deleted --
     /// answers to the bit what one built from the rows as they stand does;
     /// held to some of them (`within`), what one of those alone does. Both
-    /// numbers a word's variants are scaled by were only ever raised: a row
-    /// of 5 000 words deleted since left every variant a tenth of its score.
+    /// numbers a word's variants are scaled by were only ever raised.
     #[test]
     fn a_loose_score_is_the_one_a_fresh_index_gives() {
         let (mut answered, mut held) = (0, 0);

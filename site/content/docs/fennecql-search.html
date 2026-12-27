@@ -213,12 +213,9 @@ word one edit away, or one a prefix begins, counts as the word would; two
 edits away, a quarter as much. Where the index holds the word as typed,
 its variants together are kept below the least it adds to a document, so a
 one-word query ranks every document holding it above every document
-holding only what is near it. That least is reckoned in the longest document
-the index has held since it was built, so a server that wrote over a long one
-weighs its variants lower than a page opened from its file does, until it is
-started again. Measured on BEIR with one typo put into each query, a word one
-edit away was the word meant and two edits away as often another word, which
-the weights follow.</p>
+holding only what is near it. Measured on BEIR with one typo put into each
+query, a word one edit away was the word meant and two edits away as often
+another word, which the weights follow.</p>
 
 <p>The words are found in a sorted copy of the index's words, made the
 first time a <code>match</code> asks for <code>fuzzy</code> or

@@ -202,17 +202,9 @@ exactly by IEEE 754, `to_radians` and `to_degrees` are one multiplication, and
 the `log2` in `store.rs` reckons the room a compact asks its volume for,
 natively alone, and stays the platform's.
 
-*What it leaves.* A `fuzzy` or a `prefix` match follows its index's history
-too, on one target as between two: a held word's variants are scaled by the
-longest document and the largest `tf` the index has held
-([below](#fuzzy-and-prefix)), both only raised, so a page over its server's own
-file, a replica seeded afresh or the server started again may answer other
-scores, another order and, under a `limit`, other rows. A server wrote `stone`
-over a row of thirteen words and took in the rows `stones`, `desert` and
-`desert`: `match t "stone desert" fuzzy limit 2` was its first and its third
-row, `stones` scoring 0.29510882, and the first and the second in the module
-over its file and at the server started again, `stones` scoring 0.9660932. A
-plain `match` gave all three one answer.
+*What it left.* A `fuzzy` or a `prefix` match followed its index's history
+too, on one target as between two; [what a variant is scaled
+by](#what-a-variant-is-scaled-by) is of the rows there are since.
 
 *How it was measured, and is held.* Each target's `f32::ln` was asked for every
 bit pattern from 1.0's up and its answers hashed, the two musl programs built
@@ -768,8 +760,8 @@ typo in each query, the whole weight for one edit took SciFact 0.636 ->
 0.663 where half took it to 0.657, a quarter for two took FiQA 0.213 ->
 0.229 where the whole took it to 0.226). Where the index holds the word as
 typed, its variants together are scaled below the least it adds to a
-document -- once, in the longest document there is (`longest`, only
-raised) -- so a one-word query ranks every document holding it first, and
+document -- once, in the longest document there is (`longest`) -- so a
+one-word query ranks every document holding it first, and
 queries written whole lose nothing (0.662 -> 0.665 and 0.232 -> 0.233;
 unscaled, at half the weight a word one edit away, 0.656 and 0.229). They
 are cursors as any term's, so MaxScore stays rank-safe
@@ -784,6 +776,40 @@ way, `make search-bench`'s 0.056 ms and `make wasm-speed`'s `match` 0.81 ms
 either way. Core, in `text` and no feature of its own -- a search box is no
 domain's extra: the browser module grew 17.1 KB, 6.0 KB brotli, the
 standard library's sort for `&[u8]` (3.7 KB) a merge of its own there.
+
+<a id="what-a-variant-is-scaled-by"></a>**What a variant is scaled by is of
+the rows there are**, or of those a filter selects under `within`: the longest
+document and, of a variant alone at its distance, the greatest count of its list
+(several are a list made for the question, exact as it is). Both were kept as
+bounds, only ever raised, which costs a plain `match` a looser pruning and no
+answer; but a variant's score is made of them. Over four short rows on
+1.0.0-rc.1's server the variants of `harbor` scored 0.1614, 0.1088 and 0.0935,
+and 0.0071, 0.0048 and 0.0041 once a row of 5 000 words, `harbour` forty times
+among them, had been written and deleted, until the index was built again: a
+server before and after a restart, a replica and its primary, a page over its
+server's file ranked the same rows otherwise and, under a `limit`, answered
+other ones. And a scoped token's rows were scaled by rows it may not read, whose
+longest and whose greatest count a caller could work out of its own scores.
+
+- *A write looks for nothing.* It compares: a document leaving a list with as
+  many of the term as its `max_tf` marks that as a bound (`PASSED`, its top
+  bit), one coming with as many or more makes it exact. The longest document is
+  kept with how many are as long, and let go of with the last of them.
+- *Who asks looks, once.* The first loose question that scales by the longest
+  document walks the lengths under its `OnceLock` (`DocMap::each`), whoever asks
+  beside it waiting for that walk; a list's greatest count is looked for up to
+  the first as great as the bound, nearly always at once, and written down
+  (`Terms::exact`). A word no row holds as typed scales nothing and asks neither.
+- *Under `within`* both are read off the rows it names, as BM25's count and mean
+  length are (`counted`): the lengths in one pass more, the counts asked whose
+  they are only where they are above the greatest so far (`most_in`).
+
+`a_loose_score_is_the_one_a_fresh_index_gives` holds an index drawn through
+writes, over and out, to the bit of one built over the rows as they stand, and
+`within` to one over those rows alone; `tests/within.rs` and `tests/fuzzy.rs`
+hold the statements. Rejected: the greatest count looked for by the write that
+takes it away, which reads a list of every row under the write lock, thirty of
+them for one text written over whose words it holds most often.
 
 **A word read loosely holds 255 characters** (`MAX_LOOSE_CHARS`, Lucene's
 and Elasticsearch's longest token), refused past them, never cut, by
