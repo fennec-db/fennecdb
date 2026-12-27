@@ -815,7 +815,8 @@ pub(super) struct Folding<'q> {
     /// shown as the first row to hold it wrote it.
     key_folds: Vec<Option<CaseFold>>,
     folded: bool,
-    /// How each column's texts compare, for `order`.
+    /// How each column's texts compare, for `order`: none, where no key and
+    /// no aggregate of the list has a text order of its own.
     texts: Vec<TextOrder>,
     items: Vec<Item>,
     /// Each item's slot, `count(*)`'s one holding a value that is no null:
@@ -1046,7 +1047,10 @@ impl<'q> Folding<'q> {
             terms,
             key_folds,
             folded,
-            texts: texts.split_off(nk + ni),
+            texts: match ordered {
+                true => texts.split_off(nk + ni),
+                false => Vec::new(),
+            },
             items,
             args,
             outs,
