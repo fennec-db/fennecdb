@@ -1177,7 +1177,9 @@ the `not`s it stands under, not the length of its list. A plain `get`'s
 re-read was grouped by its field whatever the field, and a group is the
 values its key finds equal: a `nocase` field's key is its case fold, so
 `R2` and `r2` were one group, which kept the first row's spelling, where
-`in` compares by the collation of the field on its left. Under `not (room
+`in` compares by the collation of the field on its left -- and a claim
+there by the list's field's
+([text.md](text.md#where-it-is-worked-out)). Under `not (room
 in (get bans select room where user = $jwt.sub))`, `bans.room` `nocase`
 and `messages.room`
 not, 1 003 bans of `R2` beside one of `r2` held out the room `R2` alone,

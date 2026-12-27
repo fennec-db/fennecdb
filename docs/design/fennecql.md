@@ -332,10 +332,10 @@ path for that alone.
 (`NoRow`), which refuses every field's name but answered `id` with 0:
 `insert into m (id, root) values (54, id)`, MySQL's reading of a root folder,
 stored 0, an upsert that offers `root = id` wrote 0 over the row held, and in
-a body bound to writes a bare `id`, the `new.id` it forgot, stored 0 for good
-from 1.0.0 on. Refused as it is read, the parser knowing which values are a
-new row's (`Around::Unmade`), in words that name what to write there, `new.id`
-and `old.id` in a bound body. The engine's row still answers 0: refused there,
+a body bound to writes a bare `id`, the `new.id` it forgot, stored 0 for each
+row. Refused as it is read, the parser knowing which values are a new row's
+(`Around::Unmade`), in words that name what to write there, `new.id` and
+`old.id` in a bound body. The engine's row still answers 0: refused there,
 a definition stored with one would have begun to refuse the writes it is
 bound to. An `else set` and a `do update set` write a row that is there, whose
 `id` they read, and no `call`'s argument reads a field at all.
