@@ -7223,6 +7223,9 @@ fn check_key_types(
 /// `TOLD`: a budget may hold it, which is told what each long value takes. A
 /// row of its own, so that a scan no budget holds asks nothing of what it
 /// reads: asked of each field, an expression over one took 2% more.
+///
+/// How its texts compare is said in what is evaluated over it
+/// ([`Expr::ordered_whole`]), and no field of it asked.
 struct StoreRow<'a, const TOLD: bool> {
     store: &'a Store,
     schema: &'a Schema,
@@ -7243,11 +7246,6 @@ impl<'a, const TOLD: bool> RowAccess for StoreRow<'a, TOLD> {
             true => told_of(self.id, read_source(self.store, self.id, at)),
             false => read_source(self.store, self.id, at),
         }
-    }
-    fn text_order(&self, name: &str) -> TextOrder {
-        self.schema
-            .field(name)
-            .map_or(TextOrder::BYTES, |f| f.text_order())
     }
 }
 
@@ -8219,7 +8217,7 @@ impl Database {
                 Some(&shape)
             }
         };
-        let bound = filter.and_then(|f| f.ordered(&c.schema, &[]));
+        let bound = filter.and_then(|f| f.ordered_whole(&c.schema));
         let filter = bound.as_ref().or(filter);
         changed_rows(
             c,
@@ -19707,7 +19705,7 @@ fn sorts_need<'a>(
 /// What a `get` needs, by its collection's schema: every expression it
 /// holds -- its filter, a disjunctive facet's, `having`, `group`, each item
 /// of its list, each `order` key -- the point of a `near` over a point,
-/// and each `lookup` level's filter by the level's own collection. An
+/// and the same of each `lookup` level by the level's own collection. An
 /// inner `get` is walked where it is met, by its own.
 fn select_needs<'a>(of: &dyn Fn(&str) -> Known<'a>, k: Known<'a>, s: &Select, out: &mut Exactly) {
     if matches!(k, Known::Missing) {
@@ -19738,8 +19736,17 @@ fn select_needs<'a>(of: &dyn Fn(&str) -> Known<'a>, k: Known<'a>, s: &Select, ou
     let mut level = s.lookup.as_ref();
     while let Some(l) = level {
         let lk = of(&l.collection);
-        if let (Some(f), false) = (&l.filter, matches!(lk, Known::Missing)) {
-            expr_needs(of, lk, f, out);
+        if !matches!(lk, Known::Missing) {
+            // Its list, its groups and its order as its filter: an `in $1`
+            // there kept its list of ints a vector, and was refused for one.
+            level_trees(
+                &l.filter,
+                &l.aggregate,
+                &l.group,
+                &l.having,
+                &l.order,
+                &mut |e| expr_needs(of, lk, e, out),
+            );
         }
         level = l.next.as_deref();
     }
@@ -21409,9 +21416,9 @@ enum Test<'q> {
     #[cfg(feature = "statements")]
     Told(Slot, Box<Test<'q>>),
     Eval(&'q Expr),
-    /// [`Test::Eval`] of an expression that works a value out of a `nocase`
-    /// or a collated field and compares it, how its texts compare said in a
-    /// copy of its own ([`Expr::ordered`]).
+    /// [`Test::Eval`] of an expression that reads a `nocase` or a collated
+    /// field, how its texts compare said in a copy of its own
+    /// ([`Expr::ordered_whole`]).
     Bound(Box<Expr>),
 }
 
@@ -21729,7 +21736,7 @@ impl<'q> Filter<'q> {
     ) -> Test<'q> {
         let mut t = Filter::tested(c, e, ctx, used, paths, taking);
         if let Test::Eval(e) = t {
-            if let Some(e) = e.ordered(&c.schema, &[]) {
+            if let Some(e) = e.ordered_whole(&c.schema) {
                 t = Test::Bound(Box::new(e));
             }
         }

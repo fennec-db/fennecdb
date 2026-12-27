@@ -129,15 +129,27 @@ side of a comparison that has one under it: `Expr::By(e, order)`, a node no
 parser makes, so no text, no stored definition and no digest holds one, and
 it stands only in the copy a binder makes for one query. An order goes with
 a value nothing changed: through `coalesce`, `case`, `greatest` and `least`,
-which answer one of the values they are given (`answers`), the first that has
-an order deciding, as the first side of a comparison does. So
-`coalesce(email, '') = 'ada@x.com'` folds, which went by the bytes in a
-`where` too, and so do its groups, its distinct values and its order; a
-`greatest` chooses by the fold; and `'ada@x.com' in (email, alt)` is an `=`
-with each item, by that item's own. `lower(..)`, `+` and any other function
-make a text of their own and have none, as PostgreSQL's `citext` has it: its
-`||` and its `lower` answer `text`. That is how the bytes are asked for,
-`email || '' = 'Ada@x.com'`.
+which answer one of the values they are given (`answers`), as the order two
+of those would compare by. So `coalesce(email, '') = 'ada@x.com'` folds, which
+went by the bytes in a `where` too, and so do its groups, its distinct values
+and its order; a `greatest` chooses by the fold; and `'ada@x.com' in (email,
+alt)` is an `=` with each item, by the fold of that one. `lower(..)`, `+` and
+any other function make a text of their own and have none, as PostgreSQL's
+`citext` has it: its `||` and its `lower` answer `text`. That is how the bytes
+are asked for, `email || '' = 'Ada@x.com'`.
+
+**Two values compare by an order made of both, part by part**
+(`TextOrder::or`, asked by `query::paired`): the fold of whichever has one, the
+collation of whichever has one, the first's where both do. The first side with
+either decided alone before, in a `where` too, so `city = status`, `city`
+collated and `status` `nocase`, compared the bytes where `status = city`
+folded, and `coalesce(city, status)` where `coalesce(status, city)` did.
+`tests/nocase.rs` asks every ordered pair of ten sides -- a plain field, a
+`nocase`, a collated and one that is both, and six values made of them --
+under eight comparisons, `=` in every place, and in a bound statement's
+condition and body, for the answer that order gives whichever stands first.
+What is found by an index is left as it was: a `lookup` and a JOIN match by
+the field looked up, whose keys hold its folds or its bytes.
 
 Who binds: `Reader::lift` (the lists, the arguments, the keys, an `order`'s
 expressions), `Folding` (`having`, and a column worked out of keys and
@@ -146,18 +158,29 @@ aggregates, whose texts compare as the field they were picked from),
 `set`'s values (`Calc::Bound`), the change ring's filter, a binding's
 condition (`Woken::conditions`) and its body (`bound::body_said`, made once a
 statement that wakes it, as its first row runs), a scoped token's rules over
-a written row and an importer's `--where` (`Expr::ordered`, over rows read by
-name). A field a row reads by its name is left as it is, and so is a
-parameter beside one: `where owner = new.owner` in a body goes by the row's
-`owner`, plain or `nocase`, as beside any parameter, and through its index.
+a written row and an importer's `--where` (`Expr::ordered`). A row a
+collection stores is asked for no order: the copy its filter or the change
+ring makes says each field's (`Expr::ordered_whole`). The others, a `set`'s
+row, a condition's, a rule's and an import's, answer for a field standing
+alone on a side by its name, and nothing is copied where each does.
+
+What a body is handed has its field's order beside a constant and beside
+another value handed over, and none beside a value made of a field of the rows
+the statement reads (`query::Said`): `where owner = new.owner` goes by the
+row's `owner`, plain or `nocase`, as beside any parameter, and through its
+index. That held of the bare pair alone at first, so `coalesce(owner, '') =
+new.owner`, `owner = coalesce(new.owner, '')` and `owner in
+(coalesce(new.owner, ''), 'x')` went by `new.owner`'s: one test spelled four
+ways, with two answers. What a `case` asks is no part of what it answers, and
+a value picked from both, `coalesce(owner, new.owner)`, goes by the row's.
 
 The list an inner `get` answers holds values and not the field they are of. A
-constant or a parameter beside it is told that field's order as the list is
-made (`Expr::beside_list`), a rule's claim alike: `$1 in (get bans select
-email)` is an `=` with each `email`, as `$1 in (email, alt)` is with each
-item, and `not ($jwt.email in (get bans select email))` let in who was banned
-in other letters. A field there compares by its own order alone, a plain one
-by its bytes, which is what its index finds it by.
+constant, a parameter or what a body is handed is told that field's order as
+the list is made (`Expr::beside_list`), a rule's claim alike: `$1 in (get
+bans select email)` is an `=` with each `email`, as `$1 in (email, alt)` is
+with each item, and `not ($jwt.email in (get bans select email))` let in who
+was banned in other letters. A field there compares by its own order alone, a
+plain one by its bytes, which is what its index finds it by.
 
 A collection no field of which is `nocase` or collated is asked that once a
 query and nothing more: `Reader::ordered` and `Schema::orders_texts` stand
@@ -170,6 +193,16 @@ evaluated arms and a register more for them; 1.2% for a `coalesce`, whose call
 left `eval` for a second caller; 0.4% for an aggregate's `filter`, each
 comparison asking both its sides -- so what reads a said order stands out of
 line, and a comparison asks a side that can have one.
+
+A comparison of two of its texts, `s = name`, took 0.6% more while a stored
+row was asked for both sides' orders, each looked up by its name at every
+row, where the build before asked for one; it is asked for neither, and the
+comparison takes 6% less than in the build before (counted over an allocator
+whose own cost does not move, which is 2% of an aggregate either way). Said
+in the row instead, as its type or as a field of it, that its collection has
+none, the filter's test took 0.7% more for an int beside a constant, which
+asks nothing.
+
 `tests/nocase.rs` holds a thousand statements -- twelve comparisons of eight
 texts worked out of a `nocase` field in ten places, and thirteen forms over
 the texts themselves -- to the same statements over the folds in a plain

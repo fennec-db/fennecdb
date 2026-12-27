@@ -423,7 +423,7 @@ const ITEM_QUERY: &str = "another collection's row beside each row is a join, `f
 /// or the one collection the token at a place names -- kept as the place,
 /// since a copy of the name for every statement took a read by id's parse
 /// 768 -> 831 ns. No row at all where the values of one being made are read
-/// ([`Parser::put`]), whose `id` no name reads ([`Parser::unmade`]).
+/// ([`Parser::put`]), no field of which a name reads ([`Parser::unmade`]).
 enum Around {
     Tables(Vec<Table>),
     At(usize),
@@ -3691,36 +3691,50 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `id`, just stepped past, in a value of a row an `insert` or a `put`
-    /// makes: refused, as the row has none until it is written. It was 0,
-    /// stored with no word -- `insert into folders (id, root) values (54,
-    /// id)`, meant as MySQL reads it, and in a bound statement's body the
-    /// `new.id` it forgot to write -- where every other field's name there
-    /// is refused as the value is worked out. A stored definition's stays,
-    /// as does an inner `get`'s own `id`.
+    /// `name`, just stepped past, in a value of a row an `insert` or a `put`
+    /// makes, where no name is a field's: `id` refused, as the row has none
+    /// until it is written. It was 0, stored with no word -- `insert into
+    /// folders (id, root) values (54, id)`, meant as MySQL reads it, and in a
+    /// bound statement's body the `new.id` it forgot to write -- where every
+    /// other name there is refused as the value is worked out. In such a
+    /// body that one is refused too: the statement was defined, and every
+    /// write to the collection it is bound to then refused by it. A stored
+    /// definition's stays, as does an inner `get`'s own.
     #[cold]
     #[inline(never)]
-    fn unmade(&mut self) -> Result<()> {
+    fn unmade(&mut self, name: &str) -> Result<()> {
         if self.subqueries > 0 || crate::stored() {
             return Ok(());
         }
+        #[cfg(feature = "statements")]
+        let row = match self.def.as_deref().and_then(|d| d.bound.as_ref()) {
+            Some(_) if row_field(name).is_some() => return Ok(()),
+            Some(b) if b.events & fennec_core::named::Binding::DEL != 0 => {
+                Some(("old", "taken out"))
+            }
+            bound => bound.map(|_| ("new", "written")),
+        };
+        #[cfg(not(feature = "statements"))]
+        let row: Option<(&str, &str)> = None;
+        let why = match row {
+            Some((row, read)) if name == "id" => {
+                format!("the row has no id yet -- write `{row}.id`, the id of the row {read}")
+            }
+            Some((row, _)) => format!(
+                "a row being made has no field to read -- write `{row}.{name}`, or `'{name}'` \
+                 for the text"
+            ),
+            None if name == "id" => "the row has no id yet -- write the number, or take the one \
+                                     it is given with `returning id`"
+                .to_string(),
+            None => return Ok(()),
+        };
         // Back over the name `primary` stepped past.
         #[allow(clippy::arithmetic_side_effects)]
         {
             self.i -= 1;
         }
-        #[cfg(feature = "statements")]
-        if let Some(b) = self.def.as_deref().and_then(|d| d.bound.as_ref()) {
-            let row = match b.events & fennec_core::named::Binding::DEL != 0 {
-                true => "`old.id`, the id of the row taken out",
-                false => "`new.id`, the id of the row written",
-            };
-            return self.err(format!("`id`: the row has no id yet -- write {row}"));
-        }
-        self.err(
-            "`id`: the row has no id yet -- write the number, or take the one it is given with \
-             `returning id`",
-        )
+        self.err(format!("`{name}`: {why}"))
     }
 
     /// SQL's `(<a>, <b>) values (..), (..)` after `insert into <name>`: a
@@ -8822,8 +8836,8 @@ impl<'s> Parser<'s> {
                     self.skip();
                     return self.call(lower);
                 }
-                if name == "id" && matches!(self.outer, Around::Unmade) {
-                    self.unmade()?;
+                if matches!(self.outer, Around::Unmade) {
+                    self.unmade(&name)?;
                 }
                 // A bound statement's `new.` and `old.`, out of line: every
                 // field of every text passes here.

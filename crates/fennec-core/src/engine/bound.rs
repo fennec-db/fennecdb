@@ -415,12 +415,13 @@ impl RowAccess for Pair<'_> {
 /// folds. `None` where no field it reads has an order of its own.
 #[cfg(not(target_arch = "wasm32"))]
 fn body_said<'d>(schema: &Schema, def: &'d Definition) -> Option<Vec<Cow<'d, Statement>>> {
-    fn say(e: &mut Expr, of: &dyn Fn(&Expr) -> TextOrder) {
+    use crate::query::Said;
+    fn say(e: &mut Expr, of: &dyn Fn(&Expr) -> Said) {
         e.bind_orders(of);
         within(e, of);
     }
     // An inner `get` reads the row's values as the statement around it does.
-    fn within(e: &mut Expr, of: &dyn Fn(&Expr) -> TextOrder) {
+    fn within(e: &mut Expr, of: &dyn Fn(&Expr) -> Said) {
         if let Expr::InSelect(_, sel) = e {
             sel.each_tree_mut(&mut |e| say(e, of));
         }
@@ -433,9 +434,12 @@ fn body_said<'d>(schema: &Schema, def: &'d Definition) -> Option<Vec<Cow<'d, Sta
     if by.iter().all(|t| t.is_bytes()) {
         return None;
     }
+    // How a field of the rows the body reads compares is its own
+    // collection's to say, as each statement is bound: here that it is one,
+    // beside which no value handed over has an order.
     let of = |x: &Expr| match x {
-        Expr::Param(k) => by.get(*k).copied().unwrap_or_default(),
-        _ => TextOrder::BYTES,
+        Expr::Param(k) => (by.get(*k).copied().unwrap_or_default(), false),
+        _ => (TextOrder::BYTES, true),
     };
     let said = def.body.iter().map(|s| remade(s, &mut |e| say(e, &of)));
     Some(said.collect())

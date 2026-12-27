@@ -105,8 +105,11 @@ insert journal {entry: $1 + ":dr", amount: 0 - $2}           -- two texts joined
     what is worked out of them. A field's name there is refused, and so is
     <code>id</code>, which the row has none of until it is written: write
     the number, or take the one it is given with <code>returning
-    id</code>. An <code>else set</code> writes a row that is there, and
-    reads it.</li>
+    id</code>. The body of a statement <a
+    href="fennecql.html#write-bound-statements">bound to writes</a> is
+    refused so as it is defined, a name without its <code>new.</code> or
+    <code>old.</code> being no field of the row that woke it. An <code>else
+    set</code> writes a row that is there, and reads it.</li>
   <li><b>A comparison is a value.</b> <code>{behind: wanted &gt;
     have}</code> writes <code>true</code> or <code>false</code> into a
     <code>bool</code> field, from the row as it was.</li>

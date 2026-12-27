@@ -429,3 +429,272 @@ fn the_refusal_never_hangs_on_the_rows() {
     let e = db.query(&call, &[long]).unwrap_err().to_string();
     assert!(e.contains("more than 100000"), "{e}");
 }
+
+/// `sql` as `/query` runs it, its parameters JSON: read the quick way, which
+/// makes a list of numbers a vector, and again as written where
+/// `Database::exactly` names one.
+fn sent(db: &mut Database, sql: &str, params: &str) -> Result<Response> {
+    let stmt = fennec_ql::parse_one(sql)?;
+    let mut values = json::parse_params(params)?;
+    if !db.exactly(&stmt).params.is_empty() {
+        values = json::parse_params_exact(params)?;
+    }
+    match stmt.is_read_only() {
+        true => db.query(&stmt, &values),
+        false => db.execute_with(&stmt, &values),
+    }
+}
+
+/// Rows whose first fields are a list of texts, one of ints, a text and an
+/// int: whichever an expression reads first stands in the first slot a row is
+/// read into, where `$1` was looked for.
+fn tagged(indexed: bool) -> Database {
+    fennec_ql::install();
+    let mut db = Database::new();
+    let (hash, sorted) = match indexed {
+        true => ("@hash", "@sorted"),
+        false => ("", ""),
+    };
+    exec(&mut db, "create collection p (name text)");
+    exec(
+        &mut db,
+        &format!(
+            "create collection t (tags [text], nums [int], label text {hash}, k int {sorted}, \
+             d text {hash}, n int {sorted}, pid int @hash, flag bool)"
+        ),
+    );
+    exec(&mut db, "put p [{name: 'x'}, {name: 'y'}, {name: 'z'}]");
+    let texts = ["a", "b", "c", "zz", "live", "gone"];
+    for i in 0..24usize {
+        let at = |n: usize| texts[i * n % 7 % 6];
+        let d = match i % 11 {
+            10 => "null".to_string(),
+            _ => format!("'{}'", at(3)),
+        };
+        let row = format!(
+            "put t {{tags: ['{}', '{}'], nums: [{}, {i}], label: '{}', k: {}, d: {d}, n: {}, \
+             pid: {}}}",
+            at(2),
+            at(5),
+            i % 4,
+            at(1),
+            i % 3,
+            i % 5,
+            1 + i % 3,
+        );
+        exec(&mut db, &row);
+    }
+    db
+}
+
+/// The places a row's test is worked out in: `{T}` one over `t`'s fields,
+/// `{J}` the same with each named by its table.
+const OF_A_ROW: [&str; 20] = [
+    "get t where {T} select id order id",
+    "get t select id, {T} as p order id",
+    "select id, {T} as p, label from t order by id",
+    "select id, case when {T} then 1 else 0 end as p from t order by id",
+    "select sum(case when {T} then n else 0 end) as s, count(*) from t",
+    "select label, count(*) filter (where {T}) as n from t group by label order by label",
+    "select label, max(case when {T} then id end) as i from t group by label order by i, label",
+    "select label from t group by label having count(*) filter (where {T}) > 1 order by label",
+    "select id from t order by case when {T} then 0 else 1 end, id desc",
+    "select {T} as g, count(*) as n from t group by g order by g",
+    "select distinct label, {T} as g from t order by g, label",
+    "get p select name lookup t on pid select count(*) filter (where {T}) as n",
+    "get p select name lookup t on pid \
+     select label, sum(case when {T} then n else 0 end) as s group label order label",
+    "get p select name lookup t on pid select {T} as g, count(*) as n group g order g",
+    "get p select name lookup t on pid select label, count(*) as n group label \
+     having max(case when {T} then 1 else 0 end) = 1 order label",
+    "get p select name lookup t on pid where {T} select id order id",
+    "select t.id, p.name, {J} as g from t join p on p.id = t.pid order by t.id",
+    "select id from p where exists (select 1 from t where t.pid = p.id and {J}) order by id",
+    "select id from t where id in (select max(id) from t group by label \
+     having count(*) filter (where {T}) > 0) order by id",
+    "select id from t where id in (select id from t where {T}) order by id",
+];
+
+/// The places a group's key, an aggregate of it and what is worked out of
+/// them are asked in: `{X}` the field, `{L}` the list.
+const OF_A_GROUP: [&str; 8] = [
+    "select {X}, count(*) as rows from t group by {X} having {X} in {L} order by {X}",
+    "select label, max({X}) as m from t group by label having max({X}) in {L} order by label",
+    "select label, max({X}) as m from t group by label having m in {L} order by label",
+    "select label, min({X}) in {L} as g, count(*) from t group by label order by label",
+    "select {X} in {L} as g, label, count(*) as rows from t group by g, label having g \
+     order by label",
+    "select tags, max({X}) in {L} as g from t group by tags \
+     having min({X}) in {L} or tags has 'c' order by tags",
+    "get p select name lookup t on pid \
+     select {X}, count(*) as rows group {X} having {X} in {L} order {X}",
+    "get p select name lookup t on pid select tags, max({X}) in {L} as g group tags order tags",
+];
+
+/// What is written by one.
+const WRITES: [&str; 5] = [
+    "delete from t where id in (select max(id) from t group by {X} having {X} in {L})",
+    "delete from t where id in (select max(id) from t group by k \
+     having min(case when tags has 'no' then 0 when {X} in {L} then 1 else 2 end) = 1)",
+    "update t set flag = {T} returning id, flag",
+    "insert into t (id, k) values (3, 9), (7, 9) on conflict (id) do update set flag = {T}, \
+     k = case when tags has 'no' then 0 when {X} in {L} then 7 else 8 end",
+    "delete from t where id not in (select id from t where {T})",
+];
+
+/// The tests, by the list alone and after another field, a list's, a
+/// text's and an int's; `{H}` a parameter before the list's.
+const BESIDE: [&str; 7] = [
+    "{X} in {L}",
+    "(tags has 'no' or {X} in {L})",
+    "(nums has 99 or {X} in {L})",
+    "(label = 'no' or {X} in {L})",
+    "(k = 99 or {X} not in {L})",
+    "(tags has {H} or {X} in {L})",
+    "case when tags has 'no' then false else {X} in {L} and d is not null end",
+];
+
+/// `sql` with its list handed over as one parameter, spelled FennecQL's way
+/// and SQL's, `= any($1)` and `<> all($1)`, and written out: each with its
+/// parameters, as JSON.
+fn spelled(sql: &str, x: &str, list: &str) -> [(String, String); 3] {
+    let sql = sql.replace("{X}", x);
+    let (h, n, params) = match sql.contains("{H}") {
+        true => ("$1", "$2", format!("[\"no\", {list}]")),
+        false => ("", "$1", format!("[{list}]")),
+    };
+    let named = sql.replace("{H}", h);
+    let any = named
+        .replace(" not in {L}", &format!(" <> all({n})"))
+        .replace(" in {L}", &format!(" = any({n})"));
+    [
+        (named.replace("{L}", n), params.clone()),
+        (any, params),
+        (sql.replace("{H}", "'no'").replace("{L}", list), "[]".into()),
+    ]
+}
+
+/// What `sql` answers, as text: its rows, a level's children among them.
+fn told(db: &mut Database, sql: &str, params: &str) -> String {
+    format!("{:?}", sent(db, sql, params))
+}
+
+/// Every statement of `places` for each test it holds, over `x`.
+fn every(places: &[&str], x: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for place in places {
+        let tests = match place.contains("{T}") || place.contains("{J}") {
+            true => &BESIDE[..],
+            false => &BESIDE[..1],
+        };
+        for test in tests {
+            let mut joined = test.replace("{X}", &format!("t.{x}"));
+            for f in ["tags", "nums", "label", "k", "d"] {
+                joined = joined
+                    .replace(&format!("({f} "), &format!("(t.{f} "))
+                    .replace(&format!("when {f} "), &format!("when t.{f} "))
+                    .replace(&format!("and {f} "), &format!("and t.{f} "));
+            }
+            out.push(place.replace("{T}", test).replace("{J}", &joined));
+        }
+    }
+    out
+}
+
+/// A list in one parameter answers what the list written out answers, row
+/// for row, wherever an expression stands: with a row's fields read into
+/// slots, and a group's keys and aggregates, the statement's parameters stand
+/// after them, and an `in $n` was left where it was, so it read a field's
+/// value for its list. Where that was a list the answer was wrong with no
+/// word -- a `delete` by a `having` took other rows -- and else the statement
+/// was refused.
+#[test]
+fn a_parameter_list_is_the_list_written_out_wherever_it_is_asked() {
+    let lists = [("d", "[\"zz\", \"live\"]"), ("n", "[3, 1, 4]")];
+    let (mut asked, mut odd) = (0, Vec::new());
+    let mut held = |sql: &str, one: String, written: String| {
+        asked += 1;
+        if one != written {
+            odd.push(format!("{sql}\n   {one}\n   written out: {written}"));
+        }
+    };
+    for indexed in [false, true] {
+        let mut db = tagged(indexed);
+        for (x, list) in lists {
+            for sql in every(&[&OF_A_ROW[..], &OF_A_GROUP].concat(), x) {
+                let [one, any, written] = spelled(&sql, x, list);
+                let want = told(&mut db, &written.0, &written.1);
+                assert!(want.starts_with("Ok("), "{}: {want}", written.0);
+                for (sql, params) in [one, any] {
+                    held(&sql, told(&mut db, &sql, &params), want.clone());
+                }
+            }
+            for sql in every(&WRITES, x) {
+                let wrote = |(sql, params): &(String, String)| {
+                    let mut db = tagged(indexed);
+                    let r = sent(&mut db, sql, params);
+                    format!("{r:?} {:?}", rows(&mut db, "get t order id", &[]))
+                };
+                let [one, any, written] = spelled(&sql, x, list);
+                let want = wrote(&written);
+                assert!(want.starts_with("Ok("), "{}: {want}", written.0);
+                for form in [one, any] {
+                    held(&form.0, wrote(&form), want.clone());
+                }
+            }
+            // A named statement's argument.
+            let ty = if x == "d" { "[text]" } else { "[int]" };
+            for sql in every(&[&OF_A_ROW[..], &OF_A_GROUP].concat(), x) {
+                let [_, _, written] = spelled(&sql, x, list);
+                let want = told(&mut db, &written.0, &written.1);
+                let body = sql.replace("{X}", x).replace("{L}", "$l");
+                let body = body.replace("{H}", "'no'");
+                let def = format!("create statement s($l {ty}) public scans as {body}");
+                exec(&mut db, &def);
+                let placed = told(&mut db, "call s($1)", &format!("[{list}]"));
+                let named = told(&mut db, &format!("call s {{l: {list}}}"), "[]");
+                held(&body, placed, want.clone());
+                held(&body, named, want);
+                exec(&mut db, "drop statement s");
+            }
+        }
+    }
+    assert!(
+        odd.is_empty(),
+        "{} of {asked} answer otherwise than the list written out:\n{}",
+        odd.len(),
+        odd.join("\n")
+    );
+    let reads = 20 * 7 + 8;
+    assert_eq!(asked, 2 * 2 * 2 * (reads + (3 * 7 + 2) + reads));
+}
+
+/// The same of a list a statement's body is handed: an argument, asked with
+/// `in`, and a list of the row that woke it, asked with `has`.
+#[test]
+fn a_list_handed_to_a_body_is_the_list_written_out() {
+    for body in [
+        "set t {flag: tags has 'no' or {IN}} where true",
+        "set t {k: 7} where id in (get t select max(id) as m group d having {IN})",
+        "del t where id in (get t select max(id) as m group k \
+         having min(case when tags has 'no' then 0 when {IN} then 1 else 2 end) = 1)",
+        "set t {k: 8} where {IN} order case when tags has 'no' then 2 when {IN} then n else 9 end, \
+         id limit 3",
+    ] {
+        let ran = |def: &str, asked: &str, wake: &str| {
+            let mut db = tagged(false);
+            exec(&mut db, "create collection src (tags [text])");
+            exec(&mut db, &format!("{def} {}", body.replace("{IN}", asked)));
+            exec(&mut db, wake);
+            rows(&mut db, "get t order id", &[])
+        };
+        let call = "create statement b($l [text]) public scans as";
+        let bound = "create statement b after insert src scans as";
+        let woken = "insert src {tags: ['zz', 'live']}";
+        let written = ran(bound, "d in ['zz', 'live']", woken);
+        assert_ne!(written, rows(&mut tagged(false), "get t order id", &[]));
+        assert_eq!(ran(bound, "new.tags has d", woken), written, "{body}");
+        let called = ran(call, "d in $l", "call b {l: ['zz', 'live']}");
+        assert_eq!(called, written, "{body}");
+    }
+}

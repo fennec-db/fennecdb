@@ -241,7 +241,10 @@ as a break:</p>
     'paid')</code> counted fewer rows than the same <code>where</code> found;
     and <code>coalesce(status, '') = 'paid'</code> and <code>$1 in (get bans
     select email)</code>, or a rule's claim there, went by the bytes
-    everywhere. A named statement answers so too, whenever it was defined. To
+    everywhere. So did <code>city = status</code>, a collated field beside a
+    <code>nocase</code> one, where <code>status = city</code> folded: either
+    folds both now. A named statement answers so too, whenever it was
+    defined. To
     compare the text as it was written, <code>status || '' = 'Paid'</code>
     (<a href="fennecql-schema.html#nocase">Case-insensitive text</a>).</li>
   <li><b>A row being made has no <code>id</code> to read.</b> <code>insert
@@ -249,9 +252,25 @@ as a break:</p>
     without a word, as a bare <code>id</code> did in the body of a statement
     bound to writes. Each is refused: write the number, take the one the row
     is given with <code>returning id</code>, or, in such a body, write
-    <code>new.id</code>
+    <code>new.id</code>. Any other name such a body's <code>insert</code>
+    writes without its <code>new.</code> is refused as the statement is
+    defined; it was taken, and every write to its collection refused after.
+    A statement defined with one before reads as it did until it is defined
+    again, and stays in the schema its server describes and takes back
+    (<code>/_schema</code>)
     (<a href="fennecql-writing.html#writes">Writes that read the
     row</a>).</li>
+  <li><b>A list in one parameter is that list wherever it is asked.</b> In a
+    select list, an aggregate and its <code>filter</code>,
+    <code>having</code>, a key of <code>order</code> or <code>group</code>, a
+    <code>lookup</code> level's list and a join's, v0.2.0 read the list of
+    <code>status in $1</code>, or of a named statement's list argument, out
+    of a field of the row. Where that field held a list the answer was wrong
+    without a word, and a <code>delete</code> that picked its rows by it took
+    others; where it held none the statement was refused. A
+    <code>where</code> read it rightly, and each does now
+    (<a href="fennecql-reading.html#list-parameters">A list in one
+    parameter</a>).</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a

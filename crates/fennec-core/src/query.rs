@@ -375,104 +375,117 @@ impl Expr {
     /// Says in it how its texts compare, and answers how its own do: each
     /// side of a comparison that has an order of its own is put under it
     /// ([`Expr::By`]), and so are a `greatest` and a `least`, which choose
-    /// by one. `of` says how a field's texts compare, or a parameter's that
-    /// stands for one -- the slot it was lifted into, `new.status` in a
-    /// bound statement's body.
+    /// by one. `of` says how a field's texts compare, read by its name or in
+    /// the slot it was lifted into, and a value's that a bound statement's
+    /// body is handed, `new.status`.
     ///
     /// An order is a field's, and goes with its value where nothing changes
     /// it: through `coalesce`, `case`, `greatest` and `least`, which answer
-    /// one of the values they are given ([`answers`]), the first of them
-    /// that has an order deciding, as the first side of a comparison that
-    /// has one does. What makes a text of its own -- `lower(..)`, `+` -- has
-    /// none, so `status + '' = 'Paid'` asks for the bytes.
+    /// one of the values they are given ([`answers`]) and have the order two
+    /// of them compared would ([`paired`]). What makes a text of its own --
+    /// `lower(..)`, `+` -- has none, so `status + '' = 'Paid'` asks for the
+    /// bytes.
     ///
-    /// A field standing in it by its name is left as it is, its row saying
-    /// how it compares ([`RowAccess::text_order`]), and so is a parameter
-    /// beside one: `where status = new.status` goes by the row's `status`,
-    /// as it does beside any parameter, and a plan reads it as one.
+    /// A field standing in it by its name is told so too, in a copy made for
+    /// the rows it is evaluated over: a plan reads the statement's own.
     ///
     /// One walk for every binder: how texts compare was asked of a bare
     /// field alone, and only where its row was at hand, so a select list,
     /// an aggregate, a `having` and a bound body compared a `nocase` field
     /// by the bytes where a `where` folded it.
-    pub(crate) fn bind_orders(&mut self, of: &dyn Fn(&Expr) -> TextOrder) -> TextOrder {
-        // A side of a comparison, `beside` a field read by its name or not.
-        fn side(e: &mut Expr, beside: bool, of: &dyn Fn(&Expr) -> TextOrder) -> TextOrder {
-            let by = e.bind_orders(of);
-            match e {
-                Expr::Field(_) => by,
-                Expr::Param(_) if beside => TextOrder::BYTES,
-                _ => {
-                    e.say_order(by);
-                    by
-                }
-            }
-        }
+    pub(crate) fn bind_orders(&mut self, of: &dyn Fn(&Expr) -> Said) -> Said {
+        let (mut own, mut field) = (TextOrder::BYTES, false);
         match self {
             Expr::Field(_) | Expr::Param(_) => return of(self),
-            Expr::By(e, by) => {
-                e.bind_orders(of);
-                return *by;
-            }
-            Expr::Cmp(_, a, b) | Expr::Like(a, b) | Expr::Has(a, b) => {
-                let beside = a.is_field() || b.is_field();
-                side(a, beside, of);
-                side(b, beside, of);
-            }
+            Expr::By(e, by) => (own, field) = (*by, e.bind_orders(of).1),
+            Expr::Cmp(_, a, b) | Expr::Like(a, b) | Expr::Has(a, b) => sides(a, b, of),
+            // An `=` with each item, by the fold that `=` has: the left says
+            // it where it is one for all of them. Where it is not --
+            // `'ada@x.com' in (email, alt)`, `new.status in (kind, 'x')` --
+            // each item says its own, the left under the bytes'.
             Expr::In(a, items) => {
-                let beside = a.is_field();
-                let own = side(a, false, of);
-                let mut each = TextOrder::BYTES;
-                for i in items {
-                    each = each.or(side(i, beside, of));
+                let fold = |by: TextOrder| TextOrder { coll: None, ..by };
+                let told = a.bind_orders(of);
+                let mut apart = false;
+                for n in 0..items.len() {
+                    let by = paired(told, items[n].bind_orders(of));
+                    if !apart && by.fold != told.0.fold {
+                        apart = true;
+                        items[..n]
+                            .iter_mut()
+                            .for_each(|i| i.say_order(fold(told.0)));
+                    }
+                    if apart {
+                        items[n].say_order(fold(by));
+                    }
                 }
-                // `'ada@x.com' in (email, alt)` is an `=` with each of them,
-                // by the order of that one: said by the bytes' over the left.
-                if own.is_bytes() && !each.is_bytes() {
-                    let left = std::mem::replace(&mut **a, Expr::Lit(Value::Null));
-                    **a = Expr::By(Box::new(left), TextOrder::BYTES);
+                match &**a {
+                    Expr::By(_, by) if apart && by.is_bytes() => {}
+                    _ if apart => a.under(TextOrder::BYTES),
+                    _ => a.side(told, false),
                 }
             }
-            Expr::InParam(a, _) | Expr::InSelect(a, _) => {
-                side(a, false, of);
+            Expr::InParam(a, _) => {
+                let told = a.bind_orders(of);
+                a.side(told, false);
+            }
+            // Beside a field of the rows the inner `get` reads, whose order
+            // it is told as the list is made ([`Expr::beside_list`]).
+            Expr::InSelect(a, _) => {
+                let told = a.bind_orders(of);
+                a.side(told, true);
             }
             Expr::Call(name, args) => {
-                let n = args.len();
-                let like = matches!(name.as_str(), "like" | "ilike");
-                let beside = args.iter().any(Expr::is_field);
-                let mut own = TextOrder::BYTES;
-                for (i, a) in args.iter_mut().enumerate() {
-                    let by = match like {
-                        true => side(a, beside, of),
-                        false => a.bind_orders(of),
-                    };
-                    if answers(name, i, n) {
-                        own = own.or(by);
+                if let ("like" | "ilike", [x, p, escape @ ..]) = (name.as_str(), &mut args[..]) {
+                    sides(x, p, of);
+                    for e in escape {
+                        e.bind_orders(of);
                     }
+                    return (own, field);
+                }
+                let n = args.len();
+                for (i, a) in args.iter_mut().enumerate() {
+                    let its = a.bind_orders(of);
+                    let answered = answers(name, i, n);
+                    if answered {
+                        own = paired((own, field), its);
+                    }
+                    // What a `case` asks is no part of what it answers.
+                    field |= its.1 && (answered || name != "case");
                 }
                 if matches!(name.as_str(), "greatest" | "least") {
                     self.say_order(own);
                 }
-                return own;
             }
-            _ => self.each_child_mut(&mut |c| {
-                c.bind_orders(of);
-            }),
+            _ => self.each_child_mut(&mut |c| field |= c.bind_orders(of).1),
         }
-        TextOrder::BYTES
+        (own, field)
     }
 
-    /// Put under `by`, where that is an order of its own and it is under
-    /// none yet.
+    /// Told, as a side of a comparison, how it compares there: by its own
+    /// order, or by none where it is made of no field of the rows and
+    /// `beside` one that is ([`paired`]).
+    fn side(&mut self, (own, field): Said, beside: bool) {
+        self.say_order(match beside && !field {
+            true => TextOrder::BYTES,
+            false => own,
+        });
+    }
+
+    /// Put under `by`, where that is not what it says as it stands.
     pub(crate) fn say_order(&mut self, by: TextOrder) {
-        if !by.is_bytes() && !matches!(self, Expr::By(..)) {
-            let e = std::mem::replace(self, Expr::Lit(Value::Null));
-            *self = Expr::By(Box::new(e), by);
+        let said = match self {
+            Expr::By(_, said) => *said,
+            _ => TextOrder::BYTES,
+        };
+        if said != by {
+            self.under(by);
         }
     }
 
-    fn is_field(&self) -> bool {
-        matches!(self, Expr::Field(_))
+    fn under(&mut self, by: TextOrder) {
+        let e = std::mem::replace(self, Expr::Lit(Value::Null));
+        *self = Expr::By(Box::new(e), by);
     }
 
     /// Whether how its texts compare is there to ask of it ([`order_of`]): a
@@ -480,6 +493,27 @@ impl Expr {
     #[inline(always)]
     fn says_order(&self) -> bool {
         matches!(self, Expr::Field(_) | Expr::By(..))
+    }
+
+    /// It with how its texts compare said in it ([`Expr::bind_orders`]), to
+    /// be evaluated over the rows a collection of `schema` stores, which are
+    /// not asked for an order: each field that has one is told it, and
+    /// `None` is where it reads none. Asked by the filter's row, both sides
+    /// of `s = name` were looked up by name at every row, for the bytes'
+    /// order of a collection that has no other.
+    pub(crate) fn ordered_whole(&self, schema: &Schema) -> Option<Expr> {
+        if !schema.orders_texts() {
+            return None;
+        }
+        let mut reads = Vec::new();
+        self.referenced_fields(&mut reads);
+        let ordered = |f: &crate::schema::Field| !f.text_order().is_bytes();
+        let any = reads.iter().any(|f| schema.field(f).is_some_and(ordered));
+        any.then(|| {
+            let mut e = self.clone();
+            e.bind_orders(&|e| named_order(schema, &[], e));
+            e
+        })
     }
 
     /// It with how its texts compare said in it ([`Expr::bind_orders`]), to
@@ -532,16 +566,16 @@ impl Expr {
                 None => return,
             },
         };
-        self.say_order(e.bind_orders(&|e| named_order(schema, &[], e)));
+        self.say_order(e.bind_orders(&|e| named_order(schema, &[], e)).0);
     }
 
     /// Whether there may be an order to say in it: a field that has one is
     /// among the values a call picks from (`coalesce(status, '')`), or an
     /// item of a list. Any other stands on its own side of a comparison, or
     /// a text is made of it, and neither is said anything.
-    fn may_say(&self, of: &dyn Fn(&Expr) -> TextOrder, among: bool) -> bool {
+    fn may_say(&self, of: &dyn Fn(&Expr) -> Said, among: bool) -> bool {
         match self {
-            Expr::Field(_) => among && !of(self).is_bytes(),
+            Expr::Field(_) => among && !of(self).0.is_bytes(),
             Expr::Call(name, args) => {
                 let n = args.len();
                 let mut args = args.iter().enumerate();
@@ -1607,7 +1641,7 @@ impl Expr {
 /// [`Select::each_tree`] over what a select and a `lookup` level both
 /// hold, in one copy for both. A column and a key are taken apart with no
 /// `..`, as the select is.
-fn level_trees<'a>(
+pub(crate) fn level_trees<'a>(
     filter: &'a Option<Expr>,
     columns: &'a [Column],
     group: &'a [Expr],
@@ -2221,10 +2255,10 @@ fn chosen(
     crate::plugin::chosen(&vals, larger, by)
 }
 
-/// `l in (<items>)` where `l` is no field and an item is one with an order
-/// of its own: an `=` with each, by its item's -- `'ada@x.com' in (email,
-/// alt)` finds the row of `Ada@x.com` where `email` is `nocase`, and is
-/// compared with a plain `alt` by the bytes.
+/// `l in (<items>)` where the fold of its `=` with each is not one for all of
+/// them, and was said of each item ([`Expr::bind_orders`]): `'ada@x.com' in
+/// (email, alt)` finds the row of `Ada@x.com` where `email` is `nocase`, and
+/// is compared with a plain `alt` by the bytes.
 #[inline(never)]
 fn in_each(l: &Value, items: &[Expr], row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value> {
     let (mut found, mut asked) = (false, 0);
@@ -2276,15 +2310,42 @@ pub(crate) fn read_time(w: &mut Value) {
     }
 }
 
-/// How the texts of `e` compare where it is a field of `schema` read by its
+/// What [`Expr::bind_orders`] says of an expression: how its texts compare,
+/// and whether its value is made of a field of the rows its statement is
+/// over, rather than of constants, parameters and what a bound body is
+/// handed alone.
+pub(crate) type Said = (TextOrder, bool);
+
+/// The order two values compare by, `a` the one on the left: made of both
+/// ([`TextOrder::or`]). A value a bound body is handed has none beside a field
+/// of the rows, as no parameter has one: `kind = new.status` goes by `kind`,
+/// found by its index as beside any constant, and so do `coalesce(kind, '') =
+/// new.status` and `kind = coalesce(new.status, '')`, which ask the same.
+fn paired(a: Said, b: Said) -> TextOrder {
+    match (a.1, b.1) {
+        (true, false) => a.0,
+        (false, true) => b.0,
+        _ => a.0.or(b.0),
+    }
+}
+
+/// Binds the two sides of a comparison, and tells each how it compares there
+/// ([`Expr::side`]).
+fn sides(a: &mut Expr, b: &mut Expr, of: &dyn Fn(&Expr) -> Said) {
+    let (x, y) = (a.bind_orders(of), b.bind_orders(of));
+    a.side(x, y.1);
+    b.side(y, x.1);
+}
+
+/// What is said of `e` ([`Said`]) where it is a field of `schema` read by its
 /// name, after one of `beside` ([`Expr::ordered`]).
-fn named_order(schema: &Schema, beside: &[&str], e: &Expr) -> TextOrder {
+fn named_order(schema: &Schema, beside: &[&str], e: &Expr) -> Said {
     let Expr::Field(name) = e else {
-        return TextOrder::BYTES;
+        return (TextOrder::BYTES, false);
     };
     let of = beside.iter().find_map(|row| name.strip_prefix(row));
     let field = schema.field(of.unwrap_or(name));
-    field.map_or(TextOrder::BYTES, |f| f.text_order())
+    (field.map_or(TextOrder::BYTES, |f| f.text_order()), true)
 }
 
 /// Whether the `i`th of the `n` arguments of a call of `name` is one of the
@@ -2322,14 +2383,10 @@ fn order_of(row: &dyn RowAccess, e: &Expr) -> TextOrder {
     }
 }
 
-/// The order `a` and `b`, the two sides of a comparison, compare by: that of
-/// the first that has one of its own.
+/// The order `a` and `b`, the two sides of a comparison, compare by.
 #[inline(never)]
 fn between(row: &dyn RowAccess, a: &Expr, b: &Expr) -> TextOrder {
-    match order_of(row, a) {
-        o if o.is_bytes() => order_of(row, b),
-        o => o,
-    }
+    order_of(row, a).or(order_of(row, b))
 }
 
 /// `l op r` as a filter takes it: a null equal only to a null and ordered

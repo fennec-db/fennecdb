@@ -241,17 +241,16 @@ impl<'q> Reader<'q> {
         e.rewrite(&mut |x| {
             *x = match x {
                 Expr::Field(n) if n != "id" => Expr::Param(self.slot(n)),
-                Expr::Param(i) if *i >= given => return Err(unbound(*i)),
-                Expr::Param(i) => Expr::Param(base + *i),
-                _ => return Ok(false),
+                _ => return past_slots(x, given, base),
             };
             Ok(true)
         })?;
         if self.ordered {
-            let by = e.bind_orders(&|x| match x {
-                Expr::Param(i) => (self.typed(*i)).map_or(TextOrder::BYTES, |f| f.text_order()),
-                _ => TextOrder::BYTES,
-            });
+            let of = |x: &Expr| match x {
+                Expr::Param(i) => self.typed(*i).map(|f| (f.text_order(), true)),
+                _ => None,
+            };
+            let by = e.bind_orders(&|x| of(x).unwrap_or_default()).0;
             e.say_order(by);
         }
         Ok(e)
@@ -789,6 +788,23 @@ enum Out {
     Expr(Expr),
 }
 
+/// `x`, where it names one of the statement's `given` parameters, naming it
+/// `slots` places on, past what a row or a group is read into: a value's
+/// `$n`, and the list of an `in $n` as well. Left where it was, that one read
+/// the slot of its number for its list -- the first field an item reads --
+/// and where the field was a list, answered by it with no word. Whether `x` is
+/// all answered for ([`Expr::rewrite`]): an `in`'s left side is yet to be.
+fn past_slots(x: &mut Expr, given: usize, slots: usize) -> Result<bool> {
+    let (Expr::Param(i) | Expr::InParam(_, i)) = x else {
+        return Ok(false);
+    };
+    if *i >= given {
+        return Err(unbound(*i));
+    }
+    *i += slots;
+    Ok(matches!(x, Expr::Param(_)))
+}
+
 /// The aggregates `e` calls, outside what is a group key.
 fn collect<'q>(e: &'q Expr, keys: &Keys, out: &mut Vec<&'q Expr>) {
     if key_of(keys, e).is_some() {
@@ -884,17 +900,15 @@ fn of_a_distinct(given: usize, len: usize) -> usize {
 /// How the texts of an expression's slots compare ([`Expr::bind_orders`]):
 /// `texts` holds each's but those of the query's `given` parameters, which
 /// stand after the first `at` and have no order.
-fn of_slots(texts: &[TextOrder], at: usize, given: usize) -> impl Fn(&Expr) -> TextOrder + '_ {
+fn of_slots(texts: &[TextOrder], at: usize, given: usize) -> impl Fn(&Expr) -> Said + '_ {
     move |x| {
-        let Expr::Param(i) = x else {
-            return TextOrder::BYTES;
-        };
-        let slot = match *i < at {
-            true => Some(*i),
-            false => i.checked_sub(given).filter(|i| *i >= at),
+        let slot = match x {
+            Expr::Param(i) if *i < at => Some(*i),
+            Expr::Param(i) => i.checked_sub(given).filter(|i| *i >= at),
+            _ => None,
         };
         let text = slot.and_then(|i| texts.get(i));
-        text.copied().unwrap_or_default()
+        text.map_or_else(Said::default, |by| (*by, true))
     }
 }
 
@@ -983,16 +997,12 @@ impl<'q> Folding<'q> {
                         turn += 1;
                         Expr::Param(nk + turn - 1)
                     } else {
-                        match x {
-                            Expr::Param(i) if *i >= given => return Err(unbound(*i)),
-                            Expr::Param(i) => Expr::Param(nk + ni + *i),
-                            _ => return Ok(false),
-                        }
+                        return past_slots(x, given, nk + ni);
                     };
                     Ok(true)
                 })?;
                 if ordered {
-                    by = e.bind_orders(&of_slots(&texts, nk + ni, given));
+                    by = e.bind_orders(&of_slots(&texts, nk + ni, given)).0;
                     e.say_order(by);
                 }
                 Out::Expr(e)
@@ -1020,9 +1030,7 @@ impl<'q> Folding<'q> {
                                 Some(i) => Expr::Param(nk + ni + given + i),
                                 None => return Ok(false),
                             },
-                            Expr::Param(i) if *i >= given => return Err(unbound(*i)),
-                            Expr::Param(i) => Expr::Param(nk + ni + *i),
-                            _ => return Ok(false),
+                            _ => return past_slots(x, given, nk + ni),
                         }
                     };
                     Ok(true)

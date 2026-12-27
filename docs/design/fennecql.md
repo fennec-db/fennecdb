@@ -343,6 +343,15 @@ a definition stored with one would have begun to refuse the writes it is
 bound to. An `else set` and a `do update set` write a row that is there, whose
 `id` they read, and no `call`'s argument reads a field at all.
 
+In a bound body every other name there is refused as it is read too, saying
+`new.p` or `old.p`: `create statement b after insert t as insert log {w: p}`
+was taken, and then every insert into `t` was refused by it, "field `p`
+cannot be accessed in this context", before whoever wrote next rather than
+whoever forgot the `new.`. An `insert` that stands alone is refused as it
+runs, to its writer, and so is one in the body of a called, a scheduled or a
+hook's statement, at each run: none of those refuses another's write, and
+they stay the engine's to refuse.
+
 A stored definition's text reads as it did when it was defined, refusals and
 the five changed readings alike (`crate::stored`): [the section
 above](#written-once) says why. One defined since reads as any text does now,
@@ -1147,7 +1156,36 @@ and a `del` that pick their rows, a select item and a `group`. Anywhere
 else -- a select list's item, an `order` key, a stream's test of a written
 row, a held write's look among the rows written -- `eval` reads the list
 (`param_list`), comparing as `Expr::In` does (`in_same`, the fold
-included). **Every `in $n` is held to its list before the plan**
+included).
+
+**Where fields are read into slots, a list's place moves with a value's**
+(`aggregate::past_slots`). An aggregate's argument and its `filter`, a select
+list, `having`, a key of `order` or `group`, and the lists of a `lookup` level
+and of a JOIN are worked out over slots, the row's fields or a group's keys
+and aggregates, the statement's parameters after them; so a `$n` in one is
+moved past the slots (`Reader::lift`, and `Folding`'s two rewrites, a column
+over groups and `having`). All three moved an `Expr::Param` and passed over
+an `Expr::InParam`, from the list parameter's first day through 1.0.0-rc.1:
+`in $1` took the slot of its number for its list. Where the field in it held
+a list the answer was wrong with no word -- `count(*) filter (where status in
+$1)` beside `count(*) filter (where tags has 'x')` counted the rows whose
+`tags` hold their `status`, and `delete from t where id in (select max(id)
+from t group by k having min(case when tags has 'no' then 0 when d in $1 then
+1 else 2 end) = 1)` took another row than the list named -- and where it held
+none the statement was refused, "`in $1` takes a list, and $1 is of type
+text". One function moves both now, and a rewrite that renumbers parameters
+calls it. The rest of `Expr`'s walks were read for one kind beside the other:
+no other moves a place, and one other passed a list over, `Database::exactly`,
+which read of a `lookup` level its `filter` alone (`select_needs`): in its
+list a list of ints stayed the vector the quick reader makes and was refused
+as one, and `filter (where j = $1)` over a json list counted none. It walks
+the level's every expression now. `tests/in_param.rs` holds `in $1`, `=
+any($1)` and a named statement's argument to the list written out, of texts
+and of ints, over a field alone, beside a list field, a text and an int one,
+in 20 places an expression over a row stands, 8 over a group and 5 writes,
+with indexes and with none; the list of a row that wakes a body to the same.
+
+**Every `in $n` is held to its list before the plan**
 (`Statement::lists_held`, asked in `Database::answered`, which every
 statement handed parameters passes -- a `/batch`'s line, a call's body
 with its arguments, the module's -- walking its filter, select list,
