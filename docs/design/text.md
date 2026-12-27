@@ -761,9 +761,9 @@ typo in each query, the whole weight for one edit took SciFact 0.636 ->
 0.229 where the whole took it to 0.226). Where the index holds the word as
 typed, its variants together are scaled below the least it adds to a
 document -- once, in the longest document there is (`longest`) -- so a
-one-word query ranks every document holding it first, and
-queries written whole lose nothing (0.662 -> 0.665 and 0.232 -> 0.233;
-unscaled, at half the weight a word one edit away, 0.656 and 0.229). They
+one-word query ranks every document holding it first, and queries written
+whole lose nothing (0.662 -> 0.665 and 0.232 -> 0.233; unscaled, at half
+the weight a word one edit away, 0.656 and 0.229). They
 are cursors as any term's, so MaxScore stays rank-safe
 (`pruning_never_changes_a_loose_answer`). A word reaching
 more than `MAX_EXPANSIONS` (10 000) words is refused, never cut: FiQA's
@@ -788,8 +788,9 @@ and 0.0071, 0.0048 and 0.0041 once a row of 5 000 words, `harbour` forty times
 among them, had been written and deleted, until the index was built again: a
 server before and after a restart, a replica and its primary, a page over its
 server's file ranked the same rows otherwise and, under a `limit`, answered
-other ones. And a scoped token's rows were scaled by rows it may not read, whose
-longest and whose greatest count a caller could work out of its own scores.
+other ones. And a scoped token's rows were scaled by rows it may not read: how
+long the longest of them is, and how often one holds a word, a caller could work
+out of the scores of its own.
 
 - *A write looks for nothing.* It compares: a document leaving a list with as
   many of the term as its `max_tf` marks that as a bound (`PASSED`, its top
@@ -798,7 +799,7 @@ longest and whose greatest count a caller could work out of its own scores.
 - *Who asks looks, once.* The first loose question that scales by the longest
   document walks the lengths under its `OnceLock` (`DocMap::each`), whoever asks
   beside it waiting for that walk; a list's greatest count is looked for up to
-  the first as great as the bound, nearly always at once, and written down
+  the first as great as the bound, which another row's often is, and written down
   (`Terms::exact`). A word no row holds as typed scales nothing and asks neither.
 - *Under `within`* both are read off the rows it names, as BM25's count and mean
   length are (`counted`): the lengths in one pass more, the counts asked whose
