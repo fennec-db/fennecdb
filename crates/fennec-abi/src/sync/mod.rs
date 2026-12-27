@@ -294,6 +294,11 @@ struct Op {
     body: String,
     key: String,
     undo: String,
+    /// What its answer is held to ([`unwritten`]), for each step of `undo`
+    /// that keeps it ([`Sync::write`]): read from its text at a start alone.
+    /// Looked for there at each answer, an update of 500 rows, whose undo is
+    /// 49 KB, cost 4% more.
+    counts: Vec<[i64; 3]>,
     label: String,
     /// The ids its undo would delete or write back, by collection: read
     /// from `undo` the first time the server sends rows while it waits
@@ -754,64 +759,100 @@ fn touched_by(undo: &str) -> Vec<(String, HashSet<DocId>)> {
     by
 }
 
-/// A step's `count` as its undo's text begins it ([`Sync::write`]): the quotes
-/// of a row's own text there are escaped, so nothing else reads as it.
-const COUNT: &str = "\"count\":[";
-
-/// The steps of a landed write's `undo` the server did not make, by the rows
+/// The steps of a landed write's undo the server did not make, by the rows
 /// `body`, its answer, counts for each one's lines: a statement that wrote
 /// fewer there than here -- a policy filters a row away without a word,
 /// another client changed or deleted one -- and an insert's document `if
 /// absent` the server passed over. The count says not which row, and no
 /// change ever names one that never changed: the step is taken back as a
 /// refused write's is, what it did write coming with the stream. With them
-/// what a write undone before this one left it to put back ([`Sync::rebase`]).
-/// None where it counts as many, or more: a shape holds a part of the rows.
+/// what a write undone before this one left it to put back ([`Sync::rebase`]),
+/// the steps of no count that are no insert's. None where the server counts
+/// as many or more: a shape holds a part of the rows.
 ///
 /// An answer may say no count: past 64 KB a server keeps a note in its first
 /// answer's place (`{"idempotent":"the first answer was N bytes, more than is
 /// kept"}`). It takes nothing back but every document `if absent`, the stream
 /// bringing what was written: read as every line written, a row the server had
 /// passed over stood here for good.
-///
-/// The counts are looked for in the text, which every landed write's undo is
-/// looked through for: parsed at each answer, the undo of an update of 500
-/// rows cost more than a hundredth of the update.
-fn unwritten(undo: &str, body: &str) -> Vec<Value> {
-    if !undo.contains(COUNT) {
+fn unwritten(op: &Op, body: &str) -> Vec<Value> {
+    if op.counts.is_empty() {
         return Vec::new();
     }
-    let answer = json::parse_json(body).unwrap_or(Value::Null);
-    let wrote = |line: usize| {
-        let said = match shape::member(&answer, "results") {
-            Some(Value::List(each)) => each.get(line),
-            _ => Some(&answer).filter(|_| line == 0),
-        };
-        match said.and_then(|r| shape::member(r, "affected")) {
-            Some(Value::Int(n)) => Some(*n),
-            _ => None,
-        }
-    };
-    let fewer = |count: &str| {
-        let own = count.split(']').next().unwrap_or("");
-        let mut own = own.split(',').map(|n| n.parse::<i64>().unwrap_or(0));
-        let here = own.next().unwrap_or(0);
-        let there = own.try_fold(0, |sum, line| Some(sum + wrote(line as usize)?));
+    let each = counted(body);
+    let fewer = |&[here, first, last]: &[i64; 3]| {
+        let wrote = |at: i64| each.get(at as usize).copied().flatten();
+        let there = (first..=last).try_fold(0i64, |n, at| Some(n.saturating_add(wrote(at)?)));
         match here {
             0 => there.unwrap_or(0) == 0,
             _ => there.is_some_and(|n| n < here),
         }
     };
-    let fewer: Vec<bool> = undo.split(COUNT).skip(1).map(fewer).collect();
-    let (true, Ok(Value::List(mut steps))) = (fewer.contains(&true), json::parse_json(undo)) else {
-        return Vec::new();
+    let mut steps = match op.counts.iter().any(fewer) {
+        true => steps_of(&op.undo),
+        false => return Vec::new(),
     };
-    let mut fewer = fewer.into_iter();
+    let mut counts = op.counts.iter();
     steps.retain(|s| match shape::member(s, "count") {
-        Some(_) => fewer.next() == Some(true),
-        None => shape::member(s, "last").is_some(),
+        Some(_) => counts.next().is_some_and(fewer),
+        None => shape::member(s, "whole").is_none(),
     });
     steps
+}
+
+/// The rows each line of a write's answer counts, `None` for one that does
+/// not say. An answer of counts alone, as a server writes it, is read as it
+/// stands: parsed, a batch's was a hundredth of the batch and its answer.
+fn counted(body: &str) -> Vec<Option<i64>> {
+    let list = match body.split_once('[') {
+        Some((head, list)) if head.ends_with("\"results\":") => list.strip_suffix("]}"),
+        _ => Some(body),
+    };
+    let count = |r: &str| {
+        let n = r.strip_prefix("{\"affected\":")?.strip_suffix('}')?;
+        n.parse().ok()
+    };
+    let each: Vec<_> = list.unwrap_or("").split(',').map(count).collect();
+    if !each.contains(&None) {
+        return each;
+    }
+    let answer = json::parse_json(body).unwrap_or(Value::Null);
+    let each = match shape::member(&answer, "results") {
+        Some(Value::List(each)) => each.as_slice(),
+        _ => std::slice::from_ref(&answer),
+    };
+    let count = |r| match shape::member(r, "affected") {
+        Some(Value::Int(n)) => Some(*n),
+        _ => None,
+    };
+    each.iter().map(count).collect()
+}
+
+/// An undo's steps, none where its text is no list.
+fn steps_of(undo: &str) -> Vec<Value> {
+    match json::parse_json(undo) {
+        Ok(Value::List(steps)) => steps,
+        _ => Vec::new(),
+    }
+}
+
+/// A step's `count`, after the members it has.
+fn count_into(undo: &mut String, count: [i64; 3]) {
+    undo.push_str(",\"count\":");
+    for (at, n) in count.into_iter().enumerate() {
+        undo.push(if at == 0 { '[' } else { ',' });
+        json::int_into(undo, n);
+    }
+    undo.push(']');
+}
+
+/// The counts an undo's text keeps, as [`Op::counts`] holds them.
+fn counts_of(undo: &str) -> Vec<[i64; 3]> {
+    let count = |s: &Value| match shape::member(s, "count") {
+        Some(Value::List(l)) => l.iter().map(int_of).collect::<Vec<_>>().try_into().ok(),
+        _ => None,
+    };
+    steps_of(undo).iter().filter_map(count).collect()
 }
 
 /// What `d`, a document, gives `f`: nothing where it is null.
@@ -1313,6 +1354,7 @@ impl Sync {
                 body: text_of(&r.values[1]),
                 key: text_of(&r.values[2]),
                 undo: text_of(&r.values[3]),
+                counts: counts_of(&text_of(&r.values[3])),
                 label: text_of(&r.values[4]),
                 touched: None,
             })
@@ -2130,7 +2172,7 @@ impl Sync {
         let until = if seq == 0 { u64::MAX } else { seq };
         let at = self.queue.iter().position(|o| o.n == n);
         let op = at.map(|at| self.queue.remove(at));
-        let over = op.map_or_else(Vec::new, |op| unwritten(&op.undo, body));
+        let over = op.map_or_else(Vec::new, |op| unwritten(&op, body));
         let gone: HashSet<DocId> = over.iter().flat_map(|s| id_list(s, "del")).collect();
         self.temps
             .retain(|t| t.op != n || !gone.contains(&(t.temp as DocId)));
@@ -2203,9 +2245,7 @@ impl Sync {
         let mut rebased = Vec::new();
         let r = (|| -> Result<()> {
             db.begin()?;
-            if let Ok(Value::List(steps)) = json::parse_json(&op.undo) {
-                self.put_back(db, &steps);
-            }
+            self.put_back(db, &steps_of(&op.undo));
             rebased = self.rebase(db, &op.undo)?;
             self.exec(db, DEL_OP, &[Value::Int(n)])?;
             for t in self
@@ -2359,9 +2399,9 @@ impl Sync {
     /// A refused write's rows are put back as the server holds them, but
     /// the next waiting write over each of them read them as the refused
     /// one left them, which the server never held: refused in turn, it
-    /// would write that back. So its undo gets a step of its own, `last`, run
-    /// last (steps run the last first), putting back each such row as it is
-    /// now -- or deleting it where it is gone. Only the next write over a row:
+    /// would write that back. So its undo gets a step of its own, run last
+    /// (steps run the last first), putting back each such row as it is now
+    /// -- or deleting it where it is gone. Only the next write over a row:
     /// the one after read the next one's row, right if that one lands.
     /// The new undos, by place in the queue, kept in `_sync_queue` in the
     /// refusal's block; the queue takes them once it commits. The
@@ -2419,7 +2459,6 @@ impl Sync {
                 steps.push(json::to_string(&Value::Object(vec![
                     ("c".into(), Value::Text(c.clone())),
                     ("del".into(), Value::List(gone)),
-                    ("last".into(), Value::Bool(true)),
                     ("put".into(), Value::Text(rows_json(&rows))),
                 ])));
             }
@@ -3246,12 +3285,12 @@ impl Sync {
     ///   to match it by, the server's copy would leave two.
     /// - An insert `if absent` is a line a document, and what the server
     ///   passed over is taken back once it answers ([`Sync::if_absent`]).
-    /// - A `set`, a `del` and an upsert keep beside their undo what the
-    ///   answer is held to, `"count":[R,L..]`: the rows they changed here,
-    ///   then the lines they went as -- two where one named a row by its
-    ///   temporary id -- and 0 for R in an insert's `if absent`. One the
-    ///   server wrote fewer rows of is taken back too ([`unwritten`]). A
-    ///   plain insert has none: it is written whole or refused.
+    /// - The undo of a `set`, a `del` and an upsert keeps what the answer is
+    ///   held to, `"count":[R,F,L]`: the rows it changed here, and the first
+    ///   and the last of the lines it went as, two where it names a row by its
+    ///   temporary id; R is 0 for a document of an insert `if absent`. One the
+    ///   server wrote fewer rows of is taken back too ([`unwritten`]). Any
+    ///   other insert is written `whole`, or refused.
     /// - An update or a delete works by the filter, the rows it reaches read
     ///   first: putting them back is the undo. A row of an insert the server
     ///   has not answered is reached there by its key where the write names
@@ -3265,6 +3304,7 @@ impl Sync {
         db.begin()?;
         let n = self.next_n;
         let temp0 = self.next_temp;
+        let mut counts = Vec::new();
         let r = (|| -> Result<(Vec<Applied>, Response)> {
             let mut all = Vec::new();
             let mut last = Response::Ok("empty".into());
@@ -3275,20 +3315,25 @@ impl Sync {
                 let text = text.trim().trim_end_matches(';');
                 let first = all.iter().map(|a: &Applied| a.lines.len()).sum();
                 let mut applied = self.apply(db, s, (text, first), &p.params)?;
-                let counted = matches!(
-                    s,
-                    Statement::Update { .. }
-                        | Statement::Delete { .. }
-                        | Statement::Put {
-                            else_set: Some(_),
-                            ..
-                        }
-                );
-                if let (true, Response::Affected(n @ 1..)) = (counted, &applied.response) {
-                    let lines = first..first + applied.lines.len();
-                    let lines: String = lines.map(|at| format!(",{at}")).collect();
-                    applied.undo.pop();
-                    applied.undo.push_str(&format!(",{COUNT}{n}{lines}]}}"));
+                let (first, end) = (first as i64, (first + applied.lines.len()) as i64);
+                let (inserts, absent) = match s {
+                    Statement::Put {
+                        else_set: None,
+                        if_absent,
+                        ..
+                    } => (true, *if_absent),
+                    _ => (false, false),
+                };
+                match applied.response {
+                    _ if absent => counts.extend((first..end).map(|at| [0, at, at])),
+                    Response::Affected(n @ 1..) if !inserts => {
+                        let count = [n as i64, first, end - 1];
+                        applied.undo.pop();
+                        count_into(&mut applied.undo, count);
+                        applied.undo.push('}');
+                        counts.push(count);
+                    }
+                    _ => {}
                 }
                 last = applied.response.clone();
                 all.push(applied);
@@ -3339,6 +3384,7 @@ impl Sync {
             body,
             key: format!("fennec-{}", self.rng.uuid()),
             undo,
+            counts,
             label,
             touched: None,
         };
@@ -3574,10 +3620,9 @@ impl Sync {
             let mut out = String::from("{\"c\":");
             json::escape_into(&mut out, c);
             let made = made.map(|id| id.to_string()).unwrap_or_default();
-            out.push_str(&format!(
-                ",{COUNT}0,{}],\"del\":[{made}],\"put\":\"[]\"}}",
-                first + at
-            ));
+            let at = (first + at) as i64;
+            count_into(&mut out, [0, at, at]);
+            out.push_str(&format!(",\"del\":[{made}],\"put\":\"[]\"}}"));
             out
         };
         // Applied where the server's copy can be matched with it, as every
@@ -3823,7 +3868,7 @@ impl Sync {
                 );
                 undo.push_str("],\"put\":");
                 json::escape_into(&mut undo, &rows_json(&before));
-                undo.push('}');
+                undo.push_str(",\"whole\":true}");
                 Ok(Applied {
                     lines: vec![(line, line_params)],
                     undo,
@@ -4174,12 +4219,12 @@ mod tests {
     #[test]
     fn of_several_steps_each_keeps_its_own_ids() {
         let undo = concat!(
-            r#"[{"c":"t","count":[0,0],"del":[7],"put":"[]"},{"c":"u","del":[8],"put":"[]"},"#,
+            r#"[{"c":"t","count":[0,0,0],"del":[7],"put":"[]"},{"c":"u","del":[8],"put":"[]"},"#,
             r#"{"c":"t","del":[],"kept":[8],"put":"[{\"id\":8,\"a\":1},{\"id\":9,\"a\":2}]"},"#,
             r#"{"c":"t","del":[5],"put":"[]"}]"#
         );
         let kept = concat!(
-            r#"[{"c":"t","count":[0,0],"del":[7],"put":"[]","kept":[7]},{"c":"u","del":[8],"put":"[]"},"#,
+            r#"[{"c":"t","count":[0,0,0],"del":[7],"put":"[]","kept":[7]},{"c":"u","del":[8],"put":"[]"},"#,
             r#"{"c":"t","del":[],"kept":[8,9],"put":"[{\"id\":8,\"a\":1},{\"id\":9,\"a\":2}]"},"#,
             r#"{"c":"t","del":[5],"put":"[]"}]"#
         );

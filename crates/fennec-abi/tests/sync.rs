@@ -798,6 +798,63 @@ fn what_the_server_alone_passes_over_is_taken_back() {
     assert!(w.refused.is_empty(), "{:?}", w.refused);
 }
 
+/// The undo kept with a write says what its answer is held to, read again at
+/// a start: the rows the server wrote none of come back. One a library of
+/// 1.0.0-rc.1 queued says nothing of it, and nothing is put back by it.
+#[test]
+fn a_queued_write_is_held_to_what_its_undo_says() {
+    for older in [false, true] {
+        let mut w = World::new();
+        w.up = false;
+        w.drop_connections();
+        w.write("set tasks {title: 'mine'} where key = 'a'", "")
+            .unwrap();
+        let both = "insert tasks {title: 'new', status: 'open'}; del tasks where key = 'b'";
+        w.write(both, "").unwrap();
+        assert_eq!(w.titles(), ["mine", "new"]);
+        for r in w
+            .local("get _sync_queue select undo")
+            .iter()
+            .filter(|_| older)
+        {
+            let Value::Text(undo) = &r.values[0] else {
+                panic!("{r:?}")
+            };
+            let Ok(Value::List(mut steps)) = json::parse_json(undo) else {
+                panic!("{undo}")
+            };
+            for s in &mut steps {
+                let Value::Object(m) = s else {
+                    panic!("{undo}")
+                };
+                m.retain(|(k, _)| k != "count" && k != "whole");
+            }
+            let undo = Value::Text(json::to_string(&Value::List(steps)));
+            let set = fennec_ql::parse_one("set _sync_queue {undo: $1} where id = $2").unwrap();
+            w.client
+                .execute_with(&set, &[undo, Value::Int(r.id as i64)])
+                .unwrap();
+        }
+        // Another client deleted both: the stream that says so opens once
+        // the queue is answered.
+        w.server
+            .db
+            .execute(&fennec_ql::parse_one("del tasks where status = 'open'").unwrap())
+            .unwrap();
+        w.sync = Sync::start(&mut w.client, &config(SHAPES)).unwrap();
+        w.up = true;
+        w.settle();
+        assert_eq!(w.pending(), 0);
+        match older {
+            true => assert_eq!(w.titles(), ["mine", "new"]),
+            false => assert_eq!(w.titles(), ["new", "one", "two"]),
+        }
+        w.deliver();
+        assert_eq!(w.titles(), ["new"]);
+        assert!(w.refused.is_empty(), "{:?}", w.refused);
+    }
+}
+
 /// A write of no documents, a list an app hands over empty, is answered 0 as
 /// the server answers it, and nothing is sent: written out, `insert tasks []`
 /// or an empty `/batch`, it was refused there and the app told of a write it

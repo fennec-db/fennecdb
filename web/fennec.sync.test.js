@@ -2153,6 +2153,49 @@ test("a lock not taken is taken back in a tab that follows, and after a reload",
   }
 });
 
+// The undo stored with a write says what its answer is held to, read again
+// as the page opens. One 1.0.0-rc.1 stored says nothing of it.
+test('a write stored before a reload is put back where the server wrote fewer rows, and one 1.0.0-rc.1 stored is not', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  let db;
+  try {
+    for (const older of [false, true]) {
+      let answer = () => new Response('{}', { status: 503 });
+      const persist = `older ${older}`;
+      const page = () => open(s.url, { persist, fetch: (u, init) => (init?.method === 'POST' ? answer() : fetch(u, init)) });
+      const titles = async () => (await db.from('tasks').order('title').rows()).map((r) => r.title).join();
+      db = await page();
+      await db.ready();
+      db.from('tasks').where('key', 'a').update({ title: 'mine' }).catch(() => {});
+      db.batch(async (t) => {
+        await t.from('tasks').insert({ title: 'new', status: 'open' });
+        await t.from('tasks').where('key', 'b').delete();
+      }).catch(() => {});
+      await until(async () => (await titles()) === 'mine,new', 'the writes shown');
+      if (older) {
+        for (const { id, undo } of db.local.rows('get _sync_queue')) {
+          const steps = JSON.parse(undo).map(({ c, del, put }) => ({ c, del, put }));
+          db.local.run('set _sync_queue {undo: $1} where id = $2', [JSON.stringify(steps), id]);
+        }
+      }
+      await db.stored();
+      db.close();
+      const answers = ['{"affected":0}', '{"ok":2,"results":[{"affected":1},{"affected":0}]}'];
+      answer = () => new Response(answers.shift());
+      db = await page();
+      await db.pushed();
+      assert.equal(await titles(), older ? 'mine,new' : 'new,one,two');
+      db.close();
+    }
+  } finally {
+    db?.close();
+    s.close();
+    delete globalThis.indexedDB;
+    idb.records.clear();
+  }
+});
+
 // A replica sends each write under a key of its own and queues it: one
 // given a key was made again by a second call, and a wait held nothing.
 test('a replica refuses an idempotency key and a wait on every write, and an option it does not know', opts, async () => {
