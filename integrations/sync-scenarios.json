@@ -877,6 +877,222 @@
       ]
     },
     {
+      "name": "an update the server wrote no row of is put back at its answer, and told as no refusal",
+      "covers": "sync.html#unwritten, mobile.html#sync, http-access.html#scoped-access: a policy filters another's row out of a write as out of a read, and the answer is a 200 that counts 0; no row changed, so no stream ever says so, and the row stood changed on the device until its next whole seed",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "mine now"}, "where": {"key": "b"}}, "expect": {
+          "requests": [{"path": "/query"}], "pending": 1, "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "mine now"}]}}},
+        {"do": "answer", "status": 200, "seq": 3, "body": {"affected": 0}, "expect": {
+          "pending": 0, "refused": [], "status_error": null, "waits": [], "requests": [],
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "priority": 5, "title": "two"}]}}}
+      ]
+    },
+    {
+      "name": "a delete the server took no row by brings the row back at its answer",
+      "covers": "sync.html#unwritten: as the update's, the row gone from the device alone",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"delete": "tasks", "where": {"key": "b"}}, "expect": {"pending": 1, "rows": {"tasks": [{"id": 1}]}}},
+        {"do": "answer", "status": 200, "seq": 3, "body": {"affected": 0}, "expect": {
+          "pending": 0, "refused": [], "status_error": null,
+          "rows": {"tasks": [{"id": 1}, {"id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"}]}}}
+      ]
+    },
+    {
+      "name": "an update of three rows of which the server wrote one puts the others back, the one's change coming before the answer or after it",
+      "covers": "sync.html#unwritten: the count does not say which row, so each goes back but what the stream brought since; what the server did write comes with it",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": [
+          {"id": 1, "key": "a", "priority": 1, "status": "open", "title": "one"},
+          {"id": 2, "key": "b", "priority": 5, "status": "open", "title": "two"},
+          {"id": 3, "key": "c", "priority": 9, "status": "open", "title": "three"}]},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "all"}, "where": {"status": "open"}}, "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1, "title": "all"}, {"id": 2, "title": "all"}, {"id": 3, "title": "all"}]}}},
+        {"do": "change", "seq": 4, "puts": [{"id": 1, "key": "a", "priority": 1, "status": "open", "title": "all"}], "dels": []},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {
+          "pending": 0, "refused": [], "rows": {"tasks": [{"id": 1, "title": "all"}, {"id": 2, "title": "two"}, {"id": 3, "title": "three"}]}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "again"}, "where": {"status": "open"}}, "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1, "title": "again"}, {"id": 2, "title": "again"}, {"id": 3, "title": "again"}]}}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"affected": 1}, "expect": {
+          "pending": 0, "refused": [], "rows": {"tasks": [{"id": 1, "title": "all"}, {"id": 2, "title": "two"}, {"id": 3, "title": "three"}]}}},
+        {"do": "change", "seq": 5, "puts": [{"id": 2, "key": "b", "priority": 5, "status": "open", "title": "again"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1, "title": "all"}, {"id": 2, "title": "again"}, {"id": 3, "title": "three"}]}}}
+      ]
+    },
+    {
+      "name": "a write the server made none of leaves a row the stream brought meanwhile as the server sent it, and one it took gone",
+      "covers": "sync.html#unwritten: what the server sent since the write is newer than what the write read, as for a refusal",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "mine"}, "where": {"status": "open"}}, "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1, "title": "mine"}, {"id": 2, "title": "mine"}]}}},
+        {"do": "change", "seq": 4, "puts": [{"id": 1, "key": "a", "priority": 1, "status": "open", "title": "theirs"}], "dels": []},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 0}, "expect": {
+          "pending": 0, "rows": {"tasks": [{"id": 1, "title": "theirs"}, {"id": 2, "title": "two"}]}}},
+        {"do": "write", "write": {"delete": "tasks", "where": {"status": "open"}}, "expect": {"pending": 1, "rows": {"tasks": []}}},
+        {"do": "change", "seq": 5, "puts": [], "dels": [2]},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"affected": 0}, "expect": {
+          "pending": 0, "rows": {"tasks": [{"id": 1, "title": "theirs"}]}}}
+      ]
+    },
+    {
+      "name": "a write waiting behind one the server made nothing of puts back the row the server holds, whether it lands, is refused or writes nothing too",
+      "covers": "sync.html#unwritten, sync.html#optimistic: the second write read the row as the first left it, which the server never held, as behind a refusal; one behind a refused insert, whose row the server never had, brings none back",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "A"}, "where": {"key": "a"}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "B"}, "where": {"key": "a"}}, "expect": {
+          "pending": 2, "rows": {"tasks": [{"id": 1, "title": "B"}, {"id": 2}]}}},
+        {"do": "answer", "status": 200, "seq": 3, "body": {"affected": 0}, "expect": {
+          "pending": 1, "requests": [{"path": "/query"}], "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2}]}}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 0}},
+        {"do": "change", "seq": 4, "puts": [{"id": 1, "key": "a", "priority": 1, "status": "open", "title": "B"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1, "title": "B"}, {"id": 2}]}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "C"}, "where": {"key": "a"}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "D"}, "where": {"key": "a"}}, "expect": {"pending": 2}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 0}, "expect": {"pending": 1}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
+          "pending": 0, "refused": [403], "rows": {"tasks": [{"id": 1, "title": "B"}, {"id": 2}]}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "E"}, "where": {"key": "a"}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "F"}, "where": {"key": "a"}}, "expect": {"pending": 2}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 0}, "expect": {"pending": 1}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 0}, "expect": {
+          "pending": 0, "refused": [], "rows": {"tasks": [{"id": 1, "title": "B"}, {"id": 2}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "open", "title": "draft"}]}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "final"}, "where": {"title": "draft"}}, "expect": {"pending": 2}},
+        {"do": "answer", "status": 409, "body": {"error": "taken"}, "expect": {
+          "pending": 1, "refused": [409], "rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 0}, "expect": {
+          "pending": 0, "refused": [], "rows": {"tasks": [{"id": 1, "title": "B"}, {"id": 2, "title": "two"}]}}}
+      ]
+    },
+    {
+      "name": "a batch of which one line wrote nothing has that line's rows put back, and the others' kept",
+      "covers": "sync.html#unwritten, sync.html#batches: the answer counts each line",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"batch": [
+          {"update": "tasks", "set": {"title": "ONE"}, "where": {"key": "a"}},
+          {"insert": "tasks", "docs": [{"status": "open", "title": "new"}]},
+          {"delete": "tasks", "where": {"key": "b"}}]}, "expect": {
+          "requests": [{"path": "/batch", "lines": 3}], "pending": 1,
+          "rows": {"tasks": [{"id": 1, "title": "ONE"}, {"id": 4503599627370496, "key": "<k1>", "title": "new"}]}}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"ok": 3, "results": [{"affected": 1}, {"affected": 1}, {"affected": 0}]}, "expect": {
+          "pending": 0, "refused": [],
+          "rows": {"tasks": [{"id": 1, "title": "ONE"}, {"id": 2, "title": "two"}, {"id": 4503599627370496, "title": "new"}]}}},
+        {"do": "change", "seq": 5, "puts": [
+          {"id": 1, "key": "a", "priority": 1, "status": "open", "title": "ONE"},
+          {"id": 3, "key": "<k1>", "priority": null, "status": "open", "title": "new"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1, "title": "ONE"}, {"id": 2, "title": "two"}, {"id": 3, "title": "new"}]}}}
+      ]
+    },
+    {
+      "name": "a write naming a row by its temporary id is counted by its two lines together",
+      "covers": "sync.html#unwritten, mobile.html#sync: by the temporary id the server finds no row, by its key the one; put back only where neither wrote it",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "open", "title": "draft"}]}, "expect": {"requests": [{"body": [{"params": ["open", "draft", "<k1>"]}]}]}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "final"}, "where": {"id": 4503599627370496}}, "expect": {"pending": 2}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"requests": [{"path": "/batch", "lines": 2}]}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"ok": 2, "results": [{"affected": 0}, {"affected": 1}]}, "expect": {
+          "pending": 0, "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "final"}]}}},
+        {"do": "change", "seq": 5, "puts": [{"id": 3, "key": "<k1>", "priority": null, "status": "open", "title": "final"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3, "title": "final"}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "open", "title": "second"}]}, "expect": {"requests": [{"body": [{"params": ["open", "second", "<k2>"]}]}]}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "never"}, "where": {"id": 4503599627370497}}, "expect": {
+          "pending": 2, "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4503599627370497, "title": "never"}]}}},
+        {"do": "answer", "status": 200, "seq": 6, "body": {"affected": 1}, "expect": {"requests": [{"path": "/batch", "lines": 2}]}},
+        {"do": "answer", "status": 200, "seq": 6, "body": {"ok": 2, "results": [{"affected": 0}, {"affected": 0}]}, "expect": {
+          "pending": 0, "refused": [], "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4503599627370497, "title": "second"}]}}},
+        {"do": "change", "seq": 6, "puts": [{"id": 4, "key": "<k2>", "priority": null, "status": "open", "title": "second"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3, "title": "final"}, {"id": 4, "title": "second"}]}}}
+      ]
+    },
+    {
+      "name": "a write whose answer was lost, sent again after a restart and answered as the first time, is put back by what was kept",
+      "covers": "sync.html#unwritten, http.html#idempotency: the answer kept under the key counts what the first try wrote, and the undo kept with the write says what it changed here, the one waiting behind it told in the file",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "all"}, "where": {"status": "open"}}, "expect": {"requests": [{"key": "<w1>"}]}},
+        {"do": "write", "write": {"delete": "tasks", "where": {"key": "b"}}, "expect": {"pending": 2, "rows": {"tasks": [{"id": 1, "title": "all"}]}}},
+        {"do": "answer", "status": 0, "expect": {"pending": 2, "waits": [[250, 325]]}},
+        {"do": "restart", "expect": {
+          "pending": 2, "requests": [{"method": "POST", "path": "/query", "key": "<w1>"}], "rows": {"tasks": [{"id": 1, "title": "all"}]}}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {
+          "pending": 1, "requests": [{"method": "POST", "path": "/query", "key": "<w2>"}],
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}]}}},
+        {"do": "restart", "expect": {"pending": 1, "requests": [{"method": "POST", "path": "/query", "key": "<w2>"}]}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 0}, "expect": {
+          "pending": 0, "refused": [], "streams": [{"path": "/tasks/changes?status=eq.open&since=3"}],
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}]}}},
+        {"do": "change", "seq": 4, "puts": [{"id": 1, "key": "a", "priority": 1, "status": "open", "title": "all"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1, "title": "all"}, {"id": 2, "title": "two"}]}}}
+      ]
+    },
+    {
+      "name": "an upsert the server wrote fewer rows of is put back, the row it made and the one it set, the server's coming with the stream",
+      "covers": "sync.html#unwritten: no server of today passes over an upsert's document without a refusal, a later one's rules may",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"upsert": "tasks", "docs": [{"key": "a", "priority": 1, "status": "open"}, {"key": "n", "priority": 1, "status": "open"}], "set": {"priority": {"$inc": 1}}}, "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1, "priority": 2}, {"id": 2}, {"id": 4503599627370496, "key": "n"}]}}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {
+          "pending": 0, "refused": [], "rows": {"tasks": [{"id": 1, "priority": 1}, {"id": 2}]},
+          "reads": {"get _sync_temps select key": []}}},
+        {"do": "change", "seq": 4, "puts": [{"id": 3, "key": "n", "priority": 1, "status": "open", "title": null}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1, "priority": 1}, {"id": 2}, {"id": 3, "key": "n"}]}}}
+      ]
+    },
+    {
+      "name": "an insert if absent the server passed over, behind a delete it refused of that id, leaves the row the server holds",
+      "covers": "sync.html#if-absent: the delete's refusal gave the insert the row to put back, and only the insert's own step was run: the row the server holds was gone from the device for good",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"delete": "tasks", "where": {"id": 1}}, "expect": {"pending": 1, "rows": {"tasks": [{"id": 2}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 1, "key": "z", "status": "open", "title": "mine"}], "if_absent": true}, "expect": {
+          "pending": 2, "rows": {"tasks": [{"id": 1, "title": "mine"}, {"id": 2}]}}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to delete"}, "expect": {
+          "pending": 1, "refused": [403], "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2}]}}},
+        {"do": "answer", "status": 200, "seq": 3, "body": {"affected": 0}, "expect": {
+          "pending": 0, "refused": [], "rows": {"tasks": [{"id": 1, "key": "a", "title": "one"}, {"id": 2}]}}}
+      ]
+    },
+    {
+      "name": "an answer that counts as many rows or more, or says no count, puts nothing back",
+      "covers": "sync.html#unwritten: a shape holds a part of the server's rows, so the server often writes more; a tab of an earlier version that leads relays no answer, and one too long to keep is a note",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "A"}, "where": {"key": "a"}}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 0, "rows": {"tasks": [{"id": 1, "title": "A"}, {"id": 2}]}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "B"}, "where": {"key": "a"}}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"affected": 7}, "expect": {"pending": 0, "rows": {"tasks": [{"id": 1, "title": "B"}, {"id": 2}]}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "C"}, "where": {"key": "a"}}},
+        {"do": "answer", "status": 200, "seq": 6, "expect": {"pending": 0, "rows": {"tasks": [{"id": 1, "title": "C"}, {"id": 2}]}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "D"}, "where": {"key": "a"}}},
+        {"do": "answer", "status": 200, "seq": 7, "body": {"idempotent": "the first answer was 70000 bytes, more than is kept"}, "expect": {
+          "pending": 0, "rows": {"tasks": [{"id": 1, "title": "D"}, {"id": 2}]}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "E"}, "where": {"key": "a"}}},
+        {"do": "answer", "status": 200, "seq": 8, "body": {"rows": [{"id": 1}]}, "expect": {"pending": 0, "rows": {"tasks": [{"id": 1, "title": "E"}, {"id": 2}]}}},
+        {"do": "write", "write": {"batch": [
+          {"update": "tasks", "set": {"title": "F"}, "where": {"key": "a"}},
+          {"delete": "tasks", "where": {"key": "b"}}]}},
+        {"do": "answer", "status": 200, "seq": 9, "body": {"ok": 2, "results": [{"affected": 1}, {"rows": []}]}, "expect": {
+          "pending": 0, "refused": [], "rows": {"tasks": [{"id": 1, "title": "F"}]}}}
+      ]
+    },
+    {
       "name": "a 409 refuses an insert: put back, and told",
       "covers": "sync.html#optimistic, mobile.html#sync: a unique value held",
       "steps": [

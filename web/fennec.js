@@ -2735,7 +2735,7 @@ const BOUNDS = Symbol.for('fennecdb.sync.bounds');
 const TOKEN_EXPIRED = 'token_expired';
 /** `pushed()`'s refusal once the replica closed with writes unanswered. */
 const UNPUSHED = 'closed before its writes were answered';
-/** An insert `if absent` answered by a leader that does not say what the server wrote (`#passedOver`). */
+/** An insert `if absent` answered by a leader that does not say what the server wrote (`#unwritten`). */
 const UNSAID = 'the server answered, and the tab that leads, of an earlier version, did not say whether it wrote: load that tab again';
 /** One the server answered with a note in its first answer's place, which it keeps to 64 KB. */
 const UNKEPT = 'the server kept no answer that says what the write made: the rows it holds come with the stream';
@@ -3296,9 +3296,10 @@ export class FennecSync {
   /**
    * `SyncQuery`'s write hook: applied to the replica, what puts it back in
    * hand, and queued for the server with an idempotency key. Resolves with
-   * the rows the write reached once the server has it, and rejects -- the
-   * replica put back -- when the server refuses it; a network failure or a
-   * server error is not a refusal, and the write waits and goes again.
+   * the rows the write reached once the server has it -- here, or there
+   * where it wrote fewer (`#unwritten`) -- and rejects -- the replica put
+   * back -- when the server refuses it; a network failure or a server error
+   * is not a refusal, and the write waits and goes again.
    *
    * Everything up to the first `await` is **synchronous**, so the
    * optimistic row is in the local store before the caller even awaits the
@@ -3417,7 +3418,7 @@ export class FennecSync {
       const k = from(c).where(key, 'in', keys);
       lines.push(verb === 'update' ? k.toUpdate(arg) : k.toDelete());
     }
-    return { lines, undo: { c, del: [], put: before.text }, temps: [], count, ran: true };
+    return { lines, undo: { c, del: [], put: before.text }, temps: [], count, ran: true, counted: true };
   }
 
   /**
@@ -3441,7 +3442,7 @@ export class FennecSync {
     const before = held.size ? this.#held(...from(c).where('id', 'in', [...held]).toFennecQL()) : { rows: [], text: '[]' };
     const count = this.#local.run(...from(c).toUpsert(local, patch, opts)).count ?? 0;
     this.#nextTemp = next;
-    return { lines: [line], undo: { c, del: made.flat(), put: before.text }, temps, count, ran: true };
+    return { lines: [line], undo: { c, del: made.flat(), put: before.text }, temps, count, ran: true, counted: true };
   }
 
   /**
@@ -3450,7 +3451,7 @@ export class FennecSync {
    * outside the shapes, or made since, holds an id or a `@unique` value
    * nothing here knows of, and the lock the page showed as taken is
    * another's. So each document is a line of its own, whose answer counts
-   * it written or not (`#passedOver`): the row made here for one that was
+   * it written or not (`#unwritten`): the row made here for one that was
    * not is taken back, and the promise answers how many the server wrote.
    */
   #applyAbsent(c, base, key, docs, opts) {
@@ -3512,13 +3513,15 @@ export class FennecSync {
    */
   #enqueue(applied) {
     const lines = applied.flatMap((a) => a.lines);
-    // The steps of an insert `if absent` name the line each is of, by which
-    // the answer says what was written.
+    // What the answer is held to (`#unwritten`): the rows a step changed
+    // here, then the lines it went as -- 0 for a document of an insert `if
+    // absent`, whose line says whether it was written. An insert is written
+    // whole or refused, and a step that changed nothing has none to put back.
     let at = 0;
     const undo = applied.flatMap((a) => {
-      const first = at;
-      at += a.lines.length;
-      return a.absent ? a.undo.map((s, i) => ({ ...s, line: first + i })) : a.undo;
+      const own = a.lines.map(() => at++);
+      if (a.absent) return a.undo.map((s, i) => ({ ...s, count: [0, own[i]] }));
+      return a.counted && a.count ? { ...a.undo, count: [a.count, ...own] } : a.undo;
     });
     const n = this.#nextN++;
     const op = {
@@ -4189,7 +4192,7 @@ export class FennecSync {
     const at = this.#queue.indexOf(op);
     if (at < 0) return;
     this.#queue.splice(at, 1);
-    const wrote = op.undo.includes('"line":') ? this.#passedOver(op, body) : op.count;
+    const wrote = op.undo.includes('"count":[') ? this.#unwritten(op, body) : op.count;
     this.#local.run('del _sync_queue where id = $1', [op.n]);
     for (const t of this.#temps) {
       if (t.op !== op.n) continue;
@@ -4206,33 +4209,57 @@ export class FennecSync {
   }
 
   /**
-   * What the server passed over of `op`'s inserts `if absent`, by the
-   * count its answer gives each one's line: the row made here for it is
-   * taken back as a refused write's is, but where the server sent that id
-   * since. Answers how many the server wrote, null where the answer does
-   * not say -- one relayed by a leader of 1.0.0-rc.1, which relays no body,
-   * or a note in the place of one too long to keep (`UNKEPT`): every row made
-   * here is taken back then, the stream bringing those the server holds, and
-   * the write rejects, never answering that a lock another holds is taken.
+   * What `op` did here and not on the server, by the rows its answer counts
+   * for each statement's lines, two where one named a row by its temporary
+   * id. A statement that wrote fewer there -- a policy filters a row away
+   * without a word, another client changed or deleted one -- is taken back
+   * as a refused write's is, but where the server sent a row since: what it
+   * did write comes, or came, with the stream. The count says not which row,
+   * and no change ever names one that never changed. As many or more is
+   * nothing to do, a shape holding a part of the rows. Of an insert `if
+   * absent` the row made here for a document the server passed over is taken
+   * back so. Run with them, last, is what a write undone before this one
+   * left it to put back (`#rebase`).
+   *
+   * Answers how many rows the write reached, the server's count where that
+   * is fewer, and an insert's `if absent` always. An answer may say none --
+   * one relayed by a leader of 1.0.0-rc.1, which relays no body, or a note
+   * in the place of one too long to keep (`UNKEPT`) -- which takes nothing
+   * back but an insert `if absent`, null answered: the stream brings the
+   * rows the server holds, and the write rejects, never answering that a
+   * lock another holds is taken.
    */
-  #passedOver(op, body) {
-    let results = null;
+  #unwritten(op, body) {
+    let said = null;
     try {
-      const b = JSON.parse(body);
-      results = b.results ?? (b.affected === undefined ? null : [b]);
+      said = JSON.parse(body);
     } catch {
       /* it does not say */
     }
-    const steps = JSON.parse(op.undo).filter((s) => s.line !== undefined);
-    const over = results ? steps.filter((s) => results[s.line]?.affected === 0) : steps;
-    if (over.length) {
+    const each = said?.results ?? [said];
+    let wrote = 0;
+    let absent = false;
+    let fewer = false;
+    const over = JSON.parse(op.undo).filter(({ count, last }) => {
+      if (!count) return last;
+      const [here, ...lines] = count;
+      // NaN where a line does not say, no fewer than any count.
+      const there = lines.reduce((n, at) => n + (each[at]?.affected ?? NaN), 0);
+      const less = here ? there < here : !there;
+      wrote += there;
+      absent ||= !here;
+      fewer ||= less;
+      return less;
+    });
+    if (fewer) {
       this.#undo(over);
       this.#rebase({ undo: JSON.stringify(over) });
       const gone = over.flatMap((s) => s.del);
       this.#deleteLocal('_sync_temps', gone);
       this.#temps = this.#temps.filter((t) => !gone.includes(t.temp));
     }
-    return results && steps.length - over.length;
+    if (absent) return wrote >= 0 ? wrote : null;
+    return wrote < op.count ? wrote : op.count;
   }
 
   /**
@@ -4534,10 +4561,10 @@ export class FennecSync {
    * A refused write's rows are put back as the server holds them, but the
    * next waiting write over each of them read them as the refused one left
    * them, which the server never held: refused in turn, it would write that
-   * back. So its undo gets a step of its own, run last, putting back each
-   * such row as it is now, or deleting it where it is gone. Only the next
-   * write over a row: the one after read that one's row, right if it lands.
-   * The native core's rule (`Sync::rebase`).
+   * back. So its undo gets a step of its own, `last`, run last, putting back
+   * each such row as it is now, or deleting it where it is gone. Only the
+   * next write over a row: the one after read that one's row, right if it
+   * lands. The native core's rule (`Sync::rebase`).
    */
   #rebase(refused) {
     const left = touchedBy(refused.undo);
@@ -4552,7 +4579,7 @@ export class FennecSync {
         for (const id of both) ids.delete(id);
         const { rows, text } = this.#held(...from(c).where('id', 'in', both).toFennecQL());
         const here = new Set(rows.map((r) => r.id));
-        steps.push({ c, del: both.filter((id) => !here.has(id)), put: text });
+        steps.push({ c, del: both.filter((id) => !here.has(id)), put: text, last: true });
       }
       if (!steps.length) continue;
       op.undo = JSON.stringify([...steps, ...JSON.parse(op.undo)]);

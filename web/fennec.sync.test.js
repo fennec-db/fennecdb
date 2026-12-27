@@ -4385,6 +4385,31 @@ test("a replica holds every digit of its server's ints, whichever way a row reac
   }
 });
 
+// An id past 2^53 reads as the nearest number, and a write by it finds the
+// row in the replica and none on the server: the row stood changed, or was
+// gone, in the page alone. By the id's own digits the server's is reached.
+test('a write by the number a wide id reads as is put back, and one by its digits is made', opts, async () => {
+  const s = await server();
+  await s.run('create collection w (key text @unique, n int)');
+  await s.run('put w {id: 1234567890123456789, key: "wide", n: 1}');
+  const db = await open(s.url, { shapes: [{ collection: 'w', key: 'key' }] });
+  const row = () => db.from('w').where('key', 'wide').first();
+  try {
+    await db.ready();
+    const { id } = await row();
+    assert.equal(await db.from('w').where('id', id).update({ n: 2 }), 0);
+    assert.equal((await row()).n, 1);
+    assert.equal(await db.from('w').where('id', id).delete(), 0);
+    assert.equal((await row()).n, 1);
+    await db.from('w').where('id', 1234567890123456789n).update({ n: 3 });
+    await until(async () => (await row()).n === 3, "the write by the id's digits");
+    assert.deepEqual(await s.run('get w select n'), [{ n: 3 }]);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
 // `@fennecdb/web/client`: no module at all, the queries run on the server
 // and a live query follows its subscriptions.
 test("a live query over HTTP follows the server's writes, with no module", { skip: bin ? false : 'no fennec-server binary (cargo build)', concurrency: false }, async () => {
@@ -4607,6 +4632,80 @@ test("a replica's select of shown fields hears nothing of a withheld write", { s
     assert.ok(heard.some((e) => e.includes('"id":1,')), heard.join('\n'));
   } finally {
     db?.close();
+    s.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// A policy filters another's row out of a write, as it does out of a read, and
+// the server answers a 200 counting none: no row changed, so no stream said
+// so, no one was told, and the replica went on without bob's note until its
+// next whole seed -- in the tab that made the write, one that follows too.
+test("a write a policy filters away is put back at its answer, which the write's promise gives", { skip, concurrency: false }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fennec-sync-unwritten-'));
+  const secret = 'web-tests-jwt-secret-of-32-bytes-or-more';
+  const policy = join(dir, 'policy.txt');
+  await writeFile(policy, 'notes read\n' + ['insert', 'update', 'delete'].map((may) => `notes ${may} where owner = $jwt.sub\n`).join(''));
+  const s = await listening(bin, ['--http', '127.0.0.1:0', '--http-token', 'root', '--jwt-secret', secret, '--policy', policy], 'fennec-http');
+  const locks = fakeLocks();
+  const told = [];
+  const tabs = [];
+  const tab = async () => {
+    const db = await sync({
+      url: s.url,
+      token: await jwt(secret, { sub: 'ann', exp: Math.floor(Date.now() / 1000) + 600 }),
+      local: await Fennec.open(wasm),
+      leader: 'auto',
+      locks,
+      shapes: [{ collection: 'notes', key: 'key' }],
+      onError: (e) => told.push(e.message),
+      onRefused: (e) => told.push(`${e.status} ${e.reason}`),
+    });
+    tabs.push(db);
+    await db.ready();
+    return db;
+  };
+  try {
+    const root = client.connect(s.url, { token: 'root' });
+    const notes = [['a', 'ann'], ['b', 'bob'], ['c', 'bob']].map(([key, owner], i) => ({ id: i + 1, key, owner, body: `of ${owner}` }));
+    await root.run('create collection notes (key text @unique, owner text, body text)');
+    await root.run('put notes $1', [notes]);
+    await tab();
+    const follows = await tab();
+    assert.deepEqual(tabs.map((db) => db.status()[0].leader), [true, false]);
+    for (const db of tabs) {
+      const mine = db.from('notes').order('key');
+      const seen = [];
+      const stop = db.live(mine.select('body'), (rows) => seen.push(rows.map((r) => r.body).join()));
+      await until(() => seen.length, 'the first rows');
+      for (const write of [
+        (q) => q.where('key', 'b').update({ body: 'ann was here' }),
+        (q) => q.where('owner', 'bob').delete(),
+      ]) {
+        const p = write(db.from('notes'));
+        assert.notDeepEqual(await mine.rows(), notes, 'shown at once');
+        assert.equal(await p, 0);
+        assert.deepEqual(await mine.rows(), notes);
+      }
+      // Every note: hers alone is written, and comes with the stream.
+      const p = db.from('notes').where('id', '>', 0).update({ body: 'new' });
+      assert.deepEqual((await mine.rows()).map((r) => r.body), ['new', 'new', 'new'], 'shown at once');
+      assert.equal(await p, 1);
+      await until(async () => (await mine.rows()).map((r) => r.body).join() === 'new,of bob,of bob', "hers alone, the others' as they were");
+      await until(() => seen.at(-1) === 'new,of bob,of bob', 'a live query shows it');
+      stop();
+      assert.deepEqual(told, [], 'no refusal: the server refused nothing');
+      // Who must know asks for it, which the server refuses.
+      await assert.rejects(db.from('notes').where('key', 'b').update({ body: 'mine' }, { require: 1, reason: 'not yours' }), { status: 412, reason: 'not yours' });
+      assert.deepEqual(told.splice(0), ['412 not yours']);
+      assert.equal(await db.from('notes').where('key', 'a').update({ body: 'of ann' }), 1);
+      for (const each of tabs) await until(async () => (await each.from('notes').where('key', 'a').first()).body === 'of ann', 'her own in both tabs');
+      assert.deepEqual(await mine.rows(), notes);
+    }
+    assert.deepEqual((await root.run('get notes order key')).rows, notes);
+    assert.equal(follows.status()[0].pending, 0);
+  } finally {
+    for (const db of tabs) db.close();
     s.close();
     await rm(dir, { recursive: true, force: true });
   }
