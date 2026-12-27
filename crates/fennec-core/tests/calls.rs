@@ -390,8 +390,13 @@ fn a_definition_compares_a_field_with_its_own_kind() {
     for (part, body, why) in [
         (
             "its `check`",
-            "($n int) check $n in [1, '2'] as get accounts select id where id = $n",
+            "($n int) check not $n in [1, '2'] as get accounts select id where id = $n",
             "`$n` is int, and '2' is text: `=` between them holds for every row or for none",
+        ),
+        (
+            "its `check`",
+            "($n int) check $n in ['1', '2'] as get accounts select id where id = $n",
+            "`$n` is int, and '1' is text: `=` between them holds for every row or for none",
         ),
         (
             "statement 1 of its body",
@@ -463,7 +468,7 @@ fn a_definition_compares_a_field_with_its_own_kind() {
 /// `db`'s file with the called statements `stored` after it, each a text and
 /// the collections it depends on, as a version that asked their definitions
 /// nothing of today's wrote them.
-fn with_stored(db: &Database, stored: &[(&str, &[&str])]) -> Database {
+pub(crate) fn with_stored(db: &Database, stored: &[(&str, &[&str])]) -> Database {
     use fennec_core::codec::{encode_str, put_uvarint};
     let mut file = db.snapshot();
     for (i, (text, depends)) in stored.iter().enumerate() {
@@ -663,20 +668,30 @@ fn a_check_is_asked_its_kinds_where_it_comes_to_them() {
           $s",
     )
     .unwrap();
-    run(&mut db, "call since('2020-01-01')").unwrap();
+    for call in ["call since()", "call since('2020-01-01')"] {
+        run(&mut db, call).unwrap_or_else(|e| panic!("{call}: {e}"));
+    }
     refused(
         &mut db,
-        "call since()",
-        "of its body: `` names no time: `at`",
+        "call since('forever')",
+        "of its body: `forever` names no time: `at`",
     );
-    // Nor is one stored before asked what its types refuse, but there.
+    // Nor is what its types refuse, but there: defined, for some calls of it
+    // answer, and called so, it is not told to whoever opens the file.
     let low = "create statement low($n int) public check $n > 5 or $n < '100' as insert entries \
                {amount: $n}";
     let mut db = with_stored(&ledger(), &[(low, &["entries"])]);
     run(&mut db, "call low(6)").unwrap();
     let every = "statement `low`, its `check`: `$n` is int, and '100' is text";
     refused(&mut db, "call low(5)", every);
-    assert!(db.miskinded()[0].contains(every), "{:?}", db.miskinded());
+    assert_eq!(db.miskinded(), [""; 0]);
+    run(&mut db, &low.replacen("create", "create or replace", 1)).unwrap();
+    refused(&mut db, "call low(5)", every);
+    // One that answers no call is refused as it is defined: each of an `and`'s
+    // terms is to hold.
+    let none = low.replace(" or ", " and ").replace("low(", "none(");
+    let e = run(&mut db, &none).unwrap_err().to_string();
+    assert!(e.contains(&every.replace("`low`", "`none`")), "{e}");
 }
 
 /// A body is asked at each call, whatever its definition was: its collection

@@ -25,12 +25,14 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
-use super::kinds::{Declared, Run, RUN};
+use super::kinds::{Declared, RUN};
 use super::Compares;
 use super::{Database, NoRow};
 use crate::error::{Error, Result};
 use crate::named::{Args, Call, Definition, MAX_CLAIM_VALUES};
-use crate::query::{eval, CmpOp, EvalCtx, Expr, Response, ResultSet, Row, Select, Sort, Statement};
+use crate::query::{
+    eval, CmpOp, EvalCtx, Expr, Response, ResultSet, Row, RowAccess, Select, Sort, Statement,
+};
 use crate::schema::{IndexKind, Schema};
 use crate::value::{DataType, DocId, Value};
 
@@ -452,7 +454,7 @@ impl Database {
                 registry: &self.registry,
                 clock: self.clock,
             };
-            condition_kinds(def, "check", check, Some((&mut NoRow, &ctx)))?;
+            condition_kinds(def, "check", check, Some(&mut NoRow), &ctx)?;
         }
         // As a definition of it is asked, by the types its arguments are of:
         // none whose value a run hands it can be refused for.
@@ -478,7 +480,9 @@ impl Database {
     ) -> Result<u8> {
         let mut met = 0;
         for (i, st) in def.body.iter().enumerate() {
-            met |= (self.kinds_named(st, values, &|i| argument(def, i), declared))
+            // The writes a binding is bound to ask it nothing more.
+            let (named, once) = (|i| argument(def, i), def.after.is_some());
+            met |= (self.kinds_named(st, values, &named, declared, once))
                 .map_err(|e| in_body(def, i, e))?;
         }
         Ok(met)
@@ -488,11 +492,16 @@ impl Database {
     /// as it is defined, by the type of each parameter, claim and place of a
     /// row it reads.
     fn definition_kinds(&self, def: &Definition) -> Result<()> {
+        let ctx = EvalCtx {
+            params: &[],
+            registry: &self.registry,
+            clock: self.clock,
+        };
         if let Some(e) = &def.check {
-            condition_kinds(def, "check", e, None)?;
+            condition_kinds(def, "check", e, None, &ctx)?;
         }
         if let Some(e) = def.hook.as_ref().and_then(|h| h.condition.as_ref()) {
-            condition_kinds(def, "where", e, None)?;
+            condition_kinds(def, "where", e, None, &ctx)?;
         }
         let Some(b) = &def.after else {
             return self
@@ -511,10 +520,10 @@ impl Database {
     }
 
     /// Each statement stored that a definition of it would now be refused
-    /// for what it compares, in the refusal's words: stored before it was
-    /// asked. One a call, the clock or a hook runs is refused as it runs; one
-    /// bound to writes goes on as it did, and is asked here alone, for whoever
-    /// opens the database to say.
+    /// for what it compares, or for a name or a function there is none of, in
+    /// the refusal's words: stored before it was asked. One a call, the clock
+    /// or a hook runs is refused as it runs; one bound to writes goes on as it
+    /// did, and is asked here alone, for whoever opens the database to say.
     pub fn miskinded(&self) -> Vec<String> {
         (self.statements.iter())
             .filter(|s| s.broken.is_none())
@@ -529,13 +538,14 @@ impl Database {
 
     /// What a definition's body is held to against the schema, beside its
     /// dependencies ([`Definition::depends`]): each field a statement of it
-    /// writes or filters on held by its collection, and compared with its own
-    /// kind alone, and -- where the body writes, so that every call runs under
-    /// the write lock -- each statement's rows narrowed by an index or an
-    /// ordered walk, unless the definition says `scans`: a body that walks a
-    /// collection would walk it at every call every granted token makes, every
-    /// other writer waiting. `--call-max-rows` bounds what one call may cost;
-    /// this keeps the cost out of the definitions that never meant it.
+    /// writes or filters on, and each column a join of it names, held by its
+    /// collection, and compared with its own kind alone, and -- where the body
+    /// writes, so that every call runs under the write lock -- each statement's
+    /// rows narrowed by an index or an ordered walk, unless the definition says
+    /// `scans`: a body that walks a collection would walk it at every call every
+    /// granted token makes, every other writer waiting. `--call-max-rows` bounds
+    /// what one call may cost; this keeps the cost out of the definitions that
+    /// never meant it.
     pub(super) fn body_checked(&self, def: &Definition) -> Result<()> {
         let schema_of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
         self.definition_kinds(def)?;
@@ -546,6 +556,10 @@ impl Database {
         let holes = vec![Value::Null; handed];
         for (i, st) in def.body.iter().enumerate() {
             let at = |why: String| in_body(def, i, Error::Query(why));
+            if let Statement::Select(Select { flat: Some(f), .. }) = st {
+                let names = f.names.as_deref().map_or(Ok(()), |n| self.join_names(n));
+                names.map_err(|e| in_body(def, i, e))?;
+            }
             let Some((c, filter, pick)) = shape(st) else {
                 if let Statement::Put { collection: c, .. } = st {
                     if let Some(name) = schema_of(c).and_then(|s| unheld(s, st)) {
@@ -1821,17 +1835,18 @@ fn declared(def: &Definition, i: usize) -> Option<&DataType> {
         .nth(i)
 }
 
-/// `e`, a condition `def` holds beside its body and asks of no row -- its
-/// `check`, or its hook's `where` -- held to its kinds: whole as it is
-/// defined, and at a `run` as it is worked out.
+/// `e`, a condition `def` holds beside its body and asks of no collection's
+/// row -- its `check`, or its hook's `where` -- held to its kinds: by the types
+/// declared as it is defined, and at a run as it is worked out, of `row`.
 pub(super) fn condition_kinds(
     def: &Definition,
     part: &str,
     e: &Expr,
-    run: Option<Run>,
+    row: Option<&mut dyn RowAccess>,
+    ctx: &EvalCtx,
 ) -> Result<()> {
-    super::kinds::condition_held(e, run, &|i| argument(def, i), &|i| declared(def, i))
-        .map_err(|e| beside_body(def, part, e))
+    let (named, of) = (|i| argument(def, i), |i| declared(def, i));
+    super::kinds::condition_held(e, row, ctx, &named, &of).map_err(|e| beside_body(def, part, e))
 }
 
 /// A refusal of what `def` holds beside its body, saying which part of it.

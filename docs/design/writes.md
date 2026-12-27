@@ -117,8 +117,10 @@ an event's or a schedule's log says, is told what is wrong with it. None of
 it is a kept statement's to pay for: the
 look for a function, and a constant's reading by its field, moved from the
 row to the statement. A
-filter's name is still asked at the first row it reads (indexes.md,
-*Bound filters*), which a stream and a policy rest on. A `set` by id costs
+filter's name is still asked by the engine at the first row it reads (indexes.md,
+*Bound filters*), which a stream and a policy rest on, and one a `where` compares
+by each way a statement comes in, before a row is
+([indexes.md](indexes.md#between-kinds)). A `set` by id costs
 97 instructions more for it through `Database::execute` (7 468 -> 7 565).
 The row is read once (it was read twice, for the values and for the indexes
 it took out), and the registry is taken out of the database for the

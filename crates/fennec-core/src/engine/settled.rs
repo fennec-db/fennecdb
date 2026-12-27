@@ -4,8 +4,9 @@
 //! `=`, and an application sends one text again and again.
 //!
 //! What hangs on more than those is never kept -- a text beside a time, which
-//! names one or none -- nor is a refusal. A build with its assertions on asks
-//! again whatever it finds kept.
+//! names one or none, what stands beside a side worked out of the statement's
+//! own values, `expired()`, which asks for an index -- nor is a refusal. A build
+//! with its assertions on asks again whatever it finds kept.
 //!
 //! Not in the browser module, which keeps no text and asks each.
 

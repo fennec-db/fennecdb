@@ -10,15 +10,22 @@
 //! `at < "yesterday"` was every row holding a time.
 //!
 //! Beside another in an `or` a value of another kind finds nothing, and the
-//! other side goes on: `n = $1 or t = $1` is an answer ([`At::Either`]).
+//! other side goes on: `n = $1 or t = $1` is an answer ([`At::Either`]). A side
+//! made of the statement's own values alone is worked out first, and what it
+//! leaves is what is asked ([`Came`]): `$1 = '' or at >= $1` is a filter left
+//! out.
+//!
+//! What any row refuses, whatever it holds, is refused here too, before one is
+//! read: a name a `where` compares that no field has, a function nobody knows.
 
-use super::Database;
+use super::{Database, NoRow};
 use crate::error::{Error, Result};
 #[cfg(feature = "statements")]
-use crate::query::{eval, truthy, EvalCtx, RowAccess};
-use crate::query::{ArithOp, CmpOp, Column, Expr, Facet, Lookup, Named, Select, Sort, Statement};
+use crate::query::RowAccess;
+use crate::query::{eval, truthy, EvalCtx, Statement, EXPIRED};
+use crate::query::{ArithOp, CmpOp, Column, Expr, Facet, JoinNames, Lookup, Named, Select, Sort};
 use crate::schema::{split_path, Schema};
-use crate::value::{DataType, Value};
+use crate::value::{compared_vector, DataType, Value};
 use std::cell::Cell;
 
 impl Database {
@@ -33,29 +40,41 @@ impl Database {
     /// (`fennec_http::access`), and the scan and every index still answer
     /// alike between kinds, as a json field's values are met.
     pub fn kinds_held(&self, stmt: &Statement, params: &[Value]) -> Result<()> {
-        self.kinds_named(stmt, params, &placed, None).map(drop)
+        self.kinds_named(stmt, params, &placed, None, false)
+            .map(drop)
     }
 
     /// [`Self::kinds_held`], and whether it is by the kinds of its parameters
     /// alone, whatever values of them they are.
     #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     pub(super) fn kinds_told(&self, stmt: &Statement, params: &[Value]) -> Result<bool> {
-        self.kinds_named(stmt, params, &placed, None)
+        self.kinds_named(stmt, params, &placed, None, false)
             .map(|met| met & HANDED == 0)
     }
 
     /// [`Self::kinds_held`], each parameter called what `named` calls it: a
     /// definition's are its arguments and its claims, `declared` the type of
-    /// each as it is defined ([`Asked::declared`]). What the walk met.
+    /// each as it is defined ([`Asked::declared`]), `once` where no run of it is
+    /// asked after. What the walk met.
     pub(super) fn kinds_named(
         &self,
         stmt: &Statement,
         params: &[Value],
         named: &dyn Fn(usize) -> String,
         declared: Option<Declared>,
+        once: bool,
     ) -> Result<u8> {
         let of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
-        let asked = Asked::of(&of, params, named, declared);
+        let ctx = EvalCtx {
+            params,
+            registry: &self.registry,
+            clock: self.clock,
+        };
+        let asked = Asked {
+            ctx: Some(&ctx),
+            once,
+            ..Asked::of(&of, params, named, declared)
+        };
         asked.statement(stmt);
         asked.told()
     }
@@ -72,34 +91,46 @@ impl Database {
         let of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
         let rows: &[&str] = &["new.", "old."];
         let row = Over::row(&b.collection);
-        let asked = Asked::of(&of, &[], &placed, None);
+        let ctx = EvalCtx {
+            params: &[],
+            registry: &self.registry,
+            clock: self.clock,
+        };
+        let asked = Asked {
+            ctx: Some(&ctx),
+            ..Asked::of(&of, &[], &placed, None)
+        };
         asked.expr(&Over { rows, ..row }, e, At::Alone);
         asked.told().map(drop)
     }
 }
 
-/// What a condition is worked out of at a run: the event, or no row, and
-/// the arguments and claims of a call.
-#[cfg(feature = "statements")]
-pub(super) type Run<'a, 'e, 'c> = (&'a mut dyn RowAccess, &'e EvalCtx<'c>);
-
 /// [`Database::kinds_held`] of a condition a definition holds beside its
 /// body and asks of no row: its `check`, of its parameters and its claims,
 /// or its hook's, of the event, which is json. Each value is of the type
-/// `declared`. As it is defined it is asked whole; at a `run`, a text beside
-/// a time naming one or none by what it holds, each comparison where the
-/// condition comes to it ([`Asked::holds`]).
+/// `declared`. As it is defined it is asked by those, each term of its `and` by
+/// itself, for a run holds each; at a run, over the `row` it is asked of -- the
+/// event, or none -- each comparison where the condition comes to it
+/// ([`Asked::come`]), a text beside a time naming one or none by what `ctx`
+/// holds.
 #[cfg(feature = "statements")]
 pub(super) fn condition_held(
     e: &Expr,
-    run: Option<Run>,
+    row: Option<&mut dyn RowAccess>,
+    ctx: &EvalCtx,
     named: &dyn Fn(usize) -> String,
     declared: Declared,
 ) -> Result<()> {
-    let params = run.as_ref().map_or(&[][..], |(_, ctx)| ctx.params);
-    let asked = Asked::of(&|_| None, params, named, Some(declared));
-    let Some((row, ctx)) = run else {
-        asked.expr(&Over::row(""), e, At::Alone);
+    let asked = Asked {
+        ctx: Some(ctx),
+        ..Asked::of(&|_| None, ctx.params, named, Some(declared))
+    };
+    let Some(row) = row else {
+        let mut terms = Vec::new();
+        e.conjuncts(&mut terms);
+        for e in terms {
+            asked.expr(&Over::row(""), e, At::Alone);
+        }
         return asked.told().map(drop);
     };
     let row = std::cell::RefCell::new(row);
@@ -140,14 +171,14 @@ pub fn kinds_held_over(schema: &Schema, filter: &Expr) -> Result<()> {
     asked.told().map(drop)
 }
 
-/// Whether `stmt` compares anything read off a row, and so has what
-/// [`Database::kinds_held`] asks, whatever its parameters hold: what a
-/// caller asks it for, and keeps the statement for as it was sent where it
-/// is about to change it.
+/// Whether `stmt` compares anything read off a row, or calls a function that
+/// may be nobody's, and so has what [`Database::kinds_held`] asks, whatever its
+/// parameters hold: what a caller asks it for, and keeps the statement for as it
+/// was sent where it is about to change it.
 pub fn compares_kinds(stmt: &Statement) -> bool {
     let asked = Asked::of(&|_| None, &[], &placed, None);
     asked.statement(stmt);
-    asked.told() != Ok(0)
+    asked.told().map_or(true, |met| met & ROW != 0)
 }
 
 /// `$1`, as a statement's text names its first parameter.
@@ -210,14 +241,21 @@ const EACH: Kinds = 1 << 12;
 const THENS: Kinds = 1 << 13;
 
 /// What each function answers: one kind whatever it is given, or its
-/// arguments' ([`FIRST`] and those after it). One not here may answer any,
-/// and is asked nothing.
-const ANSWERS: [(&str, u16); 32] = [
+/// arguments' ([`FIRST`] and those after it). One not here may answer any, and
+/// is asked nothing but whether there is one ([`Asked::called`]). Those called
+/// most are first: each is looked for from there.
+const ANSWERS: [(&str, u16); 33] = [
     ("count", NUMBER as u16),
-    ("approx_count_distinct", NUMBER as u16),
     ("sum", NUMBER as u16),
+    ("max", FIRST as u16),
+    ("min", FIRST as u16),
+    ("coalesce", HELD as u16),
+    ("lower", FIRST as u16),
     ("avg", NUMBER as u16),
     ("len", NUMBER as u16),
+    // `count(distinct f)`'s argument, as the parser makes it.
+    ("distinct", FIRST as u16),
+    ("approx_count_distinct", NUMBER as u16),
     ("distance", NUMBER as u16),
     ("cosine", NUMBER as u16),
     ("l2", NUMBER as u16),
@@ -234,14 +272,10 @@ const ANSWERS: [(&str, u16); 32] = [
     ("hll_accumulate", BYTES as u16),
     ("hll_combine", BYTES as u16),
     ("normalize", VECTOR as u16),
-    ("min", FIRST as u16),
-    ("max", FIRST as u16),
     ("first", FIRST as u16),
     ("last", FIRST as u16),
-    ("lower", FIRST as u16),
     ("upper", FIRST as u16),
     ("bucket", CLOCK as u16),
-    ("coalesce", HELD as u16),
     ("greatest", EACH as u16),
     ("least", EACH as u16),
     ("case", THENS as u16),
@@ -280,18 +314,29 @@ struct Asked<'a, 't> {
     /// `insert`s write. A statement's own two values are asked nothing, their
     /// comparison one answer for every row by any kinds.
     declared: Option<Declared<'a, 't>>,
+    /// Whether what is defined is asked now and at no run of it: a binding's
+    /// body, whose rows are.
+    once: bool,
+    /// What a statement's own values are worked out by ([`Asked::come`]), and
+    /// the functions there are: none where no database is at hand.
+    ctx: Option<&'a EvalCtx<'a>>,
     /// At a run of a condition, whether a part of it holds: what stands before
     /// a comparison in an `or`, an `and` or a `case` decides whether it is
-    /// asked, as [`eval`] works it out ([`Asked::holds`]).
+    /// asked, as [`eval`] works it out ([`Asked::come`]).
     #[cfg(feature = "statements")]
     holds: Option<Holds<'a>>,
     /// Whether the rows are a source's ([`kinds_held_over`]).
     source: bool,
-    /// What the walk met: [`ROW`], [`HANDED`], [`OPEN`] and [`SOON`].
+    /// The names of the SQL join that is walked ([`Asked::unheld`]).
+    join: Cell<Option<&'a JoinNames>>,
+    /// What the walk met: [`ROW`] and those after it.
     met: Cell<u8>,
     /// The first refusal, which the walk goes on past: carried up through each
     /// of its calls, it was a third of their code in the browser module.
     no: Cell<Option<Error>>,
+    /// And the first of what is an error at any row that comes to it, which a
+    /// side after it that decides takes back no more than it does at the run.
+    fails: Cell<Option<Error>>,
     /// The sides last found to be of two kinds, for a refusal to say: what is
     /// read off a row, and what stands beside it, none where nothing could.
     odd: Cell<Option<(&'a Expr, Option<&'a Expr>)>>,
@@ -299,15 +344,26 @@ struct Asked<'a, 't> {
     value: Cell<Option<&'a Value>>,
 }
 
-/// Something read off a row was compared ([`compares_kinds`]).
+/// Something read off a row was compared, or a function called that may be
+/// nobody's ([`compares_kinds`]).
 const ROW: u8 = 1;
 /// A comparison whose answer hangs on what a value handed over holds, not on
-/// its kind alone: a text beside a time, a list beside bytes or a vector.
+/// its kind alone: a text beside a time, a list beside bytes or a vector, and
+/// what stands beside a side worked out of the statement's own values. And one
+/// that hangs on an index, `expired()`.
 const HANDED: u8 = 2;
 /// A definition's parameter that is json, which its type tells no kind of.
 const OPEN: u8 = 4;
 /// A text beside a time that names none ([`Asked::named_time`]).
 const SOON: u8 = 8;
+/// A side made of the statement's own values was worked out, and a comparison
+/// its types decide was let by beside another: met both, by other values the
+/// second may stand by itself, and its answer hangs on them ([`Asked::told`]).
+const WORKED: u8 = 16;
+const PASSED: u8 = 32;
+/// [`Asked::no`] and [`Asked::fails`] hold a refusal.
+const REFUSED: u8 = 64;
+const FAILS: u8 = 128;
 /// What the walk of a definition met that each run of its body is asked by.
 #[cfg(feature = "statements")]
 pub(super) const RUN: u8 = HANDED | OPEN;
@@ -325,6 +381,43 @@ enum At {
     Not,
 }
 
+/// What a condition comes to, by what it is made of: a statement's to one of the
+/// four, a definition's to each that a call may make of it.
+#[derive(Clone, Copy)]
+struct Came<'a> {
+    to: u8,
+    /// The first comparison it finds nothing by, where it may come to [`NONE`].
+    odd: Option<&'a Expr>,
+}
+/// Every row, and no row, by the statement's own values.
+const YES: u8 = 1;
+const NO: u8 = 2;
+/// What each row says.
+const ROWS: u8 = 4;
+/// No row, by a comparison its types decide, let by where it stands.
+const NONE: u8 = 8;
+
+impl Came<'_> {
+    const ROWS: Came<'static> = Came::of(ROWS);
+
+    const fn of(to: u8) -> Came<'static> {
+        Came { to, odd: None }
+    }
+}
+
+/// Whether `e` is made of its statement's own values alone. A side that begins
+/// with a field, as nearly each does, is told by it.
+fn own(e: &Expr) -> bool {
+    match e {
+        Expr::Cmp(_, a, _) | Expr::In(a, _) | Expr::InParam(a, _) | Expr::IsNull(a)
+            if matches!(**a, Expr::Field(_)) =>
+        {
+            false
+        }
+        e => e.same_every_row(),
+    }
+}
+
 /// What an expression's names are read as.
 struct Over<'o, 'a> {
     /// The collection whose fields they are.
@@ -337,6 +430,11 @@ struct Over<'o, 'a> {
     /// What a field's name may stand after: `new.` in an upsert's values,
     /// `old.` too in a binding's condition.
     rows: &'o [&'o str],
+    /// Whether it is a `where` that is read, whose names no one else holds to its
+    /// fields before a row is ([`Asked::unheld`]).
+    picks: Cell<bool>,
+    /// Whether it is a `lookup` level's rows.
+    below: bool,
 }
 
 impl<'o, 'a> Over<'o, 'a> {
@@ -346,6 +444,8 @@ impl<'o, 'a> Over<'o, 'a> {
             schema: Cell::new(None),
             list: None,
             rows: &[],
+            picks: Cell::new(false),
+            below: false,
         }
     }
 }
@@ -362,11 +462,15 @@ impl<'a, 't> Asked<'a, 't> {
             params,
             named,
             declared,
+            once: false,
+            ctx: None,
             #[cfg(feature = "statements")]
             holds: None,
             source: false,
+            join: Cell::new(None),
             met: Cell::new(0),
             no: Cell::new(None),
+            fails: Cell::new(None),
             odd: Cell::new(None),
             value: Cell::new(None),
         }
@@ -374,14 +478,44 @@ impl<'a, 't> Asked<'a, 't> {
 
     /// What the walk refused, or what it met.
     fn told(self) -> Result<u8> {
-        match self.no.into_inner() {
+        let met = self.met.get();
+        match self.no.into_inner().or(self.fails.into_inner()) {
             Some(e) => Err(e),
-            None => Ok(self.met.get()),
+            None if met & (WORKED | PASSED) == WORKED | PASSED => Ok(met | HANDED),
+            None => Ok(met),
         }
     }
 
     fn met(&self, what: u8) {
         self.met.set(self.met.get() | what);
+    }
+
+    /// Refuses the statement by what `why` says, of its `kind`, [`REFUSED`] or
+    /// [`FAILS`], where nothing did before: one that is taken back leaves an
+    /// error at the row that came after it, and that one all after it.
+    fn say(&self, kind: u8, why: impl FnOnce() -> Error) {
+        if self.met.get() & (kind | FAILS) == 0 {
+            let to = if kind == FAILS { &self.fails } else { &self.no };
+            to.set(Some(why()));
+            self.met(kind);
+        }
+    }
+
+    /// Takes back what of `kinds` was refused since the walk had met `was`, as of
+    /// a comparison no run comes to by these values, or by others handed over.
+    fn forget(&self, was: u8, kinds: u8) {
+        let met = self.met.get();
+        let gone = met & !was & kinds;
+        if gone == 0 {
+            return;
+        }
+        self.met.set(met & !gone | HANDED);
+        if gone & REFUSED != 0 {
+            self.no.set(None);
+        }
+        if gone & FAILS != 0 {
+            self.fails.set(None);
+        }
     }
 
     /// [`Asked::declared`], which a build without named statements is never
@@ -453,7 +587,7 @@ impl<'a, 't> Asked<'a, 't> {
             ..Over::row(collection)
         };
         if let Some(f) = filter {
-            self.expr(&row, f, At::Alone);
+            self.picks(&row, f);
         }
         for (_, e) in set {
             self.expr(&row, e, At::Alone);
@@ -461,6 +595,13 @@ impl<'a, 't> Asked<'a, 't> {
         if let Some(p) = pick {
             self.keys(&row, &p.order);
         }
+    }
+
+    /// A `where` over `row`.
+    fn picks(&self, row: &Over<'_, 'a>, f: &'a Expr) {
+        row.picks.set(true);
+        self.expr(row, f, At::Alone);
+        row.picks.set(false);
     }
 
     fn keys(&self, over: &Over<'_, 'a>, order: &'a [Sort]) {
@@ -497,14 +638,18 @@ impl<'a, 't> Asked<'a, 't> {
             count: _,
             fuse: _,
             require: _,
-            flat: _,
+            flat,
         } = s;
+        // An inner `get` a join is read as is over a table of its own.
+        let names = flat.as_ref().and_then(|f| f.names.as_deref());
+        let outer = self.join.get();
+        self.join.set(names.or(outer));
         // A list that aggregates or a plain one, never both.
         let list = match aggregate.is_empty() {
             true => computed,
             false => aggregate,
         };
-        self.level(collection, filter, list, group, having, order);
+        self.level(Over::row(collection), filter, list, group, having, order);
         for Facet {
             rest,
             field: _,
@@ -534,25 +679,29 @@ impl<'a, 't> Asked<'a, 't> {
             required: _,
         }) = level
         {
-            self.level(collection, filter, aggregate, group, having, order);
+            let row = Over {
+                below: true,
+                ..Over::row(collection)
+            };
+            self.level(row, filter, aggregate, group, having, order);
             level = next.as_deref();
         }
+        self.join.set(outer);
     }
 
     /// What a select and a `lookup` level both hold, by the fields of its
     /// own collection.
     fn level(
         &self,
-        collection: &str,
+        row: Over<'_, 'a>,
         filter: &'a Option<Expr>,
         list: &'a [Column],
         group: &'a [Expr],
         having: &'a Option<Expr>,
         order: &'a [Sort],
     ) {
-        let row = Over::row(collection);
         if let Some(f) = filter {
-            self.expr(&row, f, At::Alone);
+            self.picks(&row, f);
         }
         for c in list {
             self.expr(&row, &c.expr, At::Alone);
@@ -579,89 +728,173 @@ impl<'a, 't> Asked<'a, 't> {
         self.keys(&over, order)
     }
 
-    /// `e`, or a part of it, where it finds no row by its types alone and an
-    /// `or` above may go on by its other side ([`At::Either`]).
+    /// `e`, or a part of it, asked where it stands, and what it comes to.
     ///
     /// A leaf is passed over where it stands: a `set` by its id holds
     /// nothing else, and a call each was a third of what it is asked. The
     /// rest stays out of line, or this is the recursion and a leaf its call.
     #[inline]
-    fn expr(&self, over: &Over<'_, 'a>, e: &'a Expr, at: At) -> Option<&'a Expr> {
+    fn expr(&self, over: &Over<'_, 'a>, e: &'a Expr, at: At) -> Came<'a> {
         match e {
-            Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => None,
+            Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => Came::ROWS,
             e => self.under(over, e, at),
+        }
+    }
+
+    /// [`Self::expr`] of what others hang on -- a side of an `and` or an `or`,
+    /// what a `not` is of, what a `case` chooses by -- worked out where it is made
+    /// of the statement's own values. What an `and`, an `or` or a `not` comes to,
+    /// its own sides have said.
+    fn side(&self, over: &Over<'_, 'a>, e: &'a Expr, at: At) -> Came<'a> {
+        let came = self.expr(over, e, at);
+        match e {
+            Expr::And(..) | Expr::Or(..) | Expr::Not(..) => came,
+            _ if came.to == NONE => came,
+            e => Came::of(self.come(e)),
         }
     }
 
     /// Each comparison held to sides that may decide it by what they hold,
     /// and refused where their types do, alike for every row, but where it
-    /// finds nothing beside another in an `or`. An `or` finds nothing where
-    /// every side does, and is refused by its first; one a type is true of for
-    /// every row, a `!=` or an order, is refused there too, and so is `like`,
-    /// an error at the first row it meets.
+    /// finds nothing beside another in an `or`.
     #[inline(never)]
-    fn under(&self, over: &Over<'_, 'a>, e: &'a Expr, at: At) -> Option<&'a Expr> {
-        let odd = match e {
-            Expr::Cmp(_, a, b) if self.plain(over, a, b) => return None,
-            Expr::And(a, b) | Expr::Or(a, b) => {
-                let or = matches!(e, Expr::Or(..));
-                let side = if or && at != At::Not { At::Either } else { at };
-                let first = self.expr(over, a, side);
-                if self.holds(a) == Some(or) {
-                    return first.filter(|_| !or);
-                }
-                let then = self.expr(over, b, side);
-                if or {
-                    then.and(first)
-                } else {
-                    first.or(then)
-                }
+    fn under(&self, over: &Over<'_, 'a>, e: &'a Expr, at: At) -> Came<'a> {
+        let came = match e {
+            Expr::Cmp(_, a, b) if self.plain(over, a, b) => return Came::ROWS,
+            Expr::And(a, b) => return self.both(over, a, b, false, at),
+            Expr::Or(a, b) => return self.both(over, a, b, true, at),
+            Expr::Not(a) => {
+                let to = self.side(over, a, At::Not).to;
+                return Came::of(to & ROWS | (to & YES) << 1 | (to & NO) >> 1);
             }
-            e => (!self.may(over, e, at)).then_some(e),
+            e if self.may(over, e, at) => Came::ROWS,
+            e => self.stands(over, e, at),
         };
-        let lets_by = |odd: &&Expr| match odd {
-            Expr::Cmp(op, ..) => *op == CmpOp::Eq,
-            Expr::Call(..) => false,
-            _ => true,
-        };
-        let let_by = odd.filter(|odd| at == At::Either && lets_by(odd));
-        if let (Some(odd), None) = (odd, let_by) {
-            self.refuse(over, odd);
-        }
         // What a function is handed, or a sum is of, stands by itself, and so
         // do the conditions of a `case` and its values: one that finds nothing
         // goes on by the `else`, whatever that says.
         let below = match e {
-            Expr::And(..) | Expr::Or(..) => return let_by,
             Expr::Call(..) | Expr::Arith(..) if at != At::Not => At::Alone,
             _ => At::Not,
         };
-        // At a run of a condition, a `case` comes to the values its own choose.
-        let case = matches!(e, Expr::Call(name, _) if name == "case");
-        let (mut then, mut goes, mut done) = (false, None, false);
-        e.each_child(&mut |c| {
-            if !done && !(then && goes == Some(false)) {
+        match e {
+            Expr::Call(name, args) if name == "case" => self.case(over, args, below),
+            e => e.each_child(&mut |c| {
                 self.expr(over, c, below);
-            }
-            done |= then && goes == Some(true);
-            if case && !then {
-                goes = self.holds(c);
-            }
-            then = !then;
-        });
-        let_by
+            }),
+        }
+        came
     }
 
-    /// Whether `e` holds, at a run of a condition alone: `$s = '' or $s >
-    /// now()`, `''` what an argument left out is, was refused its own default
-    /// as a text that names no time. A statement is asked whole, before a row:
-    /// `None`, as where working it out is an error, which its run says.
-    fn holds(&self, _e: &Expr) -> Option<bool> {
+    /// `odd`, a comparison its types decide, where it stands: let by as one that
+    /// finds nothing, or refused. What a type is true of for every row, a `!=` or
+    /// an order, is refused beside another in an `or` too, and so is `like`, an
+    /// error at the first row it meets.
+    fn stands(&self, over: &Over<'_, 'a>, odd: &'a Expr, at: At) -> Came<'a> {
+        let finds = match odd {
+            Expr::Cmp(op, ..) => *op == CmpOp::Eq,
+            Expr::Call(..) => false,
+            _ => true,
+        };
+        if at == At::Either && finds {
+            self.met(PASSED);
+            let (to, odd) = (NONE, Some(odd));
+            return Came { to, odd };
+        }
+        self.refuse(over, odd);
+        Came::ROWS
+    }
+
+    /// The two sides of an `or`, or of an `and`. What one made of the statement's
+    /// own values decides, or in a definition may, the other is not asked for,
+    /// and what it leaves stands where the whole does: `$1 = '' or at >= $1`
+    /// handed `''` is every row, and handed another text `at >= $1` alone. One
+    /// that finds nothing by either side is refused by its first.
+    fn both(&self, over: &Over<'_, 'a>, a: &'a Expr, b: &'a Expr, or: bool, at: At) -> Came<'a> {
+        let side = if or && at == At::Alone {
+            At::Either
+        } else {
+            at
+        };
+        let was = self.met.get();
+        let first = self.side(over, a, side);
+        let between = self.met.get();
+        let then = self.side(over, b, side);
+        // Each row decides both, as with nearly every two.
+        if first.to | then.to == ROWS {
+            return Came::ROWS;
+        }
+        let (decides, leaves) = if or { (YES, NO) } else { (NO, YES) };
+        if first.to & decides != 0 {
+            self.forget(between, REFUSED | FAILS);
+        }
+        // The first is worked out before it, so an error there stays, and so does
+        // what a definition compares of its own values, asked by their types.
+        if then.to & decides != 0 && !(self.defines() && own(a)) {
+            self.forget(was, REFUSED);
+        }
+        let (a, b) = (first.to, then.to);
+        let mut to = (a | b) & decides | a & b & leaves;
+        // The two others beside each other and what leaves them: an `or` goes on
+        // by its rows, and an `and` finds none by either side.
+        let (more, less) = if or { (ROWS, NONE) } else { (NONE, ROWS) };
+        for (of, beside) in [(more, more | less | leaves), (less, less | leaves)] {
+            if a & of != 0 && b & beside != 0 || b & of != 0 && a & beside != 0 {
+                to |= of;
+            }
+        }
+        match first.odd.or(then.odd) {
+            Some(odd) if to == NONE => self.stands(over, odd, at),
+            odd => Came { to, odd },
+        }
+    }
+
+    /// A `case`: its conditions and its values in turn, and its `else`. A
+    /// condition made of the statement's own values chooses for every row, and
+    /// what it passes over, or in a definition may, is not asked for.
+    fn case(&self, over: &Over<'_, 'a>, args: &'a [Expr], at: At) {
+        let mut args = args.iter();
+        let mut chosen = false;
+        while let Some(when) = args.next() {
+            let was = self.met.get();
+            let to = self.side(over, when, at).to;
+            if chosen {
+                self.forget(was, REFUSED | FAILS);
+            }
+            // That was the `else`.
+            let Some(then) = args.next() else {
+                return;
+            };
+            let was = self.met.get();
+            self.expr(over, then, at);
+            if chosen || to & NO != 0 {
+                self.forget(was, REFUSED | FAILS);
+            }
+            chosen |= to & YES != 0;
+        }
+    }
+
+    /// What `e` comes to where it is made of the statement's own values alone,
+    /// worked out as [`eval`] works it out of a row: what is an error then is the
+    /// run's to say. At a run of a condition any part of it is worked out.
+    fn come(&self, e: &Expr) -> u8 {
+        let is = |is: bool| if is { YES } else { NO };
         #[cfg(feature = "statements")]
         if let Some(holds) = self.holds {
-            return holds(_e);
+            return holds(e).map_or(ROWS, is);
         }
-        None
+        if !own(e) {
+            return ROWS;
+        }
+        self.met(WORKED);
+        // By what a call of a definition hands it, or the time it runs at.
+        let later = self.defines() && (e.max_param() > 0 || e.calls_now());
+        let ctx = self.ctx.filter(|_| !later);
+        match ctx.and_then(|ctx| eval(e, &mut NoRow, ctx).ok()) {
+            Some(v) => is(truthy(&v)),
+            None if self.defines() && !self.once => YES | NO,
+            None => ROWS,
+        }
     }
 
     /// Whether `a` is a field and `b` a value of its own kind, as in nearly
@@ -675,34 +908,46 @@ impl<'a, 't> Asked<'a, 't> {
     }
 
     /// Whether the comparison `e` hangs on what a row holds, and not on the
-    /// kinds of its sides alone. Each value an `in` lists, and each of a list
-    /// handed over that `has` looks into, is asked as its `=` is: one of
-    /// another kind is a row not found, or not kept out, and refuses it, but
-    /// beside another in an `or`, where the rest go on.
+    /// kinds of its sides alone. The values an `in` lists, and those of a list
+    /// handed over that `has` looks into, are the `or` of their `=`: one that may
+    /// be met is enough, or a list of none. Under a `not` each is asked, for one
+    /// of another kind keeps no row out.
     fn may(&self, over: &Over<'_, 'a>, e: &'a Expr, at: At) -> bool {
-        // One is enough beside another in an `or`, as is a list of none.
-        let one = at == At::Either;
+        let one = matches!(at, At::Alone | At::Either);
         let (what, list) = match e {
             Expr::Cmp(op, a, b) => {
                 return self.compared(over, a, b, matches!(op, CmpOp::Eq | CmpOp::Ne));
             }
             Expr::Like(..) => return self.texts(over, e),
-            Expr::Call(name, _) if name == "like" || name == "ilike" => {
-                return self.texts(over, e);
-            }
-            Expr::InSelect(_, sel) => {
-                self.select(sel);
+            Expr::Call(name, args) => {
+                if name == "like" || name == "ilike" {
+                    return self.texts(over, e);
+                }
+                self.called(over, name, args.len());
                 return true;
+            }
+            Expr::InSelect(a, sel) => {
+                self.select(sel);
+                self.met(ROW);
+                let Some((_, ty)) = self.column(sel) else {
+                    return true;
+                };
+                return match self.given(a) {
+                    Some(_) => self.beside(e, of_type(ty), a, 0, true),
+                    None => self.beside(a, self.kinds(over, a), e, of_type(ty), true),
+                };
             }
             Expr::In(a, items) => {
                 // Its kinds once, however many it lists.
                 let of = match self.given(a) {
                     Some(_) => 0,
-                    None => self.kinds(over, a) & PLAIN,
+                    None => {
+                        self.met(ROW);
+                        self.kinds(over, a) & PLAIN
+                    }
                 };
                 for i in items {
                     let same = self.given(i).is_some_and(|v| of & of_value(v) != 0);
-                    self.met(if same { ROW } else { 0 });
                     if (same || self.compared(over, a, i, true)) == one {
                         return one;
                     }
@@ -757,6 +1002,75 @@ impl<'a, 't> Asked<'a, 't> {
         !one || list.is_empty()
     }
 
+    /// Refuses a call of a function nobody knows, or of `expired()` where no row
+    /// expires, as the first row of a collection that is there refuses it.
+    fn called(&self, over: &Over<'_, 'a>, name: &str, n: usize) {
+        let expired = name == EXPIRED;
+        if !expired && ANSWERS.iter().any(|(f, _)| *f == name) {
+            return;
+        }
+        self.met(ROW);
+        let expires = |s: &Schema| s.fields.iter().any(|f| f.index.ttl().is_some());
+        let here = match self.schema(over) {
+            Some(schema) if expired && expires(schema) => {
+                // Asked each time: the number a verdict is kept by is of the
+                // types alone (`Names::typed`), and an index comes and goes.
+                self.met(HANDED);
+                return;
+            }
+            Some(_) => true,
+            // Beside a body, of no collection.
+            None => over.collection.is_empty(),
+        };
+        if let (Some(ctx), true) = (self.ctx, here) {
+            if let Err(why) = ctx.registry.callable(name, n) {
+                self.say(FAILS, || why);
+            }
+        }
+    }
+
+    /// Refuses `name`, which a `where` compares and its rows hold no field for, in
+    /// the words its first row does, or a definition's. Not of a table of a SQL
+    /// join, whose names the engine holds to its tables' fields before a row is
+    /// read (`Database::join_names`), in words that tell a token no other table's.
+    #[cold]
+    #[inline(never)]
+    fn unheld(&self, over: &Over<'_, 'a>, name: &str) {
+        let (true, Some(schema)) = (over.picks.get(), self.schema(over)) else {
+            return;
+        };
+        let Err(why) = super::source_or_err(schema, name, "") else {
+            return;
+        };
+        let joined = |n: &JoinNames| n.tables.iter().any(|(_, c)| c == over.collection);
+        if matches!(why, Error::NotFound(_)) && self.join.get().is_some_and(joined) {
+            return;
+        }
+        self.say(FAILS, || match self.defines() {
+            true => Error::Query(format!("`{}` holds no field `{name}`", over.collection)),
+            false if over.below => super::in_level(why, over.collection),
+            false => why,
+        });
+    }
+
+    /// The field an inner `get` answers as it stands, or its `id`, and its type:
+    /// none for what is worked out, for a path, and where there is no such
+    /// collection.
+    fn column<'e>(&self, sel: &'e Select) -> Option<(&'e str, &'a DataType)> {
+        let schema = (self.of)(&sel.collection)?;
+        let [name] = sel.project.as_deref()? else {
+            return None;
+        };
+        if !(sel.aggregate.is_empty() && sel.computed.is_empty() && sel.marks.is_empty()) {
+            return None;
+        }
+        let ty = match name == "id" {
+            true => &DataType::Int,
+            false => &schema.field(name)?.ty,
+        };
+        Some((name, ty))
+    }
+
     /// Notes what a refusal says: `side` can be nothing of what stands
     /// beside it, `other`, or is nothing its comparison takes.
     #[cold]
@@ -792,6 +1106,7 @@ impl<'a, 't> Asked<'a, 't> {
     fn beside(&self, side: &'a Expr, of: Kinds, other: &'a Expr, its: Kinds, equal: bool) -> bool {
         let held = match self.given(other) {
             Some(v) => self.held(of, v, equal, matches!(other, Expr::Param(_))),
+            None if self.defines() => self.takes((side, of), (other, its), equal),
             None => meet(of, its, equal),
         };
         if !held {
@@ -817,6 +1132,34 @@ impl<'a, 't> Asked<'a, 't> {
             }
         }
         true
+    }
+
+    /// [`meet`] in a definition, where a side may be a list it declares: of
+    /// items of a kind the other side's never are, it is no row's whatever a call
+    /// hands over, but for an empty one, which nobody declares it for. How long
+    /// it is and what it holds, the call is asked.
+    fn takes(&self, (a, of): (&Expr, Kinds), (b, its): (&Expr, Kinds), equal: bool) -> bool {
+        let (field, i, list) = match (a, b) {
+            (_, Expr::Param(i) | Expr::InParam(_, i)) => (of, *i, its),
+            (Expr::Param(i), _) => (its, *i, of),
+            _ => return meet(of, its, equal),
+        };
+        let (beside, items) = (items_of(field), items_of(list));
+        let lists = field & (LIST | VECTOR | BYTES);
+        if list & LIST == 0 || lists == 0 || field & WRITTEN == WRITTEN {
+            return meet(of, its, equal);
+        }
+        self.met(HANDED);
+        // A vector's numbers and bytes are read of a list of numbers alone, and
+        // bytes of whole ones.
+        let floats = |ty: &DataType| matches!(ty, DataType::List(t) if **t == DataType::Float);
+        if lists & LIST == 0 && items == TIME
+            || lists == BYTES && self.declared(i).is_some_and(floats)
+        {
+            return false;
+        }
+        let beside = beside | if lists & BYTES != 0 { NUMBER } else { 0 };
+        meet(beside, items, true) && !apart(field, list, equal)
     }
 
     /// Whether `v` names a time, or is no text.
@@ -858,6 +1201,10 @@ impl<'a, 't> Asked<'a, 't> {
     /// a list one the other side may be ([`Asked::list`]). `handed` over, that
     /// hangs on the value.
     fn held(&self, of: Kinds, v: &'a Value, equal: bool, handed: bool) -> bool {
+        // What a json field holds may be any value, however deep it nests.
+        if of & WRITTEN == WRITTEN {
+            return true;
+        }
         let held = match v {
             Value::Text(_) if of & (TEXT | BYTES) == 0 && of & TIME != 0 => {
                 self.met(if handed { HANDED } else { 0 });
@@ -903,7 +1250,9 @@ impl<'a, 't> Asked<'a, 't> {
         match v {
             Value::List(l) => {
                 let mut items = l.iter().take(asked);
-                (items.all(|v| self.held(items_of(of), v, true, handed))).then_some(true)
+                let held = items.all(|v| self.held(items_of(of), v, true, handed));
+                // A vector is compared with numbers alone, by order too.
+                held.then(|| of & LIST != 0 || compared_vector(v).is_some())
             }
             _ => Some(asked == 0 || meet(items_of(of), NUMBER, true)),
         }
@@ -934,6 +1283,15 @@ impl<'a, 't> Asked<'a, 't> {
         }
     }
 
+    /// The schema of the collection `over` reads, none where there is none.
+    fn schema(&self, over: &Over<'_, 'a>) -> Option<&'a Schema> {
+        over.schema.get().unwrap_or_else(|| {
+            let schema = (self.of)(over.collection);
+            over.schema.set(Some(schema));
+            schema
+        })
+    }
+
     /// The type `name` is declared with, a path's field's where it is json.
     fn field(&self, over: &Over<'_, 'a>, name: &str) -> Option<&'a DataType> {
         let name = (over.rows.iter())
@@ -942,11 +1300,7 @@ impl<'a, 't> Asked<'a, 't> {
         if name == "id" {
             return Some(&DataType::Int);
         }
-        let schema = over.schema.get().unwrap_or_else(|| {
-            let schema = (self.of)(over.collection);
-            over.schema.set(Some(schema));
-            schema
-        })?;
+        let schema = self.schema(over)?;
         let json = || (schema.field(split_path(name)?.0)).filter(|f| f.ty == DataType::Json);
         schema.field(name).or_else(json).map(|f| &f.ty)
     }
@@ -962,7 +1316,10 @@ impl<'a, 't> Asked<'a, 't> {
                 let field = self.field(over, name).map(of_type);
                 let column = over.list.and_then(|(l, k)| k.get(l.at(name)?).copied());
                 match (field, column) {
-                    (None, None) => ANY,
+                    (None, None) => {
+                        self.unheld(over, name);
+                        ANY
+                    }
                     // A column under the name of a field it is not may be
                     // either in a `having`, by the group's keys.
                     (f, c) => f.unwrap_or(0) | c.unwrap_or(0),
@@ -1014,8 +1371,16 @@ impl<'a, 't> Asked<'a, 't> {
     #[cold]
     #[inline(never)]
     fn refuse(&self, over: &Over<'_, 'a>, e: &'a Expr) {
-        let no = self.no.take().unwrap_or_else(|| self.refused(over, e));
-        self.no.set(Some(no));
+        let kind = match e {
+            Expr::Call(..) => FAILS,
+            _ => REFUSED,
+        };
+        self.say(kind, || {
+            let met = self.met.get();
+            let why = self.refused(over, e);
+            self.met.set(met);
+            why
+        });
     }
 
     /// The comparison `e`, refused by the kinds of its two sides: of an `in`,
@@ -1024,7 +1389,7 @@ impl<'a, 't> Asked<'a, 't> {
         // What is odd of it, noted anew: another was met since.
         self.met.set(0);
         self.value.set(None);
-        self.may(over, e, At::Alone);
+        self.may(over, e, At::Not);
         let mut out = String::new();
         let op = match e {
             Expr::Cmp(op, ..) => match op {
@@ -1081,10 +1446,33 @@ impl<'a, 't> Asked<'a, 't> {
         });
         out.push_str(op);
         out.push_str(match other {
+            Some(other) if self.by_rows(over, e, side, other) => {
+                "` between them goes by their kinds, not by what they hold"
+            }
             Some(_) => "` between them holds for every row or for none",
             None => "` finds nothing",
         });
+        // A list of numbers alone is read as a vector.
+        if let (Expr::Has(a, b), Some(Value::Vector(_))) = (e, self.given(side)) {
+            out.push_str("; write `");
+            self.said(b, &mut out);
+            out.push_str(" in ");
+            self.said(a, &mut out);
+            out.push('`');
+        }
         Error::Query(out)
+    }
+
+    /// Whether `e`, refused, may hold for one row and not for another: an order
+    /// goes by kind, and one row's list is empty, before any, where another's is
+    /// not, or what is of several kinds is of one below the other side's here and
+    /// of one above it there.
+    fn by_rows(&self, over: &Over<'_, 'a>, e: &Expr, a: &Expr, b: &Expr) -> bool {
+        let (a, b) = (self.kinds(over, a) & OWN, self.kinds(over, b) & OWN);
+        let several = |k: Kinds| !k.is_power_of_two();
+        let lists = LIST | VECTOR;
+        matches!(e, Expr::Cmp(op, ..) if !matches!(op, CmpOp::Eq | CmpOp::Ne))
+            && (a & lists != 0 && b & lists != 0 || several(a) || several(b))
     }
 
     /// `e` as [`Self::said`] says it, or as `code` is.
@@ -1102,6 +1490,7 @@ impl<'a, 't> Asked<'a, 't> {
         let ty = match e {
             Expr::Field(name) => self.field(over, name).filter(|ty| of_type(ty) == of),
             Expr::Param(i) | Expr::InParam(_, i) => self.declared(*i),
+            Expr::InSelect(_, sel) => self.column(sel).map(|(_, ty)| ty),
             _ => None,
         };
         let value = match e {
@@ -1144,6 +1533,11 @@ impl<'a, 't> Asked<'a, 't> {
                 out.push_str(op.symbol());
                 out.push(' ');
                 self.said_in(b, out);
+            }
+            Expr::InSelect(_, sel) => {
+                out.push_str(&sel.collection);
+                out.push('.');
+                out.push_str(self.column(sel).map_or("...", |(name, _)| name));
             }
             Expr::Call(name, _) if name == "case" => out.push_str("case ... end"),
             Expr::Call(name, _) => {
@@ -1249,8 +1643,13 @@ const NEXT: Kinds = NUMBER | TIME | TEXT | BYTES | LIST;
 fn meet(l: Kinds, r: Kinds, equal: bool) -> bool {
     let of = l & NEXT;
     let with = l | (of << 1 | of >> 1) & NEXT | (l & BYTES) << 2 | (l & VECTOR) >> 2;
+    l == 0 || r == 0 || with & r & OWN != 0 && !apart(l, r, equal)
+}
+
+/// Whether two of the kinds `l` and `r` are to be `equal` and are of two lengths.
+fn apart(l: Kinds, r: Kinds, equal: bool) -> bool {
     let (m, n) = (l >> LONG, r >> LONG);
-    l == 0 || r == 0 || with & r & OWN != 0 && !(equal && m != 0 && n != 0 && m != n)
+    equal && m != 0 && n != 0 && m != n
 }
 
 /// A text as a refusal names it: the first 40 characters of a longer one.

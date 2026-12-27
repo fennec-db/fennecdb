@@ -6687,14 +6687,8 @@ impl<'a> Step<'a> {
             return Ok(true);
         };
         let test = self.test.get_or_init(|| Filter::new(self.child, f, ctx));
-        test.matches(id, ctx).map_err(|e| match e {
-            Error::NotFound(m) => Error::NotFound(format!(
-                "{m} in `{}`{}",
-                self.l.collection,
-                crate::schema::AFTER_LOOKUP
-            )),
-            e => e,
-        })
+        test.matches(id, ctx)
+            .map_err(|e| in_level(e, &self.l.collection))
     }
 
     /// How `explain` says the children were reached.
@@ -6712,6 +6706,20 @@ impl<'a> Step<'a> {
                 }
             ),
         }
+    }
+}
+
+/// What the `where` of a `lookup` level over `collection` refuses, a name it
+/// holds no field for said to be its own.
+#[cold]
+#[inline(never)]
+fn in_level(e: Error, collection: &str) -> Error {
+    match e {
+        Error::NotFound(m) => Error::NotFound(format!(
+            "{m} in `{collection}`{}",
+            crate::schema::AFTER_LOOKUP
+        )),
+        e => e,
     }
 }
 

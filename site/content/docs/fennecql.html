@@ -370,14 +370,16 @@ statement names the fields it answers; a <code>put</code>, a parameter's
 documents, a schema change, a <code>call</code> or a collection whose name
 starts with <code>_</code> is refused as the definition is read. Defining a
 statement also checks that each field a body writes or filters on is one its
-collection holds, that none is <a href="fennecql-schema.html#compared">compared
-with a value of another kind</a> — an <code>int</code> field under
-<code>=</code> or <code>&lt;</code> beside a <code>$name text</code>, a
-<code>$name int</code> beside <code>'100'</code>, in its <code>check</code>
-too; asked again at a call
-of a text beside a time, in a <code>check</code> where it comes to one, so
-<code>$until = '' or $until &gt; now()</code> takes an <code>$until text =
-''</code> left out — and that a writing body reads its rows through an index
+collection holds, each function one there is, and that no field is <a
+href="fennecql-schema.html#compared">compared with a value of another
+kind</a>: an <code>int</code> field under <code>=</code> or <code>&lt;</code>
+beside a <code>$name text</code>, an <code>[int]</code> beside a <code>$names
+[text]</code>, a <code>$name int</code> beside <code>'100'</code>, in its
+<code>check</code> too. What hangs on what a call hands over is asked at the
+call: a text beside a time, a list beside a vector, and what stands beside a
+filter left out, so that <code>$from = '' or at &gt;= $from</code> takes a
+<code>$from text = ''</code> and refuses <code>'soon'</code>. It checks too
+that a writing body reads its rows through an index
 (an equality, an <code>in</code> or a range over <code>id</code> or an
 indexed field, a pick an ordered index walks, <code>near</code>,
 <code>match</code>, <code>fuse</code>) unless the definition says

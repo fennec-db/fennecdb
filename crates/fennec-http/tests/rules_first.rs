@@ -24,6 +24,8 @@ const ROOT: &str = "root-token";
 const POLICY: &str = "\
 notes  read,write  where owner = $jwt.sub
 board  read
+drafts read,write,expired  where owner = $jwt.sub
+sealed read(owner, n)  where owner = $jwt.sub
 ";
 
 struct Node {
@@ -39,6 +41,8 @@ fn start() -> Node {
     let mut db = Database::new();
     for sql in [
         "create collection board (msg text)",
+        "create collection drafts (owner text @hash, n int)",
+        "create collection sealed (owner text @hash, n int, secret text)",
         "put board {msg: \"hello\"}",
         "create collection notes (owner text @hash, body text, board int @hash, n int, \
          email text @unique)",
@@ -363,6 +367,92 @@ fn a_field_beside_another_kind_is_refused_on_every_route() {
     assert_eq!(rows(&n), before, "nothing was written");
     let (status, body) = n.query(&n.token(r#"{"sub":"alice"}"#), "get _x where id = 'x'");
     assert_eq!(status, 404, "{body}");
+}
+
+/// What any row refuses is refused over none, on every route a statement comes
+/// in by, in the words a full collection's first row gives: a name a `where`
+/// compares that no field has (404), a function nobody knows, and `expired()`
+/// where no row expires (400). A page's first run is over an empty collection.
+/// What a token's rules hold is told first, and nothing of what stands behind.
+#[test]
+fn what_any_row_refuses_is_refused_over_none_on_every_route() {
+    let n = start();
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    for (cond, status, why) in [
+        ("nope = 5", 404, "field `nope`"),
+        (
+            "n = 5 and nope.x != 'a'",
+            404,
+            "field `nope`: `nope.x` reads",
+        ),
+        ("nofn(n) = 1", 400, "unknown function `nofn`"),
+        ("n > 0 or expired()", 400, "this collection has no `@ttl`"),
+    ] {
+        // Its words over a row, which each route then gives over none.
+        let sql = format!("get notes where {}", cond.replace("n = 5", "n > 0"));
+        let (said, body) = n.query(ROOT, &sql);
+        assert_eq!(said, status, "{sql}: {body}");
+        assert!(body.contains(why), "{sql}: {body}");
+        let sent: String = (cond.bytes())
+            .map(|b| match b {
+                b if b.is_ascii_alphanumeric() => char::from(b).to_string(),
+                b => format!("%{b:02X}"),
+            })
+            .collect();
+        for token in [ROOT, &alice] {
+            for sql in [
+                format!("get drafts select n where {cond}"),
+                format!("get drafts where {cond} count"),
+                format!("del drafts where {cond}"),
+                format!("set drafts {{n: 1}} where {cond}"),
+                format!("get board where msg in (get drafts select owner where {cond})"),
+            ] {
+                // Asked anew: what is refused is never kept.
+                for _ in 0..2 {
+                    let (said, body) = n.query(token, &sql);
+                    assert_eq!(said, status, "{sql}: {body}");
+                    assert!(body.contains(why), "{sql}: {body}");
+                }
+                let (said, body) = n.post(token, "/batch", &sql);
+                assert_eq!(said, status, "{sql}: {body}");
+                assert!(body.contains(why), "{sql}: {body}");
+            }
+            for (method, target) in [
+                ("GET", "/drafts?select=n&where="),
+                ("GET", "/drafts?count=true&where="),
+                ("DELETE", "/drafts?where="),
+                ("GET", "/drafts/changes?select=n&where="),
+            ] {
+                let (said, body) = n.call(token, method, &format!("{target}{sent}"), "");
+                assert_eq!(said, status, "{method} {target}{cond}: {body}");
+                assert!(body.contains(why), "{method} {target}{cond}: {body}");
+            }
+        }
+    }
+    // A field its rules withhold is told as one that is not there, whatever else
+    // the statement holds, and so is a collection they hold nothing of.
+    let told = |name: &str, cond: &str| {
+        let sql = format!("get sealed select n where {name} {cond}");
+        let (status, body) = n.query(&alice, &sql);
+        (status, body.replace(name, "X"))
+    };
+    for cond in ["= 'x'", "= 5", "!= 5", "like 'x'", "= 'x' and nofn(n)"] {
+        let (status, body) = told("secret", cond);
+        assert_eq!(status, 403, "{cond}: {body}");
+        assert_eq!(told("nope", cond), (status, body), "{cond}");
+    }
+    let none = n.query(&alice, "get nowhere where n = 5");
+    assert_eq!(none.0, 404, "{}", none.1);
+    let made = fennec_ql::parse_one("create collection nowhere (n int)").unwrap();
+    for made in [None, Some(made)] {
+        if let Some(made) = made {
+            n.db.write().unwrap().execute(&made).unwrap();
+        }
+        for cond in ["nope = 5", "nofn(n)", "n = 'x'", "expired()"] {
+            let sql = format!("get nowhere where {cond}");
+            assert_eq!(n.query(&alice, &sql), none, "{sql}");
+        }
+    }
 }
 
 /// A plan counts the rows an index chose before the rules held them, and
