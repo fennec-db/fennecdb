@@ -271,10 +271,10 @@ FennecQL text asks for.</p>
 <tr data-refused><td><code>DELETE FROM t WHERE lower("email") = $1</code></td><td><code>del t where lower(email) = $1</code></td><td>a side that reads no field is the same for every row</td></tr>
 <tr data-refused><td><code>UPDATE t SET name = "first" || ' ' || "last"</code></td><td><code>set t {name: first + ' ' + last}</code></td><td>an operand, a call's argument, a <code>CASE</code>'s value and what <code>SET</code> gives a field are columns in SQL's order; <code>'first'</code> is the text</td></tr>
 <tr data-refused><td><code>UPDATE t SET path = 'C:\temp', note = 'it\'s'</code></td><td><code>set t {path: 'C:\\temp', note: 'it''s'}</code></td><td>single quotes hold no escape but <code>\\</code>, one backslash where SQL reads two (<a href="#quotes">below</a>)</td></tr>
-<tr data-refused><td><code>SELECT * FROM t WHERE flags # 4 = 0</code></td><td><code>get t where not archived</code></td><td><code>#</code> begins a comment and there are no bit operators: a flag is a <code>bool</code> of its own</td></tr>
+<tr data-refused><td><code>SELECT * FROM t WHERE flags # 4 = 0</code></td><td><code>get t where not archived</code></td><td>there are no bit operators: a flag is a <code>bool</code> of its own. Only an XOR by a number is told so: a <code>#</code> before a word begins a comment, <code>flags # mask = 0</code> too</td></tr>
 <tr data-refused><td><code>SELECT upper(city) AS city, count(*) AS n FROM users GROUP BY city</code></td><td><code>get users select upper(city) as city, count(*) as n group city</code></td><td>SQL groups by the field, and the list's <code>city</code> stands first here: <code>GROUP BY 1</code> for the item, or another name for it to group by the field (<a href="#distinct">below</a>)</td></tr>
 <tr data-refused><td><code>SELECT o.city, sum(o.total) AS total FROM orders o GROUP BY o.city HAVING o.total &gt; 100</code></td><td><code>get orders select city, sum(total) as total group city having total &gt; 100</code></td><td>a name its table qualifies is the field, and the list calls something else so; <code>HAVING total &gt; 100</code> is the sum</td></tr>
-<tr data-refused><td><code>SELECT DISTINCT * FROM users</code></td><td><code>get users select name, city group name, city</code></td><td>every row has an <code>id</code>, so none is another's double: name the fields</td></tr>
+<tr data-refused><td><code>SELECT DISTINCT * FROM users</code></td><td><code>get users select name, city group name, city</code></td><td>every row has an <code>id</code>, so none is another's double, in <code>DISTINCT u.*, u.city</code> either: name the fields</td></tr>
 <tr data-refused><td><code>SELECT FROM users</code></td><td><code>get users</code></td><td>a list with nothing in it; inside an <code>EXISTS</code>, which reads none, it stays</td></tr>
 <tr data-refused><td><code>SELECT id, issued + 30d, 0x1F FROM t</code></td><td><code>get t select id, issued + 30 * 86400000 as due, 31 as n</code></td><td>a number ends before a letter: a span of time is in <a href="#text">milliseconds</a></td></tr>
 <tr data-refused><td><code>SELECT id, note ISNULL FROM t</code></td><td><code>get t select id, note is null as missing</code></td><td>a test, never the item's name; <code>AS isnull</code> is one</td></tr>
@@ -367,33 +367,39 @@ rows or none.</p>
 and a <code>--policy</code> rule:</p>
 
 <ul>
-  <li>a side of a test that reads neither a field nor a parameter:
-    <code>lower("email") = $1</code>, <code>city = "a" || "b"</code>;</li>
-  <li>alone, in brackets or none, beside such a side: <code>"name" =
-    'Ada'</code>, <code>"age" &gt; $1</code>, <code>"email" =
-    lower($1)</code>, <code>"x" IS NULL</code>, <code>"x" IN (1, 2)</code>,
-    <code>"x" LIKE 'a%'</code>, <code>"x" = (SELECT max(x) FROM u)</code>,
-    <code>'Ada' = "name"</code>;</li>
+  <li>worked out in a test neither side of which reads a field:
+    <code>lower("email") = $1</code>, <code>len($1) &gt;
+    len("abc")</code>;</li>
+  <li>alone, in brackets or none, before a side that reads no field or after
+    one that reads nothing: <code>"name" = 'Ada'</code>, <code>"age" &gt;
+    $1</code>, <code>"email" = lower($1)</code>, <code>"x" IS NULL</code>,
+    <code>"x" IN (1, 2)</code>, <code>"x" LIKE 'a%'</code>, <code>"x" =
+    (SELECT max(x) FROM u)</code>, <code>'Ada' = "name"</code>;</li>
   <li>an item of a select list, a key of <code>ORDER BY</code> or
-    <code>GROUP BY</code> and an aggregate's argument that read neither:
-    <code>SELECT "name"</code>, <code>max(lower("at"))</code>; and a call that
-    is a whole condition, <code>coalesce("isActive", false)</code>.</li>
+    <code>GROUP BY</code> and an aggregate's argument that read neither a
+    field nor a parameter: <code>SELECT "name"</code>,
+    <code>max(lower("at"))</code>; and a call that is a whole condition,
+    <code>coalesce("isActive", false)</code>.</li>
 </ul>
+
+<p>Beside a field it is the text it says: <code>at &gt;=
+timestamp("2026-01-01")</code>, <code>tags has lower("Rust")</code>,
+<code>city = "a" || "b"</code>.</p>
 
 <p>In SQL's order — <code>SELECT … FROM</code>, <code>UPDATE … SET</code>,
 <code>DELETE FROM</code>, <code>INSERT … ON CONFLICT</code> — a text in
-double quotes is taken where it stands alone on the right of a field's test,
-<code>title = "Rust"</code>, <code>IN ("a", "b")</code>, <code>LIKE
-"R%"</code>, and where nothing else could stand: a row of <code>VALUES</code>, a
+double quotes is taken where it stands alone on the right of a test of a
+field, <code>title = "Rust"</code>, <code>IN ("a", "b")</code>, <code>LIKE
+"R%"</code>, or of a claim, <code>$jwt.role = "admin"</code>, and where nothing
+else could stand: a row of <code>VALUES</code>, a
 <code>{…}</code> document, <code>highlight</code>'s marks, a zone, a
 <code>require</code>'s reason. As an operand, a call's argument, a
 <code>CASE</code>'s value, in brackets of its own, on the left of a test,
-beside a parameter, or as what <code>SET</code> gives a field it is refused,
-a field beside it or none: <code>UPDATE users SET nickname = "firstName"</code> would write the text
-<code>firstName</code> into every row, where SQL copies the column. In
-FennecQL's own order a text joined to a field stays one, <code>get t select
-first + " " + last as full</code>, and so does a policy's <code>$jwt.role =
-"admin"</code>.</p>
+beside any other parameter, or as what <code>SET</code> gives a field it is
+refused, a field beside it or none: <code>UPDATE users SET nickname =
+"firstName"</code> would write the text <code>firstName</code> into every row,
+where SQL copies the column. In FennecQL's own order a text joined to a field
+stays one, <code>get t select first + " " + last as full</code>.</p>
 
 <p id="single-quotes"><b>A backslash in single quotes is written
 <code>\\</code></b>, and is refused anywhere else in them. SQL's single
