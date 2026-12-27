@@ -296,6 +296,140 @@ fn a_call_line_naming_a_scheduled_or_a_hook_s_statement_is_logged() {
     }
 }
 
+/// A scoped token's call whose body could not run -- a text beside a time, a
+/// division by zero -- tells its caller that much alone, and the server's log
+/// why, under the request's id its caller has and of the tenant it was sent
+/// to, by whichever route: the engine's words, which name what the caller
+/// handed, so on one line and cut. What its caller is told whole is no line,
+/// nor is the server's token's call. Mutations: the words not held, a line
+/// break written as it came.
+#[test]
+fn a_scoped_call_that_could_not_run_is_said_in_the_log() {
+    let dir = tmp("calls", "unrun-dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (secret, policy) = policy("unrun", "since, part, parsed, guard call\n");
+    let node = start(&[
+        "--http-token",
+        "root",
+        "--admin-token",
+        "adm",
+        "--dir",
+        dir.to_str().unwrap(),
+        "--jwt-secret-file",
+        &secret,
+        "--policy",
+        &policy,
+        "--mcp",
+    ]);
+    let made = (node.http().with_token("adm")).ask("PUT", "/_admin/tenants/acme", "");
+    assert_eq!(made.status, 201, "{}", made.body);
+    let mut root = node.http().with_token("root");
+    for s in [
+        "create collection ev (n int, at timestamp)",
+        "put ev {n: 1, at: '2026-01-01'}",
+        "create statement since($from text) scans as get ev select n where at >= $from",
+        "create statement part($n int) scans as get ev select n / $n as k",
+        "create statement parsed($t text) scans as get ev select n where at >= timestamp($t)",
+        "create statement guard($n int) public scans as set ev {n: 2} where n = $n require 1",
+    ] {
+        root.query_at("/t/acme", s).unwrap();
+    }
+    let access = fennec_http::access::Access::new(SECRET.as_bytes(), "").unwrap();
+    let ann = access.mint(r#"{"sub":"ann","tenant":"acme"}"#).unwrap();
+    let mut ann = node.http().with_token(&ann);
+    let mut ask = |id: &str, route: &str, body: &str| {
+        let a = ann.ask_with(
+            "POST",
+            &format!("/t/acme/{route}"),
+            body,
+            &[("X-Request-Id", id), ("Accept", "application/json")],
+        );
+        (a.status, a.body)
+    };
+    let query = |text: &str| format!("{{\"query\": {}}}", json_string(text));
+    let long = format!("a\nfennec-server: forged {}", "b".repeat(100_000));
+    let refused = [
+        (
+            "ann-1",
+            "_call/since",
+            r#"{"params": {"from": "last week"}}"#.to_string(),
+            "since",
+            "last week",
+        ),
+        (
+            "ann-2",
+            "query",
+            query("call part {n: 0}"),
+            "part",
+            "division by zero",
+        ),
+        (
+            "ann-3",
+            "batch",
+            query("call since {from: 'soon'}"),
+            "since",
+            "soon",
+        ),
+        (
+            "ann-4",
+            "_call/parsed",
+            format!("{{\"params\": {{\"t\": {}}}}}", json_string(&long)),
+            "parsed",
+            "a\\nfennec-server: forged bbb",
+        ),
+    ];
+    for (id, route, body, name, _) in &refused {
+        let told = format!("statement `{name}` could not run");
+        let (status, said) = ask(id, route, body);
+        assert!(status == 400 && said.contains(&told), "{id}: {said}");
+        assert!(
+            !said.contains("ev") && !said.contains("time"),
+            "{id}: {said}"
+        );
+    }
+    // A tool's call, its refusal inside a 200.
+    let tool = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_since","arguments":{"from":"never"}}}"#;
+    let (status, said) = ask("ann-5", "_mcp", tool);
+    assert!(
+        status == 200 && said.contains("statement `since` could not run"),
+        "{said}"
+    );
+    // Told whole: an argument of another type, a guard not met, no such
+    // statement; and the server's token, told the engine's words.
+    for (id, name, args, status) in [
+        ("ann-6", "since", r#"{"from": 5}"#, 400),
+        ("ann-7", "guard", r#"{"n": 77}"#, 412),
+        ("ann-8", "nosuch", "{}", 404),
+        ("ann-9", "since", r#"{"from": "2026-01-01"}"#, 200),
+    ] {
+        let body = format!("{{\"params\": {args}}}");
+        assert_eq!(ask(id, &format!("_call/{name}"), &body).0, status, "{id}");
+    }
+    let whole = root.query_at("/t/acme", "call since {from: 'last week'}");
+    assert!(whole.unwrap_err().1.contains("last week"));
+
+    let (code, log) = node.terminate();
+    assert_eq!(code, 0, "{log}");
+    let lines: Vec<&str> = (log.lines())
+        .filter(|l| l.contains("could not run"))
+        .collect();
+    assert_eq!(lines.len(), refused.len() + 1, "{log}");
+    let said = [("ann-5", "since", "never")];
+    let held = refused
+        .iter()
+        .map(|(id, _, _, name, why)| (*id, *name, *why));
+    for ((id, name, why), line) in held.chain(said).zip(&lines) {
+        let head = format!("tenant `acme`: statement `{name}` could not run for a scoped token: ");
+        assert!(
+            line.starts_with(&head)
+                && line.contains(why)
+                && line.ends_with(&format!(" request_id={id}"))
+                && line.len() < 1200,
+            "{id}: {line}"
+        );
+    }
+}
+
 /// A statement bound to writes that was stored before what it compares was
 /// asked its kinds -- an int beside a text, true of every row -- runs on as it
 /// did, so the server says it as it opens the file, a node as it opens the

@@ -5213,7 +5213,9 @@ fn wakes_held(scope: &Scope, db: &Database, def: &fennec_core::named::Definition
 /// it met -- "document 3 holds `bob@x.io` already" -- which a token that
 /// may read none of them is told nothing of. What [`judge_call`] answered
 /// came before the body ran and names the signature alone; the status
-/// stays, and the message is the server's, in its trace.
+/// stays, and the message is the server's, in its trace -- and, where the
+/// body could not run, in its log under the request's id
+/// (`audit::not_run`).
 fn told_call(name: &str, e: Error) -> Error {
     let ran = |what: &str| format!("statement `{name}` {what}");
     match e {
@@ -5228,7 +5230,8 @@ fn told_call(name: &str, e: Error) -> Error {
         Error::Query(m) if m.starts_with(fennec_core::json::PAST_ANSWER) => Error::Query(m),
         // Its runs' charge to `--call-rate`, the caller's own to know.
         Error::Query(m) if m.starts_with(crate::calls::TOO_MANY_RUNS) => Error::Query(m),
-        Error::Query(_) | Error::Type(_) | Error::NotFound(_) | Error::Exists(_) => {
+        e @ (Error::Query(_) | Error::Type(_) | Error::NotFound(_) | Error::Exists(_)) => {
+            crate::audit::not_run(name, &e);
             Error::Query(ran("could not run"))
         }
         Error::Denied(_) => Error::Denied(ran("was refused")),

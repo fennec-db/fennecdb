@@ -1274,7 +1274,7 @@ event's key kept -- a purge that took every row had better say so than go on.
 They name the statement's literals and fields, so a scoped caller is told that
 it could not run (`told_call`: the `check`'s is asked past `callee`, whose
 refusals are told whole) and an event's sender that the log says why
-(`hooks::told`). Until the candidate's sentences were run one by one an
+(`hooks::told`); the log says why of both (`audit::not_run`). Until the candidate's sentences were run one by one an
 event's body was asked nothing -- `{"s":"5"}` to a `del t where n < $s` took
 every row, where `call` refused it -- and a `check` was asked only as it was
 defined.

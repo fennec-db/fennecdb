@@ -180,7 +180,8 @@ calls what a `call` line grants (else a missing one's 404; `* call`
 refused), as itself (`as` 403), alone in its `/batch`, held to
 `--call-rate`; `judge_call` holds the body to `append-only` under the lock,
 and `run_as`, the one statement so, runs it outside `within()`, unmasked,
-its refusals told (`told_call`). `POST /_call/<name>` is `call <name> $1`
+its refusals told (`told_call`), why one could not run a line of the log,
+escaped and cut (`audit::not_run`). `POST /_call/<name>` is `call <name> $1`
 run as `/query` runs it: a writing one meets a read-only server's 403 after
 its judgment (at `/batch` too), a freeze's or lapsed lease's refusal before
 it unless this copy reads it. A call is counted, logged and traced as that

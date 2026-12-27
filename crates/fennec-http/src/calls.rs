@@ -188,7 +188,7 @@ pub fn wait_ms_of(message: &str) -> u64 {
 
 /// What a line about `tenant`'s database starts with: nothing, for a
 /// server's one.
-fn in_tenant(tenant: Option<&str>) -> String {
+pub(crate) fn in_tenant(tenant: Option<&str>) -> String {
     tenant
         .map(|t| format!("tenant `{t}`: "))
         .unwrap_or_default()
