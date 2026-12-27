@@ -539,6 +539,13 @@ MB, 0.18 at 20 and 0.31 at 50, plain rows of a kilobyte, medians of twelve.
 Vectors take longer where they were written after the last image: each is
 linked into its graph again.</p>
 
+<p>A deploy reaches a busy object late: Durable Objects <a
+href="https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/">“defer
+code updates”</a> for up to five minutes, in which an active one answers with
+the engine it began with, and <code>"code_update_strategy": { "mode":
+"immediate" }</code>, beside the <code>bindings</code> in
+<code>wrangler.jsonc</code>, resets it at once, with the requests in it.</p>
+
 <div class="tbl">
 <table>
 <thead><tr><th class="n">rows × 128</th><th class="n">written after the image</th><th class="n">first <code>near</code></th><th class="n">with all of them in the image</th></tr></thead>
