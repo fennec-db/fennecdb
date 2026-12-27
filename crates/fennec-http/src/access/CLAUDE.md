@@ -76,7 +76,9 @@ does.](../../../../docs/design/access.md#field-lists)** `fields::hold` and
 `fields::write` guard or refuse (403) each use of it before the rules are
 ANDed in, by the rows the use reaches (`Reach`: a disjunctive facet's, its
 own filter's), a level let read one for the rule its `where` holds then held
-to the rows showing it, ahead of every term of the `where` (`View::narrow`);
+to the rows showing it, ahead of every term of the `where` (`View::narrow`),
+an `order` key a column of the list over groups alone, a field's anywhere
+else, as the engine reads it (`View::ordered`);
 it is `null` in a row (`Scope::shown`), absent from every schema
 answer (`Scope::shown_schema`) and refused by name as a missing one, and a
 stream sends no row a write left showing the same (`sse::Seen`). A

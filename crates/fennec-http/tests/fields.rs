@@ -183,6 +183,58 @@ fn text(v: &Value) -> Option<&str> {
     }
 }
 
+/// Rows not grouped are put in order by what each holds, so a key named as a
+/// column of their list reads the field of that name. Held as the column, it
+/// put the rows in the order of a field the token is not shown, and an
+/// expression over it told the value by halving: over which ids come first,
+/// in fourteen statements for a fee below ten thousand.
+#[test]
+fn an_order_by_a_columns_name_is_held_as_the_field_it_reads() {
+    let n = start();
+    let v = n.token(r#"{"sub":"v","role":"viewer"}"#);
+    for sql in [
+        "get orders select id, pickup as fee order fee",
+        "get orders select id, upper(pickup) as fee order fee desc limit 1",
+        "get orders select id, pickup as fee order status, fee",
+        "get orders select id, pickup as fee order fee + 0",
+        "get orders select id, pickup as fee order case when fee > 600 then 0 else 1 end limit 1",
+        r#"get orders select id, pickup as fee where status = "ready" order fee"#,
+        "get orders select max(pickup) as fee, max(id) as i order fee + 0 desc limit 1",
+        "select id, pickup as fee from orders order by fee",
+    ] {
+        let body = n.refused(&v, sql, "");
+        assert!(
+            body.contains("may not read `fee` of `orders`"),
+            "{sql}: {body}"
+        );
+        // Alike where the collection has no field of the name.
+        let missing = n.refused(&v, &sql.replace("fee", "nosuch"), "");
+        assert_eq!(missing.replace("nosuch", "fee"), body, "{sql}");
+    }
+    for name in ["fee", "note", "meta", "at"] {
+        let target = format!("/orders?select=id,upper(pickup)%20as%20{name}&order={name}");
+        let (status, body) = n.call(&v, "GET", &target, "");
+        assert_eq!(status, 403, "{target}: {body}");
+    }
+    // Shown on every row it reads, the key is the field's.
+    let c = n.courier();
+    let named = "get orders select id, pickup as fee order fee desc";
+    assert_eq!(ids(&n.rows(&c, named, "")), [3, 2, 1]);
+    // Over groups a key names a column of the list, whatever field has its
+    // name or none.
+    for name in ["fee", "meta", "nosuch"] {
+        let sql = format!(
+            "get orders select status, count(*) as {name} where id < 4 group status order {name}"
+        );
+        let of = |r: &Value| text(get(r, "status")).unwrap().to_string();
+        let rows = n.rows(&v, &sql, "");
+        assert_eq!(
+            rows.iter().map(of).collect::<Vec<_>>(),
+            ["assigned", "ready"]
+        );
+    }
+}
+
 /// A row shows the fields of the rules admitting it: a ready order its
 /// pickup and fee, an order the courier carries everything; `id` always.
 /// Without the field lists the courier read every ready order whole --

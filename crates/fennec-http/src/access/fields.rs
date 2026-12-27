@@ -43,7 +43,8 @@
 //!   terms are the policy's, without what the server put beside one to
 //!   hold it to its value's kind ([`Reach::holds`]). Nothing finer is
 //!   proved, and nothing guessed. A disjunctive facet reaches its own
-//!   filter's rows, not the `where`'s.
+//!   filter's rows, not the `where`'s. An `order` key is a column of the
+//!   list over groups alone ([`View::ordered`]).
 //! - A level let read `f` so is held to the rows that show it, before any
 //!   term of its `where` ([`View::narrow`]): what the `where` says of them
 //!   is not enough, since a term of it over a field some row withholds is
@@ -571,19 +572,21 @@ impl<'a> View<'a> {
         })
     }
 
-    /// An `order` key: a field, the list's column (`labels`), or an
-    /// expression.
-    fn ordered(&self, s: &Sort, reach: &Reach, labels: &[(String, Vec<String>)]) -> Result<()> {
+    /// An `order` key: a field, a column of a grouped list (`columns`, each
+    /// with what it reads), or an expression, whose names are fields.
+    ///
+    /// Groups alone have columns to be put in order by. Rows not grouped are
+    /// put in order by what each holds, and a key named as a column of their
+    /// list reads the field of that name: taken for the column, `select id,
+    /// name as salary order salary` answered the rows in the order of a field
+    /// the token may not read, and `order case when salary > 20000 then 0 else
+    /// 1 end limit 1` told it to the unit by halving, in 1.0.0-rc.1 and before.
+    fn ordered(&self, s: &Sort, reach: &Reach, columns: &[(String, Vec<String>)]) -> Result<()> {
         const WHAT: &str = "an `order` by it";
         if let Some(e) = &s.expr {
-            for f in fields_of(e) {
-                if !labels.iter().any(|(l, _)| *l == f) {
-                    self.reached(&f, reach, WHAT)?;
-                }
-            }
-            return Ok(());
+            return (fields_of(e).iter()).try_for_each(|f| self.reached(f, reach, WHAT));
         }
-        match labels.iter().find(|(l, _)| *l == s.field) {
+        match columns.iter().find(|(l, _)| *l == s.field) {
             Some((_, reads)) => reads.iter().try_for_each(|f| self.reached(f, reach, WHAT)),
             None => self.reached(&s.field, reach, WHAT),
         }
@@ -598,8 +601,9 @@ impl<'a> View<'a> {
         having: Option<&Expr>,
         order: &[Sort],
         reach: &Reach,
-        mut labels: Vec<(String, Vec<String>)>,
     ) -> Result<()> {
+        // The list's columns by name, each with what it reads.
+        let mut labels: Vec<(String, Vec<String>)> = Vec::new();
         for c in aggregate {
             let reads = fields_of(&c.expr);
             for f in &reads {
@@ -618,8 +622,12 @@ impl<'a> View<'a> {
                 self.reached(&f, reach, "a `having` over it")?;
             }
         }
+        let columns = match group.is_empty() {
+            true => &[],
+            false => &labels[..],
+        };
         for s in order {
-            self.ordered(s, reach, &labels)?;
+            self.ordered(s, reach, columns)?;
         }
         Ok(())
     }
@@ -642,17 +650,12 @@ pub(super) fn hold(
     let folds = !sel.aggregate.is_empty();
     let mut own: Vec<String> = sel.marks.iter().map(|m| m.label()).collect();
     if let Some(v) = &top {
-        // The list's items by name, each with what it reads, for an
-        // `order` naming one.
-        let labels: Vec<(String, Vec<String>)> = sel
-            .computed
-            .iter()
-            .map(|c| (c.name.clone(), fields_of(&c.expr)))
-            .collect();
         if let Some(list) = &sel.project {
             for n in list {
-                let label = labels.iter().any(|(l, _)| l == n) || own.iter().any(|o| o == n);
-                if n != "id" && !label && !sel.aggregate.iter().any(|c| c.name == *n) {
+                // A column the list makes, what it reads held below.
+                let made = own.iter().any(|o| o == n)
+                    || (sel.computed.iter().chain(&sel.aggregate)).any(|c| c.name == *n);
+                if n != "id" && !made {
                     v.named(n)?;
                 }
             }
@@ -663,7 +666,6 @@ pub(super) fn hold(
             sel.having.as_ref(),
             &sel.order,
             &reach,
-            labels,
         )?;
         for f in &mut sel.facets {
             let Some(rest) = &mut f.rest else {
@@ -755,14 +757,7 @@ pub(super) fn hold(
                     }
                 }
             }
-            v.folded(
-                &l.aggregate,
-                &l.group,
-                l.having.as_ref(),
-                &l.order,
-                &reach,
-                Vec::new(),
-            )?;
+            v.folded(&l.aggregate, &l.group, l.having.as_ref(), &l.order, &reach)?;
             if let Some(f) = l.filter.take() {
                 l.filter = Some(deep_held(v.guard(f, &reach)?)?);
             }

@@ -864,6 +864,21 @@ rule's `courier = $jwt.sub`) -- nothing finer is proved. The terms are the
 policy's: what holds a comparison in one to its value's kind (`kind_held`),
 which no caller knows to write, is left out of the match (`as_written`).
 
+**An `order` key reads a column of the list over groups alone**
+(`View::ordered`). Rows not grouped are put in order by what each holds: the
+engine looks a key up among the collection's fields, `order fee` and an
+expression's `fee` alike, and never among the names its list gives what it
+works out. The rules took any name the list had for the list's column and held
+it to what that column reads, so `get orders select id, pickup as fee order
+fee` passed for an order by `pickup` and answered the rows in the order of a
+`fee` the token may not read; `order case when fee > 600 then 0 else 1 end
+limit 1` told on which side of 600 it stands, and halving read an int to the
+unit in some twenty statements, over `/query`, REST (`select=id,upper(pickup)
+as fee&order=fee`), SQL's `order by`, an inner `get` and a list that folds
+(`max(pickup) as fee order fee + 0`), in 0.2.0 and 1.0.0-rc.1. An expression's
+names are fields now, a bare key is a column only where there is a `group`,
+and both are refused as a field withheld is.
+
 A level let read a field so is then held to the rows that show it, ahead of
 every term of its `where` (`View::narrow`): the one rule's terms, each asked
 once, where the `where` holds them all, else the `or` of the rules granting

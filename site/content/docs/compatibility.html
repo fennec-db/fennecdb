@@ -437,8 +437,11 @@ as a break:</p>
     <code>403</code>, and a token whose
     <code>exp</code> or <code>nbf</code> is no number is <code>401</code>.
     What a rule shows on some rows alone is ordered, counted, summed and
-    faceted from those rows
-    (<a href="http-access.html#policy-lines">Scoped access</a>).</li>
+    faceted from those rows. And a field that no read rule shows is refused by
+    name (<code>403</code>) in an <code>order</code> too: <code>select name as
+    salary order salary</code> gave the rows in the order of the hidden
+    <code>salary</code>
+    (<a href="http-access.html#field-grants">Fields a read shows</a>).</li>
 </ul>
 
 <h2>Upgrading</h2>
