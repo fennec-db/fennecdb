@@ -39,6 +39,7 @@
 use crate::maps::Keys;
 use crate::value::DocId;
 use std::hash::BuildHasher;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Words at which the one shard natively is split: as many as a table of
 /// 2^17 slots holds at three quarters.
@@ -61,9 +62,9 @@ const SHARDS: usize = 256;
 pub(super) struct Postings<'a> {
     pub docs: &'a [DocId],
     pub tfs: &'a [u32],
-    /// Only ever raised while more than one document holds the term. A
-    /// removal can leave it too high, which costs a looser bound and never
-    /// a wrong answer; a rebuild makes it exact again.
+    /// The largest of `tfs`, or a bound on it once a document that held the
+    /// term as often has gone, which costs a looser bound and never a wrong
+    /// answer. Who makes a score of it asks for it exact ([`Terms::exact`]).
     pub max_tf: u32,
 }
 
@@ -94,9 +95,17 @@ struct One {
 pub(super) struct List {
     pub docs: Vec<DocId>,
     pub tfs: Vec<u32>,
-    pub max_tf: u32,
+    /// The largest of `tfs`, under [`PASSED`] a bound on it. Atomic for a
+    /// reader to write down what it found ([`List::exact`]); every write has
+    /// the list to itself.
+    max_tf: AtomicU32,
     at: u32,
 }
+
+/// Over a list's `max_tf` where a document that held the term as often has
+/// gone since: whether another holds it so often no write asks, which would
+/// read the counts of a word every row holds.
+const PASSED: u32 = 1 << 31;
 
 impl List {
     /// An empty list with room for `n` documents.
@@ -112,7 +121,35 @@ impl List {
         Postings {
             docs: &self.docs,
             tfs: &self.tfs,
-            max_tf: self.max_tf,
+            max_tf: self.max_tf.load(Relaxed) & !PASSED,
+        }
+    }
+
+    /// [`List::view`] with the largest count as it is: looked for where a
+    /// document has taken it along, up to the first that holds the term as
+    /// often still, and written down for whoever asks next. Two that ask at
+    /// once find the same.
+    fn exact(&self) -> Postings<'_> {
+        let most = self.max_tf.load(Relaxed);
+        if most & PASSED != 0 {
+            let mut found = 0;
+            for some in self.tfs.chunks(1024) {
+                found = some.iter().fold(found, |a, &b| a.max(b));
+                if found == most & !PASSED {
+                    break;
+                }
+            }
+            self.max_tf.store(found, Relaxed);
+        }
+        self.view()
+    }
+
+    /// A document holds the term `tf` times now.
+    #[inline(always)]
+    pub fn raise(&mut self, tf: u32) {
+        let most = self.max_tf.get_mut();
+        if tf >= *most & !PASSED {
+            *most = tf;
         }
     }
 
@@ -125,12 +162,13 @@ impl List {
             Some(&last) if last < doc => {
                 self.docs.push(doc);
                 self.tfs.push(1);
-                self.max_tf = self.max_tf.max(1);
+                self.raise(1);
             }
             Some(&last) if last == doc => {
                 if let Some(tf) = self.tfs.last_mut() {
                     *tf += 1;
-                    self.max_tf = self.max_tf.max(*tf);
+                    let tf = *tf;
+                    self.raise(tf);
                 }
             }
             _ => self.bump_held(doc),
@@ -150,14 +188,19 @@ impl List {
         };
         if let Some(tf) = self.tfs.get_mut(at) {
             *tf += 1;
-            self.max_tf = self.max_tf.max(*tf);
+            let tf = *tf;
+            self.raise(tf);
         }
     }
 
     fn drop_doc(&mut self, doc: DocId) {
         if let Ok(at) = self.docs.binary_search(&doc) {
             self.docs.remove(at);
-            self.tfs.remove(at);
+            let tf = self.tfs.remove(at);
+            let most = self.max_tf.get_mut();
+            if tf == *most {
+                *most |= PASSED;
+            }
         }
     }
 
@@ -687,7 +730,8 @@ impl Shard {
         };
         let l = &mut self.lists[i];
         let held = l.bytes();
-        (l.at, l.max_tf) = (t.at, t.tf);
+        l.at = t.at;
+        l.raise(t.tf);
         l.docs.push(t.doc);
         l.tfs.push(t.tf);
         l.bump(doc);
@@ -743,7 +787,7 @@ impl Shard {
         let l = &mut self.lists[i];
         l.docs.clear();
         l.tfs.clear();
-        l.max_tf = 0;
+        *l.max_tf.get_mut() = 0;
         if l.docs.capacity() > SPARE_ROOM {
             self.heap -= l.bytes();
             *l = List::default();
@@ -925,6 +969,21 @@ impl Terms {
         }
         let s = shard.find(h, w).ok()?;
         Some(shard.postings(s))
+    }
+
+    /// [`Terms::get`] with the largest count as it is ([`List::exact`]).
+    pub fn exact(&self, w: &str) -> Option<Postings<'_>> {
+        let h = hash_of(&self.keys, w);
+        let shard = self.of(h.tag);
+        if shard.slots.is_empty() {
+            return None;
+        }
+        let s = shard.find(h, w.as_bytes()).ok()?;
+        let p = place_of(shard.slots[s]);
+        Some(match p.list {
+            true => shard.lists[p.i].exact(),
+            false => shard.postings(s),
+        })
     }
 
     /// One more of `w` in `doc`; whether `w` is new to the index.
@@ -1143,7 +1202,10 @@ impl Terms {
                     assert!(l.docs.len() >= 2, "a list of one document");
                     assert!(l.docs.windows(2).all(|d| d[0] < d[1]));
                     assert_eq!(l.docs.len(), l.tfs.len());
-                    assert!(l.tfs.iter().all(|&tf| tf >= 1 && tf <= l.max_tf));
+                    // The greatest count, or one passed and marked so.
+                    let (most, real) = (l.max_tf.load(Relaxed), l.tfs.iter().max());
+                    assert!(l.tfs.iter().all(|&tf| tf >= 1));
+                    assert!(real == Some(&most) || real <= Some(&(most ^ PASSED)));
                 } else {
                     assert!(s.ones[p.i].tf >= 1);
                 }
@@ -1209,6 +1271,41 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, HashMap};
 
+    /// The greatest count of a list is a bound once a document that held
+    /// the term as often has gone, and is looked for by who asks, whichever
+    /// of the documents left it is and however many there are.
+    #[test]
+    fn the_greatest_count_is_looked_for_by_who_asks() {
+        for n in [2u64, 3, 1_024, 1_025, 5_000] {
+            for at in [1, n / 2, n] {
+                let mut terms = Terms::default();
+                let bump = |terms: &mut Terms, doc, times| {
+                    (0..times).for_each(|_| {
+                        terms.bump("w", doc);
+                    })
+                };
+                for doc in 1..=n {
+                    bump(&mut terms, doc, if doc == at { 3 } else { 1 });
+                }
+                bump(&mut terms, n + 1, 9);
+                bump(&mut terms, n + 2, 9);
+                let bound = |terms: &Terms| terms.get("w").unwrap().max_tf;
+                let asked = |terms: &Terms| terms.exact("w").unwrap().max_tf;
+                // One of two gone: the other is found, and it is no bound.
+                terms.drop_doc("w", n + 1);
+                assert_eq!((bound(&terms), asked(&terms)), (9, 9));
+                terms.drop_doc("w", n + 2);
+                assert_eq!((bound(&terms), asked(&terms)), (9, 3), "{n} {at}");
+                assert_eq!(bound(&terms), 3, "written down");
+                // As often again, with nobody asking between.
+                bump(&mut terms, n + 3, 4);
+                terms.drop_doc("w", n + 3);
+                bump(&mut terms, n + 4, 4);
+                assert_eq!((bound(&terms), asked(&terms)), (4, 4));
+            }
+        }
+    }
+
     /// Words coming and going at random answer as a map of each word to
     /// its documents does -- through tables growing, slots closing up, the
     /// arena written again, terms passing between one document and more,
@@ -1262,7 +1359,11 @@ mod tests {
             let p = terms.get(w).expect("a word held");
             assert_eq!(p.docs, docs.keys().copied().collect::<Vec<_>>().as_slice());
             assert_eq!(p.tfs, docs.values().copied().collect::<Vec<_>>().as_slice());
-            assert!(p.max_tf >= *docs.values().max().unwrap());
+            let most = *docs.values().max().unwrap();
+            assert!(p.max_tf >= most);
+            // Exact where it is asked for, and from then on.
+            assert_eq!(terms.exact(w).unwrap().max_tf, most, "{w}");
+            assert_eq!(terms.get(w).unwrap().max_tf, most, "{w}");
         }
         assert!(terms.get("never").is_none());
         let mut words: Vec<&str> = (terms.words().into_iter())
