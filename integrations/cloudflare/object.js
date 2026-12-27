@@ -512,7 +512,11 @@ function routed(method, path) {
   if (methods?.includes(method)) return;
   if (path.startsWith('/_schema')) throw new Refused(refusal(404, 'the schema is GET /_schema, POST /_schema/plan or /_schema/apply'));
   if (methods) throw new Refused(refusal(405, `${path} takes ${methods.join(' and ')}`, {}, { allow: methods.join(', ') }));
-  const instead = /^\/[^/]+\/changes$/.test(path) ? ' A live query over an object asks again: live(query, cb, { poll: 1000 }).' : '';
+  // Half a minute, not a second: whoever copies the number pays for each
+  // asking, and a page left open made 86 400 a day of it at a second's.
+  const instead = /^\/[^/]+\/changes$/.test(path)
+    ? ' A live query over an object asks again, and each asking is a request: live(query, cb, { poll: 30000 }).'
+    : '';
   // Not 404, which a client of the REST paths reads as a row that is not there.
   throw new Refused(refusal(501, `${method} ${path} is a fennec-server's: an object answers ${Object.keys(ROUTES).join(', ')}.${instead}`));
 }

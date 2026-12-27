@@ -199,7 +199,8 @@ binding.</p>
 paths of the REST API, change streams and with them a <a
 href="/docs/sync">replica that syncs</a>, read replicas, a write held until it
 can be made. A live query over an object asks again, <code>live(query, cb, {
-poll: 1000 })</code>.</p>
+poll: 30000 })</code>, and each asking is a request: 2 880 a day of a page
+left open.</p>
 
 <details class="deep"><summary>When Cloudflare resets an object under a request</summary>
 <p>A deploy, a machine that goes, a memory or a CPU limit passed: each resets

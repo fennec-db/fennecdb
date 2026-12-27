@@ -120,7 +120,7 @@ test('the official JavaScript client, unchanged, is answered as by a server', { 
     const end = c.live('get notes', () => {}, { collections: ['notes'], onError: (e) => (end(), said(e)) });
   });
   assert.equal(streamed.status, 501);
-  assert.match(streamed.message, /live\(query, cb, \{ poll: 1000 \}\)/);
+  assert.match(streamed.message, /each asking is a request: live\(query, cb, \{ poll: 30000 \}\)/);
   const held = await refusal(c.run('del notes where n = 99', [], { wait: 1000 }));
   assert.deepEqual([held.status, held.message.slice(0, 11)], [501, 'Fennec-Wait']);
   const near = await refusal(connect(`${w.url}/t/js`, { token: TOKEN, reads: 'nearest' }).from('notes').rows());

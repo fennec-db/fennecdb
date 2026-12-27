@@ -347,7 +347,7 @@ test('a path or a method an object does not answer is refused in words', { skip 
       assert.equal(r.status, 501, path);
       assert.match(r.json.error, /is a fennec-server's: an object answers \/query, \/batch, /);
     }
-    assert.match((await ask('/notes/changes?select=id')).json.error, /live\(query, cb, \{ poll: 1000 \}\)/);
+    assert.match((await ask('/notes/changes?select=id')).json.error, / A live query over an object asks again, and each asking is a request: live\(query, cb, \{ poll: 30000 \}\)\.$/);
     const get = await ask('/query');
     assert.deepEqual([get.status, get.headers.allow, get.json.error], [405, 'POST', '/query takes POST']);
     assert.equal((await post('/_health', '')).status, 405);
