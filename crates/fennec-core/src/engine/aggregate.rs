@@ -1010,7 +1010,7 @@ impl<'q> Folding<'q> {
                 let mut h = h.clone();
                 // Looked up whatever `having` names: it is one expression.
                 let columns = Named::new(list, list.len());
-                let again = Again::of(&keys);
+                let again = Again::of(&keys, &h);
                 h.rewrite(&mut |x| {
                     *x = if let Some(j) = key_of(known, x).or_else(|| again.key(x)) {
                         Expr::Param(j)

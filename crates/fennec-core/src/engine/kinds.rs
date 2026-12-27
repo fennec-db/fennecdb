@@ -943,7 +943,7 @@ impl<'a, 't> Asked<'a, 't> {
             list: Some(Listed {
                 named: &named,
                 columns: &columns,
-                again: Again::of(&keys),
+                again: Again::of(&keys, h),
                 row,
             }),
             schema: row.schema.clone(),

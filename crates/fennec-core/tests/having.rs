@@ -182,6 +182,38 @@ fn a_having_reads_a_key_it_writes_again() {
     assert!(e.contains("neither aggregated nor grouped by"), "{e}");
 }
 
+/// A `having` as deep as an expression goes, around a wide call, is looked through
+/// for the group's keys once, not once for each of its levels.
+#[test]
+fn a_deep_having_is_looked_through_once() {
+    let run = || {
+        let mut db = Database::new();
+        run(&mut db, "create collection t (n int)");
+        run(&mut db, "put t [{n: 10}, {n: 60}]");
+        let wide = vec!["1"; 20_000].join(",");
+        let deep = format!("{}coalesce({wide}){}", "(".repeat(400), " + 1)".repeat(400));
+        let took = |key: &str| {
+            let sql =
+                format!("select {key} as k, count(*) as c from t group by 1 having {deep} > 0");
+            let start = std::time::Instant::now();
+            assert_eq!(rows(&db, &sql).len(), 2, "{key}");
+            start.elapsed()
+        };
+        // Beside the same under a key that is a field, for which nothing is
+        // looked for: 40 to 170 times its time where each level was.
+        let plain = took("n");
+        let worked = took("n / 10");
+        assert!(
+            worked < plain * 8 + std::time::Duration::from_secs(2),
+            "{worked:?} beside {plain:?}"
+        );
+    };
+    // Half a connection's stack, a debug build's frames five times as large.
+    let half = if cfg!(debug_assertions) { 16 } else { 4 };
+    let thread = std::thread::Builder::new().stack_size(half << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
 #[test]
 fn what_having_refuses() {
     let db = funnel();

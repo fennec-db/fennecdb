@@ -1523,6 +1523,11 @@ mod tests {
                 shape("n between coalesce(", ") and 1", 170, "1")
             ),
             format!("put a {{j: {}}}", shape("{a: ", "}", 511, "1")),
+            // Looked through for the key, which one may write again.
+            format!(
+                "get a select n + 1 as k, count(*) as c group k having {} = 1",
+                shape("coalesce(", ")", 511, "1")
+            ),
             format!(
                 "get a select n{lookups} where {}{} = 1{}",
                 "n in (get a select n where ".repeat(4),

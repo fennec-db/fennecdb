@@ -356,8 +356,10 @@ impl Expr {
     }
 
     /// Its tree as bytes, the same of two that are written alike: each node's
-    /// kind and name, then what it holds. An inner `get` is like no other.
-    fn write_out(&self, out: &mut Vec<u8>) {
+    /// kind and name, then what it holds. An inner `get` is like no other. `met`
+    /// is handed each node with its own, a run of the whole's, as they end.
+    fn write_out(&self, out: &mut Vec<u8>, met: &mut dyn FnMut(&Expr, &[u8])) {
+        let from = out.len();
         let (kind, name) = match self {
             Expr::Field(n) => (0, n.as_str()),
             Expr::Call(n, _) => (1, n.as_str()),
@@ -387,8 +389,9 @@ impl Expr {
             Expr::Lit(v) => crate::codec::encode_value(out, v),
             _ => {}
         }
-        self.each_child(&mut |c| c.write_out(out));
+        self.each_child(&mut |c| c.write_out(out, met));
         out.push(0xFF);
+        met(self, &out[from..]);
     }
 
     /// Changes it in place, outermost first: `f` puts what it answers for
@@ -4971,40 +4974,62 @@ fn key(list: &[&Expr], e: &Expr) -> Option<usize> {
     list.iter().position(|k| is_key(k, e))
 }
 
-/// A group's keys that are worked out of its rows, `n / 10`, by how they are
-/// written: a `having` that writes one again reads that key, as SQL does. Read by
-/// its names alone, `select n / 10 as n, count(*) .. group by 1 having n / 10 > 5`
-/// asked the list's column, divided once more, without a word, in 0.2.0 and
-/// 1.0.0-rc.1. Of the list's items one written again is refused still
-/// ([`is_key`]).
+/// The nodes of a `having` that write a key of its group again, one worked out of
+/// the rows: each is that key, as in SQL. Read by its names alone, `select n / 10
+/// as n, count(*) .. group by 1 having n / 10 > 5` asked the list's column,
+/// divided once more, without a word, in 0.2.0 and 1.0.0-rc.1. Of the list's
+/// items one written again is refused still ([`is_key`]).
 ///
-/// The groups' own map, a hash index's (`engine::aggregate::Groups`): one of
-/// another type is 1 KB of the browser module.
+/// Told by their bytes ([`Expr::write_out`]), the `having` written out once: a
+/// node's are looked for where a key has as many. Each node written out as it was
+/// asked for, 400 additions around a call of 160 000 values held a thread for 8 s.
+///
+/// By where they stand in memory, in a hash index's own map as the keys are, and
+/// the groups themselves (`engine::aggregate::Groups`): one of another type is 1 KB
+/// of the browser module.
 #[derive(Default)]
 pub(crate) struct Again(crate::maps::Map<Vec<u8>, crate::engine::Bucket>);
 
 impl Again {
-    pub fn of(keys: &[&Expr]) -> Again {
-        let mut out = Again::default();
+    pub fn of(keys: &[&Expr], having: &Expr) -> Again {
+        let mut known = Again::default().0;
+        let mut lengths = Vec::new();
         for (i, k) in keys.iter().enumerate() {
             if !matches!(k, Expr::Field(_)) {
                 let mut bytes = Vec::new();
-                k.write_out(&mut bytes);
+                k.write_out(&mut bytes, &mut |_, _| {});
+                if !lengths.contains(&bytes.len()) {
+                    lengths.push(bytes.len());
+                }
                 let first = crate::engine::Bucket::one(i as DocId);
-                out.0.entry(bytes).or_insert(first);
+                known.entry(bytes).or_insert(first);
             }
+        }
+        let mut out = Again::default();
+        if !known.is_empty() {
+            having.write_out(&mut Vec::new(), &mut |e, bytes| {
+                if !lengths.contains(&bytes.len()) {
+                    return;
+                }
+                if let Some(key) = known.get(bytes) {
+                    out.0.insert(Again::place(e).to_vec(), key.clone());
+                }
+            });
         }
         out
     }
 
-    /// Which key `e` is, written again.
+    /// Which key `e` is, a node of the `having` it was asked of, written again.
     pub fn key(&self, e: &Expr) -> Option<usize> {
-        if self.0.is_empty() || matches!(e, Expr::Field(_) | Expr::Lit(_) | Expr::Param(_)) {
+        if self.0.is_empty() {
             return None;
         }
-        let mut bytes = Vec::new();
-        e.write_out(&mut bytes);
-        self.0.get(&bytes)?.first().map(|i| i as usize)
+        let key = self.0.get(&Again::place(e)[..])?;
+        key.first().map(|i| i as usize)
+    }
+
+    fn place(e: &Expr) -> [u8; 8] {
+        (std::ptr::from_ref(e) as usize as u64).to_le_bytes()
     }
 }
 
@@ -5161,7 +5186,7 @@ fn check_folds(
     // `having` reads what a column may, a key written again and the columns by
     // their names.
     if let Some(h) = having {
-        let again = Again::of(&known);
+        let again = Again::of(&known, h);
         let names: Vec<Expr> = list.iter().map(|c| Expr::Field(c.name.clone())).collect();
         known.extend(&names);
         let keys = &keyed(&known);
