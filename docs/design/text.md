@@ -147,17 +147,25 @@ aggregates, whose texts compare as the field they were picked from),
 condition (`Woken::conditions`) and its body (`bound::body_said`, made once a
 statement that wakes it, as its first row runs), a scoped token's rules over
 a written row and an importer's `--where` (`Expr::ordered`, over rows read by
-name). A field a row reads by its name is left as it is, and so is a
-parameter beside one: `where owner = new.owner` in a body goes by the row's
-`owner`, plain or `nocase`, as beside any parameter, and through its index.
+name). A field a row reads by its name is left as it is.
+
+What a body is handed has its field's order beside a constant and beside
+another value handed over, and none beside a value made of a field of the rows
+the statement reads (`query::Said`): `where owner = new.owner` goes by the
+row's `owner`, plain or `nocase`, as beside any parameter, and through its
+index. That held of the bare pair alone at first, so `coalesce(owner, '') =
+new.owner`, `owner = coalesce(new.owner, '')` and `owner in
+(coalesce(new.owner, ''), 'x')` went by `new.owner`'s: one test spelled four
+ways, with two answers. What a `case` asks is no part of what it answers, and
+a value picked from both, `coalesce(owner, new.owner)`, goes by the row's.
 
 The list an inner `get` answers holds values and not the field they are of. A
-constant or a parameter beside it is told that field's order as the list is
-made (`Expr::beside_list`), a rule's claim alike: `$1 in (get bans select
-email)` is an `=` with each `email`, as `$1 in (email, alt)` is with each
-item, and `not ($jwt.email in (get bans select email))` let in who was banned
-in other letters. A field there compares by its own order alone, a plain one
-by its bytes, which is what its index finds it by.
+constant, a parameter or what a body is handed is told that field's order as
+the list is made (`Expr::beside_list`), a rule's claim alike: `$1 in (get
+bans select email)` is an `=` with each `email`, as `$1 in (email, alt)` is
+with each item, and `not ($jwt.email in (get bans select email))` let in who
+was banned in other letters. A field there compares by its own order alone, a
+plain one by its bytes, which is what its index finds it by.
 
 A collection no field of which is `nocase` or collated is asked that once a
 query and nothing more: `Reader::ordered` and `Schema::orders_texts` stand

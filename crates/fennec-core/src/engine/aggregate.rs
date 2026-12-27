@@ -246,10 +246,11 @@ impl<'q> Reader<'q> {
             Ok(true)
         })?;
         if self.ordered {
-            let by = e.bind_orders(&|x| match x {
-                Expr::Param(i) => (self.typed(*i)).map_or(TextOrder::BYTES, |f| f.text_order()),
-                _ => TextOrder::BYTES,
-            });
+            let of = |x: &Expr| match x {
+                Expr::Param(i) => self.typed(*i).map(|f| (f.text_order(), true)),
+                _ => None,
+            };
+            let by = e.bind_orders(&|x| of(x).unwrap_or_default()).0;
             e.say_order(by);
         }
         Ok(e)
@@ -899,17 +900,15 @@ fn of_a_distinct(given: usize, len: usize) -> usize {
 /// How the texts of an expression's slots compare ([`Expr::bind_orders`]):
 /// `texts` holds each's but those of the query's `given` parameters, which
 /// stand after the first `at` and have no order.
-fn of_slots(texts: &[TextOrder], at: usize, given: usize) -> impl Fn(&Expr) -> TextOrder + '_ {
+fn of_slots(texts: &[TextOrder], at: usize, given: usize) -> impl Fn(&Expr) -> Said + '_ {
     move |x| {
-        let Expr::Param(i) = x else {
-            return TextOrder::BYTES;
-        };
-        let slot = match *i < at {
-            true => Some(*i),
-            false => i.checked_sub(given).filter(|i| *i >= at),
+        let slot = match x {
+            Expr::Param(i) if *i < at => Some(*i),
+            Expr::Param(i) => i.checked_sub(given).filter(|i| *i >= at),
+            _ => None,
         };
         let text = slot.and_then(|i| texts.get(i));
-        text.copied().unwrap_or_default()
+        text.map_or_else(Said::default, |by| (*by, true))
     }
 }
 
@@ -1003,7 +1002,7 @@ impl<'q> Folding<'q> {
                     Ok(true)
                 })?;
                 if ordered {
-                    by = e.bind_orders(&of_slots(&texts, nk + ni, given));
+                    by = e.bind_orders(&of_slots(&texts, nk + ni, given)).0;
                     e.say_order(by);
                 }
                 Out::Expr(e)

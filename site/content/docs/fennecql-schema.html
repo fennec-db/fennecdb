@@ -620,10 +620,13 @@ get users select name order name asc limit 20   -- in Turkish order, case aside
     written.</li>
   <li><b>Beside another field</b>, the first of the two that is
     <code>nocase</code> decides, so it folds a plain one it is compared
-    with; in a bound statement's body, <code>new.email</code> beside a field
-    of the rows a statement reads is compared as that field is.</li>
-  <li><b>Beside the list an inner <code>get</code> answers</b>, a constant or
-    a parameter is compared as the list's field is:
+    with. In a bound statement's body <code>new.email</code> beside
+    a field of the rows a statement reads is compared as that field is,
+    whatever is made of either: <code>contact = coalesce(new.email,
+    '')</code> goes by <code>contact</code>.</li>
+  <li><b>Beside the list an inner <code>get</code> answers</b>, a constant, a
+    parameter or a body's <code>new.email</code> is compared as the list's
+    field is:
     <code>$1 in (get bans select email)</code> folds where
     <code>bans.email</code> is <code>nocase</code>. A field there goes by its
     own, a plain one by the bytes, as its index finds it.</li>
