@@ -882,6 +882,41 @@ A bare key naming the list's column is the column now, before the rules see it
 (`Select::order_by_items`, [fennecql.md](fennecql.md#read-as-it-says)), and is
 held to what it reads.
 
+**A rule is asked of a row's fields, never of a column that has a field's
+name** (`View::answer`). The mask asks the rules' filters of the answered
+row's own columns, and looked a rule's field up among them by a name the list
+may give to anything. Under `notes read(title)` beside `notes read(title,
+secret) where owner = $jwt.sub`, `select 'u1' as owner, secret from notes`
+answered every note's `secret` -- in FennecQL's order, over a JOIN, over REST
+(`select=upper(title) as owner,secret`), and by an object where the rule reads
+a path (`{o: 'u1'} as meta` under `meta.o = $jwt.sub`) -- in 0.2.0 and
+1.0.0-rc.1; and `select title as owner, secret` withheld the token's own. A
+field whose name the list gives away comes in a column of its own now, worked
+out under a name no statement can write (`.owner`: an alias holds no dot), and
+is taken off after with the rest of `Level::added`. Refusing the name instead
+refuses `title as owner`, which reads nothing withheld, for what a policy
+happens to read. Which columns a list makes is told as the engine reads it, a
+highlight by its label and then a computed column by its name, each once
+(`Made`), so that a field called `highlight(title)` beside that highlight,
+which was shown as the highlight, is withheld as any is. An inner `get`'s one
+column was held by its name too: `in (get notes select title as secret)` left
+out the title of each row that shows no `secret`, and `as x` was refused as a
+field nobody has.
+
+**Over groups a name is the column's only where the engine reads the column**
+(`View::folded`). A `group` and a `having` passed over any name the list had,
+wherever it stood. The engine reads a key that is a column's whole name as
+that column and any other off the row, and a name a `having` writes by itself
+as a key's or a column's, but one inside an aggregate as the rows' field. So
+`select id, count(*) as secret from notes group by id having max(secret) > 30`
+told a withheld int to the unit by halving, `count(*) as secret, title group
+title, secret + 0` how many notes of a title hold one value, and `count(*) as
+meta group meta.o` answered a row for each value of a withheld path, at a
+`lookup` level and over REST too, in 0.2.0 and 1.0.0-rc.1. What is read of the
+rows is told by the functions the run reads it by, `group_keys` and
+`having_folds` (fennec-core's `query.rs`), rather than by a reading of the
+rules' own: three such readings had come apart from the engine's.
+
 A level let read a field so is then held to the rows that show it, ahead of
 every term of its `where` (`View::narrow`): the one rule's terms, each asked
 once, where the `where` holds them all, else the `or` of the rules granting
@@ -927,6 +962,30 @@ that the stored-bytes path a masked `get` gives up. Each attack is
 a test of `tests/fields.rs` (and `mcp.rs`), every one failing with its
 part of the holding taken out. Native only: the browser module is the
 same to the byte.
+
+**A list of many names is no work for a thread.** A statement of 500 KB names
+30 000 columns, keys or terms, and any token may send one. Each was looked for
+among the others (the columns the list makes, the groups' columns, the fields
+the `where` lets a level read), or had the rule's filter looked for among all
+of the `where`'s terms once more. By a token with field lists, in a release
+build on an Apple M1 and the server's own CPU: a field beside 30 000
+worked-out columns took 4.5 s, 25 000 terms over a withheld field 3.3 s in
+1.0.0-rc.1 and 6.4 after it, a sum of 30 000 names nobody has 1.5 s and then
+40, where a token without such lists had each answer in 0.08 s at most. Past
+32 names they are looked up (`Made`, `Once`, the engine's own `Named`), a
+rule's filter is asked of a `where` once (`Reach::holds`), and the fields no
+rule lists are noted once for all (`View::open`): 0.10 s at most, by either
+token (`a_statement_of_many_names_is_no_work_for_a_thread`; what is held stays
+the same on both sides of the 32, `a_long_list_is_held_as_a_short_one_is`).
+
+What the names' mend costs, in instructions a statement run in process, 14 000
+to 118 000 of them, both trees' release builds under one allocator that costs
+alike: a token none of whose rules name fields, 0.1% of a page of twenty rows,
+0.3% of a row by id, 0.6% of a list that groups and 0.8% of a `set` by id; one
+whose rules do, 0.4% of the page, 0.3% of the row, 0.9% of a list that groups
+under a `having` and 2.3% of the `set`, 358 instructions, over half of them
+asking whether a row may withhold the field it names. A name that collides
+pays for its field's own column, 19% of the page.
 
 **REST asks the rules before a field's type** (`rules_refuse`, in
 `path_refusal`; `api::fields_read`). A route reads a value by the type of the

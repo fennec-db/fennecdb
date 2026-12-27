@@ -52,6 +52,11 @@
 //!   -- `dept not in ("board")` the board's own.
 //! - A computed column reading `f` is `case when showing_f then <it> end`,
 //!   null where the row does not show it and never worked out there.
+//! - A rule is asked of a row's fields, never of a column that has a field's
+//!   name: where the list calls what it works out by one a rule reads, the
+//!   field comes beside it under a name no statement writes ([`View::answer`]).
+//!   Over groups a name is a column's only where the engine reads the column
+//!   ([`View::folded`]).
 //! - An inner `get`'s column of `f` is made of the rows showing `f`: its
 //!   `where` takes `showing_f`, so the list holds no value it may not see.
 //!
@@ -79,14 +84,16 @@
 //! before: [`Scope::fielded`] is asked once a statement, and `None` is its
 //! mask. One whose do pays, per answered row, the filters of the rules that
 //! could show it more, worked out over the row's own columns -- the fields
-//! they read appended to the projection where it leaves them out, and taken
-//! off after -- and its plain `get`s are not written straight from the
-//! stored bytes where a column is masked (`query_json`).
+//! they read appended to the projection where it leaves them out or gives
+//! their name to something else, and taken off after -- and its plain `get`s
+//! are not written straight from the stored bytes where a column is masked
+//! (`query_json`).
 
 use super::{denied, order_of, read_over, Bound, Scope, READ};
 use fennec_core::prelude::*;
 use fennec_core::query::{
-    eval, param_list, too_deep, truthy, EvalCtx, Lookup, Pick, RowAccess, MAX_EXPR_DEPTH,
+    eval, group_keys, having_folds, param_list, too_deep, truthy, EvalCtx, Lookup, Pick, RowAccess,
+    MAX_EXPR_DEPTH,
 };
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -104,11 +111,12 @@ pub struct Mask {
 struct Level {
     collection: String,
     /// Columns appended for the rules alone -- the fields their filters
-    /// read, where the list leaves them out -- taken off after.
+    /// read, where the list leaves them out or gives their name to something
+    /// else ([`APART`]) -- taken off after.
     added: usize,
-    /// Columns that are no field's: a computed column, which the engine
-    /// masked itself (`case`), and a highlight, of a field shown on every
-    /// row.
+    /// The names of the columns that are no field's ([`Made`]): a highlight,
+    /// of a field shown on every row, and a computed column, which the engine
+    /// masked itself (`case`).
     own: Vec<String>,
     /// Nothing to do: rows of groups, a count, or a collection none of
     /// whose rules name fields.
@@ -123,6 +131,55 @@ impl Level {
             own: Vec::new(),
             idle: true,
         }
+    }
+}
+
+/// What stands before a field's name in that of a column holding it for the
+/// rules alone, where the list gives the field's own name to something else
+/// ([`View::answer`]): no name a statement writes begins with a dot.
+const APART: char = '.';
+
+/// The columns a list makes, highlights and what it works out, by the names
+/// they answer under: asked of each column of the list in turn whether it is
+/// one of them, or a field's. As the engine reads the list
+/// (`Database::select`), each is one column, the first of its name: a field
+/// that is called `highlight(body)` comes after the highlight of `body`.
+struct Made<'a> {
+    own: &'a [String],
+    /// Which of them were met, a bit each, where they are few.
+    met: u32,
+    /// Those not met yet, where they are more than [`FEW`].
+    many: Option<HashSet<&'a str>>,
+}
+
+/// How many names are told apart one by one, a set holding the more: a list
+/// searched at every name held a thread for 8.7 s over the 40 000 of a 320 KB
+/// statement.
+const FEW: usize = 32;
+
+impl<'a> Made<'a> {
+    fn of(own: &'a [String]) -> Made<'a> {
+        let many = || own.iter().map(String::as_str).collect();
+        Made {
+            own,
+            met: 0,
+            many: (own.len() > FEW).then(many),
+        }
+    }
+
+    /// Whether the next column of the list, called `name`, is one it makes.
+    fn next(&mut self, name: &str) -> bool {
+        // Most lists make none.
+        if self.own.is_empty() {
+            return false;
+        }
+        if let Some(many) = &mut self.many {
+            return many.remove(name);
+        }
+        let mut few = self.own.iter().enumerate();
+        let at = few.position(|(i, o)| self.met & (1 << i) == 0 && o == name);
+        self.met |= at.map_or(0, |i| 1 << i);
+        at.is_some()
     }
 }
 
@@ -141,11 +198,9 @@ fn fields_of(e: &Expr) -> Vec<String> {
 /// `new.` names the document written, the token's own, and is no field of
 /// the row.
 ///
-/// Each once, in the order they are read. Past a few they are told apart by a
-/// set: a list searched at every name held a thread for 8.7 s over the 40 000
-/// of a 320 KB statement.
+/// Each once, in the order they are read. Past a [`FEW`] they are told apart by
+/// a set.
 pub(crate) fn read_by(e: &Expr, upsert: bool) -> Vec<String> {
-    const FEW: usize = 32;
     fn walk<'e>(e: &'e Expr, upsert: bool, out: &mut Vec<&'e str>, seen: &mut HashSet<&'e str>) {
         if let Expr::Field(name) = e {
             let b = base(name);
@@ -562,11 +617,26 @@ impl<'a> View<'a> {
     /// The level a list `project` answers -- `None` for every field -- its
     /// columns `own` no field's: the names checked, and where a column may
     /// be masked, the fields the rules read appended.
-    fn answer(&self, project: &mut Option<Vec<String>>, own: Vec<String>) -> Result<Level> {
+    ///
+    /// One whose name the list gives to a column it makes comes in a column of
+    /// its own, worked out beside `computed` under a name no statement writes
+    /// ([`APART`]). Looked for by its name, the made column was the rule's
+    /// field: beside `notes read(title, secret) where owner = $jwt.sub`, `select
+    /// 'u1' as owner, secret` answered every row's `secret`, in 0.2.0 and
+    /// 1.0.0-rc.1, and `select title as owner, secret` withheld the token's own.
+    /// The name is not refused: what a list calls a title is right or wrong by
+    /// no field a policy happens to read.
+    fn answer(
+        &self,
+        project: &mut Option<Vec<String>>,
+        own: Vec<String>,
+        computed: &mut Vec<Column>,
+    ) -> Result<Level> {
         let mut masked = project.is_none();
         if let Some(list) = project.as_deref() {
+            let mut made = Made::of(&own);
             for n in list {
-                if n == "id" || own.iter().any(|o| o == n) {
+                if made.next(n) || n == "id" {
                     continue;
                 }
                 self.named(n)?;
@@ -581,8 +651,20 @@ impl<'a> View<'a> {
             for r in &self.rules {
                 let Some(f) = r.filter() else { continue };
                 for name in fields_of(f) {
-                    if !list.contains(&name) {
-                        list.push(name);
+                    if !own.contains(&name) {
+                        if !list.contains(&name) {
+                            list.push(name);
+                            added += 1;
+                        }
+                        continue;
+                    }
+                    let column = format!("{APART}{name}");
+                    if !list.contains(&column) {
+                        computed.push(Column {
+                            expr: Expr::Field(name),
+                            name: column.clone(),
+                        });
+                        list.push(column);
                         added += 1;
                     }
                 }
@@ -618,6 +700,16 @@ impl<'a> View<'a> {
 
     /// What a level's list, `group`, `having` and `order` read: an
     /// aggregate's fields shown on every row it folds, and a key's.
+    ///
+    /// Of the row what the engine reads of it, told by its own two functions
+    /// ([`group_keys`], [`having_folds`]): a key that is a column's name is that
+    /// column, and any other a row's value, `secret + 0` or a path; in a
+    /// `having` a name by itself is a key's value or a column's, held where the
+    /// list reads it, and one in an aggregate the rows' field. Any name the list
+    /// had was passed over, wherever it stood: beside `count(*) as secret`,
+    /// `having max(secret) > 30` told a withheld field to the unit by halving,
+    /// and `group title, secret + 0` how many rows of a title hold one value, in
+    /// 0.2.0 and 1.0.0-rc.1.
     fn folded(
         &self,
         aggregate: &[Column],
@@ -635,14 +727,14 @@ impl<'a> View<'a> {
             }
             labels.push((c.name.clone(), reads));
         }
-        let label = |f: &str| labels.iter().any(|(l, _)| l == f);
-        for g in group {
-            for f in fields_of(g).iter().filter(|f| !label(f)) {
-                self.reached(f, reach, "a `group` by it")?;
+        let keys = group_keys(aggregate, group);
+        for k in &keys {
+            for f in fields_of(k) {
+                self.reached(&f, reach, "a `group` by it")?;
             }
         }
-        for f in having.map(fields_of).unwrap_or_default() {
-            if !label(&f) {
+        for fold in having.map_or(Vec::new(), |h| having_folds(h, &keys)) {
+            for f in fields_of(fold) {
                 self.reached(&f, reach, "a `having` over it")?;
             }
         }
@@ -672,14 +764,15 @@ pub(super) fn hold(
     let top = View::of(scope, &sel.collection);
     let reach = Reach::of(sel.filter.as_ref(), params);
     let folds = !sel.aggregate.is_empty();
-    let mut own: Vec<String> = sel.marks.iter().map(|m| m.label()).collect();
+    let mut own: Vec<String> = Vec::new();
     if let Some(v) = &top {
+        // The columns the list makes, what each reads held below.
+        own.extend(sel.marks.iter().map(|m| m.label()));
+        own.extend(sel.computed.iter().map(|c| c.name.clone()));
         if let Some(list) = &sel.project {
+            let mut made = Made::of(&own);
             for n in list {
-                // A column the list makes, what it reads held below.
-                let made = own.iter().any(|o| o == n)
-                    || (sel.computed.iter().chain(&sel.aggregate)).any(|c| c.name == *n);
-                if n != "id" && !made {
+                if !made.next(n) && n != "id" {
                     v.named(n)?;
                 }
             }
@@ -729,13 +822,16 @@ pub(super) fn hold(
                 let e = std::mem::replace(&mut c.expr, Expr::Lit(Value::Null));
                 c.expr = deep_held(Expr::Call("case".into(), vec![show, e]))?;
             }
-            own.push(c.name.clone());
         }
         if let Some(f) = sel.filter.take() {
             sel.filter = Some(deep_held(v.guard(f, &reach)?)?);
         }
-        if inner {
-            if let Some([f]) = sel.project.as_deref() {
+        match sel.project.as_deref() {
+            // An inner `get`'s list is made of the rows that show its field. A
+            // column it works out is none, whatever it is called: held as one,
+            // `in (get notes select title as secret)` left out every row that
+            // shows no `secret`.
+            Some([f]) if inner && !own.contains(f) => {
                 let show = v.needed(&[base(f).to_string()], &reach)?;
                 // The rule's half first, as every rule goes before the
                 // statement's own terms (`access::and`).
@@ -746,11 +842,14 @@ pub(super) fn hold(
                     })?);
                 }
             }
+            _ => {}
         }
     }
     if !inner {
         levels.push(match &top {
-            Some(v) if !folds && !sel.count => v.answer(&mut sel.project, own)?,
+            Some(v) if !folds && !sel.count => {
+                v.answer(&mut sel.project, own, &mut sel.computed)?
+            }
             _ => Level::idle(&sel.collection),
         });
     }
@@ -788,7 +887,8 @@ pub(super) fn hold(
         }
         if !inner {
             levels.push(match &v {
-                Some(v) if !folds => v.answer(&mut l.project, Vec::new())?,
+                // Its fields alone: a level works out no column.
+                Some(v) if !folds => v.answer(&mut l.project, Vec::new(), &mut Vec::new())?,
                 _ => Level::idle(&l.collection),
             });
         }
@@ -874,7 +974,7 @@ pub(super) fn write(
     let Some(Some(returning)) = pick.as_deref_mut().map(|p| &mut p.returning) else {
         return Ok(None);
     };
-    let level = v.answer(returning, Vec::new())?;
+    let level = v.answer(returning, Vec::new(), &mut Vec::new())?;
     Ok((!level.idle).then(|| Mask {
         levels: vec![level],
     }))
@@ -890,9 +990,24 @@ fn registry() -> &'static Registry {
 /// by its column, a path into the json one, in the field's collation.
 struct Answered<'a> {
     columns: &'a [String],
+    /// What each column is.
+    cols: &'a [Col],
     values: &'a [Value],
     id: DocId,
     schema: Option<&'a Schema>,
+}
+
+impl Answered<'_> {
+    /// The column that holds the field `name`: never one the list makes under
+    /// that name, beside which the field has a column of its own
+    /// ([`View::answer`]).
+    #[inline]
+    fn at(&self, name: &str) -> Option<usize> {
+        let mut columns = self.columns.iter().zip(self.cols);
+        let found = columns.position(|(c, what)| c == name && !matches!(what, Col::Made));
+        let apart = |c: &String| c.strip_prefix(APART) == Some(name);
+        found.or_else(|| self.columns.iter().position(apart))
+    }
 }
 
 impl RowAccess for Answered<'_> {
@@ -900,12 +1015,12 @@ impl RowAccess for Answered<'_> {
         self.id
     }
     fn field(&mut self, name: &str) -> Result<Value> {
-        let at = |c: &str| self.columns.iter().position(|x| x == c);
+        let whole = |j: Option<usize>| j.map_or(Value::Null, |j| self.values[j].clone());
         Ok(match name.split_once('.') {
-            None => at(name).map_or(Value::Null, |j| self.values[j].clone()),
-            Some((field, keys)) => match at(field) {
+            None => whole(self.at(name)),
+            Some((field, keys)) => match self.at(field) {
                 Some(j) => self.values[j].at_path(keys).clone(),
-                None => at(name).map_or(Value::Null, |j| self.values[j].clone()),
+                None => whole(self.at(name)),
             },
         })
     }
@@ -920,6 +1035,8 @@ impl RowAccess for Answered<'_> {
 /// What a column of a masked level is.
 #[derive(Clone, Copy)]
 enum Col {
+    /// One the list makes, shown as it is, and no field's.
+    Made,
     Shown,
     Gone,
     /// The field at this place of the level's fields a rule may withhold.
@@ -1185,6 +1302,7 @@ impl Scope {
         let kept = columns.len().saturating_sub(l.added);
         // The fields a row may not show, a place each.
         let mut maybe: Vec<String> = Vec::new();
+        let mut made = Made::of(&l.own);
         let cols: Vec<Col> = columns
             .iter()
             .enumerate()
@@ -1192,7 +1310,10 @@ impl Scope {
                 if j >= kept {
                     return Col::Gone;
                 }
-                if c == "id" || l.own.iter().any(|o| o == c) {
+                if made.next(c) {
+                    return Col::Made;
+                }
+                if c == "id" {
                     return Col::Shown;
                 }
                 let b = base(c);
@@ -1218,6 +1339,7 @@ impl Scope {
             for row in rows.iter_mut() {
                 let mut at = Answered {
                     columns,
+                    cols: &cols,
                     values: &row.values,
                     id: row.id,
                     schema,

@@ -249,6 +249,566 @@ fn an_order_reads_the_column_it_names_and_an_expression_of_it_the_field() {
     }
 }
 
+/// Notes of which `u1` is shown the titles, and the secret of their own alone,
+/// which a field no rule shows on the others says are theirs: the owner
+/// (`reader`) or a path (`path`). The lists of `lister` and `either`
+/// name every field and keep none back, as `whole` has them without a list.
+const NOTES: &str = "\
+notes read(title, n)                                        for reader
+notes read(title, n, secret, meta)  where owner = $jwt.sub  for reader
+notes update(title)                                         for reader
+notes read(title, n)                                        for path
+notes read(title, n, secret)        where meta.o = $jwt.sub for path
+notes read(title, n, secret, owner, meta)                   for lister
+notes read(title, n, secret, owner, meta)  where n > 0      for either
+notes read(title, n, secret, owner)        where n < 9      for either
+notes read                                                  for whole
+kids  read
+";
+
+/// Two servers of one policy and the same notes but for what no token `u1`
+/// is shown: the owner, the secret and the paths of every note but the first.
+/// Each with the token of `role`.
+fn twins(role: &str) -> [(Node, String); 2] {
+    let others = [
+        r#"{title: "b", n: 2, code: "c2", secret: 22, owner: "u2", meta: {o: "u2", k: 2}},
+           {title: "b", n: 3, code: "c3", secret: 33, owner: "u2", meta: {o: "u2", k: 3}},
+           {title: "c", n: 4, code: "c4", secret: 44, owner: "u3", meta: {o: "u3", k: 4}}"#,
+        r#"{title: "b", n: 2, code: "c2", secret: 95, owner: "u5", meta: {o: "u4", k: 7}},
+           {title: "b", n: 3, code: "c3", secret: 95, owner: "u4", meta: null},
+           {title: "c", n: 4, code: "c4", owner: "u5", meta: {o: "u5", k: 0}}"#,
+    ];
+    others.map(|others| {
+        let put = format!(
+            r#"put notes [{{title: "a", n: 1, code: "c1", secret: 11, owner: "u1", meta: {{o: "u1", k: 1}}}},
+                          {others}]"#
+        );
+        let setup = [
+            "create collection notes (title text @text, n int, code text @unique, secret int, \
+             owner text, meta json)",
+            "create collection kids (note int @hash, w text)",
+            &put,
+            r#"put kids [{note: 1, w: "a"}, {note: 2, w: "b"}, {note: 3, w: "x"}]"#,
+        ];
+        let n = start_with(NOTES, &setup, false);
+        let token = n.token(&format!(r#"{{"sub":"u1","role":"{role}"}}"#));
+        (n, token)
+    })
+}
+
+/// What the two of [`twins`] answer, alike: a token that can tell one from the
+/// other is told of what it is not shown.
+fn alike(twins: &[(Node, String); 2], ask: &dyn Fn(&Node, &str) -> (u16, String)) -> (u16, String) {
+    let [a, b] = twins.each_ref().map(|(n, t)| ask(n, t));
+    assert_eq!(a, b);
+    a
+}
+
+/// `sql` as a line of a `/batch`.
+fn line(sql: &str, params: &str) -> String {
+    let mut line = String::from("{\"query\":");
+    fennec_core::json::escape_into(&mut line, sql);
+    line.push_str(&format!(",\"params\":[{params}]}}\n"));
+    line
+}
+
+/// A rule is asked of the fields of a row, never of a column that has a
+/// field's name: `select 'u1' as owner, secret` was asked `owner = $jwt.sub` of
+/// the text beside it, and answered every note's secret; `title as owner`
+/// withheld the reader's own by it.
+#[test]
+fn a_rule_is_asked_of_no_column_the_list_makes_under_its_field_s_name() {
+    let by_owner = twins("reader");
+    let by_path = twins("path");
+    let rows = |made: [&str; 4]| {
+        let row = |(made, secret): (&str, &str)| format!(r#"{{{made},"secret":{secret}}}"#);
+        let of = made.into_iter().zip(["11", "null", "null", "null"]);
+        format!("[{}]", of.map(row).collect::<Vec<_>>().join(","))
+    };
+    let one = |made: &str| rows([made; 4]);
+    let titles = |name: &str| {
+        let made = ["a", "b", "b", "c"].map(|t| format!(r#""{name}":"{t}""#));
+        rows(made.each_ref().map(|m| m.as_str()))
+    };
+    for (twins, sql, params, is) in [
+        (
+            &by_owner,
+            "get notes select 'u1' as owner, secret order id",
+            "",
+            one(r#""owner":"u1""#),
+        ),
+        (
+            &by_owner,
+            "select 'u1' as owner, secret from notes order by id",
+            "",
+            one(r#""owner":"u1""#),
+        ),
+        (
+            &by_owner,
+            "select $1 as owner, secret from notes order by id",
+            r#""u1""#,
+            one(r#""owner":"u1""#),
+        ),
+        // The reader's own by a field the token may write.
+        (
+            &by_owner,
+            "get notes select title as owner, secret order id",
+            "",
+            titles("owner"),
+        ),
+        (
+            &by_owner,
+            "select lower(title) as owner, secret from notes order by owner, id",
+            "",
+            titles("owner"),
+        ),
+        // A path's field, given to a text, to a title and to an object.
+        (
+            &by_path,
+            "get notes select title as meta, secret order id",
+            "",
+            titles("meta"),
+        ),
+        (
+            &by_path,
+            "get notes select {o: 'u1'} as meta, secret order id",
+            "",
+            one(r#""meta":{"o":"u1"}"#),
+        ),
+        (
+            &by_path,
+            "select $1 as meta, secret from notes order by id",
+            r#"{"o":"u1"}"#,
+            one(r#""meta":{"o":"u1"}"#),
+        ),
+    ] {
+        let query = |n: &Node, t: &str| n.query(t, sql, params);
+        assert_eq!(alike(twins, &query), (200, is.clone()), "{sql}");
+        let batch = |n: &Node, t: &str| n.call(t, "POST", "/batch", &line(sql, params));
+        let (status, body) = alike(twins, &batch);
+        assert!(status == 200 && body.contains(&is), "{sql}: {body}");
+    }
+    for (name, twins) in [("owner", &by_owner), ("meta", &by_path)] {
+        // Over a JOIN, whose rows hold the first table's columns by name.
+        let join = format!(
+            "select 'u1' as {name}, n.secret, k.w from notes n join kids k on k.note = n.id \
+             order by n.id"
+        );
+        let row = |w, s| format!(r#"{{"{name}":"u1","secret":{s},"w":"{w}"}}"#);
+        assert_eq!(
+            alike(twins, &|n, t| n.query(t, &join, "")),
+            (
+                200,
+                format!(
+                    "[{},{},{}]",
+                    row("a", "11"),
+                    row("b", "null"),
+                    row("x", "null")
+                )
+            )
+        );
+        // Over REST, and a highlight and an order beside it.
+        let target = format!("/notes?select=id,upper(title)%20as%20{name},secret&order=n.desc");
+        let (status, body) = alike(twins, &|n, t| n.call(t, "GET", &target, ""));
+        assert_eq!(status, 200, "{body}");
+        let rows = rows_of(&body);
+        assert_eq!(ids(&rows), [4, 3, 2, 1]);
+        assert_eq!(get(&rows[3], "secret"), &Value::Int(11), "{body}");
+        assert_eq!(get(&rows[2], "secret"), &Value::Null, "{body}");
+        let sql =
+            format!("get notes select 'u1' as {name}, highlight(title), secret match title 'a'");
+        let (status, body) = alike(twins, &|n, t| n.query(t, &sql, ""));
+        assert!(status == 200 && body.contains(r#""secret":11"#), "{body}");
+    }
+    // A stream's list names fields, and makes no column.
+    let target = "/notes/changes?select=title%20as%20owner,secret";
+    let (status, body) = alike(&by_owner, &|n, t| n.call(t, "GET", target, ""));
+    assert_eq!(status, 404, "{body}");
+}
+
+/// A name of a list that folds its rows is a column's only where the engine
+/// reads the column: a group's key by its whole name, and a name a `having`
+/// writes by itself. In an aggregate and in any other key it is the rows'
+/// field, held as one, in the words a field there is not is refused in.
+#[test]
+fn a_column_s_name_opens_no_field_a_group_reads() {
+    let reader = twins("reader");
+    for sql in [
+        // The label a having names, beside the field its aggregate folds.
+        "get notes select id, count(*) as F group id having max(F) > 30",
+        "select id, count(*) as F from notes group by id having max(F) > 30",
+        "get notes select title, count(*) as F group title having F > 0 and max(F) > 30",
+        "get notes select title, count(*) as F group title having count(distinct F) > 1",
+        "get notes select title, count(*) as F group title having first(n by F) > 1",
+        "get notes select title, count(*) as F group title \
+         having case when min(F) > 30 then true else false end",
+        "select n.title, count(*) as F from notes n join kids k on k.id = n.id \
+         group by n.title having max(n.F) > 30",
+        "get kids lookup notes on id = note select count(*) as F, title group title \
+         having max(F) > 30",
+        "get kids where w in (get notes select title group title having max(F) > 30)",
+        // A key that is worked out, or a path into the label's field.
+        "get notes select count(*) as F, title group title, F + 0",
+        "select count(*) as F, title from notes group by title, F + 0",
+        "get notes select count(*) as F, title group title, F = 22",
+        "get notes select count(*) as F, title group title, F.k",
+        "select n.title, count(*) as F from notes n join kids k on k.id = n.id \
+         group by n.title, n.F + 0",
+        "get kids lookup notes on id = note select count(*) as F group title, F + 0",
+        "get notes select title group title, coalesce(F, 0)",
+    ] {
+        let of = |name: &str| {
+            let sql = sql.replace('F', name);
+            let (status, body) = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            assert_eq!(status, 403, "{sql}: {body}");
+            body.replace(&format!("`{name}`"), "`F`")
+        };
+        assert!(of("secret").contains("on some rows alone"), "{sql}");
+        // No rule shows it, and no field has the name.
+        assert_eq!(of("owner"), of("nosuch"), "{sql}");
+    }
+    for target in [
+        "/notes?select=count(*)%20as%20F,title&group=title,F%2B0",
+        "/notes?select=count(*)%20as%20F&group=F.k",
+        "/kids?lookup=notes&notes.on=id&notes.parent=note&notes.select=count(*)%20as%20F\
+         &notes.group=F%2B0",
+    ] {
+        let of = |name: &str| {
+            let target = target.replace('F', name);
+            let (status, body) = alike(&reader, &|n, t| n.call(t, "GET", &target, ""));
+            assert_eq!(status, 403, "{target}: {body}");
+            body.replace(&format!("`{name}`"), "`F`")
+        };
+        assert!(of("secret").contains("on some rows alone"), "{target}");
+        assert_eq!(of("owner"), of("nosuch"), "{target}");
+    }
+    // What reads the column is answered as any policy answers it, whatever
+    // field has its name.
+    for (sql, is) in [
+        (
+            "get notes select title, count(*) as F group title having F > 1",
+            r#"[{"title":"b","F":2}]"#,
+        ),
+        (
+            "select title, count(*) as F from notes group by title order by F desc, title limit 1",
+            r#"[{"title":"b","F":2}]"#,
+        ),
+        (
+            "get notes select upper(title) as F, max(n) as m group F having F > 'A' order F desc",
+            r#"[{"F":"C","m":4},{"F":"B","m":3}]"#,
+        ),
+        (
+            "select upper(title) as F, count(*) as c from notes group by 1 having F = 'B'",
+            r#"[{"F":"B","c":2}]"#,
+        ),
+        (
+            "select title as F, count(*) as c from notes group by F having max(n) > 3",
+            r#"[{"F":"c","c":1}]"#,
+        ),
+        (
+            "select distinct upper(title) as F from notes order by F desc limit 1",
+            r#"[{"F":"C"}]"#,
+        ),
+        (
+            "get kids select w order id limit 1 lookup notes on id = note \
+             select upper(title) as F, count(*) as c group F",
+            r#"[{"w":"a","notes":[{"F":"A","c":1}]}]"#,
+        ),
+    ] {
+        for name in ["secret", "owner", "meta", "nosuch", "x"] {
+            let sql = sql.replace('F', name);
+            let answer = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            let is = is.replace(r#""F""#, &format!(r#""{name}""#));
+            assert_eq!(answer, (200, is), "{sql}");
+        }
+    }
+}
+
+/// An inner `get`'s one column is a field only where the list reads one: under
+/// a field's name, what it works out lost the rows that do not show that field,
+/// and was refused under the name of one no rule shows.
+#[test]
+fn an_inner_get_lists_what_it_works_out_under_any_name() {
+    let reader = twins("reader");
+    for name in ["title", "secret", "owner", "meta", "nosuch", "x"] {
+        for list in ["title", "lower(title)", "coalesce(title, 'z')"] {
+            let sql = format!("get kids select id where w in (get notes select {list} as {name})");
+            let answer = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            assert_eq!(answer, (200, r#"[{"id":1},{"id":2}]"#.into()), "{sql}");
+        }
+    }
+    // What it reads is held where it reads it, whatever it is called.
+    let sql = "get kids select id where note in (get notes select secret - 10 as title)";
+    let answer = alike(&reader, &|n, t| n.query(t, sql, ""));
+    assert_eq!(answer, (200, r#"[{"id":1}]"#.into()));
+    for (n, t) in &reader {
+        let sql = "get kids where w in (get notes select owner as title)";
+        assert!(n.refused(t, sql, "").contains("may not read `owner`"));
+    }
+}
+
+/// A field may have the very name a highlight's column has: the list's first
+/// column of it is the highlight, and the field's is held as any is.
+#[test]
+fn a_field_called_as_a_highlight_is_withheld_as_any_field_is() {
+    let n = start_with(
+        "notes read(title) for reader\nnotes read for whole\n",
+        &[
+            r#"create collection notes ("highlight(title)" text, title text @text)"#,
+            r#"put notes [{"highlight(title)": "hidden", title: "a b"}]"#,
+        ],
+        false,
+    );
+    let sql = "get notes select *, highlight(title) match title 'b'";
+    let whole = n.token(r#"{"sub":"u1","role":"whole"}"#);
+    let (status, body) = n.query(&whole, sql, "");
+    assert!(status == 200 && body.contains("hidden"), "{body}");
+    let reader = n.token(r#"{"sub":"u1","role":"reader"}"#);
+    let (status, body) = n.query(&reader, sql, "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""highlight(title)":[[2,3]]"#), "{body}");
+    assert!(!body.contains("hidden"), "{body}");
+}
+
+/// Statements over the notes of [`twins`], their columns called by the notes'
+/// own fields oftener than anyone would.
+struct Draw {
+    seed: u64,
+    /// What stands before a field's name: `n.` in a JOIN.
+    of: &'static str,
+}
+
+impl Draw {
+    fn below(&mut self, n: usize) -> usize {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed % n as u64) as usize
+    }
+
+    fn one<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+
+    fn int(&mut self) -> String {
+        let f = self.one(&["n", "n", "n", "secret", "secret", "meta.k", "nosuch"]);
+        format!("{}{f}", self.of)
+    }
+
+    fn text(&mut self) -> String {
+        let f = self.one(&["title", "title", "title", "owner", "meta.o"]);
+        format!("{}{f}", self.of)
+    }
+
+    /// A value a row works out, a field's as often as not.
+    fn value(&mut self) -> String {
+        let (n, t) = (self.int(), self.text());
+        match self.below(9) {
+            0 | 1 => t,
+            2 => n,
+            3 => format!("{n} + 1"),
+            4 => format!("upper({t})"),
+            5 => "'u1'".into(),
+            6 => "{o: 'u1'}".into(),
+            7 => format!("coalesce({n}, 0)"),
+            _ => format!("case when {} then 1 else 0 end", self.test()),
+        }
+    }
+
+    fn test(&mut self) -> String {
+        let (n, t) = (self.int(), self.text());
+        let k = [1, 2, 11, 30][self.below(4)];
+        match self.below(6) {
+            0 => format!("{n} > {k}"),
+            1 => format!("{t} = 'u1'"),
+            2 => format!("{t} in ('u2', 'b')"),
+            3 => format!("not ({n} > {k})"),
+            4 => format!("{t} is null"),
+            _ => format!("{n} > {k} and {t} != 'u1'"),
+        }
+    }
+
+    fn fold(&mut self) -> String {
+        let (n, t) = (self.int(), self.text());
+        match self.below(6) {
+            0 | 1 => "count(*)".into(),
+            2 => format!("max({n})"),
+            3 => format!("count(distinct {t})"),
+            4 => format!("sum({n})"),
+            _ => format!("max({t})"),
+        }
+    }
+
+    /// A name for a column, none of those `had`.
+    fn name(&mut self, had: &mut Vec<String>) -> String {
+        let name = self.one(&[
+            "owner", "owner", "secret", "secret", "meta", "title", "n", "x",
+        ]);
+        let name = match had.iter().any(|h| h == name) {
+            true => format!("y{}", had.len()),
+            false => name.to_string(),
+        };
+        had.push(name.clone());
+        name
+    }
+
+    /// A list of rows: fields as they are, and what is worked out of them.
+    fn rows(&mut self, had: &mut Vec<String>) -> String {
+        let mut list = Vec::new();
+        for _ in 0..1 + self.below(3) {
+            let f = self.one(&["title", "secret", "secret", "n", "id"]);
+            if self.below(2) == 0 && !had.iter().any(|h| h == f) {
+                had.push(f.to_string());
+                list.push(format!("{}{f}", self.of));
+            } else {
+                let value = self.value();
+                list.push(format!("{value} as {}", self.name(had)));
+            }
+        }
+        list.join(", ")
+    }
+
+    /// A list that folds, its keys, and what is asked of its groups.
+    fn groups(&mut self, order: &str) -> (String, String) {
+        let mut had = Vec::new();
+        let (mut list, mut keys) = (Vec::new(), Vec::new());
+        for _ in 0..1 + self.below(2) {
+            // A key of the list, by the name the list gives it, or by its own.
+            let key = match self.below(3) {
+                0 => format!("{} + 0", self.int()),
+                _ => self.text(),
+            };
+            let name = self.name(&mut had);
+            keys.push(name.clone());
+            list.push(format!("{key} as {name}"));
+        }
+        for _ in 0..1 + self.below(2) {
+            list.push(format!("{} as {}", self.fold(), self.name(&mut had)));
+        }
+        // A column's name again, and the rows' field of that name.
+        let again = had[self.below(had.len())].clone();
+        let field = format!("{}{again}", self.of);
+        if self.below(2) == 0 {
+            let key = match self.below(4) {
+                0 => format!("{} + 0", self.int()),
+                1 => format!("coalesce({}, '')", self.text()),
+                2 => format!("{field} + 0"),
+                _ => self.text(),
+            };
+            keys.push(key);
+        }
+        let mut rest = format!("{order} {}", keys.join(", "));
+        match self.below(5) {
+            0 => rest.push_str(&format!(" having {again} > 1")),
+            1 => rest.push_str(&format!(" having {} > {}", self.fold(), self.below(40))),
+            2 => rest.push_str(&format!(" having max({field}) > {}", self.below(40))),
+            3 => {
+                let (a, b) = (self.fold(), self.fold());
+                rest.push_str(&format!(" having coalesce({a}, 0) > 1 or {b} is null"))
+            }
+            _ => {}
+        }
+        if self.below(2) == 0 {
+            let column = self.below(had.len());
+            let by = if order == "group by" { "by " } else { "" };
+            rest.push_str(&format!(" order {by}{}", had[column]));
+        }
+        (list.join(", "), rest)
+    }
+
+    fn filter(&mut self) -> String {
+        match self.below(3) {
+            0 => format!(" where {}", self.test()),
+            _ => String::new(),
+        }
+    }
+
+    fn statement(&mut self) -> String {
+        self.of = "";
+        let mut had = Vec::new();
+        match self.below(9) {
+            0 | 1 => {
+                let (list, filter) = (self.rows(&mut had), self.filter());
+                format!("get notes select {list}{filter} order id")
+            }
+            2 => {
+                let (list, filter) = (self.rows(&mut had), self.filter());
+                let column = self.below(had.len());
+                let key = self
+                    .one(&[&had[column], "n", "secret + 0", "n desc"])
+                    .to_string();
+                format!("select {list} from notes{filter} order by {key}, id limit 3")
+            }
+            3 => {
+                self.of = "n.";
+                let (list, filter) = (self.rows(&mut had), self.filter());
+                format!(
+                    "select {list}, k.w from notes n join kids k on k.note = n.id{filter} \
+                     order by n.id"
+                )
+            }
+            4 => {
+                let ((list, rest), filter) = (self.groups("group"), self.filter());
+                format!("get notes select {list}{filter} {rest}")
+            }
+            5 => {
+                let ((list, rest), filter) = (self.groups("group by"), self.filter());
+                format!("select {list} from notes{filter} {rest}")
+            }
+            6 => {
+                let (list, rest) = self.groups("group");
+                format!("get kids lookup notes on id = note select {list} {rest}")
+            }
+            7 => {
+                let (value, filter) = (self.value(), self.filter());
+                let (name, side) = (self.name(&mut had), self.one(&["w", "note"]));
+                format!("get kids where {side} in (get notes select {value} as {name}{filter})")
+            }
+            _ => {
+                let back = self.one(&["title, secret", "*", "id, n", "secret", "title, owner"]);
+                let test = self.test();
+                format!("set notes {{title: title}} where {test} returning {back}")
+            }
+        }
+    }
+}
+
+/// Drawn statements tell two files alike but for what the token is not shown
+/// apart by nothing, whatever their columns are called; and a token whose
+/// rules list its fields but keep none from it is answered, where it is not
+/// refused, what one with no field lists is. Each draw stands by its seed.
+#[test]
+fn drawn_statements_tell_nothing_of_what_a_token_is_not_shown() {
+    let of = ["reader", "path"].map(twins);
+    let [(shown, whole), _] = twins("whole");
+    let lists =
+        ["lister", "either"].map(|role| shown.token(&format!(r#"{{"sub":"u1","role":"{role}"}}"#)));
+    let (mut answered, mut refused) = (0, 0);
+    for i in 1..=900u64 {
+        let mut draw = Draw {
+            seed: i.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            of: "",
+        };
+        let sql = draw.statement();
+        for twins in &of {
+            let [a, b] = twins.each_ref().map(|(n, t)| n.query(t, &sql, ""));
+            assert_eq!(a, b, "draw {i}: {sql}");
+            answered += (a.0 == 200) as usize;
+            refused += (a.0 == 403) as usize;
+        }
+        let is = shown.query(&whole, &sql, "");
+        for t in &lists {
+            let said = shown.query(t, &sql, "");
+            assert!(
+                said == is || said.0 == 403,
+                "draw {i}: {sql}: {said:?}, {is:?}"
+            );
+        }
+    }
+    // Enough of both to say something.
+    assert!(answered > 200 && refused > 100, "{answered}, {refused}");
+}
+
 /// What a withheld field may be, by its name in [`HIDDEN`], and a name no
 /// collection of theirs has.
 const KINDS: [&str; 13] = [

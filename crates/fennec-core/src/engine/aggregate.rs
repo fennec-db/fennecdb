@@ -789,18 +789,6 @@ enum Out {
     Expr(Expr),
 }
 
-/// The aggregates `e` calls, outside what is a group key.
-fn collect<'q>(e: &'q Expr, keys: &Keys, out: &mut Vec<&'q Expr>) {
-    if key_of(keys, e).is_some() {
-        return;
-    }
-    if e.aggregate_name().is_some() {
-        out.push(e);
-        return;
-    }
-    e.each_child(&mut |c| collect(c, keys, out));
-}
-
 /// An aggregating list bound to its collection, once a query: a `get`'s,
 /// or a `lookup` level's, whose every parent's children are folded by the
 /// one binding -- what a row is read into, the fold each item starts at,
