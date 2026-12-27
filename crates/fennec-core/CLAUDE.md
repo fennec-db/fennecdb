@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-fennec-core's invariants, for code in `crates/fennec-core/`. The engine's prepared blocks and pinned reads and the storage rules of its handover, maintenance beside the database, compaction and a replaced file's release (`fs/release.rs`) are in [src/engine/CLAUDE.md](src/engine/CLAUDE.md); the text index's words -- the tokenizer's fold and the table of words -- in [src/text/CLAUDE.md](src/text/CLAUDE.md): read it before changing `text.rs` or `text/`. The durability of a file's writes -- writes behind the lock, the sync log, a file's mode and the times kept beside it -- is in [src/fs/CLAUDE.md](src/fs/CLAUDE.md): read it before changing `fs.rs`, `fs/`, `synclog.rs` or `times.rs`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
+fennec-core's invariants, for code in `crates/fennec-core/`. The engine's prepared blocks and pinned reads and the storage rules of its handover, maintenance beside the database, compaction and a replaced file's release (`fs/release.rs`) are in [src/engine/CLAUDE.md](src/engine/CLAUDE.md); the text index's words -- the tokenizer's fold, the table of words and its sorted copy -- in [src/text/CLAUDE.md](src/text/CLAUDE.md): read it before changing `text.rs`, `fuzzy.rs` or `text/`. The durability of a file's writes -- writes behind the lock, the sync log, a file's mode and the times kept beside it -- is in [src/fs/CLAUDE.md](src/fs/CLAUDE.md): read it before changing `fs.rs`, `fs/`, `synclog.rs` or `times.rs`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
 
 ## Invariants
 
@@ -382,8 +382,7 @@ exhaustive merge.
 **[One `ln` on every
 target.](../../docs/design/text.md#one-ln-on-every-target)** A word's idf and
 a graph's levels take `num::ln`, the browser module's bits, never the
-platform's `ln`, whose last bit differs by target, so that a page and its
-server score a row alike; never a `mul_add` in it
+platform's `ln`, whose last bit differs by target; never a `mul_add` in it
 (`ln_gives_the_same_bits_on_every_target`).
 
 **[Beside `order`, `count` or an aggregate, `match` is a filter: the rows

@@ -4518,8 +4518,9 @@ impl VectorIndex {
     /// The next node's level: 0 for all but one in `m`, 1 for all but one
     /// in `m` of those, and so on. By [`crate::num::ln`], here and in
     /// `level_mult`, so that a node is on one level on every target: by the
-    /// platform's, node 80 985 of an index of `m` 47 was on level 0 in the
-    /// browser module and on level 1 on Linux and macOS.
+    /// platform's, the 80 986th an index of `m` 47 placed since it was made
+    /// or restored was on level 0 in the browser module and on level 1 on
+    /// Linux and macOS.
     fn random_level(&mut self) -> usize {
         let r = self.rng.next_f32().max(f32::MIN_POSITIVE);
         (-crate::num::ln(r) * self.level_mult) as usize
@@ -7459,7 +7460,7 @@ mod tests {
     }
 
     /// A node is on one level on every target: how many of the first
-    /// 100 000 are on each at the default `m`, and node 80 985 at an `m` of
+    /// 100 000 are on each at the default `m`, and the 80 986th at an `m` of
     /// 47, on level 1 by the `ln` of Linux and macOS. Of every `m` a schema
     /// takes and every number a level is drawn from, that and one at 13 923
     /// are all a platform's `ln` put on another level than the browser

@@ -148,38 +148,50 @@ as a filter found the same rows everywhere. But of every `n` to 4 096 and `df`
 to `n`, 7.9% of the pairs weighed another number in the module than on Linux.
 
 *What it decided.* The order of rows that tie but for rounding, as a `fuzzy`
-match makes them. Of the ten rows `river stones`, `rivers stone`, three each
-of `river other` and `stone other` and two of `stones other`, `match t "river
-stone" fuzzy limit 1` was the first row at 1.0.0-rc.1's published server,
-where the first two score 1.6110361 alike, and the second in the module, where
-it scores 1.6110363. Of 31 552 such questions over small corpora 105 put their
-two rows in another order by the module's logarithm than by Linux's and by
-macOS's. v0.2.0's own fixture set held the difference unremarked: over one
-file its native build and its page answered four statements with the scores
-0.47908095 and 0.47908098 (`ACCEPTED_SCORES`).
+match makes them. Of the ten rows `river stones`, `rivers stone`, three each of
+`river other` and `stone other` and two of `stones other`, `match t "river
+stone" fuzzy limit 1` was the first row at 1.0.0-rc.1's published server, where
+the first two score 1.6110361 alike, and the second in the module, where it
+scores 1.6110363. A `fuse` score is made of ranks: beside a `near` to which the
+second row was nearest, the two went from 0.032522473 each to 0.032786883 and
+0.032258064, and beside another the first left a `limit 3`. Of 31 552 such
+questions over small corpora 105 put their two rows in another order by the
+module's logarithm than by Linux's and by macOS's. v0.2.0's own fixture set
+held the difference unremarked: over one file its native build and its page
+answered four statements with the scores 0.47908095 and 0.47908098
+(`ACCEPTED_SCORES`).
 
-*Why the module's bits.* No page and no Durable Object sees a score move. A
-published server's does, and macOS's, in its last digit
-([compatibility.md](compatibility.md#changed-on-purpose-before-10)). No version
-of a library or a system decides these bits, where macOS alone has two kinds.
-They are the smallest too: `f32`s alone and no table, where Arm's, which would
-have left the published servers' scores as they were, is a table of sixteen
-pairs of `f64`s and their arithmetic in every page. The value rounded once
-would have moved everyone's for an ulp that finds no better row. The module
-holds the one logarithm and is 108 bytes smaller (928 665 to 928 557, and
-319 997 to 319 576 in brotli): the platform's had the cases of 0, a subnormal,
-a negative number, an infinity and a `NaN`, none of them a caller's.
+*Why the module's bits.* No page and no Durable Object sees a score move. Every
+native build's may, in its last digits
+([compatibility.md](compatibility.md#changed-on-purpose-before-10)): a
+server's, the shell's and an app's over the native library, whose published
+Linux build put the ten rows in the servers' order, and on Windows too, whose
+CI job held v0.2.0's native scores until this change. No version of a library
+or a system decides these bits, where macOS alone has two kinds. They are the
+smallest too: `f32`s alone and no table, where Arm's, which would have left the
+published servers' scores as they were, is a table of sixteen pairs of `f64`s
+and their arithmetic in every page. The value rounded once would have moved
+everyone's for an ulp that finds no better row. The module holds the one
+logarithm and is 108 bytes smaller (928 665 to 928 557, and 319 997 to 319 576
+in brotli): the platform's had the cases of 0, a subnormal, a negative number,
+an infinity and a `NaN`, none of them a caller's.
 
-*What it costs.* A `match` takes one logarithm a word, six for two words read
-`fuzzy`, and none a row; a vector put takes one. On arm64 it is 55
-instructions, one of them a divide, where musl's was 41 and no divide.
+*What it costs.* A `match` takes one logarithm for each of its words that some
+row holds, and none a row. A word `fuzzy` or `prefix` reads loosely takes one
+more where a row holds it, and one for each distance it has variants at: six
+for `river stone` over the ten rows above, each word with a variant a letter
+off, and two for `rivar stane`, neither of which a row holds. A vector put
+takes one. On arm64 it is 55 instructions, one of them a divide, where musl's
+was 41 and no divide.
 
 *A graph's levels.* A node's is the whole part of `-ln(r) / ln(m)`, `r` one of
 2^24 numbers (`random_level`). Of every `m` a schema takes and every `r` near a
 level's edge, the module put two pairs a level lower than Linux and macOS did:
-at `m` 47 node 80 985 of an index, counted from 0, and at `m` 13 923 node
-7 283 031. So a graph of a million nodes made anew on a server has one node a
-level lower than 1.0.0-rc.1 gave it at `m` 47, and none at any other, the
+at `m` 47 the 80 986th node placed, and at `m` 13 923 the 7 283 032nd. A
+restored graph draws from the seed again, so they are counted from the last
+open that restored it, or from its making: one restored at 1 000 nodes parts at
+its 81 986th. So a graph of a million nodes made anew on a server has one node
+a level lower than 1.0.0-rc.1 gave it at `m` 47, and none at any other, the
 default among them; no digest `tests/file_bytes.rs` pins moved. A graph a file
 keeps is restored with the levels it has.
 
@@ -190,22 +202,31 @@ exactly by IEEE 754, `to_radians` and `to_degrees` are one multiplication, and
 the `log2` in `store.rs` reckons the room a compact asks its volume for,
 natively alone, and stays the platform's.
 
-*What it leaves.* A `fuzzy` or a `prefix` match's score follows its index's
-history too: variants are scaled by the longest document and the largest `tf`
-the index has held ([below](#fuzzy-and-prefix)), both only raised, so a replica
-seeded afresh may score one apart from its server. Three rows, one of them
-written over a longer one, gave 1.4056507 where the three alone give 1.7678671;
-a plain `match` gave 0.9808292 over both.
+*What it leaves.* A `fuzzy` or a `prefix` match follows its index's history
+too, on one target as between two: a held word's variants are scaled by the
+longest document and the largest `tf` the index has held
+([below](#fuzzy-and-prefix)), both only raised, so a page over its server's own
+file, a replica seeded afresh or the server started again may answer other
+scores, another order and, under a `limit`, other rows. A server wrote `stone`
+over a row of thirteen words and took in the rows `stones`, `desert` and
+`desert`: `match t "stone desert" fuzzy limit 2` was its first and its third
+row, `stones` scoring 0.29510882, and the first and the second in the module
+over its file and at the server started again, `stones` scoring 0.9660932. A
+plain `match` gave all three one answer.
 
 *How it was measured, and is held.* Each target's `f32::ln` was asked for every
 bit pattern from 1.0's up and its answers hashed, the two musl programs built
 by the release's own toolchain, x86-64 run emulated; Windows's, Android's and
 iOS's were not asked. `num::ln` then gave the module's old bits for all of them
 on macOS, on musl, both on arm64 and x86-64, and on wasm32.
-`ln_gives_the_same_bits_on_every_target` pins 44, thirty-one of which Linux's
+`ln_gives_the_same_bits_on_every_target` pins 47, thirty-two of which Linux's
 or macOS's gives otherwise, `a_word_weighs_the_same_on_every_target` the ten
 rows above, and `integrations/cloudflare/parity.test.js` holds a module's
-scores to a server's byte for byte, where it passed over their last digits.
+scores to a server's byte for byte, where it passed over their last digits. Of
+the nine places in the series where a `mul_add` could take a product into its
+sum, seven change a bit of some of the 2^30, the first inner sum of 6 alone and
+`half`'s subtraction of 468 592, and the pins fail each of the seven and any
+set of them; the other two change none.
 
 ## match as a filter
 
