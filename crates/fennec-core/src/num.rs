@@ -2486,9 +2486,9 @@ mod tests {
     }
 
     /// `ln`'s bits, a number and its logarithm each: the browser module's,
-    /// where a platform's own `f32::ln` gives others for the first
-    /// twenty-eight. So `ln` made that again fails here on whichever target
-    /// runs this, and so does its series with `mul_add` in it.
+    /// where Linux's `logf` or macOS's gives others for thirty-one of the
+    /// forty-four. So `ln` made the platform's again fails here on whichever
+    /// target runs this, and so does its series with `mul_add` in it.
     #[test]
     fn ln_gives_the_same_bits_on_every_target() {
         for (x, y) in [
