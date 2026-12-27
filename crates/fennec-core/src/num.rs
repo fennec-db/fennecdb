@@ -2486,9 +2486,12 @@ mod tests {
     }
 
     /// `ln`'s bits, a number and its logarithm each: the browser module's,
-    /// where Linux's `logf` or macOS's gives others for thirty-one of the
-    /// forty-four. So `ln` made the platform's again fails here on whichever
-    /// target runs this, and so does its series with `mul_add` in it.
+    /// where Linux's `logf` or macOS's gives others for thirty-two of the
+    /// forty-seven. So `ln` made the platform's again fails here on whichever
+    /// target runs this, and so does its series with a `mul_add` at any of
+    /// the seven places where one changes a bit of any `f32` from 1 up, or
+    /// at several; at the other two, `w * 0.24279079` and `k * 0.6931381`,
+    /// it changes none.
     #[test]
     fn ln_gives_the_same_bits_on_every_target() {
         for (x, y) in [
@@ -2525,10 +2528,17 @@ mod tests {
             // another level, and the number farthest from its logarithm.
             (0x423c_0000, 0x4076_68d2),
             (0x3fb3_e619, 0x3eae_443c),
-            // Three an ulp off with the series' products and sums fused.
+            // Each an ulp off with one of the series' products fused into
+            // its sum. The last three, by which a word in 1 060 of 1 473
+            // rows, in 293 of 424 and in 704 of 5 487 weighs, alone notice
+            // `w * 0.28498787`, `w` by the second inner sum and
+            // `k * 9.058001e-6`.
             (0x3fbc_e4a9, 0x3ec7_3ede),
             (0x404d_a3ac, 0x3f95_6826),
             (0x3fa3_f94f, 0x3e7d_9efb),
+            (0x3fb1_e896, 0x3ea8_920f),
+            (0x3fb9_5967, 0x3ebd_8c5c),
+            (0x40f9_470a, 0x4003_6195),
             // 1, the next, and each side of sqrt(2), where the steps turn.
             (0x3f80_0000, 0),
             (0x3f80_0001, 0x33ff_ffff),
