@@ -494,8 +494,9 @@ refused.</p>
     <code>STRASSE</code>, and <code>lower('İ')</code> two characters,
     <code>i</code> and a dot, where PostgreSQL's libc makes it one. So
     <code>lower(city) = 'izmir'</code> finds no <code>İzmir</code>: for
-    Turkish declare the field <code>collate tr nocase</code> and compare it
-    bare, <code>city = 'izmir'</code>.</li>
+    Turkish declare the column <code>city citext COLLATE "tr"</code> —
+    FennecQL's <code>text collate tr nocase</code> — and compare it bare,
+    <code>city = 'izmir'</code>.</li>
   <li><b>A text field alone as a condition</b>, <code>WHERE note</code>,
     holds where it is not empty; PostgreSQL refuses it, and SQLite reads a
     number from it.</li>
