@@ -999,17 +999,18 @@
       "steps": [
         {"do": "start"},
         {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"key": "d", "status": "open", "title": "y"}]}},
         {"do": "write", "write": {"batch": [
-          {"insert": "tasks", "docs": [{"key": "c", "status": "open", "title": "x"}, {"key": "d", "status": "open", "title": "y"}], "if_absent": true},
-          {"update": "tasks", "set": {"title": "z"}, "where": {"id": 4503599627370497}},
+          {"insert": "tasks", "docs": [{"key": "c", "status": "open", "title": "x"}, {"key": "e", "status": "open", "title": "w"}], "if_absent": true},
+          {"update": "tasks", "set": {"title": "z"}, "where": {"id": 4503599627370496}},
           {"delete": "tasks", "where": {"key": "b"}},
           {"update": "tasks", "set": {"title": "ONE"}, "where": {"key": "a"}}]}, "expect": {
-          "requests": [{"path": "/batch", "lines": 6}], "pending": 1,
-          "rows": {"tasks": [{"id": 1, "title": "ONE"}, {"id": 4503599627370496, "title": "x"}, {"id": 4503599627370497, "title": "z"}]}}},
-        {"do": "answer", "status": 200, "seq": 4, "body": {"ok": 6, "results": [{"affected": 0}, {"affected": 1}, {"affected": 0}, {"affected": 1}, {"affected": 0}, {"affected": 1}]}, "expect": {
+          "pending": 2, "rows": {"tasks": [{"id": 1, "title": "ONE"}, {"id": 4503599627370496, "title": "z"}, {"id": 4503599627370497, "title": "x"}, {"id": 4503599627370498, "title": "w"}]}}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 1, "requests": [{"path": "/batch", "lines": 6}]}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"ok": 6, "results": [{"affected": 0}, {"affected": 1}, {"affected": 0}, {"affected": 1}, {"affected": 0}, {"affected": 1}]}, "expect": {
           "pending": 0, "refused": [],
-          "rows": {"tasks": [{"id": 1, "title": "ONE"}, {"id": 2, "title": "two"}, {"id": 4503599627370497, "title": "z"}]},
-          "reads": {"get _sync_temps select key": [{"key": "d"}]}}}
+          "rows": {"tasks": [{"id": 1, "title": "ONE"}, {"id": 2, "title": "two"}, {"id": 4503599627370496, "title": "z"}, {"id": 4503599627370498, "title": "w"}]},
+          "reads": {"get _sync_temps select key order key": [{"key": "d"}, {"key": "e"}]}}}
       ]
     },
     {
