@@ -1840,6 +1840,66 @@ fn a_key_that_is_a_field_to_sql_is_no_other_item() {
     }
 }
 
+/// SQL merges the column a `using` pairs into one, the first table's where
+/// two have it and what a LEFT JOIN kept, where a join here reads the table
+/// just before: `sales s left join days d using (day) left join visits v using
+/// (day)` lost each visit of a day `days` has not. Taken where the two are one
+/// value, after inner joins by `using` of the same column.
+#[test]
+fn a_using_after_another_join_pairs_the_same_column() {
+    let on = |a: &str, b: &str| {
+        format!(
+            "`using` after another join pairs the column the joins merged, the first table's, and \
+             a join hangs off the table just before it: write `on {a} = {b}` where that one is \
+             meant"
+        )
+    };
+    for (joins, a, b) in [
+        ("left join b using (k) left join c using (k)", "b.k", "c.k"),
+        ("join b on b.id = a.b_id join c using (k)", "b.k", "c.k"),
+        ("join b on b.k = a.k join c as z using (k)", "b.k", "z.k"),
+        ("join b using (k) join c x using (k, m)", "b.m", "x.m"),
+        (
+            "join b using (k, m) join c using (k) join d using (m)",
+            "c.m",
+            "d.m",
+        ),
+        (
+            "join b using (k) left join c using (k) left join d using (k)",
+            "c.k",
+            "d.k",
+        ),
+        (", b join c using (k) where b.a_id = a.id", "b.k", "c.k"),
+    ] {
+        let text = match joins.strip_prefix(',') {
+            Some(joins) => format!("select a.n, c.n from a,{joins}"),
+            None => format!("select a.n, c.n from a {joins}"),
+        };
+        assert_eq!(refused(&text).1, on(a, b), "{text}");
+    }
+    for (joins, named) in [
+        ("join b using (k)", "join b on a.k = b.k"),
+        (
+            "left join b using (k, m)",
+            "left join b on a.k = b.k and a.m = b.m",
+        ),
+        (
+            "join b using (k) join c using (k)",
+            "join b on a.k = b.k join c on b.k = c.k",
+        ),
+        (
+            "join b using (k, m) join c using (m, k) left join d using (k)",
+            "join b on a.k = b.k and a.m = b.m join c on b.m = c.m and b.k = c.k \
+             left join d on c.k = d.k",
+        ),
+    ] {
+        alike(
+            &format!("select a.n, b.n from a {joins}"),
+            &format!("select a.n, b.n from a {named}"),
+        );
+    }
+}
+
 /// SQL pages the one row an aggregate answers, and FennecQL's clauses pick
 /// the rows it folds: `select count(*) from docs limit 1` counted one.
 #[test]
@@ -2439,6 +2499,10 @@ fn a_stored_definition_reads_as_it_did() {
         (
             "select lower(z.a) as a, count(*) as n from t z group by z.a having z.a > 'b' order by z.a",
             Some("get t select lower(a) as a, count(*) as n group a having a > 'b' order a"),
+        ),
+        (
+            "select t.a from t left join u using (k) left join v using (k)",
+            Some("select t.a from t left join u on t.k = u.k left join v on u.k = v.k"),
         ),
         (
             "get t where lower(\"b\") <> $1 and coalesce(\"c\", false) select a",

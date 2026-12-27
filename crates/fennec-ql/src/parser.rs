@@ -4432,6 +4432,10 @@ impl Parser {
             alias: self.table_alias()?,
         }];
         let mut joins = Vec::new();
+        // The columns every join so far pairs by an inner `using`, which SQL
+        // merges into one: of each, the table before holds what the first
+        // does. None before the first join.
+        let mut merged: Option<Vec<String>> = None;
         loop {
             let left = if self.peek_kw("join") || self.peek_kw("inner") {
                 self.eat_kw("inner");
@@ -4444,6 +4448,7 @@ impl Parser {
                 self.skip();
                 let collection = self.ident()?;
                 let alias = self.table_alias()?;
+                merged = Some(Vec::new());
                 tables.push(Table { collection, alias });
                 joins.push(Join {
                     left: false,
@@ -4461,6 +4466,7 @@ impl Parser {
             self.expect_kw("join")?;
             let collection = self.ident()?;
             let alias = self.table_alias()?;
+            let mut paired = Vec::new();
             let on = if self.eat_kw("on") {
                 let on = self.expr()?;
                 // `on o.customer_id` where the text ends: its `=` may be on
@@ -4470,13 +4476,19 @@ impl Parser {
                 }
                 on
             } else if self.eat_kw("using") {
-                self.using(tables.last().unwrap_or(&tables[0]), &collection, &alias)?
+                paired = self.names()?;
+                let this = alias.as_ref().unwrap_or(&collection);
+                self.using(tables.last().unwrap_or(&tables[0]), this, &paired, &merged)?
             } else {
                 return Err(self.taught(
                     "a JOIN names the columns it pairs: `join customers c on c.id = \
                      o.customer_id`",
                 ));
             };
+            if left {
+                paired.clear();
+            }
+            merged = Some(paired);
             tables.push(Table { collection, alias });
             joins.push(Join { left, on: Some(on) });
         }
@@ -4486,17 +4498,34 @@ impl Parser {
         Ok(Some(From { tables, joins }))
     }
 
-    /// `using (a, b)`, its word read: `prev.a = this.a and prev.b =
-    /// this.b`, each table named as the statement names it.
+    /// `using (a, b)`, its names `paired` read: `prev.a = this.a and prev.b =
+    /// this.b`, each table named as the statement names it. After another
+    /// join SQL pairs the column the joins before it merged, `merged`: the
+    /// first table's, to SQLite where no `using` named it too, which holds a
+    /// value where the table a LEFT JOIN joined has no row. A join hangs off
+    /// the table before it, so any other is refused, saying both.
     #[inline(never)]
-    fn using(&mut self, prev: &Table, name: &str, alias: &Option<String>) -> Result<Expr> {
-        let at = |t: &Table| t.alias.clone().unwrap_or_else(|| t.collection.clone());
-        let (a, b) = (at(prev), alias.clone().unwrap_or_else(|| name.to_string()));
+    fn using(
+        &mut self,
+        prev: &Table,
+        b: &str,
+        paired: &[String],
+        merged: &Option<Vec<String>>,
+    ) -> Result<Expr> {
+        let a = prev.alias.as_ref().unwrap_or(&prev.collection);
+        let whole = |k: &&String| merged.as_ref().is_none_or(|m| m.contains(k));
+        if let Some(k) = paired.iter().find(|k| !whole(k) && !crate::stored()) {
+            return self.err(format!(
+                "`using` after another join pairs the column the joins merged, the first table's, \
+                 and a join hangs off the table just before it: write `on {a}.{k} = {b}.{k}` where \
+                 that one is meant"
+            ));
+        }
         // A chain of `and`s, an equality a name: its names are its levels,
         // as written out they would be, held to the limit before a node
         // past it is made -- 150 000 of them were dropped a frame a level.
         let mut out = AndChain::new(MAX_EXPR_DEPTH);
-        for k in self.names()? {
+        for k in paired {
             let eq = Expr::Cmp(
                 CmpOp::Eq,
                 Box::new(Expr::Field(format!("{a}.{k}"))),
