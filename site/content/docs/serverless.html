@@ -185,7 +185,7 @@ binding.</p>
 <tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it, half the token's own and half its users', one user a tenth of theirs</td><td class="n">2 500 000 bytes</td><td>a write under a key is a 507 for whoever is past their share, some 15 600 keys of the token's, 9 300 of its users' and 1 000 of one user's; without a key it is made</td></tr>
 <tr><td><code>answer</code>, a read's, or in a batch all its reads' together</td><td class="n">1 000 000 bytes</td><td>413; what the batch wrote is kept, and the refusal says so</td></tr>
 <tr><td><code>body</code>, a request's</td><td class="n">1 000 000 bytes</td><td>413; <code>front</code> passes on 16 MiB at most, whatever is set</td></tr>
-<tr><td><code>rows</code> examined by one request</td><td class="n">1 000 000</td><td>400</td></tr>
+<tr><td><code>rows</code> examined by one request</td><td class="n">1 000 000</td><td>400; a <code>call</code> examines 100 000 at most, whatever is set</td></tr>
 </tbody>
 </table>
 </div>

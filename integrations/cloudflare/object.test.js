@@ -489,7 +489,7 @@ test('a database is held to its limits, each refused as a server refuses it', { 
     for (let i = 0; i < 3; i++) assert.equal((await query('put notes $1', [Array.from({ length: 25 }, (_, n) => ({ n: 100 + n }))])).status, 200);
     const many = await query('get notes where n = 7 and body = null');
     assert.equal(many.status, 400, many.text);
-    assert.match(many.json.error, /50 rows/);
+    assert.match(many.json.error, /^a request examines at most 50 rows \(limits\.rows\), and this one reached for more: index what it filters/);
   });
   // What the Worker in front tells of a class that sets nothing (front.test.js).
   await over(Tenant, async ({ post }) => {

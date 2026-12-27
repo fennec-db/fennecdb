@@ -14,7 +14,7 @@ export interface Limits {
   answer?: number;
   /** The bytes of a request's body, past which it is a 413: 1 000 000. */
   body?: number;
-  /** The rows the statements of one request may examine, past which it is a 400: 1 000 000. */
+  /** The rows the statements of one request may examine, past which it is a 400: 1 000 000. A `call` examines 100 000 at most, whatever this says. */
   rows?: number;
 }
 

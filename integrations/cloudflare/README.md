@@ -232,7 +232,7 @@ Durable Object's binding is asked for no token: `front` is the door.
 | a quarter of `data`, beside it | 2 500 000 bytes of `Idempotency-Key`s, each kept a day with its answer: half the token's own, some 15 600, half its users', some 9 300, of which one user has a tenth, some 1 000 | a write under a key is a 507 for whoever is past their share; without a key it is made |
 | `answer`, a read's, or in a batch all its reads' together | 1 000 000 bytes | 413; what the batch wrote is kept, and the refusal says so |
 | `body` | 1 000 000 bytes | 413; `front` passes on 16 MiB at most, whatever is set |
-| `rows` | 1 000 000 examined by one request | 400 |
+| `rows` | 1 000 000 examined by one request | 400; a `call` examines 100 000 at most, whatever is set |
 
 ```js
 export class Tenant extends FennecObject {

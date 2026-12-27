@@ -1524,10 +1524,11 @@ which a 32-bit module cannot count to; a group by an ordered field over a
 range of it, which a server counts off the index and the module from its rows,
 as `explain` says and `rows` is charged; the key of a caller with claims whose
 text does not parse, for which a server looks and the module cannot (*A key*, below);
-and what a 413 calls the ceiling an answer passed (`json::CEILING`), the class's
-`limits.answer` where a server names its flag, of which an object has none:
-`parity.test.js` has the two names, and asks for the object's wherever a server
-says its own.
+and what a refusal calls the limit passed, where a server names its flag, of which
+an object has none: its class's `limits.answer` (`json::CEILING`) and `limits.rows`,
+and of the 100 000 rows of a call that nothing sets them (`call::SET_BY`).
+`parity.test.js` has the two names of each (`CALLED`), and asks for the object's
+wherever a server says its own.
 
 *What the page leaves out for its size is asked of this module again.* The
 engine builds some paths natively alone: a page's rows are few and its own
