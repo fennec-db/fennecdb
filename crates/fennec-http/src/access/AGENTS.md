@@ -76,7 +76,8 @@ does.](../../../../docs/design/access.md#field-lists)** `fields::hold` and
 `fields::write` guard or refuse (403) each use of it before the rules are
 ANDed in, by the rows the use reaches (`Reach`: a disjunctive facet's, its
 own filter's), a level let read one for the rule its `where` holds then held
-to the rows showing it, ahead of every term of the `where` (`View::narrow`).
+to the rows showing it, ahead of every term of the `where` (`View::narrow`),
+a rule reading another collection held by no `where` (`View::holdable`).
 A name is what the engine reads at its place: an `order` key a column of the
 list over groups alone (`View::ordered`), a group's key and a `having`'s name
 by fennec-core's own `group_keys` and `having_folds` (`View::folded`); and a

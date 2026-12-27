@@ -777,6 +777,8 @@ struct Bound {
     text: Option<Arc<str>>,
     /// Its filter holds an inner `get` not answered yet ([`Scope::bound`]).
     reaches: bool,
+    /// Its filter reads another collection, answered or not.
+    reads_out: bool,
 }
 
 /// A bound rule's filter, which [`Bound::filter`] reads.
@@ -1406,6 +1408,7 @@ impl Access {
                 transition: r.transition,
                 text: r.text.clone(),
                 reaches: !r.reads.is_empty(),
+                reads_out: !r.reads.is_empty(),
             });
         }
         let reaching = rules.iter().any(|r| r.reaches);
@@ -4246,6 +4249,7 @@ impl Scope {
                 transition: r.transition,
                 text: r.text.clone(),
                 reaches: false,
+                reads_out: r.reads_out,
             });
         }
         Ok(Scope {

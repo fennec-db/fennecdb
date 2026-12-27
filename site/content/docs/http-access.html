@@ -350,9 +350,12 @@ get orders where courier = $1 order dropoff   -- $1 their sub: every order reach
     naming it otherwise: when every read rule of the collection grants it,
     or when one rule granting it has no filter or one whose
     <code>and</code> terms are each a term of the statement's own
-    <code>where</code>, parameters bound — as the last line above. A
+    <code>where</code>, parameters bound — as the last line above. A rule
+    that reads another collection is held by no <code>where</code>: what its
+    list holds is not told. A
     <code>disjunctive</code> facet reaches the rows it counts, the
-    <code>where</code>'s without its conditions on the facet's field. A
+    <code>where</code>'s without its conditions on the facet's field, and so
+    does a <code>match</code> beside it. A
     computed column over such a field is <code>null</code> where the row
     does not show it and never worked out there, and an inner
     <code>get</code>'s column of one is listed from the rows showing it. A

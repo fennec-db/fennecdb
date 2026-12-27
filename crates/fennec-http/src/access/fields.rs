@@ -437,6 +437,17 @@ impl<'a> View<'a> {
         self.everywhere(f) || (self.rules.iter()).any(|r| Self::grants(r, f) && r.filter.is_none())
     }
 
+    /// The filters of the rules granting `f` that a `where` may hold: those of
+    /// their own collection alone. One reading another is, once that is read,
+    /// the `in` list it came to, which no caller is told: over REST, which holds
+    /// a read under the lock that answered the rules, `select=max(secret)&
+    /// owner=in.(zed)` was 200 where the list was `['zed']` and 403 where it was
+    /// not.
+    fn holdable<'v>(&'v self, f: &'v str) -> impl Iterator<Item = &'v Expr> {
+        let may = move |r: &&&Bound| !r.reads_out && Self::grants(r, f);
+        self.rules.iter().filter(may).filter_map(|r| r.filter())
+    }
+
     /// Whether every row `reach` holds shows `f`: each row of the
     /// collection does, or the `where` holds the filter of a rule granting
     /// it, which the level is then held to ([`Self::narrow`]).
@@ -444,10 +455,7 @@ impl<'a> View<'a> {
         if self.always(f) {
             return true;
         }
-        let held = self
-            .rules
-            .iter()
-            .any(|r| Self::grants(r, f) && r.filter().is_some_and(|flt| reach.holds(flt)));
+        let held = self.holdable(f).any(|flt| reach.holds(flt));
         if held {
             reach.rely(f);
         }
@@ -565,10 +573,18 @@ impl<'a> View<'a> {
         if self.open(f, reach) {
             return Ok(());
         }
+        let may = match self.holdable(f).next() {
+            Some(_) => format!(
+                "{leave}a `where` holding the filter of a rule granting `{f}` reaches rows \
+                 that all show it"
+            ),
+            None => "the rule granting it reads another collection, and no `where` holds such \
+                     a rule"
+                .into(),
+        };
         Err(denied(format!(
             "this token sees `{f}` of `{}` on some rows alone, and {what} would tell it of \
-             the rest: {leave}a `where` holding the filter of a rule granting `{f}` reaches \
-             rows that all show it",
+             the rest: {may}",
             self.collection
         )))
     }
@@ -793,7 +809,17 @@ pub(super) fn hold(
             let reach = Reach::of(rest.as_ref(), params);
             let what = "a `disjunctive` facet of it, which leaves the `where`'s conditions on \
                         it out,";
-            v.reached_or(&f.field, &reach, what, "leave `disjunctive` out, and ")?;
+            let leave = "leave `disjunctive` out, and ";
+            v.reached_or(&f.field, &reach, what, leave)?;
+            // And over those its `match` finds among them: held to the `where`
+            // alone, `where state = 'open' match body 'red' facet state
+            // disjunctive` counted the words of every state's `body`, which the
+            // token is shown of the open ones.
+            if let Some(m) = &sel.matcher {
+                let what = "a `disjunctive` facet beside a `match` over it, which leaves the \
+                            `where`'s conditions on the facet's field out,";
+                v.reached_or(&m.field, &reach, what, leave)?;
+            }
             if let Some(f) = rest.take() {
                 *rest = Some(deep_held(v.guard(f, &reach)?)?);
             }

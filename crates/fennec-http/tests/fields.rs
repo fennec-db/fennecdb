@@ -1576,6 +1576,106 @@ fn a_disjunctive_facet_counts_the_rows_that_show_it() {
     assert!(body.contains("ops") && !body.contains("law"), "{body}");
 }
 
+/// A disjunctive facet beside a `match` counts what the text finds over the
+/// facet's own rows, the rule's condition left out of them: the words of a text
+/// shown on open posts alone were counted on the others, a state at a time.
+#[test]
+fn a_disjunctive_facet_beside_a_match_counts_no_hidden_word() {
+    let post = |state: &str, body: &str| {
+        format!(
+            r#"put posts [{{title: "a", state: "open", body: "red fox"}},
+                          {{title: "b", state: "{state}", body: "{body}"}}]"#
+        )
+    };
+    let asked = |body: &str, sql: &str| {
+        let n = start_with(
+            "posts read(title, state)\nposts read(title, state, body) where state = 'open'\n",
+            &[
+                "create collection posts (title text, state text, body text @text)",
+                &post("shut", body),
+            ],
+            false,
+        );
+        n.query(&n.token(r#"{"sub":"u"}"#), sql, "")
+    };
+    for facet in ["state disjunctive", "state disjunctive, title"] {
+        let sql = format!("get posts where state = 'open' match body 'red' facet {facet}");
+        let (status, body) = asked("red secret", &sql);
+        assert_eq!(status, 403, "{body}");
+        assert!(body.contains("leave `disjunctive` out"), "{body}");
+        assert_eq!((status, body), asked("blue", &sql));
+    }
+    // The rule's condition stands in the facet's own rows, or the text is not
+    // asked of them.
+    for sql in [
+        "get posts where state = 'open' match body 'red' facet title disjunctive",
+        "get posts where state = 'open' and title = 'a' match body 'red' facet title disjunctive",
+        "get posts where state = 'open' match body 'red' facet state",
+        "get posts where state = 'open' facet state disjunctive",
+    ] {
+        let answer = asked("red secret", sql);
+        assert_eq!(answer.0, 200, "{sql}: {}", answer.1);
+        assert_eq!(answer, asked("blue", sql), "{sql}");
+    }
+}
+
+/// A rule reading another collection admits rows by a list nobody is told, and
+/// a `where` that writes one out is not taken for the rule's: over REST, whose
+/// reads are held once the rules are answered, one was, and 200 or 403 said
+/// whether it was the list.
+#[test]
+fn a_rule_s_list_of_another_collection_is_told_by_no_guess() {
+    let asked = |who: &str, ask: &dyn Fn(&Node, &str) -> (u16, String)| {
+        let n = start_with(
+            "notes read(title, owner)\n\
+             notes read(title, owner, secret, body, emb)  \
+             where owner in (get teams select who where flag)\n\
+             teams read(note)\n",
+            &[
+                "create collection notes (title text, owner text, secret int, body text @text, \
+                 emb vector<2> @hnsw(l2))",
+                "create collection teams (note text, who text, flag bool)",
+                r#"put notes {title: "a", owner: "u1", secret: 11, body: "red", emb: [1, 0]}"#,
+                &format!(r#"put teams {{who: "{who}", flag: true}}"#),
+            ],
+            false,
+        );
+        ask(&n, &n.token(r#"{"sub":"u1"}"#))
+    };
+    let alike = |ask: &dyn Fn(&Node, &str) -> (u16, String)| {
+        let answer = asked("zed", ask);
+        assert_eq!(answer, asked("yan", ask));
+        answer
+    };
+    for target in [
+        "/notes?select=max(secret)&owner=in.(zed)",
+        "/notes?select=max(secret)&where=owner%20in%20('zed')",
+        "/notes?select=id&order=secret&owner=in.(zed)",
+        "/notes?facet=secret&owner=in.(zed)",
+        "/teams?select=note&lookup=notes&notes.on=owner&notes.parent=note\
+         &notes.select=max(secret)&notes.owner=in.(zed)",
+    ] {
+        let (status, body) = alike(&|n, t| n.call(t, "GET", target, ""));
+        assert_eq!(status, 403, "{target}: {body}");
+        // Nor is it told to write what no `where` holds.
+        let said = "on some rows alone, and";
+        let why = "reads another collection, and no `where` holds such a rule";
+        assert!(
+            body.contains(said) && body.contains(why),
+            "{target}: {body}"
+        );
+    }
+    let near = r#"{"vector":[1,0],"limit":2,"where":"owner in ('zed')"}"#;
+    let (status, body) = alike(&|n, t| n.call(t, "POST", "/notes/near", near));
+    assert_eq!(status, 403, "{body}");
+    let sql = "get notes select max(secret) where owner in ('zed')";
+    assert_eq!(alike(&|n, t| n.query(t, sql, "")).0, 403);
+    // What it reads row by row is answered: this token's rows, whose field
+    // the rule shows or does not.
+    let (status, body) = alike(&|n, t| n.call(t, "GET", "/notes?owner=in.(zed)", ""));
+    assert_eq!((status, body.as_str()), (200, "[]"));
+}
+
 /// The fields a rule's own inner `get` reads are the policy's, whatever the
 /// token is shown of them: a `where` over a field that rule shows is asked beside
 /// it, and was refused for a field of `teams` the statement does not name, by

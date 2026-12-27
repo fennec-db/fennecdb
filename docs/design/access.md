@@ -932,6 +932,18 @@ token granted nothing on `pay` that it is there and what its field holds.
 Those are held to the rules too now, a collection a token is granted nothing
 on missing there as anywhere.
 
+**What a rule's inner `get` lists is held by no `where`** (`View::holdable`).
+A rule whose filter reads another collection is, once that is read, the `in`
+list it came to. REST holds a read under the lock that answered the rules, so
+under `notes read(title, secret) where owner in (get teams select who where
+flag)`, `GET /notes?select=max(secret)&owner=in.(zed)` was 200 where the list
+was `['zed']` and 403 where it was not, in 0.2.0 and 1.0.0-rc.1: a list the
+token is shown nowhere, confirmed by a guess. No such rule is taken for one
+the `where` holds, by any route: `/query` never took one, holding a statement
+first with its rules unanswered. The rule's own `get`, written out in the
+`where` word for word, is not taken for it either, and the refusal says so
+where it said to write it.
+
 A level let read a field so is then held to the rows that show it, ahead of
 every term of its `where` (`View::narrow`): the one rule's terms, each asked
 once, where the `where` holds them all, else the `or` of the rules granting
@@ -952,7 +964,12 @@ the facet's field: up to 1.0.0-rc.1 the whole `where` was asked, so under
 `read(dept) where dept = $jwt.dept` a `get staff where dept = "ops" facet
 dept disjunctive` passed for a read of one's own department and answered
 every department's name and count
-(`a_disjunctive_facet_counts_the_rows_that_show_it`). A computed column
+(`a_disjunctive_facet_counts_the_rows_that_show_it`). The text of a `match`
+beside one is asked of the facet's rows too: held to the `where` alone, under
+`read(title, state, body) where state = 'open'`, `where state = 'open' match
+body 'red' facet state disjunctive` counted the posts of every other state
+whose withheld `body` holds the word, in 0.2.0 and 1.0.0-rc.1
+(`a_disjunctive_facet_beside_a_match_counts_no_hidden_word`). A computed column
 over one is `case when showing_f then <it> end`, null and never worked out
 where hidden. Writes reach the rows they reached: a field every read rule
 grants is as exposed to an update rule wider than the read rules as every
