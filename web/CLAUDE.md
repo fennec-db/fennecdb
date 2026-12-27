@@ -221,7 +221,8 @@ waits for its store: the optimistic apply stays synchronous and the
 write's promise means the server's answer: its count where that is fewer
 than the page's, the rows put back
 ([js-client.md](../docs/design/js-client.md#a-write-the-server-wrote-fewer-rows-of),
-`#unwritten`), an insert `if absent` a line a document, so that the answer
+`#unwritten`, the native core's rule), an insert `if absent` a line a document,
+so that the answer
 says which the server passed over
 ([js-client.md](../docs/design/js-client.md#an-insert-if-absent-on-a-replica)).
 A write goes by the row's key too only where it names a

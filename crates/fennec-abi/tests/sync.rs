@@ -855,6 +855,28 @@ fn a_queued_write_is_held_to_what_its_undo_says() {
     }
 }
 
+/// A library of 1.0.0-rc.1 took a temporary row away as the server's copy
+/// came and told no write waiting over it: the undo it kept with a delete of
+/// the row holds one there is no more. Landed, its stream past it, it is not
+/// put back.
+#[test]
+fn a_temporary_row_in_an_undo_an_older_library_kept_is_not_put_back() {
+    let mut w = World::new();
+    w.up = false;
+    w.write("del tasks where key = 'a'", "").unwrap();
+    let gone = r#"[{"id":4503599627370496,"key":"a","title":"gone","status":"open"}]"#;
+    let mut undo = r#"[{"c":"tasks","del":[],"put":"#.to_string();
+    json::escape_into(&mut undo, gone);
+    undo.push_str("}]");
+    let set = fennec_ql::parse_one("set _sync_queue {undo: $1} where id > 0").unwrap();
+    w.client.execute_with(&set, &[Value::Text(undo)]).unwrap();
+    w.sync = Sync::start(&mut w.client, &config(SHAPES)).unwrap();
+    w.up = true;
+    w.settle();
+    w.deliver();
+    assert_eq!((w.pending(), w.titles()), (0, vec!["two".to_string()]));
+}
+
 /// A write of no documents, a list an app hands over empty, is answered 0 as
 /// the server answers it, and nothing is sent: written out, `insert tasks []`
 /// or an empty `/batch`, it was refused there and the app told of a write it

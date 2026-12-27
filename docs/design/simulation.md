@@ -448,7 +448,10 @@ fewer rows than the replica changed and no change ever says which. S-end-2
 judges it: over the core before
 [a write's count was held to the replica's](native-and-sync.md#unwritten) two
 of the first 100 seeds (29 and 82) ended with a replica that was not the
-server's shape. None of `seeds/sync.txt`'s draws it.
+server's shape. None of `seeds/sync.txt`'s draws it. A row written there and
+back, or refused and written again, it does not judge: the app makes no batch
+and is refused nothing, and a token's stream sends every row anew as it opens
+again, which mends what an answer had left wrong. The scenario file holds those.
 
 The faults: requests lost, answers lost and requests run twice as a
 proxy's retry runs them (0, 2% or 10% each); delays of 1 to 200 ms, or 1 to
@@ -589,7 +592,9 @@ is why a run's hash covers every disk's bytes. The ids are sorted; fennec-abi's
 queued write -- two come ascending half the time without the sort -- and
 fails with the sort taken out. The scenario file and both runners pass
 unchanged: the browser's runner keeps a JS `Set`'s insertion order, and the
-change moves no outcome.
+change moves no outcome. A write's rows are one ascending list since
+(`Op::touched`), sorted as it is made: there is no set left to sort here, nor
+in H2.
 
 ### H2: a refused write's rows reached the next write's undo in a std set's order
 

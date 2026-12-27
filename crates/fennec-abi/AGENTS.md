@@ -37,7 +37,12 @@ put back in the block it leaves the queue in, no refusal told
 ([native-and-sync.md](../../docs/design/native-and-sync.md#unwritten),
 `unwritten`): a step of an undo says the rows it changed and its lines
 (`count`), or that it is an insert, written whole (`whole`); any other, what
-an earlier write's undo left it (`rebase`), is run with one that is.
+an undone write left it, is run with one that is. A row goes back to what the
+stream last sent of it, never to what a write of ours the server took made of
+it, which no change may ever name: a landed write's rows are held (`Untold`)
+until a change names them or the stream passes the write, and are put back
+then too (`drop_passed`). What an undone write read is handed to every write
+waiting over the row, not the next alone (`rebase`).
 A replica is one account's
 ([native-and-sync.md](../../docs/design/native-and-sync.md#one-account)):
 `Sync::start` reads `_sync_account` before it writes anything and refuses

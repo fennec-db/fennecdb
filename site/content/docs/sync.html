@@ -275,8 +275,12 @@ await p;                                               // the server has it
     the server wrote where that is fewer than the page did: 0 here, where it
     would have been 1. A row another client deleted meanwhile is the same. A
     count does not say which row, so of three the server wrote one of, all
-    three go back and the one it wrote comes with the stream. Nobody is told
-    of a refusal, there being none; a page that must be told asks for the row,
+    three go back to what the stream last brought of them, and the one it
+    wrote comes with the stream. Of as many as here, or more, it says nothing:
+    a row the server passed over for one the page does not hold goes back as
+    the stream passes the write, with the next change of its collection. Nobody
+    is told of a refusal, there being none; a page that must be told asks for
+    the row,
     <code>update({ .. }, { require: 1 })</code>, which the server refuses
     then (<code>412</code>).</li>
   <li id="wide-ids"><b>A row whose <code>id</code> is past 2<sup>53</sup> is

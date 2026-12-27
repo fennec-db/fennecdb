@@ -2550,7 +2550,8 @@ under `openFile` a page that ended between two of them finds the write still
 queued, sends it again under its key and is answered the same. A tab that
 follows is relayed the answer's body and holds its own undo to it; the tab that
 leads does so for its own writes alone. Behind a leader of 1.0.0-rc.1, which
-relays none, nothing is put back, as before.
+relays none, nothing is put back at the answer, as before, and what the stream
+did not name goes back as it passes the write (`#dropPassed`).
 
 ## Seeds in parts
 

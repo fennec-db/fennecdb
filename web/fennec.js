@@ -2922,8 +2922,16 @@ export class FennecSync {
   #tokenProvider;
   /** A `batch` being gathered: what each write applied. */
   #batch = null;
-  /** Writes the server has not answered, in order: `{n, path, body, key, undo, label, done?, count}`. */
+  /** Writes the server has not answered, in order: `{n, path, body, key, undo, counts, rows?, touched?, label, done?, count}`. */
   #queue = [];
+  /**
+   * The rows writes the server took changed here, by collection and id, until
+   * their stream names them or passes the write without (`#dropPassed`):
+   * `{id, undo, until, at, next}`, the undo of the first write over the row,
+   * so that what it read of it is what the stream last sent, the change of
+   * the last, and its turn (`lineUp`). The native core's `untold`.
+   */
+  #untold = new Map();
   /** Rows of inserts under temporary ids: `{collection, key, temp, op, until}`. */
   #temps = [];
   #nextTemp = TEMP_BASE;
@@ -3371,7 +3379,7 @@ export class FennecSync {
       const line = base[write](docs, opts);
       const named = docs.filter((d) => d.id != null).map((d) => d.id);
       if (!key && named.length < docs.length) {
-        return { lines: [line], undo: { c, del: [], put: '[]' }, temps: [], count: docs.length };
+        return { lines: [line], undo: { c, del: [], put: '[]' }, ids: [], temps: [], count: docs.length };
       }
       const before = named.length ? this.#held(...from(c).where('id', 'in', named).toFennecQL()) : { rows: [], text: '[]' };
       const held = new Set(before.rows.map((r) => r.id));
@@ -3391,7 +3399,7 @@ export class FennecSync {
       });
       this.#local.run(...from(c)[write](local, opts));
       this.#nextTemp = next;
-      return { lines: [line], undo: { c, del: fresh, put: before.text, whole: true }, temps: temps.map(([k, t]) => [c, k, t]), count: docs.length, ran: true };
+      return { lines: [line], undo: { c, del: fresh, put: before.text, whole: true }, ids: [...held, ...fresh], temps: temps.map(([k, t]) => [c, k, t]), count: docs.length, ran: true };
     }
     if (verb === 'upsert') return this.#applyUpsert(c, base, key, arg, opts);
     const stmt = verb === 'update' ? base.toUpdate(arg, opts) : base.toDelete(opts);
@@ -3418,7 +3426,7 @@ export class FennecSync {
       const k = from(c).where(key, 'in', keys);
       lines.push(verb === 'update' ? k.toUpdate(arg) : k.toDelete());
     }
-    return { lines, undo: { c, del: [], put: before.text }, temps: [], count, ran: true };
+    return { lines, undo: { c, del: [], put: before.text }, ids, temps: [], count, ran: true };
   }
 
   /**
@@ -3436,13 +3444,13 @@ export class FennecSync {
     const line = base.toUpsert(list, patch, opts);
     if (!list.every((d) => d.id != null || (key && d[key] != null))) {
       if (key) throw new FennecError(UPSERT_KEY);
-      return { lines: [line], undo: { c, del: [], put: '[]' }, temps: [], count: list.length };
+      return { lines: [line], undo: { c, del: [], put: '[]' }, ids: [], temps: [], count: list.length };
     }
     const { local, held, made, temps, next } = this.#placed(c, key, list);
     const before = held.size ? this.#held(...from(c).where('id', 'in', [...held]).toFennecQL()) : { rows: [], text: '[]' };
     const count = this.#local.run(...from(c).toUpsert(local, patch, opts)).count ?? 0;
     this.#nextTemp = next;
-    return { lines: [line], undo: { c, del: made.flat(), put: before.text }, temps, count, ran: true };
+    return { lines: [line], undo: { c, del: made.flat(), put: before.text }, ids: [...held, ...made.flat()], temps, count, ran: true };
   }
 
   /**
@@ -3464,12 +3472,12 @@ export class FennecSync {
     const lines = docs.map((d) => base.toInsert(d, each));
     const step = (del) => ({ c, del, put: '[]' });
     if (!key && docs.some((d) => d.id == null)) {
-      return { lines, undo: docs.map(() => step([])), temps: [], count: docs.length, absent: true };
+      return { lines, undo: docs.map(() => step([])), ids: [], temps: [], count: docs.length, absent: true };
     }
     const { local, made, temps, next } = this.#placed(c, key, docs, true);
     const count = this.#local.run(...from(c).toInsert(local, opts)).count ?? 0;
     this.#nextTemp = next;
-    return { lines, undo: made.map(step), temps, count, absent: true };
+    return { lines, undo: made.map(step), ids: made.flat(), temps, count, absent: true };
   }
 
   /**
@@ -3531,6 +3539,7 @@ export class FennecSync {
       key: `fennec-${newKey()}`,
       undo: JSON.stringify(undo),
       counts: countsOf(undo),
+      rows: applied.map((a) => [(a.undo[0] ?? a.undo).c, a.ids]),
       label: lines[0][0].slice(0, 500),
       count: applied.reduce((s, a) => s + a.count, 0),
       done: null,
@@ -3570,13 +3579,17 @@ export class FennecSync {
   /**
    * Puts back what writes did, the last first: each step's ids deleted,
    * its rows written back -- but for the ids the server sent since
-   * (`kept`, `#heard`), whose rows stay as the server sent them.
+   * (`kept`, `#heard`), whose rows stay as the server sent them. Answers the
+   * ids deleted.
    */
   #undo(steps) {
-    for (const s of steps.reverse()) {
+    const gone = [];
+    for (const s of [...steps].reverse()) {
       try {
         const kept = new Set(s.kept);
-        this.#deleteLocal(s.c, s.del.filter((id) => !kept.has(id)));
+        const ids = s.del.filter((id) => !kept.has(id));
+        gone.push(...ids);
+        this.#deleteLocal(s.c, ids);
         const exact = s.put.search(LONG) >= 0;
         const rows = (exact ? exactly(s.put) : JSON.parse(s.put)).filter((r) => !kept.has(r.id));
         this.#writeRows(this.#shapes.get(s.c) ?? { collection: s.c }, rows, exact);
@@ -3585,6 +3598,7 @@ export class FennecSync {
       }
     }
     this.#touch();
+    return gone;
   }
 
   /**
@@ -4193,17 +4207,18 @@ export class FennecSync {
     const at = this.#queue.indexOf(op);
     if (at < 0) return;
     this.#queue.splice(at, 1);
-    const wrote = op.counts.length ? this.#unwritten(op, body) : op.count;
+    const until = seq || NO_SEQ;
+    const wrote = this.#unwritten(op, until, body);
     this.#local.run('del _sync_queue where id = $1', [op.n]);
     for (const t of this.#temps) {
       if (t.op !== op.n) continue;
       t.op = 0;
-      t.until = seq || NO_SEQ;
+      t.until = until;
       this.#saveTemp(t);
     }
     // A stream already past it: the server's copy came, or the shape does
     // not hold the row.
-    for (const s of this.#shapes.values()) this.#dropPassed(s.collection, s.cursor);
+    for (const s of this.#shapes.values()) if (s.cursor >= until) this.#dropPassed(s.collection, s.cursor);
     this.#settled(op, { t: 'ans', key: op.key, status: 200, seq, body });
     if (wrote === null) op.done?.reject(new FennecError(body === undefined ? UNSAID : UNKEPT));
     else op.done?.resolve(wrote);
@@ -4214,8 +4229,14 @@ export class FennecSync {
    * lines together, is put back as a refused write's is, but where the server
    * sent a row since: a policy filters a row out of a write without a word,
    * and no change ever names one that never changed. The count says not which
-   * row; what the server did write comes with the stream. The steps a
-   * `#rebase` gave it go with them. The native core's rule (`unwritten`).
+   * row, so every row of the statement goes back: of one that wrote none, to
+   * how the statement found it; of one that wrote some, to what the stream
+   * last sent of it, since what the server did make of a row comes with the
+   * stream only where it shows something else than that -- a note ticked and
+   * unticked in one batch stood ticked for good. One an insert the server took
+   * made stays, its copy on the way. The steps a `#rebase` gave it go with
+   * them. The other rows it changed wait for their stream, until it is at
+   * `until` (`#owe`). The native core's rule (`Sync::unwritten`).
    *
    * Answers the rows the write reached: the server's count where that is the
    * lesser, and always of an insert `if absent`, null where it says none --
@@ -4224,7 +4245,13 @@ export class FennecSync {
    * taken back then, the stream bringing those the server holds, and the
    * write rejects, never answering that a lock another holds is taken.
    */
-  #unwritten(op, body) {
+  #unwritten(op, until, body) {
+    // Those the server sent none of since (`#heard`), else as the write knew them.
+    const rows = op.touched ?? op.rows ?? touchedIn(JSON.parse(op.undo));
+    if (!op.counts.length) {
+      this.#owe(op, until, rows);
+      return op.count;
+    }
     let said = null;
     try {
       said = JSON.parse(body);
@@ -4233,23 +4260,82 @@ export class FennecSync {
     }
     const each = said?.results ?? [said];
     let wrote = 0;
-    const fewer = op.counts.map(([here, first, last]) => {
+    // The rows each statement wrote, null where they are no fewer than here.
+    const took = op.counts.map(([here, first, last]) => {
       let there = 0;
       // NaN where a line does not say, no fewer than any count.
       for (let at = first; at <= last; at++) there += each[at]?.affected ?? NaN;
       wrote += there;
-      return here ? there < here : !there;
+      return there < here ? there : here || there ? null : 0;
     });
-    if (fewer.includes(true)) {
-      const over = JSON.parse(op.undo).filter((s) => (s.count ? fewer.shift() : !s.whole));
-      this.#undo(over);
-      this.#rebase({ undo: JSON.stringify(over) });
-      const gone = over.flatMap((s) => s.del);
-      this.#deleteLocal('_sync_temps', gone);
-      this.#temps = this.#temps.filter((t) => !gone.includes(t.temp));
-    }
+    if (took.every((n) => n === null)) this.#owe(op, until, rows);
+    else this.#short(op, until, took);
     if (op.counts.some(([here]) => !here)) return wrote >= 0 ? wrote : null;
     return wrote < op.count ? wrote : op.count;
+  }
+
+  /** `op`'s statements that wrote fewer rows put back, by the rows each `took` (`#unwritten`). */
+  #short(op, until, took) {
+    const own = JSON.parse(op.undo);
+    // The rows of the statements that wrote some, and of those that wrote none.
+    const [some, none, owed] = [new Map(), new Map(), new Map()];
+    for (const s of own) {
+      // Undefined where an undone write left the step (`#rebase`).
+      s.took = s.count ? took.shift() : s.whole ? null : undefined;
+      if (typeof s.took === 'number') for (const id of idsOf(s)) under(s.took ? some : none, s.c).add(id);
+    }
+    const steps = [...this.#before(some), ...own];
+    const run = (s, id) => some.get(s.c)?.has(id) || s.took === 0 || (s.took === undefined && none.get(s.c)?.has(id));
+    for (const [c, rows] of firstIn(steps)) {
+      for (const [id, { step, made }] of rows) {
+        // One a statement the server took made, which the stream never sent,
+        // stays as it is till it does.
+        if (made && step.took === null) some.get(c)?.delete(id);
+        if (!run(step, id)) under(owed, c).add(id);
+        else if (some.get(c)?.has(id)) this.#untold.get(c)?.delete(id);
+      }
+    }
+    const over = steps.map((s) => stepFor(s, (id) => run(s, id)));
+    const gone = this.#undo(over);
+    this.#rebase(over);
+    this.#owe(op, until, owed);
+    this.#deleteLocal('_sync_temps', gone);
+    this.#temps = this.#temps.filter((t) => !gone.includes(t.temp));
+  }
+
+  /**
+   * The `rows` of a landed write, by collection, its stream tells of by
+   * `until`, `undo` what puts them back: each held with the first write's over
+   * it. No temporary row of a `stored` one: 1.0.0-rc.1 took one away as the
+   * server's copy came and told no write waiting over it, so that its undo
+   * holds a row there is no more.
+   */
+  #owe({ undo, stored }, until, rows) {
+    for (const [c, ids] of rows) {
+      const told = under(this.#untold, c, Map);
+      for (const id of ids) {
+        if (stored && id >= TEMP_BASE) continue;
+        const was = told.get(id);
+        if (was?.at <= until) was.until = until;
+        else told.set(id, lineUp(told, { id, undo: was?.undo ?? undo, until, at: 0, next: null }));
+      }
+    }
+  }
+
+  /**
+   * The steps that put each of `rows`, a collection's by their ids, that is
+   * `#untold` yet back as its stream last sent it: statements' the server took,
+   * none a step the writes waiting hold too.
+   */
+  #before(rows) {
+    const by = new Map();
+    for (const [c, ids] of rows) {
+      for (const id of ids) {
+        const was = this.#untold.get(c)?.get(id);
+        if (was) under(under(by, was.undo, Map), c).add(id);
+      }
+    }
+    return [...by].flatMap(([undo, rows]) => JSON.parse(undo).map((s) => ({ ...stepFor(s, (id) => rows.get(s.c)?.has(id)), left: false, took: null })));
   }
 
   /**
@@ -4262,8 +4348,9 @@ export class FennecSync {
     const at = this.#queue.indexOf(op);
     if (at < 0) return;
     this.#queue.splice(at, 1);
-    this.#undo(JSON.parse(op.undo));
-    this.#rebase(op);
+    const steps = JSON.parse(op.undo);
+    this.#undo(steps);
+    this.#rebase(steps);
     this.#local.run('del _sync_queue where id = $1', [op.n]);
     const gone = this.#temps.filter((t) => t.op === op.n).map((t) => t.temp);
     this.#deleteLocal('_sync_temps', gone);
@@ -4286,11 +4373,28 @@ export class FennecSync {
   }
 
   /**
-   * The temporary rows of `collection` the server answered for at or before
-   * `cursor`: the server's copy is here by now, or the shape does not hold it.
+   * The rows of `collection` our writes the server answered at or before
+   * `cursor` left here, its stream there now. A temporary one goes: the
+   * server's copy is here by now, or the shape does not hold it. One the stream
+   * never named since shows what it last sent of it, and is put back to that:
+   * an update of all a shape holds reached as many rows there, one of them
+   * outside the shape. It counts as sent then, to a write waiting too.
    */
   #dropPassed(collection, cursor) {
     this.#dropTemps(collection, this.#temps.filter((t) => t.collection === collection && t.op === 0 && t.until <= cursor));
+    const told = this.#untold.get(collection);
+    const ids = [];
+    // To the first it has not passed: each looked at, 3 000 writes told of
+    // after the last of them had landed cost a sixth more.
+    for (let row; (row = told?.next)?.at <= cursor; ) {
+      told.next = row.next;
+      if (told.get(row.id) !== row) continue; // named since
+      if (row.until <= cursor) ids.push(row.id);
+      else lineUp(told, row); // written again since: passed with that write
+    }
+    if (!ids.length) return;
+    this.#undo(this.#before([[collection, ids]]));
+    this.#heard(collection, ids);
   }
 
   /**
@@ -4464,7 +4568,7 @@ export class FennecSync {
       this.#temps = this.#temps.filter((t) => !dropped.includes(t));
       // Every id but the temporary rows kept: a row an unanswered write
       // deleted is not held, so a seed lacking it names it too.
-      if (this.#queue.length) this.#heard(c, null, keep);
+      this.#heard(c, null, keep);
       if (!s.first) this.#local.run(PUT_SCHEMA, [s.row, c, s.text, false]);
       this.#local.run(PUT_SHAPE, [s.row, c, s.fingerprint, seq, true]);
       this.#local.run(PUT_HISTORY, [s.row, c, seedHistory(last) ?? '']);
@@ -4507,7 +4611,7 @@ export class FennecSync {
     this.#reconcile(s, puts);
     this.#deleteLocal(s.collection, msg.dels ?? []);
     await this.#putRows(s, msg.data ? exactly(msg.data) : puts, !!msg.data);
-    if (this.#queue.length) this.#heard(s.collection, [...puts.map((r) => r.id), ...(msg.dels ?? [])]);
+    this.#heard(s.collection, [...puts.map((r) => r.id), ...(msg.dels ?? [])]);
     const seq = msg.seq ?? s.cursor;
     this.#dropPassed(s.collection, seq);
     s.cursor = Math.max(seq, s.cursor);
@@ -4524,11 +4628,14 @@ export class FennecSync {
    * server's row the stream had brought. The native core's rule
    * (`Sync::heard`). Each write's ids are read once (`touched`), so a
    * change reaching none of them rewrites nothing; it runs once the rows
-   * are in, as the native core marks them in the change's own block.
+   * are in, as the native core marks them in the change's own block. A row
+   * a write the server took changed here waits for no word more (`#untold`).
    */
   #heard(c, ids, keep) {
+    const told = this.#untold.get(c);
+    for (const id of ids ?? told?.keys() ?? []) if (!keep?.has(id)) told?.delete(id);
     for (const op of this.#queue) {
-      op.touched ??= touchedBy(op.undo);
+      op.touched ??= touchedIn(JSON.parse(op.undo));
       const mine = op.touched.get(c);
       if (!mine) continue;
       const hit = ids ? ids.filter((id) => mine.delete(id)) : [...mine].filter((id) => !keep.has(id));
@@ -4548,28 +4655,29 @@ export class FennecSync {
   }
 
   /**
-   * A refused write's rows are put back as the server holds them, but the
-   * next waiting write over each of them read them as the refused one left
-   * them, which the server never held: refused in turn, it would write that
-   * back. So its undo gets a step of its own, run last, putting back each
-   * such row as it is now, or deleting it where it is gone. Only the next
-   * write over a row: the one after read that one's row, right if it lands.
-   * The native core's rule (`Sync::rebase`).
+   * The rows of a write undone, its steps that were run `undone`, are put back
+   * as the server holds them, but every write waiting over one of them read it
+   * as the undone one left it, which the server never held: refused in turn,
+   * it would write that back. So the undo of each gets a step of its own, run
+   * last, putting back each such row as it is now, or deleting it where it is
+   * gone. Told the next write alone, which then landed, the one after it
+   * brought a refused insert's row back for good. A row put back as an earlier
+   * undone write left it (`left`) went so to every write waiting then, and
+   * the ones since read it so. The native core's rule (`Sync::rebase`).
    */
-  #rebase(refused) {
-    const left = touchedBy(refused.undo);
+  #rebase(undone) {
+    if (!this.#queue.length) return;
+    const rows = [...firstIn(undone)].map(([c, by]) => [c, [...by].filter(([, { step }]) => !step.left).map(([id]) => id)]).filter(([, ids]) => ids.length);
+    if (!rows.length) return;
     for (const op of this.#queue) {
-      op.touched ??= touchedBy(op.undo);
+      op.touched ??= touchedIn(JSON.parse(op.undo));
       const steps = [];
-      for (const [c, ids] of left) {
-        const mine = op.touched.get(c);
-        if (!mine) continue;
-        const both = [...ids].filter((id) => mine.has(id));
+      for (const [c, ids] of rows) {
+        const both = ids.filter((id) => op.touched.get(c)?.has(id));
         if (!both.length) continue;
-        for (const id of both) ids.delete(id);
-        const { rows, text } = this.#held(...from(c).where('id', 'in', both).toFennecQL());
-        const here = new Set(rows.map((r) => r.id));
-        steps.push({ c, del: both.filter((id) => !here.has(id)), put: text });
+        const { rows: now, text } = this.#held(...from(c).where('id', 'in', both).toFennecQL());
+        const here = new Set(now.map((r) => r.id));
+        steps.push({ c, del: both.filter((id) => !here.has(id)), put: text, left: true });
       }
       if (!steps.length) continue;
       op.undo = JSON.stringify([...steps, ...JSON.parse(op.undo)]);
@@ -4798,6 +4906,7 @@ export class FennecSync {
       label: r.label,
       count: 0,
       done: null,
+      stored: true,
     }));
     this.#nextN = (this.#queue.at(-1)?.n ?? 0) + 1;
     this.#temps = (this.#local.run('get _sync_temps').rows ?? []).map((r) => ({
@@ -5505,21 +5614,51 @@ function why(status, body) {
 /** The ids a step of an undo would delete or write back. */
 const idsOf = (step) => [...step.del, ...JSON.parse(step.put).map((r) => r.id)];
 
-/** The ids each collection's steps of an undo would delete or write back, by collection. */
-function touchedBy(undo) {
+/** What `by` keeps under `c`, an empty `Of` where it kept nothing. */
+const under = (by, c, Of = Set) => by.get(c) ?? by.set(c, new Of()).get(c);
+
+/**
+ * The rows the steps of an undo would delete or write back, but the `kept`, by
+ * collection and id: the first `step` over each, which is run last, and
+ * whether it deletes the row, one it `made`.
+ */
+function firstIn(steps) {
   const by = new Map();
-  for (const s of JSON.parse(undo)) {
-    const kept = new Set(s.kept);
-    const ids = by.get(s.c) ?? new Set();
-    for (const id of idsOf(s)) if (!kept.has(id)) ids.add(id);
-    by.set(s.c, ids);
+  for (const step of steps) {
+    const kept = new Set(step.kept);
+    const rows = under(by, step.c, Map);
+    idsOf(step).forEach((id, i) => {
+      if (!kept.has(id) && !rows.has(id)) rows.set(id, { step, made: i < step.del.length });
+    });
   }
   return by;
 }
 
+/** The ids of `firstIn`, by collection. */
+const touchedIn = (steps) => new Map([...firstIn(steps)].map(([c, rows]) => [c, new Set(rows.keys())]));
+
+/** `s`, a step of an undo, for the rows `run` takes alone: the others it holds are `kept`, as those the server sent since are. */
+const stepFor = (s, run) => ({ ...s, kept: [...(s.kept ?? []), ...idsOf(s).filter((id) => !run(id))] });
+
 /** What another tab needs of a write to send it. */
 function wire(op) {
   return { path: op.path, body: op.body, key: op.key, label: op.label };
+}
+
+/**
+ * Puts `row` among its collection's `told` ones (`#untold`), from their `next`
+ * to their `last`, where its stream passes its `until`: behind them all, but
+ * one whose answer named no change and those of a server since back at an
+ * older change.
+ */
+function lineUp(told, row) {
+  row.at = row.until;
+  let to = told.next ? told.last : told;
+  if (to.at > row.at) for (to = told; to.next.at <= row.at; ) to = to.next;
+  row.next = to.next;
+  to.next = row;
+  if (!row.next) told.last = row;
+  return row;
 }
 
 /** The `count` of each step of an undo that keeps one (`#enqueue`). */

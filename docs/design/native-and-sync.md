@@ -514,24 +514,67 @@ another client changed or deleted meanwhile falls out the same way, its change
 on the way. So the undo of a `set`, a `del` and an upsert keeps what the answer
 is held to, `"count":[R,F,L]`: the rows it changed here, and the first and the
 last of the lines it went as, two where it names a row by its temporary id,
-their counts together. Where those lines say fewer, the step is run as a
-refused write's is, but for the ids the server sent since, in the block that
+their counts together. Where those lines say fewer, its rows go back as a
+refused write's do, but for the ids the server sent since, in the block that
 takes the write out of `_sync_queue`, and the writes behind it are told as
 behind a refusal (`unwritten`, `#unwritten`; `rebase` below). The count does
-not say which row, so every row of the statement goes back: what the server
-did write comes with its change, or came before the answer and is kept. As
-many or more changes nothing, since a shape holds a part of the server's rows:
-a `set` that reached as many others there is not seen. Nor does an answer that
-says no count, a note in a long one's place among them. An answer lost and the
-write sent again under its key brings the first answer, and the same is done,
-after a restart too, the undo being in the file.
+not say which row, so every row of the statement goes back. As many or more
+puts nothing back at the answer, since a shape holds a part of the server's
+rows, nor does an answer that says no count, a note in a long one's place among
+them. An answer lost and the write sent again under its key brings the first
+answer, and the same is done, after a restart too, the undo being in the file.
+
+A statement that wrote none leaves its rows as it found them. One that wrote
+some leaves them **as the stream last sent them**, since what the server did
+write of a row comes only where the row shows something else than that. A
+stream held to a token's rules knows what it sent (`Seen`): under a read rule
+that names fields it leaves out a row that shows what it last showed, and a
+row made and deleted between two of its looks it tells of never. A batch that
+ticked ann's note and then unticked every note she sees was one row short; put
+back to what its own first line had made of it, hers stood ticked for good,
+the server's unticked and named by no change. A row a batch made and a short
+delete of it took stood as long, or until the next change of its collection
+where its id was temporary. So such a row goes back through every step the
+write has over it, the first of them last, and where an earlier write of ours
+that landed had changed it, untold as yet, through that write's before them. A
+row an insert the server took made is left as it is, its copy on the way: gone
+at the answer, it blinked.
+
+**A row a landed write changed waits for its stream's word**, whatever the
+answer counted (`Untold`, `#untold`): it is held with the undo of the first
+write over it, whose reading of it is what the stream last sent, until a change
+names it or a seed lands (`heard`), or the stream passes the write's
+`Fennec-Seq` and has not named it (`drop_passed`, `#dropPassed`). It shows on
+the server what the stream last sent of it then, and is put back to that. This
+is what a count cannot say: a `set` of all a shape holds reached as many rows
+there, one of them outside the shape, and the row it had not reached stood
+changed until the next whole seed (10 of 1 500 seeds of one tab under a policy,
+15 of 1 500 natively; none now). It is kept in memory alone, no write of the
+file the dearer for it: a stream opened again names every row written since its
+cursor, or is seeded whole where it may leave one out. The rows are kept in the
+order the stream passes them, so that a change looks at the first: looked
+through whole, 3 000 writes told of after the last of them had landed cost the
+page a sixth more, and 4 000 made offline the native core nearly two thirds
+more an answer. That is the order they landed in, but for a write whose answer
+named no change, which no stream passes, and for a server back at an older
+change after a power loss, its numbers lower than those of the writes it lost:
+kept as they landed, one such row held back all of the writes behind it. A row
+is held once: written again before its stream passed it, it keeps its place,
+and moves on to its last write's as that place comes up (`pass_at`, `lineUp`),
+so that one written each second, which its stream has nothing to say of, adds
+nothing. A stream with nothing to send says nothing, though, not that it
+passed: such a row stands until the next change of its collection comes, as the
+temporary row of an insert the shape does not hold does. Of an undo the file
+kept no temporary row is held so (`Op::stored`): 1.0.0-rc.1 took one away as
+the server's copy came and told no write waiting over it, and a delete of one
+queued there and landed here brought it back for good.
 
 A document `if absent` is 0 rows: its own line says whether it was written.
 Any other insert is written whole or refused; its step says so (`whole`) and
 its answer is not read. A step that says neither changed nothing here, or is
-what an earlier write's undo left this one to put back (`rebase`), and is run
-with any step of the write that is: that step alone would leave the row as the
-undone write had it. An insert `if absent` passed over behind a refused
+what an undone write left this one to put back (`rebase`), and is run with any
+step of the write over the row that is: that step alone would leave the row as
+the undone write had it. An insert `if absent` passed over behind a refused
 delete of its id ran its own step alone, and the row the server holds was gone
 from the device for good.
 
@@ -585,12 +628,20 @@ waiting write would put back of it is marked then (`drop_temps`,
 server's copy stood in the row's place, wrote the temporary row back beside it,
 in the file with it, until the next whole seed. Two waiting
 writes over one row: the second read it as the first left it, which the
-server never held, so the first's refusal gives the next write over each
+server never held, so the first's refusal gives every write waiting over each
 of its rows a step of its own, run last, putting the row back as it is
-once the refusal is undone (`Sync::rebase`, `#rebase`) -- the next only,
-since the one after read that one's row, right if it lands. With no write
-waiting a change pays one test of an empty queue (`make sync-bench` has
-none waiting). With `rebase` it costs the native library 17 KB of code, the file
+once the refusal is undone (`Sync::rebase`, `#rebase`). It was the next
+write's alone, the one after having read that one's row, right if it lands;
+but that one had read it of the refused write, and the step went with it as it
+landed. An insert refused, an update of all counting as many rows as here and a
+delete of all a row short brought the refused insert's row back for good,
+restarts and all, and so did a refusal behind a refusal with a landed write
+between them. A row an undone write puts back by such a step (`"left":true`)
+was handed so to every write waiting then, and the ones made since read it so:
+it is handed on no further, or 1 000 edits of one row, each refused, wrote
+the queue again 1 000 times. With no write
+waiting, nor a row of one that landed untold, a change pays a look at two empty
+lists (`make sync-bench` has none). With `rebase` it costs the native library 17 KB of code, the file
 2 753 408 -> 2 786 448 bytes on aarch64-apple-darwin (two 16 KiB pages),
 and the browser module nothing: it has no sync. A one-row change
 costs 18.4 us against 7.1 for the same put alone, rows in changes of 100
@@ -1096,7 +1147,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 191 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 202 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the

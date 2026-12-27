@@ -2196,6 +2196,36 @@ test('a write stored before a reload is put back where the server wrote fewer ro
   }
 });
 
+// 1.0.0-rc.1 took a temporary row away as the server's copy came and told no
+// write waiting over it: the undo it stored with a delete of the row holds one
+// there is no more. Landed, its stream past it, it is not put back.
+test('a temporary row in an undo 1.0.0-rc.1 stored is not put back once its write lands', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  let db;
+  try {
+    let answer = () => new Response('{}', { status: 503 });
+    const page = () => open(s.url, { persist: 'rc1', fetch: (u, init) => (init?.method === 'POST' ? answer() : fetch(u, init)) });
+    db = await page();
+    await db.ready();
+    db.from('tasks').where('key', 'a').delete().catch(() => {});
+    const [{ id }] = db.local.rows('get _sync_queue');
+    const put = JSON.stringify([{ id: 2 ** 52, key: 'a', title: 'gone', status: 'open' }]);
+    db.local.run('set _sync_queue {undo: $1} where id = $2', [JSON.stringify([{ c: 'tasks', del: [], put }]), id]);
+    await db.stored();
+    db.close();
+    answer = () => new Response('{"affected":1}', { headers: { 'fennec-seq': '1' } });
+    db = await page();
+    await db.pushed();
+    assert.deepEqual((await db.from('tasks').rows()).map((r) => r.title), ['two']);
+  } finally {
+    db?.close();
+    s.close();
+    delete globalThis.indexedDB;
+    idb.records.clear();
+  }
+});
+
 // A replica sends each write under a key of its own and queues it: one
 // given a key was made again by a second call, and a wait held nothing.
 test('a replica refuses an idempotency key and a wait on every write, and an option it does not know', opts, async () => {
@@ -4688,7 +4718,7 @@ test("a write a policy filters away is put back at its answer, which the write's
   const dir = await mkdtemp(join(tmpdir(), 'fennec-sync-unwritten-'));
   const secret = 'web-tests-jwt-secret-of-32-bytes-or-more';
   const policy = join(dir, 'policy.txt');
-  await writeFile(policy, 'notes read\n' + ['insert', 'update', 'delete'].map((may) => `notes ${may} where owner = $jwt.sub\n`).join(''));
+  await writeFile(policy, 'notes read(key, owner, body)\n' + ['insert', 'update', 'delete'].map((may) => `notes ${may} where owner = $jwt.sub\n`).join(''));
   const s = await listening(bin, ['--http', '127.0.0.1:0', '--http-token', 'root', '--jwt-secret', secret, '--policy', policy], 'fennec-http');
   const locks = fakeLocks();
   const told = [];
@@ -4730,6 +4760,13 @@ test("a write a policy filters away is put back at its answer, which the write's
         assert.equal(await p, 0);
         assert.deepEqual(await mine.rows(), notes);
       }
+      // Hers there and back in one batch, with every other note: it shows what
+      // it last showed, so the stream of a rule naming fields says nothing of it.
+      await db.batch(async (t) => {
+        await t.from('notes').where('key', 'a').update({ body: 'ticked' });
+        await t.from('notes').where('id', '>', 0).update({ body: 'of ann' });
+      });
+      assert.deepEqual(await mine.rows(), notes);
       // Every note: hers alone is written, and comes with the stream.
       const p = db.from('notes').where('id', '>', 0).update({ body: 'new' });
       assert.deepEqual((await mine.rows()).map((r) => r.body), ['new', 'new', 'new'], 'shown at once');
