@@ -190,7 +190,15 @@ remaining ceiling cannot beat the worst kept score stop driving the frontier.
 Measured, with identical output: SciFact 179 -> 47 us, FiQA 1918 -> 311 us,
 Turkish WebFAQ 401 -> 82 us. `pruning_never_changes_the_answer` compares it
 against an exhaustive reference over 25 000 generated cases; scores accumulate
-in `f64` so the two orders of summation agree once rounded back to `f32`.
+in `f64` so the two orders of summation agree once rounded back to `f32`. So
+are the ceilings, each 2^-20 past what it is (`ROUNDED`): a share and its
+ceiling are rounded apart, and under `@text(k1=0)`, where every document that
+holds a word reaches the word's ceiling, the walk of 1.0.0-rc.1 was over before
+the best row, `limit 1` answering the first of twelve for the fifth; with `b=0`
+the sum of ten thousand ceilings, in `f32`, fell short by more than one of them.
+At the default's `k1` and `b` 122 000 drawn questions showed neither. The drawn
+cases take both at their ends, and a `match` of 1 to 40 words costs what it did
+to 0.1% of its instructions.
 Where a budget holds its statement the walk is charged the postings it
 reads, not its lists' lengths
 ([quotas.md](quotas.md#a-match-is-charged-what-it-reads)): the loop is made

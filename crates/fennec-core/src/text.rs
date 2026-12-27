@@ -1144,7 +1144,8 @@ impl TextIndex {
         let weight = times * idf(n, df);
         // The most this term can ever add to a document: its largest `tf`,
         // against the most generous length normalisation there is (`dl` ->
-        // 0). An over-estimate is what makes it safe.
+        // 0). An over-estimate is what makes it safe, but for its rounding
+        // ([`ROUNDED`]).
         let tf = list.max_tf as f32;
         Some(Cursor {
             at: 0,
@@ -1702,8 +1703,12 @@ impl TextIndex {
         let mut cursors = by_ceiling(&cursors);
         let mut reach: Vec<f32> = Vec::with_capacity(cursors.len() + 1);
         reach.push(0.0);
+        // In `f64`: added up in `f32` ten thousand terms' came out more than a
+        // term too low.
+        let mut most = 0.0f64;
         for c in &cursors {
-            reach.push(reach[reach.len() - 1] + c.ceiling);
+            most += c.ceiling as f64 * ROUNDED;
+            reach.push(most as f32);
         }
 
         let mut heap: BinaryHeap<ByScore> = BinaryHeap::with_capacity(k + 1);
@@ -1984,6 +1989,13 @@ fn idf(n: usize, df: usize) -> f32 {
     let (n, df) = (n as f32, df as f32);
     crate::num::ln(1.0 + (n - df + 0.5) / (df + 0.5))
 }
+
+/// What a walk takes a term's ceiling times: a share and its ceiling are each
+/// rounded in four steps, up or down, and in a fifth where a variant is scaled, by
+/// a 2^24th at the most. Under `@text(k1=0)`, where every document that holds a
+/// term reaches its ceiling, a `match` answered a row whose share was rounded down
+/// for the best one.
+const ROUNDED: f64 = 1.0 + 1.0 / (1u32 << 20) as f64;
 
 /// How many of `docs` are in `within`, both ascending: the shorter walked,
 /// each looked for in the longer from where the last was found -- `|short|
@@ -2748,13 +2760,15 @@ mod tests {
     ///
     /// The vocabulary is deliberately skewed: a few terms in almost every
     /// document (which is what makes pruning worth doing) and a long tail of
-    /// rare ones (which is what it must not lose).
+    /// rare ones (which is what it must not lose). Half the indexes are the
+    /// default's, the others at an end of what `k1` and `b` may be, where a
+    /// document reaches the most a term may add.
     #[test]
     fn pruning_never_changes_the_answer() {
         for seed in 1..=250u64 {
             let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             let vocab: Vec<String> = (0..60).map(|i| format!("t{i}")).collect();
-            let mut ix = TextIndex::new(spec());
+            let mut ix = TextIndex::new(at_an_end(seed));
             let n_docs = 40 + rng.upto(160);
             for id in 1..=n_docs as u64 {
                 let len = 3 + rng.upto(25);
@@ -2804,6 +2818,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The default's `k1` and `b` for an odd seed, for another an end of what
+    /// they may be.
+    fn at_an_end(seed: u64) -> TextIndexSpec {
+        let (k1_pct, b_pct) = match seed % 8 {
+            0 => (0, 40),
+            2 => (90, 0),
+            4 => (10_000, 100),
+            6 => (10_000, 0),
+            _ => (90, 40),
+        };
+        TextIndexSpec {
+            k1_pct,
+            b_pct,
+            ..spec()
+        }
+    }
+
+    /// What a term adds to a document is rounded, and so is the most it may
+    /// add: that was below what it did add where `k1` is 0, and the walk was
+    /// over before the best row.
+    #[test]
+    fn a_share_rounded_up_is_no_reason_to_stop() {
+        let mut ix = TextIndex::new(TextIndexSpec {
+            k1_pct: 0,
+            ..spec()
+        });
+        for (id, n) in (1..).zip([8, 4, 11, 7, 3, 10, 6, 2, 9, 5, 1, 8]) {
+            let pie = if id % 3 == 0 { "pie" } else { "" };
+            ix.insert(id, &format!("{}{pie}", "apple ".repeat(n)));
+        }
+        (13..=17).for_each(|id| ix.insert(id, "pear"));
+        for k in 1..=12 {
+            let want = ix.search_unpruned("apple", k, |_| true);
+            assert_eq!(ix.search("apple", k, |_| true), want, "{k}");
+        }
+        assert_eq!(ids(&ix.search("apple", 3, |_| true)), [5, 7, 1]);
+    }
+
+    /// Nor is a sum of ten thousand such bounds, each step of which was rounded
+    /// down in `f32`: it fell short of a document that holds them all by more
+    /// than a term, and the document was never looked at.
+    #[test]
+    fn a_document_of_every_word_of_a_long_query_is_found() {
+        let words = |n: usize| (0..n).map(|i| format!("w{i} ")).collect::<String>();
+        let mut ix = TextIndex::new(TextIndexSpec { b_pct: 0, ..spec() });
+        ix.insert(1, &words(9_999));
+        ix.insert(2, &words(10_000));
+        (3..=22).for_each(|id| ix.insert(id, "another"));
+        let want = ix.search_unpruned(&words(10_000), 1, |_| true);
+        assert_eq!(ix.search(&words(10_000), 1, |_| true), want);
+        assert_eq!(ids(&want), [2]);
     }
 
     /// A budget of `rows` that leaves nothing uncharged, and what it was
@@ -3766,7 +3833,7 @@ mod tests {
             let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             let n = 30 + rng.upto(120);
             let vocab = near_words(&mut rng, n);
-            let mut ix = TextIndex::new(spec());
+            let mut ix = TextIndex::new(at_an_end(seed));
             for id in 1..=(40 + rng.upto(160)) as u64 {
                 let len = 3 + rng.upto(25);
                 let words: Vec<&str> = (0..len)
