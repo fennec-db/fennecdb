@@ -106,6 +106,82 @@ fn having_keeps_the_groups_it_holds_for_and_count_counts_them() {
     );
 }
 
+/// A key worked out of the rows, written out again in a `having`, is that key,
+/// whatever the list calls it: read by its names, where a column has the name of
+/// the field in it, `having n / 10 > 5` asked the column, divided once more. What
+/// is not written as a key is goes by the names, as it did.
+#[test]
+fn a_having_reads_a_key_it_writes_again() {
+    let mut db = Database::new();
+    run(&mut db, "create collection t (n int, q int, s text nocase)");
+    run(
+        &mut db,
+        "put t [{n: 10, q: 1, s: 'a'}, {n: 60, q: 2, s: 'b'}, {n: 65, q: 3, s: 'B'}, {n: 900, q: 70, s: 'c'}]",
+    );
+    let first = |sql: &str| -> Vec<Value> {
+        let mut out: Vec<Value> = rows(&db, sql).into_iter().map(|r| r[0].clone()).collect();
+        out.sort_by(|a, b| a.cmp_value(b));
+        out
+    };
+    let ints = |of: &[i64]| of.iter().map(|&n| Value::Int(n)).collect::<Vec<_>>();
+    // Each as PostgreSQL answers it, but for what the last five name, which it
+    // refuses.
+    for (sql, want) in [
+        ("select n / 10 as n, count(*) as c from t group by 1 having n / 10 > 5", ints(&[6, 90])),
+        ("select n / 10 as m, count(*) as c from t group by 1 having n / 10 > 5", ints(&[6, 90])),
+        ("get t select n / 10 as n, count(*) as c group n having n / 10 > 5", ints(&[6, 90])),
+        ("select -n as n, count(*) as c from t group by 1 having -n < -50", ints(&[-900, -65, -60])),
+        ("select max(q) as n, count(*) as c from t group by n / 10 having n / 10 > 5", ints(&[3, 70])),
+        ("select n / 10 as n, count(*) as c from t group by 1 having n / 10 > 5 and n / 10 < 50", ints(&[6])),
+        ("select n / 10 as n, count(*) as c from t group by 1 having coalesce(n / 10, 0) in (1, 6)", ints(&[1, 6])),
+        ("select n / 10 as n, count(*) as c from t group by 1 having count(*) = n / 10 - 4", ints(&[6])),
+        ("select z.n / 10 as m, count(*) as c from t z group by 1 having z.n / 10 > 5", ints(&[6, 90])),
+        ("select max(q) as q, lower(s) as s from t group by 2 having lower(s) = 'b'", ints(&[3])),
+        ("select n / 10 as n, sum(n) as t from t group by 1 having sum(n / 10) > 10", ints(&[6, 90])),
+        // The column, by its name.
+        ("select n / 10 as n, count(*) as c from t group by 1 having n > 5", ints(&[6, 90])),
+        ("select n / 10 as n, count(*) as c from t group by 1 having n / 10.0 > 5", ints(&[90])),
+        ("select n / 10 as n, count(*) as c from t group by 1 having n / 9 > 5", ints(&[90])),
+        ("select n / 10 as n, count(*) as c from t group by 1 having n + 1 > 60", ints(&[90])),
+        ("select max(q) as q, count(*) as c from t group by s having q > 2", ints(&[3, 70])),
+    ] {
+        assert_eq!(first(sql), want, "{sql}");
+    }
+    assert_eq!(
+        rows(
+            &db,
+            "get t select n / 10 as n, count(*) group n having n / 10 > 5 count"
+        ),
+        [ints(&[2])]
+    );
+    // A level's, over each parent's children.
+    run(&mut db, "create collection u (t_id int @hash, v int)");
+    run(
+        &mut db,
+        "put u [{t_id: 1, v: 7}, {t_id: 1, v: 30}, {t_id: 2, v: 90}]",
+    );
+    let stmt = fennec_ql::parse_one(
+        "get t select id where id < 3 lookup u on t_id \
+         select v / 10 as v, count(*) as c group v having v / 10 > 2",
+    )
+    .unwrap();
+    let Ok(Response::Rows(rs)) = db.query(&stmt, &[]) else {
+        panic!("rows");
+    };
+    let levels = format!("{:?}", rs.nested);
+    assert!(
+        levels.contains("Int(3)") && levels.contains("Int(9)"),
+        "{levels}"
+    );
+    assert!(!levels.contains("Int(0)"), "{levels}");
+    // One not written as a key is told what it was told.
+    let e = err(
+        &db,
+        "select n / 10 as m, count(*) as c from t group by 1 having n / 9 > 5",
+    );
+    assert!(e.contains("neither aggregated nor grouped by"), "{e}");
+}
+
 #[test]
 fn what_having_refuses() {
     let db = funnel();

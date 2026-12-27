@@ -355,6 +355,42 @@ impl Expr {
         }
     }
 
+    /// Its tree as bytes, the same of two that are written alike: each node's
+    /// kind and name, then what it holds. An inner `get` is like no other.
+    fn write_out(&self, out: &mut Vec<u8>) {
+        let (kind, name) = match self {
+            Expr::Field(n) => (0, n.as_str()),
+            Expr::Call(n, _) => (1, n.as_str()),
+            Expr::Lit(_) => (2, ""),
+            Expr::Param(_) => (3, ""),
+            Expr::InParam(..) => (4, ""),
+            Expr::InSelect(..) => (5, ""),
+            Expr::And(..) => (6, ""),
+            Expr::Or(..) => (7, ""),
+            Expr::Not(_) => (8, ""),
+            Expr::IsNull(_) => (9, ""),
+            Expr::Like(..) => (10, ""),
+            Expr::Has(..) => (11, ""),
+            Expr::In(..) => (12, ""),
+            Expr::By(..) => (13, ""),
+            Expr::Cmp(op, ..) => (16 + *op as u8, ""),
+            Expr::Arith(op, ..) => (32 + *op as u8, ""),
+        };
+        out.push(kind);
+        out.extend_from_slice(name.as_bytes());
+        // No text holds this byte.
+        out.push(0xFF);
+        let mut place = |i: usize| out.extend_from_slice(&(i as u64).to_le_bytes());
+        match self {
+            Expr::Param(i) | Expr::InParam(_, i) => place(*i),
+            Expr::InSelect(_, s) => place(std::ptr::from_ref::<Select>(s) as usize),
+            Expr::Lit(v) => crate::codec::encode_value(out, v),
+            _ => {}
+        }
+        self.each_child(&mut |c| c.write_out(out));
+        out.push(0xFF);
+    }
+
     /// Changes it in place, outermost first: `f` puts what it answers for
     /// in its place and says so, and the rest is walked into. How a select
     /// list's items are bound once a query, over a copy: rebuilding the
@@ -4920,6 +4956,43 @@ fn key(list: &[&Expr], e: &Expr) -> Option<usize> {
     list.iter().position(|k| is_key(k, e))
 }
 
+/// A group's keys that are worked out of its rows, `n / 10`, by how they are
+/// written: a `having` that writes one again reads that key, as SQL does. Read by
+/// its names alone, `select n / 10 as n, count(*) .. group by 1 having n / 10 > 5`
+/// asked the list's column, divided once more, without a word, in 0.2.0 and
+/// 1.0.0-rc.1. Of the list's items one written again is refused still
+/// ([`is_key`]).
+///
+/// The groups' own map, a hash index's (`engine::aggregate::Groups`): one of
+/// another type is 1 KB of the browser module.
+#[derive(Default)]
+pub(crate) struct Again(crate::maps::Map<Vec<u8>, crate::engine::Bucket>);
+
+impl Again {
+    pub fn of(keys: &[&Expr]) -> Again {
+        let mut out = Again::default();
+        for (i, k) in keys.iter().enumerate() {
+            if !matches!(k, Expr::Field(_)) {
+                let mut bytes = Vec::new();
+                k.write_out(&mut bytes);
+                let first = crate::engine::Bucket::one(i as DocId);
+                out.0.entry(bytes).or_insert(first);
+            }
+        }
+        out
+    }
+
+    /// Which key `e` is, written again.
+    pub fn key(&self, e: &Expr) -> Option<usize> {
+        if self.0.is_empty() || matches!(e, Expr::Field(_) | Expr::Lit(_) | Expr::Param(_)) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        e.write_out(&mut bytes);
+        self.0.get(&bytes)?.first().map(|i| i as usize)
+    }
+}
+
 #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 #[inline(never)]
 fn many_keys<'a>(list: &[&'a Expr]) -> ManyKeys<'a> {
@@ -5025,6 +5098,7 @@ fn check_folds(
         ));
     }
     let mut known = group_keys(list, group);
+    let none = Again::default();
     for k in &known {
         if k.has_aggregate() {
             return Err(Error::Query(
@@ -5035,7 +5109,7 @@ fn check_folds(
     let keys = &keyed(&known);
     let mut met = Met::default();
     for (i, c) in list.iter().enumerate() {
-        grouped(&c.expr, keys, if numbered { i + 1 } else { 0 })?;
+        grouped(&c.expr, keys, &none, if numbered { i + 1 } else { 0 })?;
         if met.again(list, i, |d| &d.name) {
             return Err(Error::Query(format!(
                 "`{}` names two columns of the list: name one with `as`",
@@ -5043,12 +5117,14 @@ fn check_folds(
             )));
         }
     }
-    // `having` reads what a column may, and the columns by their names.
+    // `having` reads what a column may, a key written again and the columns by
+    // their names.
     if let Some(h) = having {
+        let again = Again::of(&known);
         let names: Vec<Expr> = list.iter().map(|c| Expr::Field(c.name.clone())).collect();
         known.extend(&names);
         let keys = &keyed(&known);
-        grouped(h, keys, 0)?;
+        grouped(h, keys, &again, 0)?;
     }
     Ok(())
 }
@@ -5056,12 +5132,13 @@ fn check_folds(
 /// Refuses what an item of an aggregating list cannot answer: a field read
 /// outside an aggregate that is no group key -- which value of the group's
 /// rows would it be? -- an aggregate inside another, `distinct` anywhere
-/// but in `count`, and an aggregate given the wrong arguments. `item`: the
-/// item's place in the list from 1, 0 where no key names it so, or [`INSIDE`]
-/// an aggregate's arguments, where the rows' fields are what it reads.
-fn grouped(e: &Expr, keys: &Keys, item: usize) -> Result<()> {
+/// but in `count`, and an aggregate given the wrong arguments. `again`: the
+/// keys a `having` may write again. `item`: the item's place in the list from
+/// 1, 0 where no key names it so, or [`INSIDE`] an aggregate's arguments, where
+/// the rows' fields are what it reads.
+fn grouped(e: &Expr, keys: &Keys, again: &Again, item: usize) -> Result<()> {
     let inside = item == INSIDE;
-    if !inside && key_of(keys, e).is_some() {
+    if !inside && (key_of(keys, e).is_some() || again.key(e).is_some()) {
         return Ok(());
     }
     let Expr::Call(name, args) = e else {
@@ -5080,7 +5157,7 @@ fn grouped(e: &Expr, keys: &Keys, item: usize) -> Result<()> {
         let mut r = Ok(());
         e.each_child(&mut |c| {
             if r.is_ok() {
-                r = grouped(c, keys, item);
+                r = grouped(c, keys, again, item);
             }
         });
         return r;
@@ -5091,7 +5168,7 @@ fn grouped(e: &Expr, keys: &Keys, item: usize) -> Result<()> {
             "an aggregate inside another has no rows to fold: they are the outer one's"
         }
         ("count", [Expr::Call(d, x)]) if d == "distinct" && x.len() == 1 => {
-            return grouped(&x[0], keys, INSIDE);
+            return grouped(&x[0], keys, again, INSIDE);
         }
         ("count", []) => return Ok(()),
         ("count", [_, _, ..]) => {
@@ -5139,7 +5216,7 @@ fn grouped(e: &Expr, keys: &Keys, item: usize) -> Result<()> {
         None => item,
     };
     for a in args {
-        grouped(a, keys, item)?;
+        grouped(a, keys, again, item)?;
     }
     Ok(())
 }

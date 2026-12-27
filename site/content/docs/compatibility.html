@@ -233,6 +233,12 @@ as a break:</p>
     field listed beside it leaves the field its value, <code>select t.n + 1 as
     n, t.n as was, u.v from t join u on u.t_id = t.id</code>, where both were
     the sum.</li>
+  <li><b>A key written out again in a <code>having</code> is the key.</b>
+    <code>select price / 100 as price, count(*) from lines group by 1 having
+    price / 100 &gt; 5</code> asked the list's column, divided once more, where
+    a column has the name of a field the key reads. It asks the key, as SQL
+    does; a name by itself is the column still
+    (<a href="fennecql-aggregates.html#group-keys">Aggregates</a>).</li>
   <li><b>A <code>nocase</code> field folds wherever it is compared</b>, and a
     collated one compares in its collation. v0.2.0 did so in a
     <code>where</code> and went by the bytes in a select list, an aggregate

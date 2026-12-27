@@ -1012,8 +1012,9 @@ impl<'q> Folding<'q> {
             });
             texts.push(by);
         }
-        // `having` as a column is worked out, over the keys, the folds and
-        // the parameters -- and the list's columns after them, by name.
+        // `having` as a column is worked out, over the keys, one written again
+        // among them ([`Again`]), the folds and the parameters -- and the
+        // list's columns after them, by name.
         let given = params.len();
         let having = match having {
             None => None,
@@ -1021,8 +1022,9 @@ impl<'q> Folding<'q> {
                 let mut h = h.clone();
                 // Looked up whatever `having` names: it is one expression.
                 let columns = Named::new(list, list.len());
+                let again = Again::of(&keys);
                 h.rewrite(&mut |x| {
-                    *x = if let Some(j) = key_of(known, x) {
+                    *x = if let Some(j) = key_of(known, x).or_else(|| again.key(x)) {
                         Expr::Param(j)
                     } else if x.aggregate_name().is_some() {
                         turn += 1;

@@ -334,6 +334,17 @@ row where every visitor's row left the node: 968 ms of Kestrel's month at
 ten million events. The browser module grew 9.1 KB, 2.9 KB brotli, the
 estimator, the sketch's bytes and `having`'s rewrite most of it.
 
+A key worked out of the rows and written out again in a `having` is that key
+(`query::Again`, by its tree as bytes). A list's item is told to be a key by
+being the very expression the key names (`is_key`), and a `having` can only
+write it again: read by its names, `select n / 10 as n, count(*) .. group by 1
+having n / 10 > 5` asked the column `n`, divided once more, and answered fewer
+groups than PostgreSQL with no word of it, up to 1.0.0-rc.1 -- `price / 100 as
+price` in anyone's report. The bytes and not `==`, which compares whole inner
+`get`s and is 1.5 KB of the module, and looked up, so 10 000 keys under as many
+conditions stay one walk. An item written again is refused still, with what to
+write.
+
 ## Time zones
 
 **`bucket(at, 1d, 'Europe/Berlin')` reads a zone's clock** (`tz.rs`). A
