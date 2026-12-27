@@ -5261,7 +5261,7 @@ export class FennecSync {
     if (this.#closed || this.#leader) return;
     const c = [...this.#shapes.values()].filter((s) => s.made && (!s.seeded || s.fresh)).map((s) => s.collection);
     if (!c.length) return;
-    this.#chan?.postMessage({ t: 'hello', c });
+    this.#chan?.postMessage({ t: 'hello', c, at: Date.now() });
     this.#asks = setTimeout(() => this.#hello(), 400);
     this.#asks.unref?.();
   }
@@ -5463,9 +5463,16 @@ export class FennecSync {
         // one moment; then the parts of a seed it is being sent, which the
         // new tab takes the rest of as they come. Of the shapes it names,
         // where it does: a tab of an earlier release gets them all.
+        const named = [...this.#shapes.values()].filter((s) => !msg.c || msg.c.includes(s.collection));
+        // Asked before a shape's rows were last handed out, to every tab: they
+        // are on their way. Each answered of the asks that came while the queue
+        // was undone for the first, 1 000 writes of 200 rows stood this tab
+        // still for 16 s. Not by a clock set back since.
+        const told = (s) => msg.at < s.handed && s.handed <= Date.now();
+        if (named.length && named.every(told)) return;
+        const mine = named.filter((s) => s.seeded && !told(s));
         const send = () => {
-          for (const s of this.#shapes.values()) {
-            if (!s.seeded || (msg.c && !msg.c.includes(s.collection))) continue;
+          for (const s of mine) {
             const get = `get ${s.collection} where id > $1 and id < $2 limit $3`;
             for (let part = 0, after = -1; ; part++) {
               const { rows, text } = this.#held(get, [after, TEMP_BASE, HELLO_ROWS]);
@@ -5479,7 +5486,8 @@ export class FennecSync {
             for (const data of s.parts?.texts ?? []) this.#chan.postMessage({ t: 'seed', c: s.collection, data });
           }
         };
-        this.#asSent(send);
+        if (mine.length) this.#asSent(send);
+        for (const s of mine) s.handed = Date.now();
         this.#chan.postMessage({ t: 'leader' });
       }
       return;
@@ -5806,6 +5814,8 @@ function normalizeShape(spec, url) {
     parts: null,
     // The last message of its leader's taken in, or on its turn (`#onRelay`).
     relayed: Promise.resolve(),
+    // When this tab, leading, last handed its rows to those that asked.
+    handed: 0,
     // A landing of parts the page ended half way, found as it opened (`start`).
     cut: false,
   };

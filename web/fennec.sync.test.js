@@ -1584,6 +1584,105 @@ test("a tab opened while a write waits is handed the rows as the server sent the
   }
 });
 
+// A tab that opens asks every 400 ms until it has rows, and its asks wait while
+// the leader undoes its queue for the first of them: each answered, 4 000 writes
+// waiting held the leading tab for half a minute.
+test('a leader undoes its waiting writes once for the asks a tab that opens made meanwhile', opts, async () => {
+  const s = await server();
+  await s.run('create collection notes (key text @unique, body text)');
+  await s.run('put notes [{key: "a", body: "one"}, {key: "b", body: "two"}]');
+  const locks = fakeLocks();
+  const [Channel, wait, clear, now] = [globalThis.BroadcastChannel, globalThis.setTimeout, globalThis.clearTimeout, Date.now];
+  // The asks a tab makes while the leader is busy, handed over as it is `free`,
+  // and those the leader heard.
+  let busy = false;
+  let asks = [];
+  let heard = 0;
+  let led = false;
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage(m) {
+      if (busy && m.t === 'hello') asks.push(() => super.postMessage(m));
+      else super.postMessage(m);
+    }
+    set onmessage(f) {
+      const leads = !led;
+      led = true;
+      super.onmessage = (e) => {
+        f(e);
+        if (leads && e.data.t === 'hello') heard++;
+      };
+    }
+  };
+  // Its hello again, due as it is asked to.
+  const again = new Set();
+  globalThis.setTimeout = (f, ms, ...args) => {
+    if (ms !== 400) return wait(f, ms, ...args);
+    const t = { f, unref() {} };
+    again.add(t);
+    return t;
+  };
+  globalThis.clearTimeout = (t) => again.delete(t) || clear(t);
+  const free = async () => {
+    // Later than the last of them, as the rows are handed out.
+    const at = now();
+    await until(() => now() > at, 'a millisecond');
+    const all = asks;
+    asks = [];
+    heard = 0;
+    for (const ask of all) ask();
+    await until(() => heard === all.length, 'the leader heard them');
+    return all.length;
+  };
+  const tabs = [];
+  const shapes = [{ collection: 'notes', key: 'key' }, { collection: 'tasks', key: 'key' }];
+  const tab = async (more) => {
+    tabs.push(await open(s.url, { leader: 'auto', locks, shapes, fetch: (u, init) => (init?.method === 'POST' || (more && String(u).includes('/tasks/changes')) ? new Promise(() => {}) : fetch(u, init)) }));
+    return tabs.at(-1);
+  };
+  const rows = (db) => db.local.rows('get notes order key').map((r) => r.body);
+  try {
+    // The leader waits for the rows of `tasks`: they are asked for again and again.
+    const leads = await tab(true);
+    await until(() => leads.status()[0].seeded, 'the rows of `notes`');
+    for (const body of ['x', 'y']) leads.from('notes').where('id', '>', 0).update({ body }).catch(() => {});
+    let undone = 0;
+    const run = leads.local.run;
+    leads.local.run = function (q, ...more) {
+      // The first of the two is undone the last.
+      if (q === 'put notes $1' && more[0][0].some((r) => r.body === 'one')) undone++;
+      return run.call(this, q, ...more);
+    };
+    for (const clock of [0, 0, -3_600_000]) {
+      undone = 0;
+      busy = true;
+      Date.now = () => now() + clock;
+      const db = await tab();
+      await until(() => asks.length, 'it asks');
+      for (let i = 0; i < 3; i++) {
+        for (const t of [...again]) if (again.delete(t)) t.f();
+      }
+      busy = false;
+      assert.ok((await free()) >= 4, 'asked again and again');
+      await until(() => db.status()[0].seeded, 'its rows');
+      assert.deepEqual(rows(db), ['one', 'two']);
+      // An hour back, the clock says nothing of the asks, and each is answered.
+      if (!clock) assert.equal(undone, 1);
+      // For a shape the leader has no rows of, nothing is undone.
+      undone = 0;
+      heard = 0;
+      for (const t of [...again]) if (again.delete(t)) t.f();
+      await until(() => heard, 'it asks for the other shape');
+      assert.equal(undone, 0);
+    }
+    assert.deepEqual(rows(leads), ['y', 'y']);
+  } finally {
+    Object.assign(globalThis, { BroadcastChannel: Channel, setTimeout: wait, clearTimeout: clear });
+    Date.now = now;
+    for (const db of tabs) db.close();
+    s.close();
+  }
+});
+
 // The first of two changes of one row waits for its collation's data: taken in
 // again after the second, it left the tab that follows with the older row for
 // good, the leader's right. Come while the tab's first rows waited for them, a

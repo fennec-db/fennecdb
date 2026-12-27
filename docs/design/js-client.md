@@ -2563,7 +2563,13 @@ replica, the rows read in it, and the block let go. Handed as they stood, a
 delete the server then refused or filtered away was gone from the new tab for
 good, since the write, and so what puts it back, is the leader's alone; and as
 every tab hears the answer to a hello, a third tab opening made a second one
-wrong that had been right.
+wrong that had been right. A tab asks every 400 ms until it has rows, and a
+leader busy undoing a long queue for the first ask finds the next ones waiting:
+each answered in turn, 1 000 writes of 200 rows stood the leading tab still for
+16 s and more. An ask says when it was made, and one from before the shapes it
+names were last handed out is passed over (`handed`), those rows being on their
+way to every tab: the queue is undone once, 2 to 5 s there. By a clock set back
+since no ask is passed over.
 
 **A change is taken in in one task**, its marks and its rows (`#applyChange`):
 the rows' statements were awaited one by one and marked as the server's after,
