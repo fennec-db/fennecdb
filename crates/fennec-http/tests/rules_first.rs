@@ -674,7 +674,7 @@ fn an_inner_get_in_no_filter_is_held_to_the_rules() {
         "select msg, count(*) as c from board group by msg having max(msg) in INNER",
         "get notes select body lookup board on id = board \
          select msg, count(*) as c group msg having msg in INNER",
-        "get board where msg in (get board select msg in INNER as c)",
+        "get board where msg in (get board select case when msg in INNER then msg end as c)",
         "set notes {body: case when body in INNER then 'x' else body end} where n = 1",
         "put notes {body: 'x', email: 'alice@x'} if absent \
          else set {body: case when body in INNER then 'y' else body end}",
