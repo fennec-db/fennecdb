@@ -158,8 +158,11 @@ aggregates, whose texts compare as the field they were picked from),
 `set`'s values (`Calc::Bound`), the change ring's filter, a binding's
 condition (`Woken::conditions`) and its body (`bound::body_said`, made once a
 statement that wakes it, as its first row runs), a scoped token's rules over
-a written row and an importer's `--where` (`Expr::ordered`, over rows read by
-name). A field a row reads by its name is left as it is.
+a written row and an importer's `--where` (`Expr::ordered`). A row a
+collection stores is asked for no order: the copy its filter or the change
+ring makes says each field's (`Expr::ordered_whole`). The others, a `set`'s
+row, a condition's, a rule's and an import's, answer for a field standing
+alone on a side by its name, and nothing is copied where each does.
 
 What a body is handed has its field's order beside a constant and beside
 another value handed over, and none beside a value made of a field of the rows
@@ -190,6 +193,16 @@ evaluated arms and a register more for them; 1.2% for a `coalesce`, whose call
 left `eval` for a second caller; 0.4% for an aggregate's `filter`, each
 comparison asking both its sides -- so what reads a said order stands out of
 line, and a comparison asks a side that can have one.
+
+A comparison of two of its texts, `s = name`, took 0.6% more while a stored
+row was asked for both sides' orders, each looked up by its name at every
+row, where the build before asked for one; it is asked for neither, and the
+comparison takes 6% less than in the build before (counted over an allocator
+whose own cost does not move, which is 2% of an aggregate either way). Said
+in the row instead, as its type or as a field of it, that its collection has
+none, the filter's test took 0.7% more for an int beside a constant, which
+asks nothing.
+
 `tests/nocase.rs` holds a thousand statements -- twelve comparisons of eight
 texts worked out of a `nocase` field in ten places, and thirteen forms over
 the texts themselves -- to the same statements over the folds in a plain
