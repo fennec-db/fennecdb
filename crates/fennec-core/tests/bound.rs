@@ -344,10 +344,6 @@ fn a_bound_set_no_row_could_take_is_refused_at_the_first_row_it_would_write() {
             "{n: new.status}",
             Error::Type("field `n`: expected int, found text".into()),
         ),
-        (
-            "{n: nofn(1)}",
-            Error::Query("unknown function `nofn`".into()),
-        ),
         ("{n: 1 / 0}", Error::Query("division by zero".into())),
     ] {
         for rows in [
@@ -384,6 +380,18 @@ fn a_bound_set_no_row_could_take_is_refused_at_the_first_row_it_would_write() {
             run(&mut db, "drop statement c").unwrap();
         }
     }
+    // A function nobody knows is no row's to find: refused as it is defined.
+    let e = run(
+        &mut db,
+        "create statement c() public as set log {n: nofn(1)} where id = 99",
+    );
+    let why = "statement `c`, statement 1 of its body: unknown function `nofn`";
+    assert_eq!(e, Err(Error::Query(why.into())));
+    let e = run(
+        &mut db,
+        "create or replace statement s after set orders as set log {n: nofn(1)} where id = 99",
+    );
+    assert_eq!(e, Err(Error::Query(why.replace("`c`", "`s`"))));
     // Its guard counts the rows it finds, none, whatever its values are.
     run(&mut db, "drop statement s").unwrap();
     run(

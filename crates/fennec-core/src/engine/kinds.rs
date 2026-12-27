@@ -14,13 +14,16 @@
 //! made of the statement's own values alone is worked out first, and what it
 //! leaves is what is asked ([`Came`]): `$1 = '' or at >= $1` is a filter left
 //! out.
+//!
+//! What any row refuses, whatever it holds, is refused here too, before one is
+//! read: a name a `where` compares that no field has, a function nobody knows.
 
 use super::{Database, NoRow};
 use crate::error::{Error, Result};
 #[cfg(feature = "statements")]
 use crate::query::RowAccess;
-use crate::query::{eval, truthy, EvalCtx};
-use crate::query::{ArithOp, CmpOp, Column, Expr, Facet, Lookup, Named, Select, Sort, Statement};
+use crate::query::{eval, truthy, EvalCtx, Statement, EXPIRED};
+use crate::query::{ArithOp, CmpOp, Column, Expr, Facet, JoinNames, Lookup, Named, Select, Sort};
 use crate::schema::{split_path, Schema};
 use crate::value::{compared_vector, DataType, Value};
 use std::cell::Cell;
@@ -168,10 +171,10 @@ pub fn kinds_held_over(schema: &Schema, filter: &Expr) -> Result<()> {
     asked.told().map(drop)
 }
 
-/// Whether `stmt` compares anything read off a row, and so has what
-/// [`Database::kinds_held`] asks, whatever its parameters hold: what a
-/// caller asks it for, and keeps the statement for as it was sent where it
-/// is about to change it.
+/// Whether `stmt` compares anything read off a row, or calls a function that
+/// may be nobody's, and so has what [`Database::kinds_held`] asks, whatever its
+/// parameters hold: what a caller asks it for, and keeps the statement for as it
+/// was sent where it is about to change it.
 pub fn compares_kinds(stmt: &Statement) -> bool {
     let asked = Asked::of(&|_| None, &[], &placed, None);
     asked.statement(stmt);
@@ -238,14 +241,21 @@ const EACH: Kinds = 1 << 12;
 const THENS: Kinds = 1 << 13;
 
 /// What each function answers: one kind whatever it is given, or its
-/// arguments' ([`FIRST`] and those after it). One not here may answer any,
-/// and is asked nothing.
-const ANSWERS: [(&str, u16); 32] = [
+/// arguments' ([`FIRST`] and those after it). One not here may answer any, and
+/// is asked nothing but whether there is one ([`Asked::called`]). Those called
+/// most are first: each is looked for from there.
+const ANSWERS: [(&str, u16); 33] = [
     ("count", NUMBER as u16),
-    ("approx_count_distinct", NUMBER as u16),
     ("sum", NUMBER as u16),
+    ("max", FIRST as u16),
+    ("min", FIRST as u16),
+    ("coalesce", HELD as u16),
+    ("lower", FIRST as u16),
     ("avg", NUMBER as u16),
     ("len", NUMBER as u16),
+    // `count(distinct f)`'s argument, as the parser makes it.
+    ("distinct", FIRST as u16),
+    ("approx_count_distinct", NUMBER as u16),
     ("distance", NUMBER as u16),
     ("cosine", NUMBER as u16),
     ("l2", NUMBER as u16),
@@ -262,14 +272,10 @@ const ANSWERS: [(&str, u16); 32] = [
     ("hll_accumulate", BYTES as u16),
     ("hll_combine", BYTES as u16),
     ("normalize", VECTOR as u16),
-    ("min", FIRST as u16),
-    ("max", FIRST as u16),
     ("first", FIRST as u16),
     ("last", FIRST as u16),
-    ("lower", FIRST as u16),
     ("upper", FIRST as u16),
     ("bucket", CLOCK as u16),
-    ("coalesce", HELD as u16),
     ("greatest", EACH as u16),
     ("least", EACH as u16),
     ("case", THENS as u16),
@@ -311,8 +317,8 @@ struct Asked<'a, 't> {
     /// Whether what is defined is asked now and at no run of it: a binding's
     /// body, whose rows are.
     once: bool,
-    /// What a statement's own values are worked out by ([`Asked::come`]): none
-    /// where no database is at hand.
+    /// What a statement's own values are worked out by ([`Asked::come`]), and
+    /// the functions there are: none where no database is at hand.
     ctx: Option<&'a EvalCtx<'a>>,
     /// At a run of a condition, whether a part of it holds: what stands before
     /// a comparison in an `or`, an `and` or a `case` decides whether it is
@@ -321,6 +327,8 @@ struct Asked<'a, 't> {
     holds: Option<Holds<'a>>,
     /// Whether the rows are a source's ([`kinds_held_over`]).
     source: bool,
+    /// The names of the SQL join that is walked ([`Asked::unheld`]).
+    join: Cell<Option<&'a JoinNames>>,
     /// What the walk met: [`ROW`] and those after it.
     met: Cell<u8>,
     /// The first refusal, which the walk goes on past: carried up through each
@@ -336,11 +344,13 @@ struct Asked<'a, 't> {
     value: Cell<Option<&'a Value>>,
 }
 
-/// Something read off a row was compared ([`compares_kinds`]).
+/// Something read off a row was compared, or a function called that may be
+/// nobody's ([`compares_kinds`]).
 const ROW: u8 = 1;
 /// A comparison whose answer hangs on what a value handed over holds, not on
 /// its kind alone: a text beside a time, a list beside bytes or a vector, and
-/// what stands beside a side worked out of the statement's own values.
+/// what stands beside a side worked out of the statement's own values. And one
+/// that hangs on an index, `expired()`.
 const HANDED: u8 = 2;
 /// A definition's parameter that is json, which its type tells no kind of.
 const OPEN: u8 = 4;
@@ -420,6 +430,11 @@ struct Over<'o, 'a> {
     /// What a field's name may stand after: `new.` in an upsert's values,
     /// `old.` too in a binding's condition.
     rows: &'o [&'o str],
+    /// Whether it is a `where` that is read, whose names no one else holds to its
+    /// fields before a row is ([`Asked::unheld`]).
+    picks: Cell<bool>,
+    /// Whether it is a `lookup` level's rows.
+    below: bool,
 }
 
 impl<'o, 'a> Over<'o, 'a> {
@@ -429,6 +444,8 @@ impl<'o, 'a> Over<'o, 'a> {
             schema: Cell::new(None),
             list: None,
             rows: &[],
+            picks: Cell::new(false),
+            below: false,
         }
     }
 }
@@ -450,6 +467,7 @@ impl<'a, 't> Asked<'a, 't> {
             #[cfg(feature = "statements")]
             holds: None,
             source: false,
+            join: Cell::new(None),
             met: Cell::new(0),
             no: Cell::new(None),
             fails: Cell::new(None),
@@ -569,7 +587,7 @@ impl<'a, 't> Asked<'a, 't> {
             ..Over::row(collection)
         };
         if let Some(f) = filter {
-            self.expr(&row, f, At::Alone);
+            self.picks(&row, f);
         }
         for (_, e) in set {
             self.expr(&row, e, At::Alone);
@@ -577,6 +595,13 @@ impl<'a, 't> Asked<'a, 't> {
         if let Some(p) = pick {
             self.keys(&row, &p.order);
         }
+    }
+
+    /// A `where` over `row`.
+    fn picks(&self, row: &Over<'_, 'a>, f: &'a Expr) {
+        row.picks.set(true);
+        self.expr(row, f, At::Alone);
+        row.picks.set(false);
     }
 
     fn keys(&self, over: &Over<'_, 'a>, order: &'a [Sort]) {
@@ -613,8 +638,12 @@ impl<'a, 't> Asked<'a, 't> {
             count: _,
             fuse: _,
             require: _,
-            flat: _,
+            flat,
         } = s;
+        // An inner `get` a join is read as is over a table of its own.
+        let names = flat.as_ref().and_then(|f| f.names.as_deref());
+        let outer = self.join.get();
+        self.join.set(names.or(outer));
         // A list that aggregates or a plain one, never both.
         let list = match aggregate.is_empty() {
             true => computed,
@@ -650,10 +679,14 @@ impl<'a, 't> Asked<'a, 't> {
             required: _,
         }) = level
         {
-            let row = Over::row(collection);
+            let row = Over {
+                below: true,
+                ..Over::row(collection)
+            };
             self.level(row, filter, aggregate, group, having, order);
             level = next.as_deref();
         }
+        self.join.set(outer);
     }
 
     /// What a select and a `lookup` level both hold, by the fields of its
@@ -668,7 +701,7 @@ impl<'a, 't> Asked<'a, 't> {
         order: &'a [Sort],
     ) {
         if let Some(f) = filter {
-            self.expr(&row, f, At::Alone);
+            self.picks(&row, f);
         }
         for c in list {
             self.expr(&row, &c.expr, At::Alone);
@@ -886,8 +919,12 @@ impl<'a, 't> Asked<'a, 't> {
                 return self.compared(over, a, b, matches!(op, CmpOp::Eq | CmpOp::Ne));
             }
             Expr::Like(..) => return self.texts(over, e),
-            Expr::Call(name, _) if name == "like" || name == "ilike" => {
-                return self.texts(over, e);
+            Expr::Call(name, args) => {
+                if name == "like" || name == "ilike" {
+                    return self.texts(over, e);
+                }
+                self.called(over, name, args.len());
+                return true;
             }
             Expr::InSelect(_, sel) => {
                 self.select(sel);
@@ -897,11 +934,13 @@ impl<'a, 't> Asked<'a, 't> {
                 // Its kinds once, however many it lists.
                 let of = match self.given(a) {
                     Some(_) => 0,
-                    None => self.kinds(over, a) & PLAIN,
+                    None => {
+                        self.met(ROW);
+                        self.kinds(over, a) & PLAIN
+                    }
                 };
                 for i in items {
                     let same = self.given(i).is_some_and(|v| of & of_value(v) != 0);
-                    self.met(if same { ROW } else { 0 });
                     if (same || self.compared(over, a, i, true)) == one {
                         return one;
                     }
@@ -954,6 +993,57 @@ impl<'a, 't> Asked<'a, 't> {
             }
         }
         !one || list.is_empty()
+    }
+
+    /// Refuses a call of a function nobody knows, or of `expired()` where no row
+    /// expires, as the first row of a collection that is there refuses it.
+    fn called(&self, over: &Over<'_, 'a>, name: &str, n: usize) {
+        let expired = name == EXPIRED;
+        if !expired && ANSWERS.iter().any(|(f, _)| *f == name) {
+            return;
+        }
+        self.met(ROW);
+        let expires = |s: &Schema| s.fields.iter().any(|f| f.index.ttl().is_some());
+        let here = match self.schema(over) {
+            Some(schema) if expired && expires(schema) => {
+                // Asked each time: the number a verdict is kept by is of the
+                // types alone (`Names::typed`), and an index comes and goes.
+                self.met(HANDED);
+                return;
+            }
+            Some(_) => true,
+            // Beside a body, of no collection.
+            None => over.collection.is_empty(),
+        };
+        if let (Some(ctx), true) = (self.ctx, here) {
+            if let Err(why) = ctx.registry.callable(name, n) {
+                self.say(FAILS, || why);
+            }
+        }
+    }
+
+    /// Refuses `name`, which a `where` compares and its rows hold no field for, in
+    /// the words its first row does, or a definition's. Not of a table of a SQL
+    /// join, whose names the engine holds to its tables' fields before a row is
+    /// read (`Database::join_names`), in words that tell a token no other table's.
+    #[cold]
+    #[inline(never)]
+    fn unheld(&self, over: &Over<'_, 'a>, name: &str) {
+        let (true, Some(schema)) = (over.picks.get(), self.schema(over)) else {
+            return;
+        };
+        let Err(why) = super::source_or_err(schema, name, "") else {
+            return;
+        };
+        let joined = |n: &JoinNames| n.tables.iter().any(|(_, c)| c == over.collection);
+        if matches!(why, Error::NotFound(_)) && self.join.get().is_some_and(joined) {
+            return;
+        }
+        self.say(FAILS, || match self.defines() {
+            true => Error::Query(format!("`{}` holds no field `{name}`", over.collection)),
+            false if over.below => super::in_level(why, over.collection),
+            false => why,
+        });
     }
 
     /// Notes what a refusal says: `side` can be nothing of what stands
@@ -1168,6 +1258,15 @@ impl<'a, 't> Asked<'a, 't> {
         }
     }
 
+    /// The schema of the collection `over` reads, none where there is none.
+    fn schema(&self, over: &Over<'_, 'a>) -> Option<&'a Schema> {
+        over.schema.get().unwrap_or_else(|| {
+            let schema = (self.of)(over.collection);
+            over.schema.set(Some(schema));
+            schema
+        })
+    }
+
     /// The type `name` is declared with, a path's field's where it is json.
     fn field(&self, over: &Over<'_, 'a>, name: &str) -> Option<&'a DataType> {
         let name = (over.rows.iter())
@@ -1176,11 +1275,7 @@ impl<'a, 't> Asked<'a, 't> {
         if name == "id" {
             return Some(&DataType::Int);
         }
-        let schema = over.schema.get().unwrap_or_else(|| {
-            let schema = (self.of)(over.collection);
-            over.schema.set(Some(schema));
-            schema
-        })?;
+        let schema = self.schema(over)?;
         let json = || (schema.field(split_path(name)?.0)).filter(|f| f.ty == DataType::Json);
         schema.field(name).or_else(json).map(|f| &f.ty)
     }
@@ -1196,7 +1291,10 @@ impl<'a, 't> Asked<'a, 't> {
                 let field = self.field(over, name).map(of_type);
                 let column = over.list.and_then(|(l, k)| k.get(l.at(name)?).copied());
                 match (field, column) {
-                    (None, None) => ANY,
+                    (None, None) => {
+                        self.unheld(over, name);
+                        ANY
+                    }
                     // A column under the name of a field it is not may be
                     // either in a `having`, by the group's keys.
                     (f, c) => f.unwrap_or(0) | c.unwrap_or(0),

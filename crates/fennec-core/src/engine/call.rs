@@ -520,10 +520,10 @@ impl Database {
     }
 
     /// Each statement stored that a definition of it would now be refused
-    /// for what it compares, in the refusal's words: stored before it was
-    /// asked. One a call, the clock or a hook runs is refused as it runs; one
-    /// bound to writes goes on as it did, and is asked here alone, for whoever
-    /// opens the database to say.
+    /// for what it compares, or for a name or a function there is none of, in
+    /// the refusal's words: stored before it was asked. One a call, the clock
+    /// or a hook runs is refused as it runs; one bound to writes goes on as it
+    /// did, and is asked here alone, for whoever opens the database to say.
     pub fn miskinded(&self) -> Vec<String> {
         (self.statements.iter())
             .filter(|s| s.broken.is_none())
@@ -538,13 +538,14 @@ impl Database {
 
     /// What a definition's body is held to against the schema, beside its
     /// dependencies ([`Definition::depends`]): each field a statement of it
-    /// writes or filters on held by its collection, and compared with its own
-    /// kind alone, and -- where the body writes, so that every call runs under
-    /// the write lock -- each statement's rows narrowed by an index or an
-    /// ordered walk, unless the definition says `scans`: a body that walks a
-    /// collection would walk it at every call every granted token makes, every
-    /// other writer waiting. `--call-max-rows` bounds what one call may cost;
-    /// this keeps the cost out of the definitions that never meant it.
+    /// writes or filters on, and each column a join of it names, held by its
+    /// collection, and compared with its own kind alone, and -- where the body
+    /// writes, so that every call runs under the write lock -- each statement's
+    /// rows narrowed by an index or an ordered walk, unless the definition says
+    /// `scans`: a body that walks a collection would walk it at every call every
+    /// granted token makes, every other writer waiting. `--call-max-rows` bounds
+    /// what one call may cost; this keeps the cost out of the definitions that
+    /// never meant it.
     pub(super) fn body_checked(&self, def: &Definition) -> Result<()> {
         let schema_of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
         self.definition_kinds(def)?;
@@ -555,6 +556,10 @@ impl Database {
         let holes = vec![Value::Null; handed];
         for (i, st) in def.body.iter().enumerate() {
             let at = |why: String| in_body(def, i, Error::Query(why));
+            if let Statement::Select(Select { flat: Some(f), .. }) = st {
+                let names = f.names.as_deref().map_or(Ok(()), |n| self.join_names(n));
+                names.map_err(|e| in_body(def, i, e))?;
+            }
             let Some((c, filter, pick)) = shape(st) else {
                 if let Statement::Put { collection: c, .. } = st {
                     if let Some(name) = schema_of(c).and_then(|s| unheld(s, st)) {

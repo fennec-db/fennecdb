@@ -1695,6 +1695,8 @@ fn what_is_left_of_a_condition_is_what_is_asked() {
         "t > $1",
         "n + 1 = $1",
         "n like 'a'",
+        "nope(n)",
+        "zip = 5",
         "n != $4",
     ];
     let mut r = Rng(0x2545_f491_4f6c_dd1d);
@@ -1744,8 +1746,8 @@ fn what_is_left_of_a_condition_is_what_is_asked() {
                 Ok(left) => held(&db, &format!("get w select id where {left}"), &params),
             };
             let fails = |e: &Error| {
-                let why = e.to_string();
-                why.contains("`like` finds nothing")
+                let any = ["`like` finds nothing", "function `nope`", "field `zip`"];
+                any.iter().any(|w| e.to_string().contains(w))
             };
             match &verdict {
                 Err(e) if fails(e) && by_hand.is_ok() => continue,
@@ -1950,6 +1952,7 @@ fn a_definition_is_refused_where_each_call_of_it_is() {
         "j != $c",
         "n is null",
         "n like $a",
+        "nope(n)",
         "n != $d",
         "at < $d",
         "t = $d",
@@ -2029,6 +2032,183 @@ fn a_definition_is_refused_where_each_call_of_it_is() {
             refused > 200 && some > 200,
             "{refused} refused, {some} some"
         );
+    }
+    // A function nobody knows, where a call may leave it out and where none does.
+    let of = "create statement s($a text = '') check";
+    let get = "as get w select id";
+    run(
+        &mut db,
+        &format!("{of} $a = '' or nope($a) {get}; call s()"),
+    );
+    let e = with(&mut db, "call s('x')", &[]).unwrap_err().to_string();
+    assert!(e.contains("unknown function `nope`"), "{e}");
+    run(&mut db, "drop statement s");
+    for check in [
+        "nope($a)",
+        "$a = 'x' and nope($a)",
+        "not nope($a) or nope('x')",
+    ] {
+        let e = with(&mut db, &format!("{of} {check} {get}"), &[]);
+        let why = "statement `s`, its `check`: unknown function `nope`";
+        assert_eq!(e, Err(Error::Query(why.into())), "{check}");
+    }
+}
+
+/// What any row refuses, whatever it holds, is refused over none, in its words:
+/// a name a `where` compares that no field has, a function nobody knows, and
+/// `expired()` where no row expires. A test over an empty database passed, and
+/// the first row broke it.
+#[test]
+fn what_any_row_refuses_is_refused_over_none() {
+    fennec_ql::install();
+    let made = |c: &str| {
+        format!(
+            "create collection {c} (n int, t text, j json, w int @hash);
+             create collection {c}k (w int @hash, n int, k text);
+             create collection {c}t (n int, until timestamp @ttl(1h))"
+        )
+    };
+    let mut db = Database::new();
+    run(&mut db, &made("e"));
+    run(&mut db, &made("f"));
+    run(
+        &mut db,
+        "put f [{n: 1, t: 'a', w: 1}, {n: 2, t: 'b', w: 2}]; put fk [{w: 1, n: 1}, {w: 2, n: 5}];
+         put ft {n: 1, until: '2000-01-01'}",
+    );
+    // Asked first over the rows: its words are the ones to say over none.
+    let of = |db: &Database, text: &str| {
+        let s = fennec_ql::parse_one(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        db.query(&s, &[]).err()
+    };
+    let places = [
+        "get {c} where {e}",
+        "get {c} where t = 'a' and {e}",
+        "get {c} where not {e}",
+        "get {c} where {e} count",
+        "explain get {c} where {e}",
+        "get {c} where {e} lookup {c}k on w",
+        "get {c} lookup {c}k on w where {e}",
+        "get {c} where n in (get {c}k select n where {e})",
+        "get {c} facet n where {e}",
+        "get {c} where {e} or 'x' = 'y'",
+    ];
+    for e in [
+        "nope = 1",
+        "nope != 1",
+        "1 < nope",
+        "nope.x = 1",
+        "n.x = 1",
+        "n = nope",
+        "nope + 1 > 5",
+        "coalesce(nope, 1) = 1",
+        "nope in [1, 2]",
+        "nope in []",
+        "nope has 1",
+        "nope ~ 'x'",
+        "nope like 'x'",
+        "nope(n)",
+        "nope(n) = 1",
+        "contains(n, 'x')",
+        "expired()",
+    ] {
+        for place in places {
+            let text = |c: &str| place.replace("{c}", c).replace("{e}", e);
+            let said = of(&db, &text("f")).unwrap_or_else(|| panic!("{}: answered", text("f")));
+            for c in ["f", "e"] {
+                assert_eq!(
+                    held(&db, &text(c), &[]),
+                    Err(said_of(&said, c)),
+                    "{}",
+                    text(c)
+                );
+            }
+            assert_eq!(of(&db, &text("e")), None, "{}", text("e"));
+        }
+    }
+    // A write's rows are picked so too.
+    for text in [
+        "del e where nope = 1",
+        "set e {n: 1} where nope = 1",
+        "set e {n: 1} where nope(n)",
+    ] {
+        assert!(held(&db, text, &[]).is_err(), "{text}");
+    }
+    // A select list's function too, and an order's and a group's.
+    for text in [
+        "get e select nope(n) as x",
+        "get e select sum(nope(n)) as x",
+        "get e order nope(n)",
+        "get e group nope(n) select count(*) as k",
+        "get e select n, count(*) as k group n having nope(k)",
+    ] {
+        let why = Error::Query("unknown function `nope`".into());
+        assert_eq!(held(&db, text, &[]), Err(why), "{text}");
+    }
+    // Every name there is stays one, and what another refuses is left to it.
+    for text in [
+        "get et where expired()",
+        "get et where expired() and n = 1",
+        "del et where expired()",
+        "get e where id = 1 and j.x.y = 1 and n = 1",
+        "get e select n as m, count(*) as k group n having k > 1 and m = 1",
+        "get e select count(distinct n) as d, count(*) filter (where n = 1) as k",
+        "get nowhere where nope = 1 and nope(n) and expired()",
+        "put e {id: 1} if absent else set {n: case when new.n = 1 then n else 2 end}",
+        // Asked nothing: neither is a comparison.
+        "get e where nope is null",
+        "get e where nope",
+    ] {
+        assert_eq!(held(&db, text, &[]), Ok(()), "{text}");
+    }
+    // A JOIN's names are held to its tables' for themselves, over none too, in
+    // words that say how to write one: as they were, an inner `get` it is read as
+    // among them, and one of its own collection's asked as any is.
+    for (text, why) in [
+        (
+            "select a.n from e a join ek b on b.w = a.w where nope = 1",
+            Ok(()),
+        ),
+        (
+            "select a.n from e a join ek b on b.w = a.w where k = 'x'",
+            Ok(()),
+        ),
+        (
+            "select a.n from e a join ek b on b.w = a.w where b.nope = 1 and a.t = 'x'",
+            Ok(()),
+        ),
+        (
+            "select a.n from e a join ek b on b.w = a.w where a.n in (select n from et where nope = 1)",
+            Err(Error::NotFound("field `nope`".into())),
+        ),
+    ] {
+        assert_eq!(held(&db, text, &[]), why, "{text}");
+        let e = of(&db, text);
+        let def = format!("create statement s() as {text}");
+        let e = match (why, e) {
+            (Ok(()), Some(Error::Query(e))) => e,
+            (Err(_), None) => "`et` holds no field `nope`".into(),
+            r => panic!("{text}: {r:?}"),
+        };
+        let why = format!("statement `s`, statement 1 of its body: {e}");
+        assert_eq!(with(&mut db, &def, &[]), Err(Error::Query(why)), "{text}");
+    }
+    let path = "select a.n from e a join ek b on b.w = a.w where a.n.x = 1";
+    let over = of(&db, &path.replace(" e ", " f ").replace(" ek ", " fk "));
+    assert_eq!(Some(held(&db, path, &[]).unwrap_err()), over);
+    // A function an embedder registers is one.
+    let nope = |_: &[Value]| Ok(Value::Bool(true));
+    (db.registry_mut())
+        .register_fn("nope", std::sync::Arc::new(nope))
+        .unwrap();
+    assert_eq!(held(&db, "get e where nope(n)", &[]), Ok(()));
+}
+
+/// `said` of a statement over `f` or its own collections, as one over `c`'s.
+fn said_of(said: &Error, c: &str) -> Error {
+    match said {
+        Error::NotFound(m) => Error::NotFound(m.replace("`fk`", &format!("`{c}k`"))),
+        e => e.clone(),
     }
 }
 
@@ -2390,7 +2570,6 @@ fn what_is_worked_out_of_a_row_is_compared_with_its_own_kind() {
         "get w where j.n < 'x' and coalesce(j.n, 0) < 'x' and lower(j.t) < 5",
         "get w where coalesce(n, t) < 'x' and coalesce(n, t) < 5 and greatest(at, 'x') < 'y'",
         "get w where n * 2 < len(t) and n + 1 < f",
-        "get w where nope + 1 < 'x' and bucket(nope, 1d) < 'x'",
         "get w where t + 1 < 'x' and at * 2 < 5 and null + 1 < 'x'",
     ] {
         for op in [" < ", " = ", " != "] {
@@ -2613,6 +2792,10 @@ fn a_verdict_kept_is_the_one_asked_anew() {
         "get w where $2 = 5 and n = $1",
         "get w where n in [5, $1]",
         "get w where not n in [5, $1]",
+        // By the fields there are, and a function a collection of `@ttl` has.
+        "get w where n = 5 and zip = $1",
+        "get w where zip in ()",
+        "del w where expired()",
     ]
     .iter()
     .map(|t| fennec_ql::parse_one(t).unwrap())
@@ -2641,7 +2824,11 @@ fn a_verdict_kept_is_the_one_asked_anew() {
         "alter collection w rename t to s; alter collection w rename n to t",
         "alter collection w drop j; alter collection w add j text",
         "alter collection w add n text",
-        "create index on w (at) @sorted",
+        "alter collection w add zip int",
+        "alter collection w drop zip",
+        "create index on w (at) @ttl(1h)",
+        "alter collection w alter field at @sorted",
+        "alter collection w alter field at @ttl(2h)",
         "drop collection w",
         "create collection w (t int, n text)",
     ] {

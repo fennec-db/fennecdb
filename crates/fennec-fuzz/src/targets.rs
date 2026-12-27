@@ -816,6 +816,8 @@ fn fennecql_seeds() -> Vec<Vec<u8>> {
         // Lists of lists beside what may hold them, and a filter left out.
         "get docs where meta = [['x', 1], [true]] or meta.a has [[[0, 0.5]], {k: [['x']]}]",
         "get docs where ($1 = '' or at >= $1) and case when $2 is null then true else n != $2 end",
+        // What any row refuses, by a comparison of nothing.
+        "get t where x in ()",
     ]
     .iter()
     .map(|t| t.as_bytes().to_vec())
