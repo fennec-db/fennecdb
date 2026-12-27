@@ -428,18 +428,28 @@ pub fn xor_operator(before: &str, rest: &str) -> bool {
     }
 }
 
-/// What the `#` at byte `i` is refused with where it begins no comment
-/// ([`json_operator`], [`xor_operator`]); a stored definition's text reads as
-/// it did (`crate::stored`). Out of the lexer's loop, which every text runs.
-#[cold]
+/// Where the comment that begins at byte `i`, a `--`'s or a `#`'s, ends: at
+/// its line's end. A `#` that begins none ([`json_operator`],
+/// [`xor_operator`]) is refused, but in a stored definition's text, which
+/// reads as it did (`crate::stored`). Out of the lexer's loop: asked in it,
+/// the loop had a register less for each token of every text, and a parse
+/// took 1% more instructions.
 #[inline(never)]
-fn no_comment(src: &str, i: usize) -> Option<&'static str> {
+fn comment(src: &str, (chars, counted): (usize, usize), i: usize) -> Result<usize> {
     let (before, rest) = src.split_at_checked(i).unwrap_or_default();
-    match crate::stored() {
-        true => None,
-        false if json_operator(rest) => Some(crate::parser::JSON_PATH),
-        false => xor_operator(before, rest).then_some(XOR),
+    if rest.as_bytes().first() == Some(&b'#') && !crate::stored() {
+        let why = match json_operator(rest) {
+            true => Some(crate::parser::JSON_PATH),
+            false => xor_operator(before, rest).then_some(XOR),
+        };
+        if let Some(why) = why {
+            return Err(refused(src, chars, counted, i, why));
+        }
     }
+    let line = rest.bytes().take_while(|&c| c != b'\n').count();
+    // At most the text's length.
+    #[allow(clippy::arithmetic_side_effects)]
+    Ok(i + line)
 }
 
 /// What PostgreSQL's `#` is refused with.
@@ -1383,22 +1393,11 @@ fn lex_with(
             }
             continue;
         }
-        // comment: -- to end of line, # is accepted too
+        // comment: -- to end of line, # is accepted too -- but PostgreSQL's
+        // `j #> '{k}'`, `#>>`, `#-` and `flags # 4`, which as a comment left
+        // `del docs where j`, every row.
         if c == '#' || (c == '-' && after_is(b, i, b'-')) {
-            // PostgreSQL's `j #> '{k}'`, `#>>`, `#-` and `flags # 4`: a
-            // comment, they left `del docs where j`, every row.
-            if c == '#' {
-                if let Some(why) = no_comment(src, i) {
-                    return Err(refused(src, chars, counted, i, why));
-                }
-            }
-            while i < b.len() && b[i] != b'\n' {
-                // Under the length the loop's test holds it to.
-                #[allow(clippy::arithmetic_side_effects)]
-                {
-                    i += 1;
-                }
-            }
+            i = comment(src, (chars, counted), i)?;
             continue;
         }
         // The characters before `i`, which the text holds.

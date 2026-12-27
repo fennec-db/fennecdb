@@ -4035,7 +4035,7 @@ impl<'s> Parser<'s> {
         let mut sql = false;
         // SQL's list, before its `from`, is the statement's `select`.
         let mut seen = 0;
-        let column = std::mem::take(&mut self.column);
+        self.column = 0;
         let first = self.i;
         if self.peek_kw("from") {
             self.unlisted()?;
@@ -4087,7 +4087,6 @@ impl<'s> Parser<'s> {
         let outer = std::mem::replace(&mut self.outer, around);
         let sel = self.get_clauses(collection, list, from, distinct, sql, seen);
         self.outer = outer;
-        self.column = column;
         sel
     }
 
@@ -4598,29 +4597,25 @@ impl<'s> Parser<'s> {
     /// goes on or ends at `from` after it -- at the text's end the next
     /// line says which (`cut`).
     #[inline(never)]
-    fn item_alias(&mut self) -> Result<Option<String>> {
+    fn item_alias(&mut self) -> Option<String> {
         // A place among the tokens, one on.
         #[allow(clippy::arithmetic_side_effects)]
         let after = self.toks.get(self.i + 1).map(|t| &t.tok);
         self.cut |= matches!(after, Some(Tok::Eof));
-        let at = self.i;
-        let name = match self.names_item() {
+        match self.names_item() {
             true => self.bare_alias(),
             false => None,
-        };
-        if let Some(name) = &name {
-            self.named_by(name, at)?;
         }
-        Ok(name)
     }
 
-    /// Whether `name`, at the token `at`, names the item before it as SQL's
+    /// Whether the word at the token `at` names the item before it as SQL's
     /// alias with no `as` does. `isnull` and `notnull` are PostgreSQL's and
     /// SQLite's tests there; and one that begins where a number or a parameter
     /// ends is a part of what was meant: `0x1F` was a column `x1F` of zeros,
     /// `at + 30d` thirty milliseconds named `d`. A stored definition's text
     /// reads as it did (`crate::stored`).
-    fn named_by(&mut self, name: &str, at: usize) -> Result<()> {
+    #[inline(never)]
+    fn named_by(&mut self, at: usize) -> Result<()> {
         if crate::stored() {
             return Ok(());
         }
@@ -4630,7 +4625,9 @@ impl<'s> Parser<'s> {
             last.map(|t| &t.tok),
             Some(Tok::Int(_) | Tok::Float(_) | Tok::Param(_) | Tok::Least)
         );
-        let why = if among(name, &["isnull", "notnull"]) {
+        let test = matches!(self.toks.get(at).map(|t| &t.tok),
+            Some(Tok::Ident(w)) if among(w, &["isnull", "notnull"]));
+        let why = if test {
             "a test is `a is null` or `a is not null`, and a column of this name `a as isnull`"
         } else if number && self.runs_on(at) {
             "a number ends before a letter, and this would name the column: write the number \
@@ -5329,7 +5326,13 @@ impl<'s> Parser<'s> {
                 }
                 let name = match matches!(self.peek(), Tok::Ident(_)) {
                     true if self.eat_kw("as") => Some(self.ident()?),
-                    true => self.item_alias()?,
+                    true => {
+                        let (at, name) = (self.i, self.item_alias());
+                        if name.is_some() {
+                            self.named_by(at)?;
+                        }
+                        name
+                    }
                     false => None,
                 };
                 out.every |= every;
@@ -7558,9 +7561,9 @@ impl<'s> Parser<'s> {
         {
             self.subqueries += 1;
         }
-        let null_safe = std::mem::take(&mut self.null_safe);
+        let (column, null_safe) = (self.column, std::mem::take(&mut self.null_safe));
         let inner = self.get();
-        self.null_safe = null_safe;
+        (self.column, self.null_safe) = (column, null_safe);
         // The one taken above.
         #[allow(clippy::arithmetic_side_effects)]
         {
@@ -8144,25 +8147,32 @@ impl<'s> Parser<'s> {
                 (Tok::Slash, true) => ArithOp::Div,
                 _ => return Ok(left),
             };
-            // A double-quoted text the operator follows, and one that ends
-            // its other side.
-            if self.quote == self.i {
-                self.column();
-            }
-            self.skip();
-            let right = self.over(
-                1,
-                if product {
-                    Self::operand
-                } else {
-                    Self::product
-                },
-            )?;
-            if self.quote == self.i {
-                self.column();
-            }
-            left = Expr::Arith(op, Box::new(left), Box::new(right));
+            left = self.applied(op, left, product)?;
         }
+    }
+
+    /// `left` with what `op`, next, takes after it. Out of the loop above,
+    /// which every operand runs and most leave at its first look.
+    #[inline(never)]
+    fn applied(&mut self, op: ArithOp, left: Expr, product: bool) -> Result<Expr> {
+        // A double-quoted text the operator follows, and one that ends its
+        // other side.
+        if self.quote == self.i {
+            self.column();
+        }
+        self.skip();
+        let right = self.over(
+            1,
+            if product {
+                Self::operand
+            } else {
+                Self::product
+            },
+        )?;
+        if self.quote == self.i {
+            self.column();
+        }
+        Ok(Expr::Arith(op, Box::new(left), Box::new(right)))
     }
 
     /// A primary, after any `-`s: a number's folded into it, as the lexer

@@ -614,17 +614,20 @@ pub(crate) fn misread(
             other = Some(f.to_string());
         }
     };
-    for g in &sel.group {
-        if let Expr::Field(f) = g {
-            ask(f);
+    // With no table named before a field, none is written with one.
+    if from.is_some() {
+        for g in &sel.group {
+            if let Expr::Field(f) = g {
+                ask(f);
+            }
         }
-    }
-    if let Some(h) = &sel.having {
-        outside(h, &mut ask);
-    }
-    for s in &sel.order {
-        if s.expr.is_none() {
-            ask(&s.field);
+        if let Some(h) = &sel.having {
+            outside(h, &mut ask);
+        }
+        for s in &sel.order {
+            if s.expr.is_none() {
+                ask(&s.field);
+            }
         }
     }
     if let Some(f) = other {
