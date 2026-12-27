@@ -42,7 +42,9 @@ stream last sent of it, never to what a write of ours the server took made of
 it, which no change may ever name: a landed write's rows are held (`Untold`)
 until a change names them or the stream passes the write, and are put back
 then too (`drop_passed`). What an undone write read is handed to every write
-waiting over the row, not the next alone (`rebase`).
+waiting over the row, not the next alone (`rebase`). A queue read from the file
+may have been an earlier release's meanwhile, which tells no write of a
+temporary row it takes away: a start does (`forget_gone`).
 A replica is one account's
 ([native-and-sync.md](../../docs/design/native-and-sync.md#one-account)):
 `Sync::start` reads `_sync_account` before it writes anything and refuses

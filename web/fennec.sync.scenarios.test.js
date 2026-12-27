@@ -374,6 +374,9 @@ class Run {
         break;
       case 'restart':
         await this.settle();
+        // What an earlier release left in the replica otherwise (`file`), stored with it.
+        for (const q of st.file ?? []) this.db.local.run(q);
+        if (st.file) await this.db.stored();
         // A start refused left no replica: the store is as it stood.
         if (!this.closed) this.db?.close();
         this.closed = false;

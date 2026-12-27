@@ -4306,15 +4306,12 @@ export class FennecSync {
   /**
    * The `rows` of a landed write, by collection, its stream tells of by
    * `until`, `undo` what puts them back: each held with the first write's over
-   * it. No temporary row of a `stored` one: 1.0.0-rc.1 took one away as the
-   * server's copy came and told no write waiting over it, so that its undo
-   * holds a row there is no more.
+   * it.
    */
-  #owe({ undo, stored }, until, rows) {
+  #owe({ undo }, until, rows) {
     for (const [c, ids] of rows) {
       const told = under(this.#untold, c, Map);
       for (const id of ids) {
-        if (stored && id >= TEMP_BASE) continue;
         const was = told.get(id);
         if (was?.at <= until) was.until = until;
         else told.set(id, lineUp(told, { id, undo: was?.undo ?? undo, until, at: 0, next: null }));
@@ -4930,18 +4927,10 @@ export class FennecSync {
       const s = [...this.#shapes.values()].find((x) => x.row === r.id);
       if (s) s.history = s.seeded && r.history ? r.history : null;
     }
-    this.#queue = (this.#local.run('get _sync_queue').rows ?? []).sort((a, b) => a.id - b.id).map((r) => ({
-      n: r.id,
-      path: r.path,
-      body: r.body,
-      key: r.key,
-      undo: r.undo,
-      counts: countsOf(JSON.parse(r.undo)),
-      label: r.label,
-      count: 0,
-      done: null,
-      stored: true,
-    }));
+    this.#queue = (this.#local.run('get _sync_queue').rows ?? []).sort((a, b) => a.id - b.id).map((r) => {
+      const steps = JSON.parse(r.undo);
+      return { n: r.id, path: r.path, body: r.body, key: r.key, undo: r.undo, counts: countsOf(steps), touched: touchedIn(steps), label: r.label, count: 0, done: null };
+    });
     this.#nextN = (this.#queue.at(-1)?.n ?? 0) + 1;
     this.#temps = (this.#local.run('get _sync_temps').rows ?? []).map((r) => ({
       collection: r.collection,
@@ -4951,6 +4940,29 @@ export class FennecSync {
       until: r.until,
     }));
     this.#nextTemp = Math.max(TEMP_BASE, ...this.#temps.map((t) => t.temp + 1));
+    this.#forgetGone();
+  }
+
+  /**
+   * A temporary row the waiting writes would put back, which no record names
+   * and the replica does not hold, is gone: 1.0.0-rc.1 took it away as the
+   * server's copy came and told no write waiting over it. Marked as
+   * `#dropTemps` marks one, or a write refused, or a row short, brought it back
+   * for good. An id from 2^53 on is a server's own. The native core's
+   * `forget_gone`.
+   */
+  #forgetGone() {
+    const named = new Set(this.#temps.map((t) => t.temp));
+    const gone = new Map();
+    for (const op of this.#queue) {
+      for (const [c, ids] of op.touched) for (const id of ids) if (id >= TEMP_BASE && id < 2 * TEMP_BASE && !named.has(id)) under(gone, c).add(id);
+    }
+    for (const [c, ids] of gone) {
+      // One a page that ended before it kept the record left here is there.
+      const held = this.#local.schemas().some((x) => x.name === c) ? this.#local.run(...from(c).select('id').where('id', 'in', [...ids]).toFennecQL()).rows : [];
+      for (const r of held) ids.delete(r.id);
+      this.#heard(c, [...ids]);
+    }
   }
 
   /**

@@ -564,10 +564,7 @@ and moves on to its last write's as that place comes up (`pass_at`, `lineUp`),
 so that one written each second, which its stream has nothing to say of, adds
 nothing. A stream with nothing to send says nothing, though, not that it
 passed: such a row stands until the next change of its collection comes, as the
-temporary row of an insert the shape does not hold does. Of an undo the file
-kept no temporary row is held so (`Op::stored`): 1.0.0-rc.1 took one away as
-the server's copy came and told no write waiting over it, and a delete of one
-queued there and landed here brought it back for good.
+temporary row of an insert the shape does not hold does.
 
 A document `if absent` is 0 rows: its own line says whether it was written.
 Any other insert is written whole or refused; its step says so (`whole`) and
@@ -582,7 +579,17 @@ A write an earlier release queued keeps no count and is held to none. An
 earlier release that opens this one's queue reads `c`, `del`, `put` and `kept`
 of a step and keeps the rest as it writes the undo again; its own `rebase`
 leaves a step that says neither, as this one's does. A queue was handed both
-ways between this and 1.0.0-rc.1, and in the page 0.2.0. The counts are kept
+ways between this and 1.0.0-rc.1, and in the page 0.2.0, and back. Those take a
+temporary row away as the server's copy comes and tell no write waiting over it,
+so its undo holds a row there is no more. A write refused then, or answered a row
+short, put it back beside the server's copy for good, after the app had deleted
+that one too, and in the place of a row made since under the same id. So a start
+marks as gone, in each undo that holds it, a temporary row that no record of
+`_sync_temps` names and the replica does not hold (`forget_gone`,
+`#forgetGone`). One it holds is of a page that ended between a write and its
+rows' records, and goes with its write; an id from 2^53 on is a server's own, a
+snowflake's, and no temporary one: taken for one, a delete refused after a
+restart left the row off the device. The counts are kept
 beside the undo in memory (`Op::counts`, `op.counts`) and read from its text at
 a start alone: looked for in the text at each answer they cost the native
 library 4% of an update of 500 rows, and the undo parsed for them the page 1.2%
@@ -1147,11 +1154,12 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 202 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 206 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
-stream dropped, the status each write's request is answered with, a seed
-past the horizon, a seed in parts and a stream dropped between them, the
-network's signal, a token, a provider that failed or
+stream dropped, the status each write's request is answered with, a restart,
+over what an earlier release left in the file too, a seed past the horizon, a
+seed in parts and a stream dropped between them, the network's signal, a
+token, a provider that failed or
 never returns and the app's own token meanwhile, a stop, an answer held
 back until the script releases it (a stream's open or
 `GET /collections` answered after a token was handed over; given to no one
