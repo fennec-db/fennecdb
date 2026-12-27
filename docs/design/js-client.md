@@ -2531,9 +2531,9 @@ in its place answers a held row with an error to catch where this answers 0.
 ## A write the server wrote fewer rows of
 
 **A write's promise answers the server's count where that is the lesser, the
-rows put back.** The rule and the form it is kept in are the native core's
-([native-and-sync.md](native-and-sync.md#unwritten)), which `#unwritten` is
-beside; an insert `if absent` goes by it too, above. Before, a page under a
+rows put back.** The rule and the form an undo keeps it in are the native
+core's ([native-and-sync.md](native-and-sync.md#unwritten)); `#unwritten` holds
+both it and the insert `if absent` above. Before, a page under a
 policy that shows every row and lets an account write its own was told 1 of a
 delete of another's, and went on without the row. The same of a row whose own
 `id` is past 2^53, written by the number it reads as: that number finds the row

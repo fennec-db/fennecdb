@@ -35,9 +35,10 @@ Only `fennec-ffi` turns on `fennec-abi`'s `sync` feature; the browser module
 has none of it. What a write did here and its answer counts fewer rows of is
 put back in the block it leaves the queue in, no refusal told
 ([native-and-sync.md](../../docs/design/native-and-sync.md#unwritten),
-`unwritten`): every step of an undo says the rows it changed and its lines
-(`count`), or that it is an insert, written whole (`whole`), and one that says
-neither is an earlier write's undo's (`rebase`), run with any that is. A replica is one account's
+`unwritten`): a step of an undo says the rows it changed and its lines
+(`count`), or that it is an insert, written whole (`whole`); any other, what
+an earlier write's undo left it (`rebase`), is run with one that is.
+A replica is one account's
 ([native-and-sync.md](../../docs/design/native-and-sync.md#one-account)):
 `Sync::start` reads `_sync_account` before it writes anything and refuses
 a token of another account than the one kept, the file as it stands; a

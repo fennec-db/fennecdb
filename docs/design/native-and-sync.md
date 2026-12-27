@@ -528,10 +528,10 @@ after a restart too, the undo being in the file.
 
 A document `if absent` is 0 rows: its own line says whether it was written.
 Any other insert is written whole or refused; its step says so (`whole`) and
-its answer is not read. A step that says neither is what an earlier write's
-undo left this one to put back (`rebase`), and is run with any step of the
-write that is: that step alone would leave the row as the undone write had it.
-An insert `if absent` passed over behind a refused delete of its id ran its
+its answer is not read. A step that says neither changed nothing here, or is
+what an earlier write's undo left this one to put back (`rebase`), and is run
+with any step of the write that is: that step alone would leave the row as the
+undone write had it. An insert `if absent` passed over behind a refused delete of its id ran its
 own step alone, and the row the server holds was gone from the device for
 good.
 
