@@ -791,6 +791,7 @@ impl<'a, 't> Asked<'a, 't> {
     fn beside(&self, side: &'a Expr, of: Kinds, other: &'a Expr, its: Kinds, equal: bool) -> bool {
         let held = match self.given(other) {
             Some(v) => self.held(of, v, equal, matches!(other, Expr::Param(_))),
+            None if self.defines() => self.takes((side, of), (other, its), equal),
             None => meet(of, its, equal),
         };
         if !held {
@@ -816,6 +817,34 @@ impl<'a, 't> Asked<'a, 't> {
             }
         }
         true
+    }
+
+    /// [`meet`] in a definition, where a side may be a list it declares: of
+    /// items of a kind the other side's never are, it is no row's whatever a call
+    /// hands over, but for an empty one, which nobody declares it for. How long
+    /// it is and what it holds, the call is asked.
+    fn takes(&self, (a, of): (&Expr, Kinds), (b, its): (&Expr, Kinds), equal: bool) -> bool {
+        let (field, i, list) = match (a, b) {
+            (_, Expr::Param(i) | Expr::InParam(_, i)) => (of, *i, its),
+            (Expr::Param(i), _) => (its, *i, of),
+            _ => return meet(of, its, equal),
+        };
+        let (beside, items) = (items_of(field), items_of(list));
+        let lists = field & (LIST | VECTOR | BYTES);
+        if list & LIST == 0 || lists == 0 || field & WRITTEN == WRITTEN {
+            return meet(of, its, equal);
+        }
+        self.met(HANDED);
+        // A vector's numbers and bytes are read of a list of numbers alone, and
+        // bytes of whole ones.
+        let floats = |ty: &DataType| matches!(ty, DataType::List(t) if **t == DataType::Float);
+        if lists & LIST == 0 && items == TIME
+            || lists == BYTES && self.declared(i).is_some_and(floats)
+        {
+            return false;
+        }
+        let beside = beside | if lists & BYTES != 0 { NUMBER } else { 0 };
+        meet(beside, items, true) && !apart(field, list, equal)
     }
 
     /// Whether `v` names a time, or is no text.
@@ -1277,8 +1306,13 @@ const NEXT: Kinds = NUMBER | TIME | TEXT | BYTES | LIST;
 fn meet(l: Kinds, r: Kinds, equal: bool) -> bool {
     let of = l & NEXT;
     let with = l | (of << 1 | of >> 1) & NEXT | (l & BYTES) << 2 | (l & VECTOR) >> 2;
+    l == 0 || r == 0 || with & r & OWN != 0 && !apart(l, r, equal)
+}
+
+/// Whether two of the kinds `l` and `r` are to be `equal` and are of two lengths.
+fn apart(l: Kinds, r: Kinds, equal: bool) -> bool {
     let (m, n) = (l >> LONG, r >> LONG);
-    l == 0 || r == 0 || with & r & OWN != 0 && !(equal && m != 0 && n != 0 && m != n)
+    equal && m != 0 && n != 0 && m != n
 }
 
 /// A text as a refusal names it: the first 40 characters of a longer one.

@@ -1330,6 +1330,155 @@ fn json_is_compared_with_any_value_however_deep() {
     }
 }
 
+/// A list a definition declares is refused as it is defined by the kind of its
+/// items, beside a list, a vector, a point and bytes alike, where none a call
+/// hands over could be met but an empty one. How long one is and what it holds is
+/// asked at the call, as the statement it stands for asks it of that list.
+/// `xs = $v` over an `[int]` was defined with a `[text]` and answered no row
+/// whatever it was handed, and a point met a list of one number.
+#[test]
+fn a_declared_list_is_refused_by_the_kind_of_its_items() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection l (xs [int], fs [float], ts [text], bs [bool], ats [timestamp],
+           ys [bytes], y bytes, v vector<2>, p geo, n int, t text, b bool, at timestamp)",
+    );
+    let rows = "put l [{xs: [1, 0], fs: [1, 0.5], ts: ['a', 'b'], bs: [true, false], \
+                ats: [5, 6], ys: [[97], [98]], y: [1, 0], v: [1, 0], p: [1, 0], n: 1, t: 'a', \
+                b: true, at: 5}, {}]";
+    db.execute(&fennec_ql::parse_exact(rows).unwrap()[0])
+        .unwrap();
+    let bytes = |b: &[u8]| Value::Bytes(b.into());
+    let text = |t: &str| Value::Text(t.into());
+    let (int, float, at) = (Value::Int, Value::Float, Value::Timestamp);
+    // Lists of each type: of two items, as the fields hold, and what no field
+    // holds for its length or for its values.
+    let declared: [(&str, Vec<Vec<Value>>); 6] = [
+        (
+            "[int]",
+            vec![vec![int(1), int(0)], vec![int(300)], vec![int(1); 3]],
+        ),
+        (
+            "[float]",
+            vec![vec![float(1.0), float(0.5)], vec![float(0.25)]],
+        ),
+        (
+            "[text]",
+            vec![
+                vec![text("a"), text("b")],
+                vec![text("2026-01-01"), text("2026-01-02")],
+                vec![text("soon")],
+            ],
+        ),
+        ("[bool]", vec![vec![Value::Bool(true), Value::Bool(false)]]),
+        ("[timestamp]", vec![vec![at(5), at(6)], vec![at(MS)]]),
+        ("[bytes]", vec![vec![bytes(b"a"), bytes(b"b")]]),
+    ];
+    let numbers = &["[int]", "[float]", "[timestamp]"][..];
+    let texts = &["[text]", "[timestamp]", "[bytes]"][..];
+    let times = &["[int]", "[float]", "[timestamp]", "[text]"][..];
+    let whole = [
+        "{} = $v",
+        "{} != $v",
+        "$v = {}",
+        "not {} = $v",
+        "{} in [$v]",
+        "{} not in [$v]",
+    ];
+    let order = ["{} < $v", "{} >= $v", "$v < {}"];
+    let one = ["{} in $v", "$v has {}", "not {} in $v"];
+    let beside: Vec<&str> = whole.into_iter().chain(order).collect();
+    let fields: [(&str, &str, &[&str], &[&str]); 13] = [
+        ("xs", "[int]", numbers, &beside),
+        ("fs", "[float]", numbers, &beside),
+        ("ts", "[text]", texts, &beside),
+        ("bs", "[bool]", &["[bool]"], &beside),
+        ("ats", "[timestamp]", times, &beside),
+        ("ys", "[bytes]", &["[bytes]", "[text]"], &beside),
+        // Whole numbers, as JSON writes them.
+        ("y", "bytes", &["[int]"], &beside),
+        ("v", "vector<2>", &["[int]", "[float]"], &beside),
+        ("p", "geo", numbers, &beside),
+        ("n", "int", numbers, &one),
+        ("t", "text", texts, &one),
+        ("b", "bool", &["[bool]"], &one),
+        ("at", "timestamp", times, &one),
+    ];
+    let (mut met, mut asked) = (0, 0);
+    for (field, ty, may, conds) in fields {
+        for (of, lists) in &declared {
+            for cond in conds {
+                let cond = cond.replace("{}", field);
+                let sql = format!("create statement s($v {of}) as get l select id where {cond}");
+                let defined = with(&mut db, &sql, &[]).map(drop);
+                if !may.contains(of) {
+                    let why = defined.expect_err(&sql).to_string();
+                    let kinds = match cond.starts_with("$v has") {
+                        true => format!("`$v` is {of}, and `{field}` is {ty}: `has` between"),
+                        false => format!("`{field}` is {ty}, and $v is {of}: `"),
+                    };
+                    assert!(why.contains(&kinds), "{sql}: {why}");
+                    // And so is each statement it stands for.
+                    for list in lists {
+                        let text = format!("get l select id where {}", cond.replace("$v", "$1"));
+                        let list = Value::List(list.clone());
+                        assert!(held(&db, &text, &[list]).is_err(), "{sql}");
+                    }
+                    continue;
+                }
+                assert_eq!(defined, Ok(()), "{sql}");
+                let mut some = false;
+                for list in lists {
+                    let list = [Value::List(list.clone())];
+                    let text = format!("get l select id where {}", cond.replace("$v", "$1"));
+                    let by_itself = held(&db, &text, &list);
+                    let call = with(&mut db, "call s($1)", &list);
+                    assert_eq!(call.is_ok(), by_itself.is_ok(), "{sql}: {list:?}");
+                    if let (Ok(r), Ok(())) = (&call, &by_itself) {
+                        let rows = r.rows().unwrap().rows.len();
+                        assert_eq!(rows, answer(&db, &text, &list).rows.len(), "{sql}");
+                        some = true;
+                    }
+                    asked += usize::from(call.is_err());
+                }
+                assert!(some, "{sql}: no list it is handed answers");
+                met += 1;
+                run(&mut db, "drop statement s");
+            }
+        }
+    }
+    assert!(
+        met > 200 && asked > 50,
+        "{met} defined, {asked} refused at the call"
+    );
+    // In words that say which: the item kinds as declared, and at the call what
+    // it was handed.
+    for (cond, ty, why) in [
+        (
+            "xs = $v",
+            "[text]",
+            "`xs` is [int], and $v is [text]: `=` between them holds for every row or for none",
+        ),
+        (
+            "y = $v",
+            "[float]",
+            "`y` is bytes, and $v is [float]: `=` between them holds for every row or for none",
+        ),
+        (
+            "v < $v",
+            "[bool]",
+            "`v` is vector<2>, and $v is [bool]: `<` between them goes by their kinds, not by \
+             what they hold",
+        ),
+    ] {
+        let sql = format!("create statement s($v {ty}) as get l select id where {cond}");
+        let why = format!("statement `s`, statement 1 of its body: {why}");
+        assert_eq!(with(&mut db, &sql, &[]), Err(Error::Query(why)));
+    }
+}
+
 /// `has` looks into a list for a value of its items' kind, `~`, `like` and
 /// `ilike` into a text for another: over a field that holds none, or for a
 /// value none is, `has` and `~` are true of no row, and refused as `=` is.
