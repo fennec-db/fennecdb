@@ -5,7 +5,9 @@
 // bytes, the change it names (`Fennec-Seq`) and whether it was the one kept
 // for its key (`Idempotent-Replayed`). The module writes its answers with a
 // writer of its own, so this list is what holds the two together: a form of
-// answer, a refusal or a limit either gains is a line here.
+// answer, a refusal or a limit either gains is a line here. A `match`'s
+// scores are held to their last digit, the server's logarithm being the
+// module's (docs/design/text.md#one-ln-on-every-target).
 //
 // Bodies are written out rather than made by `JSON.stringify`, which rounds
 // an int past 2^53 and writes 1.0 as 1.
@@ -97,20 +99,6 @@ async function asked(server, kind, body, { key, token = TOKEN } = {}) {
   };
 }
 
-const SCORE = /"_score":([-\d.e]+)/g;
-
-/**
- * The module's body held to the server's, byte for byte, but for the last
- * digits of a `match`'s scores: their logarithm is the system's library's,
- * which macOS's, glibc's and the module's own round differently, as two
- * servers of two systems do.
- */
-function same(got, want, said) {
-  const [a, b] = [got, want].map((s) => [...s.matchAll(SCORE)].map((m) => Number(m[1])));
-  b.forEach((n, i) => assert.ok(Math.abs(n - a[i]) <= 1e-6 * Math.abs(n), `${said}: a score of ${a[i]}, not ${n}`));
-  assert.equal(got.replace(SCORE, '"_score":'), want.replace(SCORE, '"_score":'), said);
-}
-
 /**
  * What a limit is called in its refusal, by a server and by an object: a flag,
  * of which an object has none, and its class's limit, or that none sets it.
@@ -134,7 +122,7 @@ async function pair(opts = {}) {
     const want = await asked(server, kind, body, { key, token });
     const before = db.changeSeq;
     const { wrote, ...got } = db.request(kind, body, claims ? { key, claims } : { key });
-    same(text(got.body), ours(want), said);
+    assert.equal(text(got.body), ours(want), said);
     assert.deepEqual([got.status, got.seq, got.replayed], [want.status, want.seq, want.replayed], said);
     if (db.changeSeq !== before) assert.ok(wrote, said);
     return { ...got, wrote, text: text(got.body), json: () => JSON.parse(text(got.body)) };
@@ -2668,6 +2656,26 @@ test("reads near the memory's end are refused in words", { skip }, async () => {
     }
     assert.ok(met[507] > 0, `${schema}: none of them came to its end`);
   }
+});
+
+// A word weighs by a logarithm, whose last bit the platform's own rounds
+// otherwise on Linux and macOS than in the module: a server gave the three
+// rows' two 0.47000363 each, and of the ten put `river stones` first, whose
+// score was the other's there and is an ulp behind it here.
+test("a match's scores to the last digit, and the row they put first", { skip }, async () => {
+  const p = await pair();
+  const ten = ['river stones', 'rivers stone', ...Array(3).fill(['river other', 'stone other']).flat(), 'stones other', 'stones other'];
+  for (const [query, params] of [
+    ['create collection three (t text @text)'],
+    ['insert three [{t: "fox"}, {t: "fox"}, {t: "den"}]'],
+    ['create collection ten (t text @text)'],
+    ['insert ten $1', JSON.stringify([ten.map((t) => ({ t }))])],
+  ]) {
+    assert.equal((await p.q(query, params)).status, 200, query);
+  }
+  assert.equal((await p.q('get three select id match t "fox"')).text, '[{"id":1,"_score":0.4700037},{"id":2,"_score":0.4700037}]');
+  assert.equal((await p.q('get ten select t match t "river stone" fuzzy limit 1')).text, '[{"t":"rivers stone","_score":1.6110363}]');
+  p.stop();
 });
 
 test("a schema compared as the server's follow compares it", { skip }, async () => {

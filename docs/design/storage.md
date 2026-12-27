@@ -4096,16 +4096,14 @@ by CI's runners -- Linux x86_64 and arm64, macOS arm64, Windows x86_64 and
 arm64 (`windows (core)`), and macOS x86_64 under Rosetta (run by hand for
 this table, and by CI's Rosetta job outside pull requests):
 
-- A graph's levels are drawn from `Rng`, seeded per index, through `f32::ln`
-  -- the platform's `logf`, which glibc, Apple's libm and the UCRT round
-  differently in the last place. Replayed from the seed, the first 10 000
-  draws (every node of both corpora, and the kinds graph rebuilt at the
-  compact) come no nearer than 311 `f32` ULPs to a level's boundary, so no
-  `logf` within a few ULPs draws another level. This is the one place a
-  libm reaches the file: a change to the seed, the draws or `level_mult`
-  replays them (the check is a dozen lines: floor(-ln(r) / ln(m)) for each
-  draw, its distance from the nearest whole number in ULPs) before it
-  trusts the digest.
+- A graph's levels are drawn from `Rng`, seeded per index, through `num::ln`,
+  the same bits on every target
+  ([text.md](text.md#one-ln-on-every-target)), so no libm reaches the file.
+  They went through `f32::ln`, the platform's `logf`, when the digests were
+  pinned, and the digests are the same: the first 10 000 draws (every node of
+  both corpora, and the kinds graph rebuilt at the compact) come no nearer
+  than 311 `f32` ULPs to a level's boundary, where no `logf` within a few ULPs
+  draws another level.
 - The distances the linking compares are the scalar strips' bits on every
   target: x86_64 compiles the strips (Rust contracts no multiply and add
   into a fused one), aarch64's NEON keeps their order

@@ -1514,21 +1514,21 @@ the module and compares every status and every byte: 1 369 requests by hand, and
 statements written by a seed (`SEED`, `ROUNDS`; 24 seeds of 600 before it was
 committed). An answer, a refusal or a limit either side gains is a case there.
 
-What the list found to differ, and stays so: `match`'s `_score` in its last
-digit, a logarithm being its platform's as it is between two servers of two
-systems; the bytes a compact says it won; the rows a request may examine,
-which its calls share, where a server gives each call `--call-max-rows` of
-its own; the bytes a database is held to, which are its live records' and not
-a file's; the words, never the status, of a parameter numbered past 2^32,
-which a 32-bit module cannot count to; a group by an ordered field over a
-range of it, which a server counts off the index and the module from its rows,
-as `explain` says and `rows` is charged; the key of a caller with claims whose
-text does not parse, for which a server looks and the module cannot (*A key*, below);
-and what a refusal calls the limit passed, where a server names its flag, of which
-an object has none: its class's `limits.answer` (`json::CEILING`) and `limits.rows`,
-and of the 100 000 rows of a call that nothing sets them (`call::SET_BY`).
-`parity.test.js` has the two names of each (`CALLED`), and asks for the object's
-wherever a server says its own.
+What the list found to differ, and stays so: the bytes a compact says it won;
+the rows a request may examine, which its calls share, where a server gives each
+call `--call-max-rows` of its own; the bytes a database is held to, which are
+its live records' and not a file's; the words, never the status, of a parameter
+numbered past 2^32, which a 32-bit module cannot count to; a group by an ordered
+field over a range of it, which a server counts off the index and the module
+from its rows, as `explain` says and `rows` is charged; the key of a caller with
+claims whose text does not parse, for which a server looks and the module cannot
+(*A key*, below); and what a refusal calls the limit passed, where a server names
+its flag, of which an object has none: its class's `limits.answer`
+(`json::CEILING`) and `limits.rows`, and of the 100 000 rows of a call that
+nothing sets them (`call::SET_BY`). `parity.test.js` has the two names of each
+(`CALLED`), and asks for the object's wherever a server says its own. A `match`'s
+`_score` was one, in its last digit, until both took one logarithm
+([text.md](text.md#one-ln-on-every-target)).
 
 *What the page leaves out for its size is asked of this module again.* The
 engine builds some paths natively alone: a page's rows are few and its own

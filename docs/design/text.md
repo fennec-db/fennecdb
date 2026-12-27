@@ -1,6 +1,6 @@
 # Text
 
-The long form of the invariants [crates/fennec-core/CLAUDE.md](../../crates/fennec-core/CLAUDE.md) lists under *Text*: collations, `nocase`, `match` and `match` as a filter, the text index, `fuzzy` and `prefix`, `rerank`, `fuse`, `highlight()` and facets. The tokenizer's and the term table's rules moved word for word to [crates/fennec-core/src/text/CLAUDE.md](../../crates/fennec-core/src/text/CLAUDE.md), beside `text/fold.rs` and `text/terms.rs`, to make room in fennec-core's for the order a filter's terms are tested in (indexes.md, *Bound filters*). Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
+The long form of the invariants [crates/fennec-core/CLAUDE.md](../../crates/fennec-core/CLAUDE.md) lists under *Text*: collations, `nocase`, `match`, its one logarithm and `match` as a filter, the text index, `fuzzy` and `prefix`, `rerank`, `fuse`, `highlight()` and facets. The tokenizer's and the term table's rules moved word for word to [crates/fennec-core/src/text/CLAUDE.md](../../crates/fennec-core/src/text/CLAUDE.md), beside `text/fold.rs` and `text/terms.rs`, to make room in fennec-core's for the order a filter's terms are tested in (indexes.md, *Bound filters*), and the rule of the sorted words `fuzzy` and `prefix` walk after them, for the one logarithm's (below). Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
 
 ## Collations
 
@@ -123,6 +123,102 @@ reads, not its lists' lengths
 ([quotas.md](quotas.md#a-match-is-charged-what-it-reads)): the loop is made
 twice natively, one of them told nothing, and the answers are the same to
 the bit (`a_budget_changes_no_answer_and_refuses_what_is_past_it`).
+
+## One ln on every target
+
+**A word's idf and a graph's levels are `num::ln`'s, the same bits on every
+target, never the platform's `ln`.** `idf` is
+`ln(1 + (n - df + 0.5) / (df + 0.5))`, and by `f32::ln` that was the `logf`
+the binary was linked with, each of which rounds the last bit its own way. It
+was the one step of a score that did: the rest is additions, multiplications
+and divisions, which IEEE 754 rounds one way. Each was asked for the logarithm
+of all 2^30 `f32`s from 1 up:
+
+| | Its `logf` | Other bits than the module's | Below 2^33 | Off by at most |
+| --- | --- | --- | --- | --- |
+| The browser module and a Durable Object's (wasm32, rustc 1.100.0) | FreeBSD's `e_logf.c`, in Rust's `compiler_builtins` | none | none | 0.835 ulp |
+| The published servers (musl 1.2.5, arm64 and x86-64), glibc 2.36 on arm64, 2.39 on x86-64 | Arm's, by a table and in `f64` | 6 784 495 | 1.83% | 0.818 ulp |
+| macOS 26.7.3 on Apple silicon | Apple's | 6 733 292 | 1.81% | 0.560 ulp |
+| macOS 26.7.3's x86-64, under Rosetta | another of Apple's | 6 731 874 | 1.81% | 0.500 ulp |
+
+Two differ by one ulp wherever they do, Linux from macOS too, in 203 799
+values on Apple silicon. None goes down as its number goes up and none is 0
+past 1, so no rarer word ever weighed less than a commoner one, and a `match`
+as a filter found the same rows everywhere. But of every `n` to 4 096 and `df`
+to `n`, 7.9% of the pairs weighed another number in the module than on Linux.
+
+*What it decided.* The order of rows that tie but for rounding, as a `fuzzy`
+match makes them. Of the ten rows `river stones`, `rivers stone`, three each of
+`river other` and `stone other` and two of `stones other`, `match t "river
+stone" fuzzy limit 1` was the first row at 1.0.0-rc.1's published server, where
+the first two score 1.6110361 alike, and the second in the module, where it
+scores 1.6110363. A `fuse` score is made of ranks: beside a `near` to which the
+second row was nearest, the two went from 0.032522473 each to 0.032786883 and
+0.032258064, and beside another the first left a `limit 3`. Of 31 552 such
+questions over small corpora 105 put their two rows in another order by the
+module's logarithm than by Linux's and by macOS's. v0.2.0's own fixture set
+held the difference unremarked: over one file its native build and its page
+answered four statements with the scores 0.47908095 and 0.47908098
+(`ACCEPTED_SCORES`).
+
+*Why the module's bits.* No page and no Durable Object sees a score move. Every
+native build's may, in its last digits
+([compatibility.md](compatibility.md#changed-on-purpose-before-10)): a
+server's, the shell's and an app's over the native library, whose published
+Linux build put the ten rows in the servers' order, and on Windows too, whose
+CI job held v0.2.0's native scores until this change. No version of a library
+or a system decides these bits, where macOS alone has two kinds. They are the
+smallest too: `f32`s alone and no table, where Arm's, which would have left the
+published servers' scores as they were, is a table of sixteen pairs of `f64`s
+and their arithmetic in every page. The value rounded once would have moved
+everyone's for an ulp that finds no better row. The module holds the one
+logarithm and is 108 bytes smaller (928 665 to 928 557, and 319 997 to 319 576
+in brotli): the platform's had the cases of 0, a subnormal, a negative number,
+an infinity and a `NaN`, none of them a caller's.
+
+*What it costs.* A `match` takes one logarithm for each of its words that some
+row holds, and none a row. A word `fuzzy` or `prefix` reads loosely takes one
+more where a row holds it, and one for each distance it has variants at: six
+for `river stone` over the ten rows above, each word with a variant a letter
+off, and two for `rivar stane`, neither of which a row holds. A vector put
+takes one. On arm64 it is 55 instructions, one of them a divide, where musl's
+was 41 and no divide.
+
+*A graph's levels.* A node's is the whole part of `-ln(r) / ln(m)`, `r` one of
+2^24 numbers (`random_level`). Of every `m` a schema takes and every `r` near a
+level's edge, the module put two pairs a level lower than Linux and macOS did:
+at `m` 47 the 80 986th node placed, and at `m` 13 923 the 7 283 032nd. A
+restored graph draws from the seed again, so they are counted from the last
+open that restored it, or from its making: one restored at 1 000 nodes parts at
+its 81 986th. So a graph of a million nodes made anew on a server has one node
+a level lower than 1.0.0-rc.1 gave it at `m` 47, and none at any other, the
+default among them; no digest `tests/file_bytes.rs` pins moved. A graph a file
+keeps is restored with the levels it has.
+
+*What else of a platform's reaches an answer or the file.* Nothing found in
+fennec-core or fennec-ql: `geo.rs` has a `sin`, a `cos` and an `asin` of its
+own for this reason ([indexes.md](indexes.md#geo)), a square root is rounded
+exactly by IEEE 754, `to_radians` and `to_degrees` are one multiplication, and
+the `log2` in `store.rs` reckons the room a compact asks its volume for,
+natively alone, and stays the platform's.
+
+*What it left.* A `fuzzy` or a `prefix` match followed its index's history
+too, on one target as between two; [what a variant is scaled
+by](#what-a-variant-is-scaled-by) is of the rows there are since.
+
+*How it was measured, and is held.* Each target's `f32::ln` was asked for every
+bit pattern from 1.0's up and its answers hashed, the two musl programs built
+by the release's own toolchain, x86-64 run emulated; Windows's, Android's and
+iOS's were not asked. `num::ln` then gave the module's old bits for all of them
+on macOS, on musl, both on arm64 and x86-64, and on wasm32.
+`ln_gives_the_same_bits_on_every_target` pins 47, thirty-two of which Linux's
+or macOS's gives otherwise, `a_word_weighs_the_same_on_every_target` the ten
+rows above, and `integrations/cloudflare/parity.test.js` holds a module's
+scores to a server's byte for byte, where it passed over their last digits. Of
+the nine places in the series where a `mul_add` could take a product into its
+sum, seven change a bit of some of the 2^30, the first inner sum of 6 alone and
+`half`'s subtraction of 468 592, and the pins fail each of the seven and any
+set of them; the other two change none.
 
 ## match as a filter
 
@@ -664,10 +760,10 @@ typo in each query, the whole weight for one edit took SciFact 0.636 ->
 0.663 where half took it to 0.657, a quarter for two took FiQA 0.213 ->
 0.229 where the whole took it to 0.226). Where the index holds the word as
 typed, its variants together are scaled below the least it adds to a
-document -- once, in the longest document there is (`longest`, only
-raised) -- so a one-word query ranks every document holding it first, and
-queries written whole lose nothing (0.662 -> 0.665 and 0.232 -> 0.233;
-unscaled, at half the weight a word one edit away, 0.656 and 0.229). They
+document -- once, in the longest document there is (`longest`) -- so a
+one-word query ranks every document holding it first, and queries written
+whole lose nothing (0.662 -> 0.665 and 0.232 -> 0.233; unscaled, at half
+the weight a word one edit away, 0.656 and 0.229). They
 are cursors as any term's, so MaxScore stays rank-safe
 (`pruning_never_changes_a_loose_answer`). A word reaching
 more than `MAX_EXPANSIONS` (10 000) words is refused, never cut: FiQA's
@@ -680,6 +776,41 @@ way, `make search-bench`'s 0.056 ms and `make wasm-speed`'s `match` 0.81 ms
 either way. Core, in `text` and no feature of its own -- a search box is no
 domain's extra: the browser module grew 17.1 KB, 6.0 KB brotli, the
 standard library's sort for `&[u8]` (3.7 KB) a merge of its own there.
+
+<a id="what-a-variant-is-scaled-by"></a>**What a variant is scaled by is of
+the rows there are**, or of those a filter selects under `within`: the longest
+document and, of a variant alone at its distance, the greatest count of its list
+(several are a list made for the question, exact as it is). Both were kept as
+bounds, only ever raised, which costs a plain `match` a looser pruning and no
+answer; but a variant's score is made of them. Over four short rows on
+1.0.0-rc.1's server the variants of `harbor` scored 0.1614, 0.1088 and 0.0935,
+and 0.0071, 0.0048 and 0.0041 once a row of 5 000 words, `harbour` forty times
+among them, had been written and deleted, until the index was built again: a
+server before and after a restart, a replica and its primary, a page over its
+server's file ranked the same rows otherwise and, under a `limit`, answered
+other ones. And a scoped token's rows were scaled by rows it may not read: how
+long the longest of them is, and how often one holds a word, a caller could work
+out of the scores of its own.
+
+- *A write looks for nothing.* It compares: a document leaving a list with as
+  many of the term as its `max_tf` marks that as a bound (`PASSED`, its top
+  bit), one coming with as many or more makes it exact. The longest document is
+  kept with how many are as long, and let go of with the last of them.
+- *Who asks looks, once.* The first loose question that scales by the longest
+  document walks the lengths under its `OnceLock` (`DocMap::each`), whoever asks
+  beside it waiting for that walk; a list's greatest count is looked for up to
+  the first as great as the bound, which another row's often is, and written down
+  (`List::settle`). A word no row holds as typed scales nothing and asks neither.
+- *Under `within`* both are read off the rows it names, as BM25's count and mean
+  length are (`counted`): the lengths in one pass more, the counts asked whose
+  they are only where they are above the greatest so far (`most_in`).
+
+`a_loose_score_is_the_one_a_fresh_index_gives` holds an index drawn through
+writes, over and out, to the bit of one built over the rows as they stand, and
+`within` to one over those rows alone; `tests/within.rs` and `tests/fuzzy.rs`
+hold the statements. Rejected: the greatest count looked for by the write that
+takes it away, which reads a list of every row under the write lock, thirty of
+them for one text written over whose words it holds most often.
 
 **A word read loosely holds 255 characters** (`MAX_LOOSE_CHARS`, Lucene's
 and Elasticsearch's longest token), refused past them, never cut, by
