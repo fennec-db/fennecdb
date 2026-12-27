@@ -189,8 +189,11 @@ impl<'q> Reader<'q> {
         if let Some(f) = self.typed(slot) {
             return f.text_order();
         }
-        let said = self.calc.iter().find(|(_, at)| *at == slot);
-        match said {
+        // Its place in `calc`, whose slots come after the parameters' in the
+        // order it holds them ([`Self::bind`]): looked for, 30 000 keys of an
+        // `order` were 450 million looks.
+        let at = slot.checked_sub(self.base() + self.given);
+        match at.and_then(|i| self.calc.get(i)) {
             Some((Calc::Expr(Expr::By(_, by)), _)) => *by,
             _ => TextOrder::BYTES,
         }
