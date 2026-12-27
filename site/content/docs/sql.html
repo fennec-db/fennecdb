@@ -415,7 +415,9 @@ statement could lean on: <code>id</code> is the database's and no
 field's, and a field added goes last. Each row of <code>VALUES</code> has
 as many values as there are fields named. An <code>id</code> among them
 names the row's id; one that is taken is refused, as a key is, unless
-<code>ON CONFLICT</code> says otherwise.</p>
+<code>ON CONFLICT</code> says otherwise. A value names no column, as in
+PostgreSQL and SQLite: MySQL's <code>INSERT INTO t (id, root) VALUES (54,
+id)</code> is refused.</p>
 
 <h3 id="upsert"><code>ON CONFLICT</code></h3>
 

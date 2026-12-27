@@ -1809,6 +1809,93 @@ fn the_least_int_is_read_after_any_word() {
     }
 }
 
+/// The row an `insert` or a `put` makes has no id until it is written: `id`
+/// in one of its values stored 0, `id + 1` stored 1, and an upsert offering
+/// `root = id` wrote 0 over the row held -- where every other field's name
+/// there is refused, as PostgreSQL and SQLite refuse this one.
+#[test]
+fn a_row_being_made_has_no_id_to_read() {
+    const WHY: &str = "`id`: the row has no id yet -- write the number, or take the one it is \
+                       given with `returning id`";
+    for (text, at) in [
+        ("insert into m (id, root) values (54, id)", 37),
+        ("insert into m (root) values (1), (id + 1)", 34),
+        ("insert m {root: id}", 16),
+        ("insert into m values {root: id}", 28),
+        ("put m {id: 5, root: id}", 20),
+        ("put m {a: 1} {root: id}", 20),
+        ("put m [{a: 1}, {root: 1 + id}]", 26),
+        ("insert m {root: case when a = 1 then id else 2 end}", 37),
+        ("insert m {root: coalesce(null, id)} if absent", 31),
+        (
+            "insert into m (id, root) values (54, id) on conflict (id) do update set root = id",
+            37,
+        ),
+    ] {
+        assert_eq!(refused(text), (at, WHY.to_string()), "{text}");
+    }
+    // The row held has one, and an inner `get` its own; a field of the name
+    // is a field, and the id asked for back is the one the row got.
+    for text in [
+        "insert into m (id, root) values (54, 54) on conflict (id) do update set root = id",
+        "insert m {id: 54, root: 54} if absent else set {root: id, was: new.id}",
+        "insert m {root: 1} returning id, root",
+        "insert m {id: 1}; set m {root: id} where root = id",
+        "insert m {id: $1, root: $1}",
+        "set m {root: id}",
+        "insert m {n: idx}",
+    ] {
+        read(text);
+    }
+    // Stored and read back, a number the writer said.
+    let mut db = Database::new();
+    let mut run =
+        |text: &str| -> fennec_core::error::Result<Response> { db.execute(&parse_one(text)?) };
+    run("create collection m (root int)").unwrap();
+    run("insert m {root: id}").expect_err("a row with no id");
+    run("insert into m (id, root) values (54, 54)").unwrap();
+    let set =
+        "insert into m (id, root) values (54, 1) on conflict (id) do update set root = id + 1";
+    run(set).unwrap();
+    match run("get m select id, root").unwrap() {
+        Response::Rows(r) => {
+            assert_eq!(r.rows.len(), 1);
+            assert_eq!(r.rows[0].values, [Value::Int(54), Value::Int(55)]);
+        }
+        r => panic!("{r:?}"),
+    }
+}
+
+/// In a body bound to writes a bare `id` is the `new.id` its writer forgot:
+/// the refusal names it, the `old.id` of a row taken out alike.
+#[cfg(feature = "statements")]
+#[test]
+fn a_bound_bodys_insert_reads_the_id_of_the_row_written() {
+    for (event, row) in [
+        ("insert", "`new.id`, the id of the row written"),
+        ("insert or set", "`new.id`, the id of the row written"),
+        ("del", "`old.id`, the id of the row taken out"),
+    ] {
+        let text = format!("create statement s after {event} m as insert log {{k: id}}");
+        let (_, why) = refused(&text);
+        assert_eq!(
+            why,
+            format!("`id`: the row has no id yet -- write {row}"),
+            "{text}"
+        );
+        // One stored before opens, and its body reads as it did.
+        fennec_ql::stored_definition(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+    }
+    let (_, why) = refused("create statement s() public as insert log {k: id}");
+    assert!(why.contains("write the number"), "{why}");
+    for text in [
+        "create statement s after insert m as insert log {k: new.id}",
+        "create statement s after set m as set log {k: id} where k = new.id",
+    ] {
+        read(text);
+    }
+}
+
 /// A stored definition's text reads as it did when it was defined, whatever
 /// is refused of one written now: else the database it is in would open with
 /// the statement broken, and a bound one's collection take no write.

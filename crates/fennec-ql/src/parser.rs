@@ -414,10 +414,12 @@ const ITEM_QUERY: &str = "another collection's row beside each row is a join, `f
 /// The tables a correlated `exists` reads the row around it in: a join's,
 /// or the one collection the token at a place names -- kept as the place,
 /// since a copy of the name for every statement took a read by id's parse
-/// 768 -> 831 ns.
+/// 768 -> 831 ns. No row at all where the values of one being made are read
+/// ([`Parser::put`]), whose `id` no name reads ([`Parser::unmade`]).
 enum Around {
     Tables(Vec<Table>),
     At(usize),
+    Unmade,
 }
 
 pub struct Parser {
@@ -3569,6 +3571,8 @@ impl Parser {
         let insert = matches!(self.next(), Tok::Ident(w) if w.eq_ignore_ascii_case("insert"));
         self.eat_kw("into");
         let collection = self.ident()?;
+        // Put back below: a text refused in one is read no further.
+        self.outer = Around::Unmade;
         let mut docs = Vec::new();
         let mut docs_param = None;
         if let Tok::Param(i) = self.peek() {
@@ -3611,6 +3615,7 @@ impl Parser {
             }
         }
         self.noting.doc(false);
+        self.outer = Around::At(usize::MAX);
         if docs.is_empty() && docs_param.is_none() {
             return self.err("put expects at least one document");
         }
@@ -3659,6 +3664,38 @@ impl Parser {
             require,
             pick,
         })
+    }
+
+    /// `id`, just stepped past, in a value of a row an `insert` or a `put`
+    /// makes: refused, as the row has none until it is written. It was 0,
+    /// stored with no word -- `insert into folders (id, root) values (54,
+    /// id)`, meant as MySQL reads it, and in a bound statement's body the
+    /// `new.id` it forgot to write -- where every other field's name there
+    /// is refused as the value is worked out. A stored definition's stays,
+    /// as does an inner `get`'s own `id`.
+    #[cold]
+    #[inline(never)]
+    fn unmade(&mut self) -> Result<()> {
+        if self.subqueries > 0 || crate::stored() {
+            return Ok(());
+        }
+        // Back over the name `primary` stepped past.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.i -= 1;
+        }
+        #[cfg(feature = "statements")]
+        if let Some(b) = self.def.as_deref().and_then(|d| d.bound.as_ref()) {
+            let row = match b.events & fennec_core::named::Binding::DEL != 0 {
+                true => "`old.id`, the id of the row taken out",
+                false => "`new.id`, the id of the row written",
+            };
+            return self.err(format!("`id`: the row has no id yet -- write {row}"));
+        }
+        self.err(
+            "`id`: the row has no id yet -- write the number, or take the one it is given with \
+             `returning id`",
+        )
     }
 
     /// SQL's `(<a>, <b>) values (..), (..)` after `insert into <name>`: a
@@ -7484,6 +7521,7 @@ impl Parser {
                 }],
                 _ => Vec::new(),
             },
+            Around::Unmade => Vec::new(),
         };
         let around = From {
             tables,
@@ -8267,6 +8305,9 @@ impl Parser {
                 if matches!(self.peek(), Tok::LParen) {
                     self.skip();
                     return self.call(lower);
+                }
+                if name == "id" && matches!(self.outer, Around::Unmade) {
+                    self.unmade()?;
                 }
                 // A bound statement's `new.` and `old.`, out of line: every
                 // field of every text passes here.
