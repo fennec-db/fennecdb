@@ -18,10 +18,11 @@ once is under 25. Held here:
   (25 998 341 bytes unpacked); raised then by a stream's history (F3, +65 840
   unpacked, +29 804 packed) and about 1% room, and on 24 December by what a
   statement makes and a row's weight (#996 and #997, +562 527 packed, +1 011 892
-  unpacked) and about 1% room again, and on 26 December by what 1.0 refuses
-  (#1019 to #1023, +537 641 packed,
-  +980 068 unpacked) and the same room. Raising one is a pull
-  request that states the measured cost;
+  unpacked) and about 1% room again, on 26 December by what 1.0 refuses
+  (#1019 to #1023, +537 641 packed, +980 068 unpacked) and on 27 December by
+  a replica beside a later server (#1024, +189 647 packed, +319 392
+  unpacked), each with the same room. Raising one is a pull request that
+  states the measured cost;
 - no file of BIG bytes or more holds the same bytes as another, and no
   Mach-O slice is in two files;
 - a Mach-O is under ios/ or macos/ alone, each of its slices built for that
@@ -36,8 +37,8 @@ import struct
 import sys
 import tarfile
 
-LIMIT_PACKED = 15_400_000
-LIMIT_UNPACKED = 28_700_000
+LIMIT_PACKED = 15_600_000
+LIMIT_UNPACKED = 29_000_000
 # A file this big held twice is a library shipped twice; the plugin's own
 # small files may repeat.
 BIG = 64 * 1024
