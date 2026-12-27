@@ -339,7 +339,7 @@ test('a call and a test event: answered as the page answers the body, which refu
   const server = (query) => remote('POST', '/query', JSON.stringify({ query }));
   for (const text of [
     'create collection blanks (i int, f float, b bool, t text, ts timestamp, tags [text], ns [int], j json, raw bytes)',
-    "create statement blanks($i int from event.i, $f float from event.n.f, $b bool from event.b, $t text from event.t, $ts timestamp from event.ts, $tags [text] from event.tags, $ns [int] from event.ns, $j json from event.j, $raw bytes from event.raw) on hook stripe where event.type = \"it's\" and event.n.\"kind-of\" = 'a\\'b' as insert blanks {i: $i, f: $f, b: $b, t: $t, ts: $ts, tags: $tags, ns: $ns, j: $j, raw: $raw}",
+    "create statement blanks($i int from event.i, $f float from event.n.f, $b bool from event.b, $t text from event.t, $ts timestamp from event.ts, $tags [text] from event.tags, $ns [int] from event.ns, $j json from event.j, $raw bytes from event.raw) on hook stripe where event.type = \"it's\" and event.n.\"kind-of\" = 'a''b' as insert blanks {i: $i, f: $f, b: $b, t: $t, ts: $ts, tags: $tags, ns: $ns, j: $j, raw: $raw}",
     "create statement stamped($at timestamp from hook.at, $t text from event.t) on hook stripe as insert blanks {ts: $at, t: $t}",
     "create statement pushed($t text from event.t) on hook github where hook.event = 'push' as insert blanks {t: $t}",
   ]) {

@@ -605,6 +605,106 @@ fn a_hash_arrow_is_no_comment() {
     }
 }
 
+/// PostgreSQL's `#` between two values is its XOR, and began a comment here:
+/// `where flags # 4 = 0` was `where flags`, and an update by it every row's.
+#[test]
+fn a_hash_between_two_values_is_no_comment() {
+    for text in [
+        "del docs where flags # 4 = 0",
+        "update t set flags = flags # 4 where id = 1",
+        "update t set flags = flags # 4, name = 'x' where id = 1",
+        "update t set flags = flags # 4\nwhere id = 1",
+        "update t set flags = flags # $1\r\nwhere id = 1",
+        "update t set flags = flags # 4",
+        "update t set flags = flags # 4; get t",
+        "select id, flags # 4\nfrom t",
+        "get t where flags#4=0",
+        "get t where flags\t#\t$1 <> 0",
+        "get t where t.flags # t.mask != 0",
+        "get t where şifre # ğ = 0",
+        "get t where (flags # 4) = 0",
+        "get t where (flags + 1) # 4 > 0",
+        "get t where j has 'x' # 4 < 0",
+        "get t where flags # mask and id = 1",
+        "get t where flags # mask OR id = 1",
+        "del t where flags # mask order id limit 1",
+        "del t where flags # 4 LIMIT 1",
+        "del t where flags # mask Returning *",
+        "get t where flags # 4 + 1 = 0",
+        "get t where flags # 4 - 1 = 0",
+        "get t where flags # mask - $1 = 0",
+        "get t where flags # 4 * 2 = 0",
+        "get t where flags # 4 / 2 = 0",
+        "get t where flags # 4 % 2 = 0",
+        "get t where flags # 4 & 1 = 0",
+        "get t where flags # 4 | 1 = 0",
+        "get t where flags # 4 # 1 = 0",
+        "get t where flags # 4::int = 0",
+        "get t where flags # abs(mask) = 0",
+        "get t where flags # masks[1] = 0",
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(Some(at), text.chars().position(|c| c == '#'), "{text}");
+        assert_eq!(
+            words,
+            "`#` begins a comment, and the rest of this line would be one: there is no XOR, and \
+             such a comment goes on a line of its own",
+            "{text}"
+        );
+    }
+    assert_eq!(rows_after("del docs where a # 4 = 0"), 3);
+    // Words after a value, and a value after none, are the comment they
+    // look like.
+    for note in [
+        "# the first",
+        "# 4 of them",
+        "# 50% of them",
+        "# 1.5 MB",
+        "# and it is the last",
+        "# and b = 1",
+        "# order by b",
+        "# yes, all of them",
+        "# yes",
+        "# important!",
+        "# note: b = 1",
+        "# page (the first)",
+        "# read/write",
+        "# b - the other",
+        "# b -> c",
+        "# (b = 1)",
+        "# > 1",
+        "# -1",
+        "# 'x' = b",
+        "#",
+        "## 4 = 0",
+    ] {
+        for text in [
+            format!("get docs where a = 1 {note}\n limit 2"),
+            format!("get docs where a = 1 {note}\r\n limit 2"),
+            format!("get docs where {note}\n a = 1 limit 2"),
+        ] {
+            alike(&text, "get docs where a = 1 limit 2");
+        }
+    }
+    for text in [
+        "get docs where a = 1\n# 4 = 0\n limit 2",
+        "get docs where a = 1\n  # b = 0\n limit 2",
+        "# b = 0\nget docs where a = 1 limit 2",
+        "get docs where a = # 4 = 0\n 1 limit 2",
+        "get docs where a = 1 -- # 4 = 0\n limit 2",
+    ] {
+        alike(text, "get docs where a = 1 limit 2");
+    }
+    alike(
+        "get docs where a in [1, # 4,\n 2]",
+        "get docs where a in [1, 2]",
+    );
+    alike(
+        "get docs where b = 'a # 4 = 0'",
+        "get docs where b = \"a # 4 = 0\"",
+    );
+}
+
 /// A column's type is the words before its rules, and only a type's: read
 /// as SQLite reads any declaration, a misspelt `unique` was a part of the
 /// type, and the rule was lost while the answer said `created`.
@@ -778,17 +878,16 @@ fn a_date_with_no_quotes_is_refused() {
     }
 }
 
-/// A letter after a `\` is JSON's escape, or none: read as the letter, what
-/// `json.dumps` wrote for `é` was stored as `u00e9`, and `C:\Users` lost its
-/// `\`.
+/// A letter after a `\` in double quotes is JSON's escape, or none: read as
+/// the letter, what `json.dumps` wrote for `é` was stored as `u00e9`, and
+/// `C:\Users` lost its `\`.
 #[test]
 fn an_escape_is_jsons_or_refused() {
     let text = |t: &str| {
-        // In both quotes, and as a json object's.
-        for around in ["put t {a: '?'}", "put t {a: \"?\"}", "put t {a: {b: '?'}}"] {
-            read(&around.replace('?', t));
-        }
-        let Statement::Put { docs, .. } = parse_one(&format!("put t {{a: '{t}'}}")).unwrap() else {
+        // As a json object's too.
+        read(&format!("put t {{a: {{b: \"{t}\"}}}}"));
+        let Statement::Put { docs, .. } = parse_one(&format!("put t {{a: \"{t}\"}}")).unwrap()
+        else {
             panic!("{t}")
         };
         match &docs[0][0].1 {
@@ -806,9 +905,10 @@ fn an_escape_is_jsons_or_refused() {
         (r"\ud83e\u0041", "\u{FFFD}A"),
         (r"\udd8a\ud83e", "\u{FFFD}\u{FFFD}"),
         (r"\n\t\r\0", "\n\t\r\0"),
+        (r"x\by\f", "x\u{8}y\u{c}"),
         (r"\u0000\u001f", "\0\u{1f}"),
         // A mark after one is the mark, as it was, but for a pattern's two.
-        (r#"\"\/\-\."#, "\"/-."),
+        (r#"\"\/\-\.\'"#, "\"/-.'"),
         (r"C:\\Users\\new", r"C:\Users\new"),
     ] {
         assert_eq!(text(escaped), says, "{escaped}");
@@ -830,43 +930,407 @@ fn an_escape_is_jsons_or_refused() {
         (r"\u+0e9", 'u'),
         (r"\u", 'u'),
     ] {
-        for (head, tail) in [("put t {a: 'x ", "'}"), ("put t {a: {b: \"ş", "\"}}")] {
+        for (head, tail, hint) in [
+            ("put t {a: 'x ", "'}", SINGLE),
+            ("put t {a: {b: \"ş", "\"}}", ""),
+        ] {
             let text = format!("{head}{escaped}{tail}");
             let at = head.chars().count() + escaped.chars().position(|c| c == '\\').unwrap();
-            assert_eq!(
-                refused(&text),
-                (
-                    at,
-                    format!("unknown escape `\\{letter}`: a backslash itself is written `\\\\`")
-                ),
-                "{text}"
-            );
+            assert_eq!(refused(&text), (at, unknown(letter, hint)), "{text}");
         }
     }
 }
 
-/// JSON's `\b` and `\f` are its two characters in the double quotes it writes
-/// a text in, and refused in single ones as any other letter is: a path and a
-/// pattern hold them there, and `'C:\backup\files'` was a backspace and a form
-/// feed. `\u0008` writes one in either.
+/// What an escape no text holds is refused with, `hint` after it.
+fn unknown(letter: char, hint: &str) -> String {
+    format!("unknown escape `\\{letter}`: a backslash itself is written `\\\\`{hint}")
+}
+
+/// The words single quotes add: how each other escape is written.
+const SINGLE: &str = ", and single quotes hold no other: write `''` for a quote, `\"a\\nb\"` for \
+                      a line's end, or a parameter";
+
+/// SQL's single quotes hold no escape, so a program quotes its values for
+/// them by doubling the `'`. `\'` was a quote here, and `'\'`, a backslash to
+/// SQL, ran on into the next value, whose text was the statement's:
+/// `name = '\', note = '#' where id = 2` wrote every row. Every other escape was
+/// a path's or a pattern's letter: `'C:\new'`, `'C:\temp'`, `'C:\backup'`. Only
+/// `\\` is read, a backslash, as every client's builder writes one.
 #[test]
-fn a_backspace_is_an_escape_in_double_quotes_alone() {
-    let docs = |a: &str| read(&format!("put t {{a: {a}, b: [{a}], c: {{d: {a}}}}}"));
-    assert_eq!(docs(r#""x\by\f""#), docs(r"'x\u0008y\u000c'"));
+fn single_quotes_hold_no_escape_but_a_backslashs() {
     for (head, tail) in [
         ("put t {a: '", "'}"),
         ("put t {a: ['ş', 'x", "']}"),
         ("put t {a: {b: 'x", "'}}"),
-        ("get t where a like '", "%'"),
+        ("update t set a = '", "' where id = 1"),
+        ("insert into t (a) values ('", "')"),
+        ("get t where a like '%", "'"),
         ("del t where a = 1 require 1 else '", "'"),
     ] {
-        for (text, letter) in [(r"C:\backup\files", 'b'), (r"\files", 'f')] {
+        for (text, after) in [
+            (r"it\'s", '\''),
+            (r"\", '\''),
+            (r"C:\new", 'n'),
+            (r"C:\temp\new", 't'),
+            (r"a\rb", 'r'),
+            (r"a\0", '0'),
+            (r#"say \"no\""#, '"'),
+            (r"a\/b", '/'),
+            (r"caf\u00e9", 'u'),
+            (r"C:\backup\files", 'b'),
+            (r"C:\files", 'f'),
+            (r"@a\.b", '.'),
+            (r"a\ b", ' '),
+            (r"C:\\a\b", 'b'),
+        ] {
             let whole = format!("{head}{text}{tail}");
-            let at = head.chars().count() + text.find('\\').unwrap();
-            let why = format!("unknown escape `\\{letter}`: a backslash itself is written `\\\\`");
-            assert_eq!(refused(&whole), (at, why), "{whole}");
+            // The text's own quote, for the `\` that ends it.
+            let after = match text.ends_with('\\') {
+                true => tail.chars().next().unwrap(),
+                false => after,
+            };
+            let first = text.replace(r"\\", "..").find('\\').unwrap();
+            let at = head.chars().count() + first;
+            assert_eq!(refused(&whole), (at, unknown(after, SINGLE)), "{whole}");
         }
     }
+    // What the words say to write.
+    alike("put t {a: 'it''s'}", r#"put t {a: "it's"}"#);
+    alike(r"put t {a: 'C:\\new\\'}", r#"put t {a: "C:\\new\\"}"#);
+    let Statement::Put { docs, .. } = parse_one(r"put t {a: '\\'}").unwrap() else {
+        panic!()
+    };
+    assert_eq!(docs[0][0].1, Expr::Lit(Value::Text("\\".into())));
+
+    // Values drawn from what a text's end is made of, quoted by SQL's rule: a
+    // statement of two either is refused or sets those two on that row.
+    let marks = [
+        "\\",
+        "'",
+        "\"",
+        "#",
+        "--",
+        " ",
+        ",",
+        "note",
+        " = ",
+        "where id = 1",
+        "\n",
+        "é",
+    ];
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    let mut draw = || -> String {
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 8) as usize
+        };
+        (0..rnd() % 5).map(|_| marks[rnd() % marks.len()]).collect()
+    };
+    let (mut taken, mut held) = (0, 0);
+    for _ in 0..20_000 {
+        let (name, note) = (draw(), draw());
+        let quoted = |v: &str| format!("'{}'", v.replace('\'', "''"));
+        let text = format!(
+            "update t set name = {}, note = {} where id = 2",
+            quoted(&name),
+            quoted(&note)
+        );
+        held += usize::from(name.contains('\\') || note.contains('\\'));
+        // Two backslashes are one here, and one is refused.
+        if text.replace(r"\\", "").contains('\\') {
+            assert!(parse(&text).is_err(), "{text}");
+            continue;
+        }
+        taken += 1;
+        let one = |v: &str| v.replace(r"\\", "\\");
+        let Ok(Statement::Update { set, filter, .. }) = parse_one(&text) else {
+            panic!("{text}")
+        };
+        let of = |n: &str, v: &str| (n.to_string(), Expr::Lit(Value::Text(one(v))));
+        assert_eq!(set, [of("name", &name), of("note", &note)], "{text}");
+        assert_eq!(filter, parse_filter("id = 2"), "{text}");
+    }
+    assert!(taken > 5_000 && held > 5_000, "{taken} {held}");
+}
+
+/// The condition `text` reads as.
+fn parse_filter(text: &str) -> Option<Expr> {
+    match parse_one(&format!("get t where {text}")).unwrap() {
+        Statement::Select(s) => s.filter,
+        s => panic!("{s:?}"),
+    }
+}
+
+/// What a double-quoted `name` is refused with where a column was meant.
+fn no_text(name: &str) -> String {
+    format!(
+        "`{name}`, not \"{name}\": double quotes make text here, the same in every row; \
+         '{name}' for the text"
+    )
+}
+
+/// Each text refused at the double-quoted word named beside it.
+fn quoted(texts: &[(&str, &str)]) {
+    for (text, name) in texts {
+        let (at, words) = refused(text);
+        let word = format!("\"{name}\"");
+        assert_eq!(Some(at), text.find(&word), "{text}: {words}");
+        assert_eq!(words, no_text(name), "{text}");
+    }
+}
+
+/// Each text reads as it does with its double quotes single.
+fn stay(texts: &[&str]) {
+    for text in texts {
+        alike(text, &text.replace('"', "'"));
+    }
+}
+
+/// A double-quoted word is a column to who writes SQL, and text here:
+/// `update users set "fullName" = "firstName" || ' ' || "lastName"` wrote
+/// `firstName lastName` into every row. In SQL's order one is text on the
+/// right of a comparison with a field, in an INSERT's values, in a document
+/// and where nothing else may stand, and is refused everywhere else.
+#[test]
+fn a_double_quoted_word_is_no_text_where_sql_reads_a_column() {
+    quoted(&[
+        // The whole value of a SET, an update's and an upsert's.
+        ("update t set nickname = \"firstName\"", "firstName"),
+        ("update t set a = 1, b = \"c\", d = 2 where id = 1", "c"),
+        (
+            "insert into t (a) values (1) on conflict (a) do update set b = \"c\"",
+            "c",
+        ),
+        // An operand.
+        (
+            "update t set \"fullName\" = \"firstName\" || ' ' || \"lastName\"",
+            "firstName",
+        ),
+        ("update t set a = b || \"c\"", "c"),
+        ("update t set a = b + 2 * \"c\"", "c"),
+        ("update t set a = \"c\" - 1", "c"),
+        ("update t set a = -\"c\"", "c"),
+        ("select a / \"b\" as c from t", "b"),
+        ("select a from t where a = b || \"c\"", "c"),
+        ("select a from t where a in (b, c || \"d\")", "d"),
+        (
+            "insert into t (a) values (1) on conflict (a) do update set b = excluded.b || \"c\"",
+            "c",
+        ),
+        // A call's argument, a `case`'s value.
+        ("update t set a = coalesce(b, \"c\")", "c"),
+        ("update t set a = lower(\"c\") where id = 1", "c"),
+        ("select coalesce(a, \"b\") as c from t", "b"),
+        ("select max(coalesce(a, \"b\")) as c from t", "b"),
+        (
+            "select a, count(*) as n from t group by a, coalesce(b, \"c\")",
+            "c",
+        ),
+        ("select a from t order by coalesce(a, \"b\")", "b"),
+        (
+            "select a, count(*) as n from t group by a having n > coalesce(a, \"b\")",
+            "b",
+        ),
+        (
+            "update t set a = case when b = 1 then \"c\" else d end",
+            "c",
+        ),
+        (
+            "update t set a = case when b = 1 then d else \"c\" end",
+            "c",
+        ),
+        ("select case when a = 1 then \"b\" end as c from t", "b"),
+        // In brackets of its own.
+        ("update t set a = (\"c\")", "c"),
+        ("delete from t where a <> (\"c\")", "c"),
+        ("delete from t where a <> ((\"c\"))", "c"),
+        // An item of a list beside no field, a text beside a parameter, and
+        // one on the left.
+        ("delete from t where $1 not in ('a', \"c\")", "c"),
+        ("delete from t where $1 <> \"c\"", "c"),
+        ("delete from t where \"c\" <> a", "c"),
+        ("delete from t where \"c\" not in (a, b)", "c"),
+        ("delete from t where \"c\" not like a", "c"),
+        (
+            "select t.a from t join u on u.t_id = t.id and u.a = coalesce(t.a, \"c\")",
+            "c",
+        ),
+        // In every query of SQL's order, wherever it stands, its FennecQL's
+        // clauses too.
+        (
+            "delete from t where id in (select t_id from u where a = b || \"c\")",
+            "c",
+        ),
+        (
+            "get t where id in (select t_id from u where a = b || \"c\")",
+            "c",
+        ),
+        (
+            "get t where exists (select 1 from u where u.t_id = t.id and u.a = u.b || \"c\")",
+            "c",
+        ),
+        ("select a from t lookup u on t_id where a = b || \"c\"", "c"),
+        ("update t set {a: 1} where a = b || \"c\"", "c"),
+    ]);
+    stay(&[
+        "select id from t where a = \"b\"",
+        "delete from t where a <> \"b\" and c in (\"d\", \"e\") or c not in (\"f\")",
+        "update t set a = 1 where a like \"b%\" and a not like \"b!%\" escape \"!\"",
+        "select id from t where a between \"b\" and \"c\" and a is distinct from \"d\"",
+        "select id from t where a has \"b\" and c ~ \"d\"",
+        "select id from t where lower(a) = \"b\" and lower(a) in (\"b\", \"c\")",
+        "select a, count(*) as n from t group by a having max(b) = \"c\"",
+        "select count(*) filter (where a = \"b\") as n from t",
+        "select case when a = \"b\" then 1 else 0 end as n from t",
+        "select t.id from t join u on u.t_id = t.id and u.a = \"b\"",
+        "select id from t where tags = [\"a\", \"b\"] or j = {k: \"a\", l: [\"b\"]}",
+        // Where a text alone may stand.
+        "select bucket(at, 1d, \"Europe/Berlin\") as day, count(*) as n from t group by day",
+        "select highlight(b, \"<b>\", \"</b>\") from t match b \"rust\"",
+        "select id from t where a = 1 limit 1 require 1 else \"none\"",
+        "update t set a = 1 where id = 1 require 1 else \"none\"",
+        // A row there is not yet, and FennecQL's own document.
+        "insert into t (a, b) values (\"x\", lower(\"Y\") || \"z\"), ((\"x\"), \"y\")",
+        "insert into t {a: lower(\"X\"), b: \"x\" + \"y\"} on conflict (a) do update set b = 1",
+        "update t set {a: \"x\", b: lower(\"X\") + \"y\"} where id = 1",
+        // A query of FennecQL's order inside one of SQL's.
+        "select id from t where id in (get u where a = case when b = 1 then \"c\" else \"d\" end \
+         select t_id)",
+    ]);
+}
+
+/// In either order a side of a condition, an item of a list or a key that
+/// reads neither a field nor a parameter is one value for every row: `del t
+/// where lower("email") <> 'x'` took them all. Holding a double-quoted text
+/// it is refused, and one alone beside such a side.
+#[test]
+fn a_double_quoted_word_beside_no_field_is_refused() {
+    quoted(&[
+        ("get t where lower(\"email\") = $1", "email"),
+        ("del t where lower(\"email\") <> 'x'", "email"),
+        ("del t where \"email\" <> lower($1)", "email"),
+        ("delete from t where \"email\" <> lower($1)", "email"),
+        ("get t where \"email\" = 'x'", "email"),
+        ("get t where \"email\" = $1", "email"),
+        ("get t where 'x' = \"email\"", "email"),
+        ("get t where \"qty\" = (select max(qty) from u)", "qty"),
+        ("get t where (select max(qty) from u) = \"qty\"", "qty"),
+        (
+            "get t where (select max(qty) from u) = lower(\"qty\")",
+            "qty",
+        ),
+        ("get t where (\"status\") <> 'paid'", "status"),
+        ("get t where ((\"status\")) is null", "status"),
+        ("get t where \"status\" is distinct from $1", "status"),
+        ("get t where \"at\" < now()", "at"),
+        ("get t where now() > \"at\"", "at"),
+        ("get t where \"a\" + \"b\" is not null", "a"),
+        ("get t where a = lower(\"b\")", "b"),
+        ("get t where a = \"b\" + \"c\"", "b"),
+        ("get t where $1 = 'x' + \"b\"", "b"),
+        ("get t where \"id\" in $1", "id"),
+        ("get t where \"id\" = any($1)", "id"),
+        ("get t where \"id\" in (1, lower($1))", "id"),
+        ("get t where \"id\" in (get u select t_id)", "id"),
+        ("get t where lower(\"a\") not in ('b', c)", "a"),
+        // Said still where a query is read after it.
+        ("get t where lower(\"a\") = $1 and id in (get u)", "a"),
+        (
+            "get t where lower(\"a\") = b or b = (get u select max(c))",
+            "a",
+        ),
+        (
+            "get t where lower(\"a\") = b or b in (select c from u)",
+            "a",
+        ),
+        (
+            "del t where lower(\"a\") <> b and not exists (select from u where u.t_id = t.id)",
+            "a",
+        ),
+        ("get t where 'x' in (\"a\", b)", "a"),
+        ("get t where a in ('x', lower(\"b\"))", "b"),
+        ("get t where \"a\" like lower($1)", "a"),
+        ("get t where a not like \"b\" + '%'", "b"),
+        ("get t where a like 'b!%' escape lower(\"c\")", "c"),
+        ("get t where \"a\" ~ lower($1)", "a"),
+        ("get t where a ~ lower(\"b\")", "b"),
+        ("get t where \"a\" has 'x'", "a"),
+        ("get t where a has lower(\"b\")", "b"),
+        ("get t where a between lower(\"b\") and 'x'", "b"),
+        ("get t where a between 'x' and lower(\"b\")", "b"),
+        (
+            "get t where bucket(\"at\", 1d, \"Europe/Berlin\") = 0",
+            "at",
+        ),
+        // A call that is the whole test.
+        ("get t where coalesce(\"isActive\", false)", "isActive"),
+        ("del t where a = \"x\" and coalesce(\"b\", false)", "b"),
+        ("del t where not (coalesce(\"b\", false)) or a = 1", "b"),
+        (
+            "get t select count(*) filter (where coalesce(\"b\", false)) as n",
+            "b",
+        ),
+        // An item of a list, an aggregate's argument, a key.
+        ("get t select lower(\"a\") as b", "a"),
+        ("get t select (\"a\") as b", "a"),
+        ("get t select 'x' + \"a\" as b", "a"),
+        ("get t select max(\"a\") as b", "a"),
+        ("get t select max(lower(\"a\")) as b", "a"),
+        ("get t select count(distinct lower(\"a\")) as b", "a"),
+        ("get t select last(a by \"at\") as b", "at"),
+        (
+            "get t select a, count(*) group a having max(lower(\"b\")) = 'x'",
+            "b",
+        ),
+        ("get t order lower(\"a\")", "a"),
+        ("get t order (\"a\") desc", "a"),
+        ("get t select count(*) as n group lower(\"a\")", "a"),
+        ("get t lookup u on k where lower(\"a\") = b", "a"),
+        ("set t {a: case when lower(\"b\") = 'x' then 1 end}", "b"),
+        ("set t {a: 1} where lower(\"b\") = c", "b"),
+    ]);
+    stay(&[
+        // Beside a side that reads a field or a parameter, on either side of
+        // it, and in brackets.
+        "get t where a = \"b\" or \"b\" <> a or a = (\"b\")",
+        "get t where $1 = \"admin\" or $1 in (\"admin\", \"owner\")",
+        "get t where \"ada\" in (a, b) and tags has \"x\" and len(a) > 1",
+        "get t where lower(a) = \"b\" and a = b + \"c\" and within(loc, $1)",
+        "get t where a = \"x\" and coalesce(b, false) and coalesce($1, \"y\")",
+        // Worked out of a field, whatever stands in it.
+        "get t select first + \" \" + last as full, case when total >= 100 then \"large\" \
+         else \"small\" end as size",
+        "get t select coalesce(a, \"none\") as b, count(*) as n group b",
+        "get t order coalesce(b, \"z\"), a desc",
+        // What a document says it holds.
+        "put t {slug: lower(\"Ada\"), full: \"a\" + \"b\", k: (\"c\"), j: {l: [\"d\"]}}",
+        "set t {slug: lower(\"Ada\"), n: len(\"abc\")} where a = \"b\"",
+        "insert t [{a: lower(\"X\")}] if absent else set {a: \"y\" + \"z\"}",
+        "get t where tags = [\"a\"] and j = {a: \"b\"}",
+        "get t match b \"rust\" + \" wasm\" select snippet(b, 9, \"..\")",
+        // Where a text alone may stand.
+        "get t where at >= bucket(now(), 1d, \"Europe/Berlin\") and b = 1",
+        "select a from t where at >= bucket(now(), \"1d\", \"Europe/Berlin\") and b = 1",
+        // Nothing a double-quoted word stands in.
+        "get t where lower('a') = $1 and now() > 5",
+    ]);
+    // A list on its own, a query string's `select=` or `group=`, ends no
+    // statement.
+    for list in [
+        "a, case when lower(\"b\") = 'x' then 1 end as c",
+        "count(*) filter (where lower(\"b\") = 'x' and a in (get u)) as n",
+        "coalesce(a, 1) as c, lower(\"b\") as d",
+    ] {
+        let words = fennec_ql::parse_select_list(list).unwrap_err().to_string();
+        assert!(words.ends_with(&no_text("b")), "{list}: {words}");
+    }
+    let words = fennec_ql::parse_group_list("a, lower(\"b\")").unwrap_err();
+    assert!(words.to_string().ends_with(&no_text("b")), "{words}");
+    // A word holding what single quotes escape is told as they hold it.
+    let (_, words) = refused(r#"get t where lower("it's \\ x") = $1"#);
+    assert!(words.ends_with(r"; 'it''s \\ x' for the text"), "{words}");
 }
 
 /// PostgreSQL's `\%` and `\_` in a pattern, which has no escape here but the
@@ -1125,9 +1589,44 @@ fn a_number_after_by_is_an_item_of_the_list() {
             "select lower(b) as l, count(*) group by 1",
             "select lower(b) as l, count(*) group l",
         ),
+        // One that renames a field is that field, its collation and its fold
+        // with it, and is looked for once.
+        (
+            "select a, b as who order by 2",
+            "select a, b as who order b",
+        ),
+        (
+            "select b as a, a as b order by 1, 2 desc",
+            "select b as a, a as b order b, a desc",
+        ),
+        (
+            "select j.k as k order by 1 collate tr",
+            "select j.k as k order j.k collate tr",
+        ),
     ] {
-        alike(&format!("get t {numbered}"), &format!("get t {named}"));
+        // `order a` after a list that renames `a` is the item `a`.
+        let written = parse_one(&format!("get t {named}")).unwrap();
+        let read = parse_one(&format!("get t {numbered}")).unwrap();
+        let (Statement::Select(mut read), Statement::Select(mut written)) = (read, written) else {
+            panic!("{numbered}")
+        };
+        if named.starts_with("select b as a") {
+            let fields = |s: &fennec_core::query::Select| -> Vec<String> {
+                s.order.iter().map(|k| k.field.clone()).collect()
+            };
+            assert_eq!(fields(&read), ["b", "a"], "{numbered}");
+            (read.order, written.order) = (Vec::new(), Vec::new());
+        }
+        assert_eq!(read, written, "{numbered}");
     }
+    alike(
+        "select distinct lower(a) as l from t order by 1",
+        "select distinct lower(a) as l from t order by l",
+    );
+    alike(
+        "select o.a as who from o join p on p.id = o.p_id and p.b = 1 order by 1",
+        "select o.a as who from o join p on p.id = o.p_id and p.b = 1 order by who",
+    );
     #[cfg(feature = "statements")]
     {
         let of = |by: &str| format!("create statement s() as get t select a order {by}1 desc");
@@ -1135,6 +1634,15 @@ fn a_number_after_by_is_an_item_of_the_list() {
         assert_eq!(stored, fennec_ql::stored_definition(&of("")).unwrap().0);
         let afresh = fennec_ql::definition(&of("by ")).unwrap().digest().unwrap();
         assert_ne!(stored, afresh);
+        // A renamed field's by its number was a key of what it works out.
+        let text = "create statement s() as select a as b from t order by 1";
+        let (before, _) = fennec_ql::stored_definition(text).unwrap();
+        let afresh = fennec_ql::definition(text).unwrap().digest().unwrap();
+        assert_ne!(before, afresh);
+        for digest in [before, afresh] {
+            let (read, _) = fennec_ql::recorded_definition(text, digest).unwrap();
+            assert_eq!(read, digest);
+        }
     }
     for (clauses, says) in [
         (
@@ -1249,6 +1757,331 @@ fn a_key_naming_an_item_of_the_list_is_the_item() {
                 digest
             );
         }
+    }
+}
+
+/// A key that names an item of the list and is a field to SQL: `select
+/// upper(status) as status, count(*) .. group by status` groups by the field
+/// there, and here by the item, two rows of `Paid` and `PAID` one. A name its
+/// table qualifies is no item at all, and was one: `group by z.s`, `order by
+/// z.a` and `having z.total > 100` read the item the list calls so.
+#[test]
+fn a_key_that_is_a_field_to_sql_is_no_other_item() {
+    for (text, key, n) in [
+        (
+            "select upper(status) as status, count(*) as n from t group by status",
+            "status",
+            1,
+        ),
+        (
+            "select count(*) as n, len(a) as a from t group by b, a order by a",
+            "a",
+            2,
+        ),
+        (
+            "get t select bucket(at, 1h) as at, count(*) group by at",
+            "at",
+            1,
+        ),
+        ("select j.k as j, count(*) as n from t group by j", "j", 1),
+        (
+            "select lower(z.a) as a, count(*) as n from t z group by a",
+            "a",
+            1,
+        ),
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(
+            Some(at),
+            text.rfind(&format!(" {key}")).map(|i| i + 1),
+            "{text}"
+        );
+        assert_eq!(
+            words,
+            format!(
+                "`group by {key}` is the field to SQL, and here the list's `{key}`: write \
+                 `group by {n}` for the item, or give it another name to group by the field"
+            ),
+            "{text}"
+        );
+    }
+    for (text, key, name) in [
+        (
+            "select lower(z.s) as s, count(*) as n from t z group by z.s",
+            "z.s",
+            "s",
+        ),
+        (
+            "select z.b as s, count(*) as n from t z group by z.b, z.s",
+            "z.s",
+            "s",
+        ),
+        (
+            "select z.s, max(z.b) as a from t as z group by z.s order by z.a",
+            "z.a",
+            "a",
+        ),
+        (
+            "select z.s, sum(z.total) as total from t z group by z.s having z.total > 100",
+            "z.total",
+            "total",
+        ),
+        (
+            "select t.s, sum(t.a) as a from t t group by t.s having n > 1 and lower(t.a) = 'x'",
+            "t.a",
+            "a",
+        ),
+        (
+            "select distinct lower(z.a) as a from t z order by z.a",
+            "z.a",
+            "a",
+        ),
+        (
+            "select o.k, count(*) as at from o join p on p.id = o.p_id group by o.k order by o.at",
+            "o.at",
+            "at",
+        ),
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(Some(at), text.rfind(key), "{text}: {words}");
+        assert_eq!(
+            words,
+            format!(
+                "`{key}` is the field, and `{name}` names another item of the list: give the item \
+                 another name"
+            ),
+            "{text}"
+        );
+    }
+    // What the words say to write, and the names that are what they say:
+    // FennecQL's `group s`, an item of the field itself, a `having` by the
+    // list's own name, a key over rows.
+    for text in [
+        "select upper(status) as status, count(*) as n from t group by 1",
+        "select upper(status) as s, count(*) as n from t group by status",
+        "get t select upper(status) as status, count(*) as n group status",
+        "select status, count(*) as n from t group by status order by status",
+        "select z.status as status, count(*) as n from t z group by z.status order by z.status",
+        "select z.status, count(*) as n from t z group by status having z.status != 'x'",
+        "select s, sum(total) as total from t group by s having total > 100 order by total",
+        "select z.s, sum(z.total) as total from t z group by z.s having sum(z.total) > 100",
+        "select lower(b) as a, count(*) as n from t group by a",
+        "select z.a + 1 as a from t z order by z.a, a",
+        "select p.k, count(*) as n from o join p on p.o_id = o.id group by p.k",
+    ] {
+        read(text);
+    }
+}
+
+/// SQL merges the column a `using` pairs into one, the first table's where
+/// two have it and what a LEFT JOIN kept, where a join here reads the table
+/// just before: `sales s left join days d using (day) left join visits v using
+/// (day)` lost each visit of a day `days` has not. Taken where the two are one
+/// value, after inner joins by `using` of the same column.
+#[test]
+fn a_using_after_another_join_pairs_the_same_column() {
+    let on = |a: &str, b: &str| {
+        format!(
+            "`using` after another join pairs the column the joins merged, the first table's: \
+             write `on {a} = {b}` where the table just before is meant"
+        )
+    };
+    for (joins, a, b) in [
+        ("left join b using (k) left join c using (k)", "b.k", "c.k"),
+        ("join b on b.id = a.b_id join c using (k)", "b.k", "c.k"),
+        ("join b on b.k = a.k join c as z using (k)", "b.k", "z.k"),
+        ("join b using (k) join c x using (k, m)", "b.m", "x.m"),
+        (
+            "join b using (k, m) join c using (k) join d using (m)",
+            "c.m",
+            "d.m",
+        ),
+        (
+            "join b using (k) left join c using (k) left join d using (k)",
+            "c.k",
+            "d.k",
+        ),
+        (", b join c using (k) where b.a_id = a.id", "b.k", "c.k"),
+    ] {
+        let text = match joins.strip_prefix(',') {
+            Some(joins) => format!("select a.n, c.n from a,{joins}"),
+            None => format!("select a.n, c.n from a {joins}"),
+        };
+        assert_eq!(refused(&text).1, on(a, b), "{text}");
+    }
+    for (joins, named) in [
+        ("join b using (k)", "join b on a.k = b.k"),
+        (
+            "left join b using (k, m)",
+            "left join b on a.k = b.k and a.m = b.m",
+        ),
+        (
+            "join b using (k) join c using (k)",
+            "join b on a.k = b.k join c on b.k = c.k",
+        ),
+        (
+            "join b using (k, m) join c using (m, k) left join d using (k)",
+            "join b on a.k = b.k and a.m = b.m join c on b.m = c.m and b.k = c.k \
+             left join d on c.k = d.k",
+        ),
+    ] {
+        alike(
+            &format!("select a.n, b.n from a {joins}"),
+            &format!("select a.n, b.n from a {named}"),
+        );
+    }
+}
+
+/// A join's key pairs no null with a null, and `is not distinct from` does:
+/// read as the key it was the `=` beside it, the rows it is written for left
+/// out.
+#[test]
+fn a_join_pairs_no_null_with_a_null() {
+    const WHY: &str = "`is not distinct from` pairs a null with a null, which no key does: write \
+                       `=`, and ask for the rows whose key is null apart";
+    for text in [
+        "select a.n, b.n from a join b on b.k is not distinct from a.k",
+        "select a.n, b.n from a left join b on a.k is not distinct from b.k and b.n > 1",
+        "select a.n, b.n from a join b on b.m = a.m and b.k is not distinct from a.k",
+        "select a.n, b.n from a, b where a.k is not distinct from b.k",
+        "select a.n, b.n, c.n from a join b on b.k = a.k join c on c.k is not distinct from b.k",
+        "select a.n from a where exists (select 1 from b where b.k is not distinct from a.k)",
+        "get a where not exists (select 1 from b where a.k is not distinct from b.k and b.n = 1)",
+        "delete from a where id in (select a.id from a join b on a.k is not distinct from b.k)",
+    ] {
+        assert_eq!(refused(text).1, WHY, "{text}");
+    }
+    // Anywhere but as a key it is the `=` of a row, a null and a null among
+    // them, whatever a join beside it pairs by.
+    for (text, same) in [
+        (
+            "select a.n from a where a.k is not distinct from a.m",
+            "select a.n from a where a.k = a.m",
+        ),
+        (
+            "select a.n, b.n from a join b on b.k = a.k and b.m is not distinct from b.n",
+            "select a.n, b.n from a join b on b.k = a.k and b.m = b.n",
+        ),
+        (
+            "select a.n, b.n from a, b where a.k = b.k and a.n is not distinct from a.m and b.n is \
+             not distinct from $1",
+            "select a.n, b.n from a, b where a.k = b.k and a.n = a.m and b.n = $1",
+        ),
+        (
+            "select a.n from a where exists (select 1 from b where b.k = a.k and b.n is not \
+             distinct from b.m)",
+            "select a.n from a where exists (select 1 from b where b.k = a.k and b.n = b.m)",
+        ),
+        (
+            "get t where a.k is not distinct from b.k; select a.n, b.n from a join b on a.k = b.k",
+            "get t where a.k = b.k; select a.n, b.n from a join b on a.k = b.k",
+        ),
+    ] {
+        alike(text, same);
+    }
+}
+
+/// `select distinct *` over one table dropped no row, each having an `id`,
+/// where SQL drops the rows alike; and a list with nothing in it answered
+/// every column.
+#[test]
+fn a_list_of_whole_rows_drops_none_and_an_empty_one_is_no_list() {
+    const ROWS: &str = "every row has an `id`, so `distinct` over whole rows drops none: name \
+                        the fields, `select distinct city from users`";
+    for text in [
+        "select distinct * from t",
+        "SELECT DISTINCT * FROM t WHERE a = 1 ORDER BY a LIMIT 3",
+        "select distinct * from t as x",
+        "select distinct x.* from t x where x.a = 1",
+        "select distinct t.* from t t",
+        "get u where id in (select distinct * from t)",
+        "select distinct * from t where a in (select distinct b from u)",
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(words, ROWS, "{text}");
+        let word = text.to_lowercase().find("distinct ").unwrap();
+        assert_eq!(at, word + 9, "{text}");
+    }
+    for text in [
+        "select from t",
+        "SELECT FROM t WHERE a = 1",
+        "get u where id in (select from t)",
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(
+            words, "a `select` with nothing in its list: name the fields, or `*` for every one",
+            "{text}"
+        );
+        assert_eq!(Some(at), text.to_lowercase().find("from"), "{text}");
+    }
+    // Over a join each parent is answered once; an `exists` reads no list; and
+    // `get from t` names none.
+    for text in [
+        "select distinct o.* from orders o join lines l on l.order_id = o.id",
+        "select distinct o.a, o.id from orders o",
+        "select o.id from orders o where exists (select from lines l where l.order_id = o.id)",
+        "select o.id from orders o where not exists (select distinct * from lines l where \
+         l.order_id = o.id)",
+    ] {
+        read(text);
+    }
+    alike("get from t where a = 1", "get t where a = 1");
+}
+
+/// A name with no `as` is the item's, and was what followed a number's last
+/// digit, `0x1F` a column `x1F` of zeros and `at + 30d` thirty milliseconds
+/// named `d`, and PostgreSQL's test, `a isnull` the field `a` named so.
+#[test]
+fn an_items_name_is_no_part_of_a_number_and_no_test() {
+    const RUNS: &str = "a number ends before a letter: write it whole, and a span of time in \
+                        milliseconds, 30 days as `30 * 86400000`";
+    const TEST: &str = "a test is `a is null` or `a is not null`, and a column of this name `a as \
+                        isnull`";
+    for (text, name, why) in [
+        ("select id, 0x1F from t", "x1F", RUNS),
+        ("select a + 0x10 from t", "x10", RUNS),
+        ("select at + 30d from t", "d from", RUNS),
+        ("select at + 30d, b from t", "d, b", RUNS),
+        ("select 2b, a from t", "b, a", RUNS),
+        ("select 1.5kg from t", "kg", RUNS),
+        ("select a * 1_000ms from t", "ms", RUNS),
+        ("select a + $1x from t", "x from", RUNS),
+        ("get t select at + 30d, b", "d, b", RUNS),
+        ("select 'ş', a - 7g from t", "g from", RUNS),
+        ("select a isnull from t", "isnull", TEST),
+        ("select a NOTNULL, b from t", "NOTNULL", TEST),
+        ("select count(*) isnull from t", "isnull", TEST),
+    ] {
+        // `'ş'` answers under no name of its own.
+        let text = text.replace("'ş'", "'ş' as s");
+        let at = text.find(name).map(|b| text[..b].chars().count());
+        assert_eq!(refused(&text), (at.unwrap(), why.to_string()), "{text}");
+    }
+    for (text, same) in [
+        ("select 1 x, a from t", "select 1 as x, a from t"),
+        ("select a + 30 d from t", "select a + 30 as d from t"),
+        ("select a + 30\nd from t", "select a + 30 as d from t"),
+        ("select a + $1 x from t", "select a + $1 as x from t"),
+        ("select a + 0 as x1F from t", "get t select a + 0 as x1F"),
+        ("select a as isnull from t", "get t select a as isnull"),
+        (
+            "select isnull, notnull as b from t",
+            "get t select isnull, notnull as b",
+        ),
+        (
+            "select bucket(at, 1d) d, count(*) from t group by 1",
+            "select bucket(at, 1d) as d, \
+         count(*) from t group by 1",
+        ),
+        // Words of a clause read as they were meant.
+        (
+            "select id from t where a = 4and b = 2 limit 1offset 2",
+            "get t where a = 4 and b = 2 \
+         limit 1 offset 2 select id",
+        ),
+        ("select a + 2as b from t", "select a + 2 as b from t"),
+    ] {
+        alike(text, same);
     }
 }
 
@@ -1467,7 +2300,7 @@ fn a_star_is_a_joins_tables() {
     }
     fennec_ql::parse_select_list("lower(a) as x, j.*").unwrap_err();
     alike("select o.* from t o", "get t");
-    alike("select distinct o.* from t o", "select distinct * from t");
+    read("select distinct o.* from t o join p on p.o_id = o.id");
     read("select o.* from t o join u on u.id = o.a");
     read("select o.*, u.name as who from t o join u on u.id = o.a");
     read("get t select j, j.k, a as \"every*\"");
@@ -1926,6 +2759,46 @@ fn a_stored_definition_reads_as_it_did() {
         (
             r"get t where a = 'C:\backup\files' select a",
             Some("get t where a = 'C:backupfiles' select a"),
+        ),
+        (
+            r#"get t where a = 'it\'s \"new\"\n\t\r\0\/\.' select a"#,
+            Some(r#"get t where a = "it's \"new\"\n\t\r\0/." select a"#),
+        ),
+        (
+            "select upper(a) as a, count(*) as n from t group by a",
+            Some("get t select upper(a) as a, count(*) as n group a"),
+        ),
+        (
+            "select lower(z.a) as a, count(*) as n from t z group by z.a having z.a > 'b' order by z.a",
+            Some("get t select lower(a) as a, count(*) as n group a having a > 'b' order a"),
+        ),
+        (
+            "select t.a from t left join u using (k) left join v using (k)",
+            Some("select t.a from t left join u on t.k = u.k left join v on u.k = v.k"),
+        ),
+        (
+            "select t.a, u.b from t join u on u.k is not distinct from t.k",
+            Some("select t.a, u.b from t join u on u.k = t.k"),
+        ),
+        (
+            "select t.a from t where exists (select 1 from u where u.k is not distinct from t.k)",
+            Some("select t.a from t where exists (select 1 from u where u.k = t.k)"),
+        ),
+        (
+            "select a + 30d, b isnull from t",
+            Some("get t select a + 30 as d, b as isnull"),
+        ),
+        (
+            "get t where lower(\"b\") <> $1 and coalesce(\"c\", false) select a",
+            Some("get t where lower('b') <> $1 and coalesce('c', false) select a"),
+        ),
+        (
+            "update t set a = \"b\", c = (\"d\") || lower(\"e\") where id = 1",
+            Some("update t set a = 'b', c = 'd' || lower('e') where id = 1"),
+        ),
+        (
+            "get t select a where flags # 4 = 0\n order a",
+            Some("get t select a where flags\n order a"),
         ),
         (
             "get t select a where j #>> '{k}' = 'x'\n order a",

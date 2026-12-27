@@ -224,9 +224,9 @@ fn the_ready_jobs_are_a_range_of_the_index() {
     assert_eq!(ids(&claim(&mut db, "w1", 10)), [3998, 3999, 4000]);
     // A time that does not work out stays as written: an error at the
     // first row, and none over no rows.
-    let e = run(&mut db, "get jobs where run_at <= now() + \"x\" limit 1").unwrap_err();
+    let e = run(&mut db, "get jobs where run_at <= now() + 'x' limit 1").unwrap_err();
     assert!(matches!(e, Error::Type(_)), "{e}");
-    run(&mut db, "get jobs where id = 0 and run_at <= now() + \"x\"").unwrap();
+    run(&mut db, "get jobs where id = 0 and run_at <= now() + 'x'").unwrap();
 }
 
 #[test]

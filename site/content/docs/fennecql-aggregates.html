@@ -100,11 +100,14 @@ was written as — <code>sum(total)</code>, <code>count(distinct user)</code>,
 <code>as</code>.</p>
 
 <ul>
-  <li><b>Keys.</b> <code>group</code> takes one key or several, each a field,
+  <li id="group-keys"><b>Keys.</b> <code>group</code> takes one key or several, each a field,
     a path, or an expression — <code>group sym, bucket(at, 1m)</code>. A
     name the list gives an item with <code>as</code> stands for that item,
     before a field of the same name: <code>select bucket(at, 1h) as hour,
-    count(*) group hour</code>. A plain item of the list is a key itself, or
+    count(*) group hour</code>. Written with SQL's <code>by</code>, a name
+    whose item reads the field of that very name, <code>upper(city) as city …
+    group by city</code>, is <a href="sql.html#distinct">refused</a>, the
+    field to SQL. A plain item of the list is a key itself, or
     is refused as neither aggregated nor grouped by; an expression written
     out again in <code>group</code> is not matched to the list's — name it
     once, with <code>as</code>.</li>

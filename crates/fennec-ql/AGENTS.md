@@ -35,8 +35,13 @@ or refused saying what to write, never as the nearest thing it holds: where
 a test stands a value alone is none (`Parser::condition`, never `expr` there),
 a key of `order` or `group` reads the row (`Parser::keyed`), `by` before a
 number names the list's item, a column's type is a type's words
-(`sqltypes::declared`), a letter after a `\` is JSON's escape, `\b` and
-`\f` in double quotes alone, and a pattern's `\%` none. New syntax
+(`sqltypes::declared`), a letter after a `\` is JSON's escape in double
+quotes, single ones holding none but `\\`, and a pattern's `\%` none. [What
+SQL reads another way](../../docs/design/fennecql.md#sqls-other-readings) is
+answered as SQL answers it, refused, or told on sql.html, never read apart in
+silence: a double-quoted word for a column (`Parser::side`, `Parser::columns`),
+a key that is a field to SQL and an item here (`join::misread`), a `#` between
+two values (`lexer::xor_operator`). New syntax
 taking a value where a test, a name or a unit may be meant owes its refusal
 and the nearest text that stays, in `tests/meant.rs`, and `crate::stored`'s
 reading of one stored before.

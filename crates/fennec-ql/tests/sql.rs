@@ -188,7 +188,6 @@ const SAME: &[(&str, &str)] = &[
         "SELECT city, country FROM users GROUP BY city, country",
         "get users select city, country group city, country",
     ),
-    ("SELECT DISTINCT * FROM t", "get t"),
     (
         "SELECT DISTINCT city, count(*) FROM users GROUP BY city",
         "get users select city, count(*) group city",
@@ -359,6 +358,24 @@ fn sql_spellings_parse_to_the_fennecql_they_mean() {
 
 /// Each text refused, and what the refusal says.
 const REFUSED: &[(&str, &str)] = &[
+    ("SELECT DISTINCT * FROM t", "every row has an `id`"),
+    ("SELECT FROM t", "a `select` with nothing in its list"),
+    ("SELECT a FROM t WHERE flags # 4 = 0", "there is no XOR"),
+    (
+        "SELECT upper(s) AS s, count(*) AS n FROM t GROUP BY s",
+        "write `group by 1` for the item",
+    ),
+    (
+        "SELECT max(z.a) AS a FROM t z GROUP BY z.b HAVING z.a > 1",
+        "give the item another name",
+    ),
+    ("SELECT id, 0x1F FROM t", "a number ends before a letter"),
+    ("SELECT a ISNULL FROM t", "a test is `a is null`"),
+    ("UPDATE t SET a = \"b\"", "`b`, not \"b\""),
+    (
+        r"SELECT a FROM t WHERE a = 'it\'s'",
+        "write `''` for a quote",
+    ),
     // An insert that cannot say which field a value is
     ("insert into t values (1)", "an insert names its fields"),
     (
@@ -643,7 +660,7 @@ const REFUSED: &[(&str, &str)] = &[
         "full text is the `match` clause",
     ),
     (
-        r"SELECT * FROM users WHERE email ~ '@example\.org$'",
+        r"SELECT * FROM users WHERE email ~ '@example\\.org$'",
         "not a regular expression",
     ),
     ("get users where name ~ '^Ad'", "not a regular expression"),

@@ -22,7 +22,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use fennec_core::query::{
-    label_of, CmpOp, Count, Expr, Flat, FlatColumn, JoinNames, Lookup, Select, Sort,
+    label_of, CmpOp, Column, Count, Expr, Flat, FlatColumn, JoinNames, Lookup, Select, Sort,
 };
 use fennec_core::query::{MAX_LOOKUP_DEPTH, TOO_DEEP};
 use fennec_core::value::Value;
@@ -56,6 +56,16 @@ const CLAUSES: &str = "a join takes SQL's clauses; `near`, `match`, `facet` and 
 /// What a join's `on` that pairs no column of each table is refused with.
 const KEY: &str = "a join pairs a column of each table in `on` by `=`: `join customers c on \
                    c.id = o.customer_id`";
+
+/// What a key written `is not distinct from` is refused with.
+const NULLS: &str = "`is not distinct from` pairs a null with a null, which no key does: write \
+                     `=`, and ask for the rows whose key is null apart";
+
+/// Whether the equality `a = b` was written `a is not distinct from b`, one of
+/// `null_safe`.
+fn pairs_nulls(a: &str, b: &str, null_safe: &[(String, String)]) -> bool {
+    null_safe.iter().any(|(x, y)| x == a && y == b)
+}
 
 /// What an aggregate or `distinct` reading both tables is refused with.
 const FOLDED: &str = "an aggregate or `distinct` over a join reads one table's columns, the \
@@ -262,12 +272,15 @@ struct Item {
 /// which the caller makes a group of; here it says a row answered twice is
 /// answered once. `room`: how deep a tree the statement lays out again
 /// may be, the levels left under where its `get` stands ([`joined`]).
+/// `null_safe`: its equalities that pair a null with a null
+/// ([`pairs_nulls`]), none of which is a key.
 #[inline(never)]
 pub(crate) fn relate(
     mut sel: Select,
     mut from: From,
     distinct: bool,
     room: usize,
+    null_safe: &[(String, String)],
 ) -> Result<Select, &'static str> {
     let n = from.tables.len();
     if n == 1 {
@@ -322,6 +335,12 @@ pub(crate) fn relate(
         };
         for t in on {
             if let Some(((child, cb), (parent, pb))) = from.key(&t, j)? {
+                if let Expr::Cmp(_, a, b) = &t {
+                    if matches!((&**a, &**b), (Expr::Field(a), Expr::Field(b)) if pairs_nulls(a, b, null_safe))
+                    {
+                        return Err(NULLS);
+                    }
+                }
                 names.push((j, child.clone(), cb));
                 // `j` past 0: the table before it.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -555,6 +574,111 @@ fn named<'a>(from: &From, items: &'a [Item], f: &str) -> Option<&'a Item> {
         .find(|i| i.star.is_none() && (i.name == f || from.label(&i.name) == f))
 }
 
+/// The key of `sel`, as written, that is a field to SQL and an item of the
+/// list here, and what to write: one its table qualifies, `z.s`, of a group,
+/// `having` or an order over groups, where the list gives `s` to something
+/// else; and, `by` written, one the list gives to what reads that very field,
+/// `select upper(status) as status, count(*) .. group by status`. SQL groups
+/// both by the field, and here a name of the list stands first, as
+/// FennecQL's `group s` says it. `distinct`: the list's items are the groups;
+/// over one table's whole rows the word itself is told, `select distinct *`.
+#[inline(never)]
+pub(crate) fn misread<'a>(
+    sel: &'a Select,
+    from: Option<&From>,
+    by: bool,
+    distinct: bool,
+) -> Option<(&'a str, String)> {
+    // Each row is its own by its `id`, so one table's whole rows are none of
+    // them another's double, where SQL drops the rows alike.
+    let whole = match sel.project.as_deref() {
+        Some(p) => matches!(p, [t] if t.ends_with(".*")),
+        None => sel.aggregate.is_empty() && sel.marks.is_empty(),
+    };
+    if distinct && whole && from.is_none_or(|f| f.tables.len() == 1) {
+        let why = "every row has an `id`, so `distinct` over whole rows drops none: name the \
+                   fields, `select distinct city from users`";
+        return Some(("distinct", why.into()));
+    }
+    let list = match sel.aggregate.is_empty() {
+        true => &sel.computed,
+        false => &sel.aggregate,
+    };
+    if list.is_empty() || !(distinct || !sel.group.is_empty() || !sel.aggregate.is_empty()) {
+        return None;
+    }
+    // `f` as its table's, with no table before it.
+    fn bare<'a>(from: Option<&From>, f: &'a str) -> &'a str {
+        from.map_or(f, |from| from.owner(f).1)
+    }
+    let mut told = None;
+    // Whether the keys asked are those after `by`, else `having`'s names and
+    // an order's.
+    let after = std::cell::Cell::new(by);
+    let mut ask = |f: &'a str| {
+        let name = bare(from, f);
+        let qualified = name.len() < f.len();
+        if told.is_some() || !(qualified || after.get()) {
+            return;
+        }
+        // The item it names, where that is not the field itself.
+        let named = list.iter().zip(1usize..).find(|(c, _)| c.name == name);
+        let Some((Column { expr: e, .. }, i)) = named else {
+            return;
+        };
+        if matches!(e, Expr::Field(g) if bare(from, g) == name) {
+            return;
+        }
+        let why = if qualified {
+            format!(
+                "`{f}` is the field, and `{name}` names another item of the list: give the item \
+                 another name"
+            )
+        } else {
+            let mut read = Vec::new();
+            e.referenced_fields(&mut read);
+            // The field, or a path into it.
+            let own = |r: &String| {
+                let rest = bare(from, r).as_bytes().strip_prefix(f.as_bytes());
+                matches!(rest, Some([] | [b'.', ..]))
+            };
+            if e.has_aggregate() || !read.iter().any(own) {
+                return;
+            }
+            format!(
+                "`group by {f}` is the field to SQL, and here the list's `{f}`: write `group by \
+                 {i}` for the item, or give it another name to group by the field"
+            )
+        };
+        told = Some((f, why));
+    };
+    for g in &sel.group {
+        if let Expr::Field(f) = g {
+            ask(f);
+        }
+    }
+    after.set(false);
+    if let Some(h) = &sel.having {
+        outside(h, &mut ask);
+    }
+    for s in &sel.order {
+        if s.expr.is_none() {
+            ask(&s.field);
+        }
+    }
+    told
+}
+
+/// Hands `ask` each field `e` reads outside an aggregate, whose argument is
+/// its rows'.
+fn outside<'a>(e: &'a Expr, ask: &mut dyn FnMut(&'a str)) {
+    match e {
+        Expr::Field(f) => ask(f),
+        e if e.aggregate_name().is_some() => {}
+        e => e.each_child(&mut |c| outside(c, ask)),
+    }
+}
+
 /// The keys of an order over rows that name an item, as the item reads:
 /// its field, or what it works out.
 #[inline(never)]
@@ -707,7 +831,7 @@ fn driving(
         from.strip(&mut i.expr, key);
         let field = matches!(&i.expr, Expr::Field(f) if *f == i.name);
         match (folds, field) {
-            (true, _) => sel.aggregate.push(fennec_core::query::Column {
+            (true, _) => sel.aggregate.push(Column {
                 expr: i.expr,
                 name: i.name,
             }),
@@ -716,7 +840,7 @@ fn driving(
                 sel.project
                     .get_or_insert_with(Vec::new)
                     .push(i.name.clone());
-                sel.computed.push(fennec_core::query::Column {
+                sel.computed.push(Column {
                     expr: i.expr,
                     name: i.name,
                 });
@@ -866,7 +990,7 @@ fn flat(
                 if let Some(p) = &mut projects[0] {
                     p.push(i.name.clone());
                 }
-                sel.computed.push(fennec_core::query::Column {
+                sel.computed.push(Column {
                     expr: e,
                     name: i.name.clone(),
                 });
@@ -939,6 +1063,7 @@ pub(crate) fn correlate(
     around: &From,
     filter: Option<Expr>,
     room: usize,
+    null_safe: &[(String, String)],
 ) -> Result<Expr, &'static str> {
     const ONE: &str = "an `exists` reads the row around it by one equality, `where \
                        o.customer_id = c.id`";
@@ -954,6 +1079,9 @@ pub(crate) fn correlate(
         }
         let pair = match &t {
             Expr::Cmp(CmpOp::Eq, a, b) => match (&**a, &**b) {
+                (Expr::Field(a), Expr::Field(b)) if pairs_nulls(a, b, null_safe) => {
+                    return Err(NULLS)
+                }
                 (Expr::Field(a), Expr::Field(b)) if outside(b) && !outside(a) => Some((a, b)),
                 (Expr::Field(a), Expr::Field(b)) if outside(a) && !outside(b) => Some((b, a)),
                 _ => None,

@@ -661,6 +661,35 @@ fn a_where_holds_no_clause_past_its_condition() {
     assert_eq!(r.body, "{\"count\":3}", "nothing was written");
 }
 
+/// A double-quoted word is a column to who writes SQL, and text in a
+/// `where=`, FennecQL's: beside no field it was one test for every row, and
+/// `DELETE /remarks?where=lower("body") <> 'x'` took them all.
+#[test]
+fn a_where_of_a_quoted_column_is_refused() {
+    let h = start(Config::default());
+    for held in [
+        r#"lower("body") <> 'x'"#,
+        r#"("body") <> 'x'"#,
+        r#"coalesce("body", false)"#,
+        r#"stars > 0 and "body" in ('x', 'y')"#,
+    ] {
+        for method in ["GET", "DELETE"] {
+            let r = call(
+                h.port,
+                method,
+                &format!("/remarks?where={}", enc(held)),
+                None,
+            );
+            let words = why(r);
+            let named = "`body`, not \"body\": double quotes make text here";
+            assert!(words.contains(named), "{held}: {words}");
+        }
+    }
+    let one = enc(r#"body = "solid work""#);
+    assert_eq!(get(h.port, &format!("/remarks?where={one}")).status, 200);
+    assert_eq!(get(h.port, "/remarks?count").body, "{\"count\":3}");
+}
+
 /// A clause is given once, as FennecQL's is: of two the last was read, or
 /// the first, and nothing said so -- `limit=1&limit=3` answered three rows,
 /// `order=stars&order=id` the order of one. The filters and `where=` may

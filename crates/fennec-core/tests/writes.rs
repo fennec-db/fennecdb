@@ -272,7 +272,7 @@ fn plus_joins_two_texts_and_nothing_else() {
         Value::Text("a-ip1".into())
     );
     assert_eq!(
-        one(&db, r#"get hits select id where key = "tx" + "7:dr""#),
+        one(&db, "get hits select id where key = 'tx' + '7:dr'"),
         Value::Int(3)
     );
     // A null is null, as in arithmetic.
