@@ -161,7 +161,15 @@ by its bytes, which is what its index finds it by.
 
 A collection no field of which is `nocase` or collated is asked that once a
 query and nothing more: `Reader::ordered` and `Schema::orders_texts` stand
-before every walk and every copy, and `eval` meets no `By`.
+before every walk and every copy, and `eval` meets no `By`. Counted under
+callgrind beside the build before, over such a collection: an aggregate, a
+filter and an ordered read take within 0.3% of what they took, and a write
+that wakes a binding 0.5% more. The first build took more where each path runs
+anyway -- 0.7% for an int beside a constant, the filter's test holding two
+evaluated arms and a register more for them; 1.2% for a `coalesce`, whose call
+left `eval` for a second caller; 0.4% for an aggregate's `filter`, each
+comparison asking both its sides -- so what reads a said order stands out of
+line, and a comparison asks a side that can have one.
 `tests/nocase.rs` holds a thousand statements -- twelve comparisons of eight
 texts worked out of a `nocase` field in ten places, and thirteen forms over
 the texts themselves -- to the same statements over the folds in a plain
