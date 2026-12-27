@@ -1167,6 +1167,10 @@ fn a_rest_request_tells_nothing_of_a_field_it_may_not_read() {
         "where={}.k%20=%201",
         "where={}%20in%20[1]",
         "where=title%20=%20'a'%20or%20{}%20>%20'x'",
+        "where=coalesce({},%20'0')%20=%205",
+        "where=coalesce({},%20'0')",
+        "select=least({},%205)%20as%20x",
+        "select=max(coalesce({},%20'0'))%20as%20x",
         "limit=x&{}=eq.5",
         "title=has.x&{}=eq.5",
         "{}=eq.5&count=perhaps",
@@ -2187,6 +2191,10 @@ fn a_joins_star_names_no_field_the_token_is_not_shown() {
     // written with no table answers as a missing one, and the refusal of a
     // name with no table names no other table's field.
     for sql in [
+        "SELECT s.place FROM stops s JOIN orders o ON o.X = s.place",
+        "SELECT place FROM stops WHERE exists (SELECT 1 FROM orders o WHERE o.X = stops.place)",
+        "SELECT place FROM stops WHERE place IN (SELECT o.X AS k FROM orders o)",
+        "SELECT place FROM stops WHERE place IN (SELECT max(o.X) FROM orders o)",
         "SELECT s.place FROM stops s LEFT JOIN orders o ON o.id = s.order AND o.X = 'x'",
         "SELECT s.place FROM stops s JOIN orders o ON o.id = s.order WHERE X = 'x'",
         "SELECT o.status FROM orders o JOIN stops s ON s.order = o.id WHERE X = 'x'",

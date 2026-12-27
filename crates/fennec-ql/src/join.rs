@@ -972,7 +972,8 @@ fn semi(
 }
 
 /// `left in (get <from's table> select <col> where <terms>)`, the terms'
-/// names written bare: a tree `room` levels deep at most.
+/// names written bare: a tree `room` levels deep at most. It says that the two
+/// are a key SQL pairs ([`Select::pairs`]).
 fn in_get(
     left: String,
     from: &From,
@@ -989,6 +990,7 @@ fn in_get(
         collection: from.tables[table].collection.clone(),
         project: Some(vec![col]),
         filter,
+        pairs: true,
         ..Select::default()
     };
     Ok(Expr::InSelect(Box::new(Expr::Field(left)), Box::new(inner)))

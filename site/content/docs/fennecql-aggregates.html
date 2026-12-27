@@ -136,8 +136,9 @@ was written as — <code>sum(total)</code>, <code>count(distinct user)</code>,
   <li><b><code>having &lt;expr&gt;</code></b> after <code>group</code> keeps
     the groups it holds for, before <code>order</code> and
     <code>limit</code>: it reads the keys, the list's columns by name and any
-    aggregate, <code>group user having count(*) &gt;= 2</code>. A key written
-    out again as it was written is that key, whatever the list calls it:
+    aggregate, <code>group user having count(*) &gt;= 2</code>, whose own names
+    are fields', <code>max(n)</code> whatever the list calls <code>n</code>. A key
+    written out again as it was written is that key, whatever the list calls it:
     <code>select price / 100 as price, count(*) from lines group by 1 having
     price / 100 &gt; 5</code>, as in SQL. <code>count</code>
     after it answers how many groups passed.</li>

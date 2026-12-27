@@ -141,11 +141,20 @@ statement as sent and once a token's rules let it through, never by the engine's
 entries, which the rules' own literals pass. Beside another in an `or`, with no
 `not` above, one that finds nothing stays an answer. A side made of the
 statement's own values is worked out first and what it leaves is asked
-(`Asked::both`), so a definition is refused only where each call of it is. The
+(`Asked::both`), so a definition is refused only where each call of it is. What
+answers one of several values -- a `coalesce`, a `case`, `greatest`, `least` --
+is asked by each (`Asked::arms`): one of the statement's own that another never
+equals refuses it beside anything and as a condition, two an order puts apart as
+a key of `order` and under `max` and `min`, any two under `greatest` and `least`,
+a time and the text of one as a group's key and in a `distinct`; in a list it
+stays, and a json path is of any kind. A name there is what the run reads by it,
+whatever a list calls something (`Over::column`). A key SQL pairs, a join's or
+an `exists`'s (`Select::pairs`), is of two fields that fold their case alike. The
 same walk refuses over no rows what any row would: a name a `where` compares
 that no field has, a function nobody knows, `expired()` with no `@ttl`. A new
-way in owes its line, a function its row in `ANSWERS`, a new comparison its arm
-in `Asked::may`, a change of a type its `Retyped`.
+way in owes its line, a function its row in `ANSWERS`, by which it answers its
+arguments, a new comparison its arm in `Asked::may`, a new place that ranks its
+`Asked::ranks`, a change of a type its `Retyped`.
 
 **[The shell runs a statement once nothing after it can go on with
 it](../../docs/design/fennecql.md#the-shell)** (`fennec_ql::reading`). A new

@@ -773,6 +773,13 @@ const FENNECQL_TOKENS: &[&[u8]] = &[
     b" order by 1",
     b" group by ",
     b" filter (where ",
+    b"coalesce(",
+    b"greatest(",
+    b"case when ",
+    b" then ",
+    b" else ",
+    b" end",
+    b"'1970-01-01'",
     b" and ",
     b" or ",
     b" not ",
@@ -818,6 +825,14 @@ fn fennecql_seeds() -> Vec<Vec<u8>> {
         "get docs where ($1 = '' or at >= $1) and case when $2 is null then true else n != $2 end",
         // What any row refuses, by a comparison of nothing.
         "get t where x in ()",
+        // What answers one of several values, a time and a text among them,
+        // beside a value, alone, as a key, and within one another.
+        "get docs where coalesce(at, '1970-01-01') != $1 and case when $1 = '' then n else $1 end = 5 or coalesce(b, 'false')",
+        "get docs select max(coalesce(at, $1)) as m, greatest(n, least(n, coalesce(n, $2)), 5) as g order coalesce(at, meta.a, '1970-01-01') desc",
+        "delete from docs where id not in (select max(n) as k from t group by title) and not exists (select 1 from d where d.title = docs.title)",
+        // A list's names beside its fields', a time and the text of one told apart.
+        "select coalesce(at, '2026-01-05') as at, coalesce(max(n), '0') as n from docs group by 1 having max(n) > 5 and n != $1 order by 1",
+        "select id, coalesce(coalesce(meta.a, n), $1) as n, count(distinct coalesce(at, n)) as c from docs order by coalesce(n, 0), n",
     ]
     .iter()
     .map(|t| t.as_bytes().to_vec())
@@ -929,7 +944,13 @@ fn kinds_settled(s: &Statement) {
 fn json_is_any(s: &Statement) {
     static ASKED: OnceLock<Vec<Statement>> = OnceLock::new();
     let asked = ASKED.get_or_init(|| {
-        let sides = ["meta", "meta.a", "coalesce(meta, n)"];
+        let sides = [
+            "meta",
+            "meta.a",
+            "coalesce(meta, n)",
+            "coalesce(meta.a, 'x')",
+            "case when b then meta else at end",
+        ];
         let conditions = [
             "{} = $1",
             "$1 != {}",
@@ -1225,6 +1246,7 @@ fn select_roots<'a>(sel: &'a Select, f: &mut dyn FnMut(&'a Expr)) {
         facets,
         require,
         flat,
+        pairs: _,
     } = sel;
     let mut found: Vec<&'a Expr> = Vec::new();
     if let Some(Near {

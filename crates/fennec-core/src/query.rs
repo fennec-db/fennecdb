@@ -1819,6 +1819,7 @@ impl Select {
             require: _,
             // A SQL join's columns, names and page: names and counts.
             flat: _,
+            pairs: _,
         } = self;
         level_trees(filter, aggregate, group, having, order, f);
         level_trees(&None, computed, &[], &None, &[], f);
@@ -1894,6 +1895,7 @@ impl Select {
             fuse: _,
             require: _,
             flat: _,
+            pairs: _,
         } = self;
         if let Some(Near {
             vector,
@@ -1996,6 +1998,7 @@ impl Select {
             facets,
             require: _,
             flat: _,
+            pairs: _,
         } = self;
         listed_held(filter, aggregate, group, having, order, params)?;
         listed_held(&None, computed, &[], &None, &[], params)?;
@@ -3663,6 +3666,13 @@ pub struct Select {
     /// customers c on c.id = o.customer_id` -- so no FennecQL text answers
     /// otherwise than it did.
     pub flat: Option<Box<Flat>>,
+    /// Whether its one column is half of a key that SQL pairs with a column of
+    /// the statement around it: a join's table, or an `exists`'s, read as `key in
+    /// (get <table> select <column> ...)` and answered as that list. Which rows a
+    /// key pairs hangs on neither table being the one looked in, where an `in
+    /// (get ...)` as one is written goes by the case of what stands before it
+    /// (`engine::kinds`, `paired`). Set by the SQL spelling alone.
+    pub pairs: bool,
 }
 
 /// SQL's join read as a `lookup` and answered as its rows: one row for
@@ -4224,6 +4234,7 @@ impl Select {
             // `require <n>` is never a parameter.
             require: _,
             flat,
+            pairs: _,
         } = self;
         let opt = |e: &Option<Expr>| e.as_ref().map(|e| e.max_param()).unwrap_or(0);
         let near = near
@@ -4375,6 +4386,7 @@ impl Select {
             facets: _,
             require: _,
             flat: _,
+            pairs: _,
         } = self;
         let opt = |e: &Option<Expr>| e.as_ref().is_some_and(Expr::reads_vectors);
         let mut level = lookup.as_ref();
@@ -4449,6 +4461,7 @@ impl Select {
             fuse: _,
             require: _,
             flat: _,
+            pairs: _,
         } = self;
         let opt = |e: &Option<Expr>| e.as_ref().is_some_and(Expr::has_subquery);
         let level = |l: &Lookup| {
@@ -4545,6 +4558,7 @@ impl Select {
             fuse: _,
             require: _,
             flat: _,
+            pairs: _,
         } = self;
         let opt = |e: &Option<Expr>| e.as_ref().is_some_and(Expr::calls_now);
         let rest = |f: &Facet| {
@@ -4617,6 +4631,7 @@ impl Select {
             fuse: _,
             require: _,
             flat: _,
+            pairs: _,
         } = self;
         f(collection, filter)?;
         // A disjunctive facet's filter is the query's, short of its own

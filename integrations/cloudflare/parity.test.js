@@ -647,6 +647,7 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       // Writes, alone and under a key.
       ['del docs where n < $1', '["5"]'],
       ['del docs where n < $1', '["5"]', keyed],
+      ['del docs where not id in (get docs select title as t group title)'],
       ['set docs {lang: "x"} where n >= $1', '["5"]'],
       ['set docs {lang: "x"} where n >= $1 require 1', '["5"]'],
       ['set docs {n: case when n < "5" then 1 else 2 end} where id = 1'],
@@ -655,6 +656,29 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       const a = await p.q(query, params, opts);
       assert.equal(a.status, 400, `${query}: ${a.text}`);
       assert.match(a.text, /between them holds for every row or for none|names no time/, query);
+      assert.equal(a.wrote, false, query);
+    }
+    // What answers one of several values, asked by each: beside anything, alone,
+    // as a key, and where `least` chooses.
+    for (const [query, params] of [
+      ["get docs select id where coalesce(n, '0') != '5'"],
+      ['del docs where coalesce(n, $1) != 5', '["0"]'],
+      ["get notes select id where coalesce(ok, 'false')"],
+      ["get docs select id order coalesce(at, '1970-01-01') desc limit 1"],
+      ["del docs order coalesce(at, '1970-01-01') limit 1"],
+      ["get docs select max(coalesce(at, '1970-01-01')) as m"],
+      ['set docs {n: least(n + 5, $1)}', '["10"]'],
+      // A column under the field's own name, one moment as two groups, and a
+      // row's milliseconds beside its time.
+      ["get docs select lang, coalesce(sum(n), '0') as n group lang having n >= 1"],
+      ['get docs select coalesce(at, $1) as at, count(*) as c group at', '["2026-01-05"]'],
+      ['get docs select count(distinct coalesce(at, $1)) as c', '["2026-01-05"]'],
+      ["del docs where coalesce(at, n) < '2026-01-01'"],
+      ['get docs select id where coalesce(at, 0) >= $1', '["1970-01-01T00:00:00.000Z"]'],
+    ]) {
+      const a = await p.q(query, params);
+      assert.equal(a.status, 400, `${query}: ${a.text}`);
+      assert.match(a.text, /not by what they hold/, query);
       assert.equal(a.wrote, false, query);
     }
     assert.equal((await p.q('get docs order id')).text, rows.text);
@@ -673,6 +697,19 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       ['get docs select id where at < $1', '[2051240400000]', 200],
       ['get docs select id where meta.src < 5', undefined, 200],
       ['get docs select id where meta < $1', '["5"]', 200],
+      // A time and a number are one kind, and a path into a json field is of any.
+      ['get docs select id where at = $1', '[2051240400000]', 200],
+      ['get docs select id where coalesce(at, 0) < $1', '[2051240400000]', 200],
+      ['get docs select id where coalesce(at, 0) > $1', '["1970-01-01T00:00:00.000Z"]', 200],
+      ["get docs select id, coalesce(n, '-') as n order coalesce(n, 0), id", undefined, 200],
+      ["get docs select lang, coalesce(max(n), '-') as n group lang having max(n) > 1", undefined, 200],
+      ["get docs select coalesce(at, 'never') as at, count(*) as c group at", undefined, 200],
+      ['get docs select id where greatest(at, $1) = $1', '[2051240400000]', 200],
+      ['get docs select id where case when at < $1 then n else 0 end = 0', '[2051240400000]', 200],
+      ["get docs select id where meta.src = true or meta.src = 'web'", undefined, 200],
+      ['get docs select id where meta = $1', '[{"src": 1}]', 200],
+      ['get docs select id where meta = $1', '[null]', 200],
+      ["get docs select id order coalesce(at, meta.src), coalesce(at, timestamp('1970-01-01'))", undefined, 200],
       ['get docs select id where meta.src = $1', '[[["x", 1], [true]]]', 200],
       ['get notes select id where raw < $1', '[[104, 200]]', 200],
       ['get docs select id where nope < "5"', undefined, 404],

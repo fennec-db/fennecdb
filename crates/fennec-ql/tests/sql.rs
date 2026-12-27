@@ -336,15 +336,102 @@ const SAME: &[(&str, &str)] = &[
 
 /// `st` with what a join read without flat rows carries for the engine
 /// set aside -- its names, held to its tables' fields, and whether its list
-/// may be probed ([`fennec_core::query::Flat`]) -- which FennecQL has no
-/// words for.
+/// may be probed ([`fennec_core::query::Flat`]) -- and that a list is a key SQL
+/// pairs (`Select::pairs`), which FennecQL has no words for.
 fn written(mut st: Statement) -> Statement {
-    if let Statement::Select(s) = &mut st {
-        if s.flat.as_ref().is_some_and(|f| f.columns.is_empty()) {
-            s.flat = None;
+    fn unpaired(e: &mut Expr) {
+        if let Expr::InSelect(_, sel) = e {
+            sel.pairs = false;
+            sel.filter.iter_mut().for_each(unpaired);
         }
+        e.each_child_mut(&mut unpaired);
+    }
+    match &mut st {
+        Statement::Select(s) => {
+            if s.flat.as_ref().is_some_and(|f| f.columns.is_empty()) {
+                s.flat = None;
+            }
+            s.filter.iter_mut().for_each(unpaired);
+        }
+        Statement::Update { filter, .. } | Statement::Delete { filter, .. } => {
+            filter.iter_mut().for_each(unpaired);
+        }
+        _ => {}
     }
     st
+}
+
+/// A list a join or an `exists` is read as says that SQL pairs it, whatever
+/// clause and however deep it stands, and no list written as one does: an
+/// `in (select ...)` goes by the case of what stands before it. A join
+/// answered as its `lookup`'s rows is SQL's by its flat rows.
+#[test]
+fn a_key_sql_pairs_says_so_and_no_other_list_does() {
+    fn lists(e: &Expr, out: &mut Vec<bool>) {
+        if let Expr::InSelect(_, sel) = e {
+            out.push(sel.pairs);
+            sel.filter.iter().for_each(|f| lists(f, out));
+        }
+        e.each_child(&mut |c| lists(c, out));
+    }
+    for (sql, want) in [
+        ("select u.id from u join o on o.id = u.k", &[true][..]),
+        (
+            "select u.id from u join o on o.id = u.k where o.n > 1",
+            &[true],
+        ),
+        ("select u.id from u join o on o.k = u.k", &[]),
+        ("select u.id, o.n from u left join o on o.k = u.k", &[]),
+        (
+            "select u.id from u left join o on o.k = u.k where o.id is null",
+            &[true],
+        ),
+        ("select count(*) from u, o where o.id = u.k", &[true]),
+        (
+            "select id from u where exists (select 1 from o where o.k = u.k)",
+            &[true],
+        ),
+        (
+            "select id from u where a = 1 and not exists (select 1 from o where o.k = u.k)",
+            &[true],
+        ),
+        (
+            "delete from u where not exists (select 1 from o where o.k = u.k)",
+            &[true],
+        ),
+        (
+            "update u set a = 1 where exists (select 1 from o where o.k = u.k)",
+            &[true],
+        ),
+        (
+            "select id from u where exists (select 1 from o where o.k = u.k and o.n in (select n \
+             from p))",
+            &[true, false],
+        ),
+        ("select id from u where k in (select k from o)", &[false]),
+        (
+            "select id from u where k not in (select k from o)",
+            &[false],
+        ),
+        (
+            "select id from u where k = (select k from o limit 1)",
+            &[false],
+        ),
+        ("get u where k in (get o select k)", &[false]),
+    ] {
+        let mut out = Vec::new();
+        let filter = match parse_one(sql).unwrap_or_else(|e| panic!("{sql}: {e}")) {
+            Statement::Select(s) => {
+                let flat = s.flat.is_some() && s.lookup.is_some();
+                assert_eq!(flat, want.is_empty(), "{sql}");
+                s.filter
+            }
+            Statement::Update { filter, .. } | Statement::Delete { filter, .. } => filter,
+            _ => panic!("{sql}"),
+        };
+        filter.iter().for_each(|f| lists(f, &mut out));
+        assert_eq!(out, want, "{sql}");
+    }
 }
 
 #[test]

@@ -1111,8 +1111,8 @@ argument refused the same value.
 
 What is asked is an order and `between`'s two, `=`, `!=`, `in` and what it
 lists, `has`, `~`, `like` and `ilike`, by the kinds a side may be of, a set of
-them (`Asked::kinds`): a declared field's, `id`'s, the one field's that an `in
-(get ...)` answers, a column's that a `having` or an `order` names, `new.f`'s in
+them (`Asked::kinds`): a declared field's, `id`'s, the one column's that an `in
+(get ...)` answers, a column's that a `having` names, `new.f`'s in
 an upsert's pairs, a function's (`ANSWERS`)
 -- one kind whatever it is given, `len`, `distance`, the counts, `now()`, or
 its arguments', `coalesce`, `max`, `lower`, `bucket`, a `case`'s values -- and
@@ -1172,6 +1172,114 @@ rest by a walk (`Expr::same_every_row`). *Rejected*: the own side worked out whe
 it stands beside the other alone, the first cut, which refused `n != $1 or ($1 =
 '' or at >= $1)`.
 
+**What answers one of several values is asked by each of them** (`Asked::arms`):
+a `coalesce`, a `case`, a `greatest`, a `least`, however deep in one another, and
+a function that answers what one of those does, `lower(coalesce(..))`. Their
+kinds were one set, which a value of any of them met, while a row holds one of
+them alone: `coalesce(a, '0') != '5'` over an int `a` took three rows of three
+where SQL takes two, and `coalesce(paid, 'false')`, a condition by itself, held
+for the row of a null, whose text is not empty. An expression whose arms say two
+kinds is marked so (`ARMS`, a bit beside its kinds), and what meets the mark asks
+them one by one, out of line; a comparison of any other pays the test of a bit.
+
+- Beside anything, and as a condition by itself, an arm of the statement's own --
+  a constant, a parameter, what is made of them -- that another arm can never
+  equal is refused, both named and what to write in its place (`Asked::apart`,
+  `Asked::mixed`): in an `or` too, since a value beside it meets one arm in one
+  row and the other's row not at all. Two fields' arms stay, `coalesce(n, t) <
+  5`, as each row's own, and a json arm, of any kind, refuses nothing; nor does it
+  hide what stands beside it from a call around the two (`HIDES`), as `coalesce(
+  coalesce(j.zz, n), '0')` did, let by where the same in one call was refused. What
+  is shown and not compared stays as well, `select coalesce(n, 'none')`.
+- A text beside a time is the time it names, and `coalesce(at, '1970-01-01') <
+  '1980-01-01'` answers as SQL does. It is compared as it is written though, by a
+  run that meets a text there, and a number of milliseconds as a number, below
+  every text. Where the operator beside it answers that otherwise than the time it
+  says, it is refused (`Asked::misread`): `!= '1970-01-01T00:00:00Z'` took the row
+  never seen, one moment in two spellings, and `< $1` handed milliseconds left it
+  out. By the operator and no further: whichever way the epoch is read nothing is
+  after itself, so `coalesce(at, 0) > $1` handed it, a sync's first cursor, is an
+  answer, and `>= $1` is none. Asked whether the two order the same, as at first,
+  every sync written so was refused its first call. What is written in its place is
+  `timestamp('1970-01-01')`, a time wherever it stands.
+- A row's own number beside its time is one kind with it, but beside a text:
+  `coalesce(at, ms) > '2026-01-01'` never found the row whose number is later, and
+  `del .. where coalesce(at, ms) < '2026-01-01'` took it. Refused there, telling
+  `timestamp(ms)`; beside a number, a time or `now()` each answers by what it holds.
+- The rows of a source hold a time or a text that names none, as `fennec import
+  --where "created != ''"` leaves out (`Asked::unread`), and what stands for a null
+  may be such a text: `coalesce(created, '') != ''` leaves out both. An order between
+  two texts goes by their letters, and is refused.
+- A key of `order`, what `max` and `min` rank and what `first` and `last` go by
+  put the rows of one kind before the rows of another, whatever either holds
+  (`Value::cmp_value`, where a text is no time): `order coalesce(seen,
+  '1970-01-01') desc limit 1` was the row never seen, `max(coalesce(seen,
+  '1970-01-01'))` was `'1970-01-01'`, and `delete .. where id in (select id ..
+  order by coalesce(seen, '1970-01-01') limit 1)` deleted another row than the
+  oldest. Refused, two fields' arms too (`Asked::ranked`). `coalesce(at, 0)` is of
+  one, a time being a number there, and `coalesce(at, meta.at)` of any, as the
+  reference tells. Where the key is a column with the field's own name, the refusal
+  says to name it otherwise and order by the field as well, for what the list shows
+  is kept so. A list of numbers written beside an `[int]` or a point is a vector
+  whatever is written in it, so it is told to be left out.
+- A group's key, and what a `distinct` counts, tell a time from the text naming it:
+  `select coalesce(at, '2026-01-05T10:00:00Z') as at, count(*) .. group by 1` had
+  two rows whose keys are written alike, the one moment. Refused, telling
+  `timestamp(..)`, for the answer could not change in a 1.x. A text that names no
+  time is a label and a group of its own, `coalesce(at, 'never')`, and so is
+  `coalesce(done, 'false')`: two things shown as two.
+- `greatest` and `least` compare what they are handed, so there each two arms are
+  asked, wherever the call stands (`Asked::chosen`): `set c {qty: least(qty + 5,
+  $1)}` handed `"10"`, as a form sends it, wrote 14 and 17, a cap never applied.
+  Of a statement's own values too, where a row's value is worked out with them;
+  an `insert`'s are not walked (below).
+
+**A name among them is what the run reads by it** (`Over::column`). In an `order`'s
+expression, over rows, it is the rows' field, whatever a list calls something, and
+a name alone was read for what its column is worked out of before the walk
+(`Select::order_by_items`). In a `having` a name by itself is a group's key where
+that is a field, then the list's column, and within an aggregate, and in a key
+written out again (`query::Again`), the rows' field (`Over::within`). Read as the
+field's and the column's both, as at first, `select id,
+coalesce(n, '0') as n .. order by coalesce(n, 0)` was refused for a `'0'` its key
+does not hold, and so was what the refusal said to write; and asked as the field's
+alone where that stood first, `coalesce(sum(n), '0') as n .. having n >= 100`
+answered the group of no `n`, refused under any other name. `tests/kinds.rs` draws
+statements whose column has a field's name and holds each to the same one under
+another: the same verdict, the same rows, and each refusal's words written and
+asked again.
+
+The arms are those the run may come to: a `coalesce` ends at a value handed over
+that is no null, and a `case` whose condition is made of the statement's own
+values is the one it chooses. In a definition both are asked at the call. A
+`greatest` within a `greatest` is worked out for each it stands in, and a `case`
+of a thousand texts is compared with each value of a list, both by the square of
+the text: 45 KB of the second took 0.15 s under the database's lock, and a
+megabyte would have taken a minute. So past `MAX_WORK` values together a
+statement is refused (`Asked::spent`; `site/content/docs/limits.html`).
+
+*Rejected*: the arms' kinds asked of a comparison alone, both sides known to be
+met by some row -- `coalesce(a, '0') != 5` would then be an answer, and a wrong
+one for the row the `'0'` stands for. Letting a text's time be read in the order
+as in a comparison: no order ([sorted](#sorted)). Refusing a text beside a time
+everywhere: `coalesce(at, '1970-01-01') < $1` is what a program written for SQL
+asks, and is answered as SQL answers it.
+
+**A key SQL pairs is of two fields that fold alike** (`Asked::paired`). `=`
+between a `nocase` field and a plain text goes by the fold of the one looked in: a
+`lookup`'s child, and what stands before an `in (get ...)`. FennecQL's own two say
+which that is, on the pages of both. A SQL join says it nowhere, and is read as
+the one or the other: `select o.id, u.name from o left join u on u.email =
+o.email` found a user for three orders of three, and the same join `where u.id is
+null`, or a `not exists`, said two had none. So the list a join or an `exists` is
+read as is told from one that was written (`Select::pairs`; the digest passes over
+it, a stored definition's being the list's), as a flat `lookup` is by its
+`Flat`, and a key of two folds is refused: one `nocase` and one not, and one of
+Turkish's fold beside one of Unicode's. A collation alone folds nothing under
+`=`, whichever side it is on, and stays. So does a json path, which declares no
+fold and has nothing to declare: a join answered flat takes none as its key, and
+an `exists` beside a `nocase` field goes by the one looked in.
+
 **What any row refuses is refused over none**, by the same walk and kept with it:
 a name a `where` compares that no field has (`Asked::unheld`, 404), a function
 nobody knows, and `expired()` where no field is `@ttl` (`Asked::called`, 400), in
@@ -1189,14 +1297,18 @@ write one and tell a token no other table's: the walk leaves them to it, and a
 definition asks it too.
 
 What stays: a `null` on either side; a json field and a path into one, which
-hold any kind and need an order between them; what may be of several kinds,
-`coalesce(n, t)`, or of any, a function an embedder registered; a text field
+hold any kind and need an order between them; what is one of two fields,
+`coalesce(n, t)`, or of any kind, a function an embedder registered; a text field
 beside a time, read row by row; two list columns, equal where both are empty; a
-statement's own two values; and an `in (get ...)` whose one column is worked out,
-a path, a json field, an aggregate or of a collection that is not there. Of a
-plain field or an `id` it is an `in` of such values, and `not id in (get b select
-name)`, an int among texts, took every row; so is a JOIN that names no column of
-the other table, and an `exists`.
+statement's own two values; and an `in (get ...)` whose one column is a path, a
+json field or of a collection that is not there. Any other is an `in` of such
+values, and `not id in (get b select name)`, an int among texts, took every row;
+so is a JOIN that names no column of the other table, and an `exists`. Its column
+is found by what it is, not by the name it answers under (`Asked::column`): a
+field given another name, a group's key, an aggregate, what is worked out of any.
+Asked only where the list was one field by its own name, `delete from p where id
+not in (select pid from r group by pid)` over a text `pid` took every row of `p`,
+and `(select pid as p from r)` and `(select max(pid) from r)` with it.
 
 `=`, `!=` and `in` stayed out at first, "a value of another kind equal to none,
 an answer", since `a = $1 or b = $1` is written so. Programs written since met

@@ -26,6 +26,7 @@ notes  read,write  where owner = $jwt.sub
 board  read
 drafts read,write,expired  where owner = $jwt.sub
 sealed read(owner, n)  where owner = $jwt.sub
+visits read,write  where owner = $jwt.sub
 ";
 
 struct Node {
@@ -43,6 +44,7 @@ fn start() -> Node {
         "create collection board (msg text)",
         "create collection drafts (owner text @hash, n int)",
         "create collection sealed (owner text @hash, n int, secret text)",
+        "create collection visits (owner text @hash, at timestamp, ms int)",
         "put board {msg: \"hello\"}",
         "create collection notes (owner text @hash, body text, board int @hash, n int, \
          email text @unique)",
@@ -113,6 +115,28 @@ impl Node {
 
     fn query(&self, token: &str, sql: &str) -> (u16, String) {
         self.post(token, "/query", sql)
+    }
+
+    /// What a stream says up to its rows as they are.
+    fn seed(&self, token: &str, target: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        write!(
+            s,
+            "GET {target} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n"
+        )
+        .unwrap();
+        let (mut heard, mut buf) = (String::new(), [0u8; 4096]);
+        while heard
+            .split_once("event: seed")
+            .is_none_or(|(_, of)| !of.contains("\n\n"))
+        {
+            match s.read(&mut buf) {
+                Ok(k @ 1..) => heard.push_str(&String::from_utf8_lossy(&buf[..k])),
+                said => panic!("{target}: {said:?} after {heard}"),
+            }
+        }
+        heard
     }
 
     /// Bob's note as the server's token reads it.
@@ -367,6 +391,182 @@ fn a_field_beside_another_kind_is_refused_on_every_route() {
     assert_eq!(rows(&n), before, "nothing was written");
     let (status, body) = n.query(&n.token(r#"{"sub":"alice"}"#), "get _x where id = 'x'");
     assert_eq!(status, 404, "{body}");
+}
+
+/// What is a number in one row and a text in the next is refused beside
+/// anything, as a key and where `least` chooses, on every route and with nothing
+/// written: a cap handed `"10"`, as a form sends it, was applied to no row. So is
+/// a list of another kind under whatever name.
+#[test]
+fn one_of_several_values_is_asked_on_every_route() {
+    let n = start();
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    let before = n.query(ROOT, "get notes order id").1;
+    let either = "`n` is int, and $1 is text: `coalesce(...)` is the one or the other, and ";
+    let write = " goes by their kinds, not by what they hold; write a number in place of $1";
+    let either = |by: &str| format!("{either}`{by}`{write}");
+    let least = "`n + 5` is a number, and $1 is text: `least` between them goes by their kinds, \
+                 not by what they hold";
+    let list =
+        "`id` is int, and `notes.body` is text: `=` between them holds for every row or for \
+                none";
+    for token in [ROOT, &alice] {
+        for (sql, why) in [
+            ("get notes where coalesce(n, $1) = 5", either("=")),
+            ("get notes where coalesce(n, $1) != 5 count", either("!=")),
+            ("del notes where coalesce(n, $1) != 5", either("!=")),
+            (
+                "get notes order coalesce(n, $1) desc limit 1",
+                either("order"),
+            ),
+            ("del notes order coalesce(n, $1) limit 1", either("order")),
+            ("get notes select max(coalesce(n, $1)) as m", either("max")),
+            (
+                "get board lookup notes on board where coalesce(n, $1) = 5",
+                either("="),
+            ),
+            ("set notes {n: least(n + 5, $1)}", least.into()),
+            ("get notes select least(n + 5, $1) as v", least.into()),
+        ] {
+            let line = format!(r#"{{"query":"{sql}","params":["10"]}}"#);
+            let first = r#"{"query":"get notes where n = 1"}"#;
+            for (path, body) in [("/query", &line), ("/batch", &format!("{first}\n{line}"))] {
+                for _ in 0..2 {
+                    let (status, body) = n.call(token, "POST", path, body);
+                    assert_eq!(status, 400, "{path} {sql}: {body}");
+                    assert!(body.contains(&why), "{path} {sql}: {body}");
+                }
+            }
+        }
+        for sql in [
+            "del notes where not id in (get notes select body group body)",
+            "delete from notes where id not in (select max(body) from notes)",
+            "update notes set n = 0 where id not in (select body as b from notes)",
+        ] {
+            let (status, body) = n.query(token, sql);
+            assert_eq!(status, 400, "{sql}: {body}");
+            let why = match sql.contains("max(") {
+                true => list.replace("`notes.body` is", "`notes.max(body)` is a"),
+                false => list.into(),
+            };
+            assert!(body.contains(&why), "{sql}: {body}");
+        }
+        for target in [
+            "/notes?where=coalesce(n,'10')=5",
+            "/notes?select=max(coalesce(n,'10'))%20as%20m",
+            "/notes?select=least(n,'10')%20as%20m",
+            "/notes?group=v&select=coalesce(n,'10')%20as%20v,count(*)&order=v",
+            "/notes/changes?where=coalesce(n,'10')=5",
+        ] {
+            let (status, body) = n.call(token, "GET", target, "");
+            assert_eq!(status, 400, "{target}: {body}");
+            assert!(
+                body.contains("`n` is int, and '10' is text: `"),
+                "{target}: {body}"
+            );
+        }
+        // Its own kind handed over, and a list that shows what each row has.
+        for (sql, given, status) in [
+            ("get notes where coalesce(n, $1) = 5 count", "0", 200),
+            ("get notes select least(n + 5, $1) as v", "10", 200),
+            ("get notes select coalesce(n, $1) as v", r#""none""#, 200),
+            ("get notes order coalesce(n, $1)", "0", 200),
+        ] {
+            let line = format!(r#"{{"query":"{sql}","params":[{given}]}}"#);
+            let (said, body) = n.call(token, "POST", "/query", &line);
+            assert_eq!(said, status, "{sql}: {body}");
+        }
+    }
+    let after = n.query(ROOT, "get notes order id").1;
+    assert_eq!(after, before, "nothing was written");
+}
+
+/// A sync asks for what came after its cursor, and its first is the epoch, which
+/// the row never seen is after by neither reading of what stands for its time: an
+/// answer on every route, by a stream and a statement stored for it too, whichever
+/// cursor was asked before it. By `>=` the row is found or not by how that is read,
+/// and refused.
+#[test]
+fn a_sync_s_first_cursor_is_answered_on_every_route() {
+    let n = start();
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    for sql in [
+        r#"put visits [{owner: "alice", at: "2026-01-05T10:00:00Z"}, {owner: "alice"}, {owner: "bob"}]"#,
+        "create statement since($since text) as get visits select id where coalesce(at, 0) > $since",
+        "create statement upto($since text) as get visits select id where coalesce(at, 0) >= $since",
+    ] {
+        let (status, body) = n.query(ROOT, sql);
+        assert_eq!(status, 200, "{sql}: {body}");
+    }
+    let (epoch, next) = ("1970-01-01T00:00:00.000Z", "1970-01-01T00:00:00.001Z");
+    let why = "write `timestamp(0)`";
+    for token in [ROOT, &alice] {
+        for cursor in [next, epoch, "2026-01-04", epoch, "2026-01-06"] {
+            let found = if cursor == "2026-01-06" {
+                "[]"
+            } else {
+                r#"[{"id":1}]"#
+            };
+            let of = |op: &str| {
+                let sql = format!("get visits select id where coalesce(at, 0) {op} $1");
+                format!(r#"{{"query":"{sql}","params":["{cursor}"]}}"#)
+            };
+            for path in ["/query", "/batch"] {
+                let (status, body) = n.call(token, "POST", path, &of(">"));
+                assert_eq!(status, 200, "{path} {cursor}: {body}");
+                assert!(body.contains(found), "{path} {cursor}: {body}");
+                let (status, body) = n.call(token, "POST", path, &of(">="));
+                assert_eq!(status == 200, cursor != epoch, "{path} {cursor}: {body}");
+                assert_eq!(
+                    body.contains(why),
+                    cursor == epoch,
+                    "{path} {cursor}: {body}"
+                );
+            }
+            for stand in ["0", "'1970-01-01'"] {
+                let cond = format!("coalesce(at,{stand})%20%3E%20'{cursor}'");
+                let (status, body) =
+                    n.call(token, "GET", &format!("/visits?select=id&where={cond}"), "");
+                assert_eq!((status, body.trim()), (200, found), "{cond}");
+                let heard = n.seed(token, &format!("/visits/changes?select=id&where={cond}"));
+                assert_eq!(
+                    heard.contains(r#""id":1"#),
+                    found != "[]",
+                    "{cond}: {heard}"
+                );
+                let cond = cond.replace("%3E", "%3C");
+                for path in ["/visits?where=", "/visits/changes?where="] {
+                    if cursor == epoch {
+                        let (status, body) = n.call(token, "GET", &format!("{path}{cond}"), "");
+                        assert_eq!(status, 400, "{path}{cond}: {body}");
+                        let why = format!("write `timestamp({stand})`");
+                        assert!(body.contains(&why), "{path}{cond}: {body}");
+                    }
+                }
+            }
+        }
+    }
+    for cursor in [next, epoch, "2026-01-04", epoch] {
+        let call = |name: &str| {
+            let sql = format!(r#"{{"query":"call {name}($1)","params":["{cursor}"]}}"#);
+            [
+                n.call(ROOT, "POST", "/query", &sql),
+                n.call(
+                    ROOT,
+                    "POST",
+                    &format!("/_call/{name}"),
+                    &format!(r#"{{"params":{{"since":"{cursor}"}}}}"#),
+                ),
+            ]
+        };
+        for (status, body) in call("since") {
+            assert_eq!((status, body.trim()), (200, r#"[{"id":1}]"#), "{cursor}");
+        }
+        for (status, body) in call("upto") {
+            assert_eq!(status == 200, cursor != epoch, "{cursor}: {body}");
+            assert_eq!(body.contains(why), cursor == epoch, "{cursor}: {body}");
+        }
+    }
 }
 
 /// What any row refuses is refused over none, on every route a statement comes

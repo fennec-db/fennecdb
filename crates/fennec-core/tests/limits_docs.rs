@@ -95,6 +95,7 @@ const MCP: &str = "crates/fennec-http/tests/mcp.rs";
 const CALLS: &str = "crates/fennec-core/tests/calls.rs";
 const ROWS: &str = "crates/fennec-core/tests/request_rows.rs";
 const VECTOR: &str = "crates/fennec-core/src/vector.rs";
+const KINDS: &str = "crates/fennec-core/src/engine/kinds.rs";
 const STORE: &str = "crates/fennec-core/src/store.rs";
 const UNWINDING: &str = "crates/fennec-core/src/engine/unwinding.rs";
 const MAINTENANCE: &str = "crates/fennec-core/src/engine/maintenance.rs";
@@ -117,6 +118,7 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
     };
     let share = src(QUOTA, "", "pub const SHARE: usize = ");
     let max_values = src(HTTP, "", "pub const MAX_VALUES: usize = ");
+    let arms = src(KINDS, "", "const MAX_WORK: usize = ");
     // `1.5e308` as the page writes it, `1.5×10^308`.
     let sci = |e: String| {
         let (m, e) = e.split_once('e').unwrap();
@@ -238,6 +240,15 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             ]),
         )
         .note(query::TOO_DEEP),
+        row(
+            "values coalesce, case, greatest and least choose among",
+            vec![arms],
+            "engine::kinds::MAX_WORK",
+            Held::Driven(&[(
+                "crates/fennec-core/tests/kinds.rs",
+                "the_values_asked_by_their_arms_are_bounded",
+            )]),
+        ),
         row(
             "lookup chain depth",
             vec![n(query::MAX_LOOKUP_DEPTH)],

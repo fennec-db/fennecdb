@@ -1961,6 +1961,7 @@ impl<'a> Depends<'_, 'a> {
             // A SQL join's names, which the engine holds to its tables'
             // fields as it runs.
             flat: _,
+            pairs: _,
         } = sel;
         let s = self.collection(collection)?;
         self.names(s, project.as_deref().unwrap_or(&[]));
@@ -2893,6 +2894,9 @@ impl Canon {
             facets,
             require,
             flat,
+            // Answered as the list it reads as, whose digest a definition stored
+            // before has.
+            pairs: _,
         } = s;
         self.node(1);
         self.text(1, collection);

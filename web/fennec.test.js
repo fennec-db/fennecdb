@@ -1659,8 +1659,17 @@ test('a field beside a value of another kind is refused in the module, over no r
     ['del people where not age = $1', ['30'], age('=', '\\$1')],
     ['set people {done: true} where age not in $1', [[31, '30']], age('=', "'30' in \\$1")],
     ['del people where not id in (get people select name)', [], /`id` is int, and `people\.name` is text: `=` between them/],
+    ['del people where not id in (get people select name as n group name)', [], /`id` is int, and `people\.name` is text: `=` between them/],
     // A filter left out goes on, and one handed what names no time does not.
     ["get people where $1 = '' or at >= $1", ['soon'], /`soon` names no time: `at` is compared with an ISO time/],
+    // A number in one row and a text in the next, and the row with no time last.
+    ["get people where coalesce(age, '0') != '5'", [], /`age` is int, and '0' is text: `coalesce\(\.\.\.\)` is the one or the other, .* write a number in place of '0'/],
+    ["get people order coalesce(at, '1970-01-01') desc limit 1", [], /`order` goes by their kinds.* write `timestamp\('1970-01-01'\)`/],
+    ['set people {age: least(age + 1, $1)}', ['10'], /`age \+ 1` is a number, and \$1 is text: `least` between them goes by their kinds/],
+    // By the name the list gives it, a day that would be two groups, and a row's milliseconds.
+    ["get people select name, coalesce(sum(age), '0') as age group name having age >= 5", [], /'0' is text: `age` is the one or the other, and `>=` goes by their kinds/],
+    ["get people select coalesce(at, $1) as at, count(*) as n group at", ['2026-01-05'], /`group` goes by their kinds.* write `timestamp\(\$1\)`/],
+    ["get people where coalesce(at, age) > '2026-01-01'", [], /`>` goes by their kinds.* write `timestamp\(age\)`/],
     // What the first row would refuse.
     ['get people where nope = 1', [], /not found: field `nope`/],
     ['get people where nope(age)', [], /unknown function `nope`/],
@@ -1693,6 +1702,11 @@ test('a field beside a value of another kind is refused in the module, over no r
   assert.deepEqual(ids('get people where age in $1', [[30, '30']]), [1]);
   const since = "get people where $1 = '' or at >= $1 order id";
   assert.deepEqual([ids(since, ['']), ids(since, ['2026-01-01'])], [[1, 2], []]);
+  // A sync's first cursor, and a key and an aggregate of a field whose name the list has.
+  const after = 'get people where coalesce(at, 0) > $1';
+  assert.deepEqual([ids(after, [new Date(0).toISOString()]), ids(after, ['2026-01-01'])], [[], []]);
+  assert.deepEqual(db.rows("get people select id, coalesce(age, '-') as age order coalesce(age, 0)"), [{ id: 2, age: '-' }, { id: 1, age: 30 }]);
+  assert.deepEqual(db.rows("get people select name, coalesce(max(age), '-') as age group name having max(age) > 5"), [{ name: '30', age: 30 }]);
   // Json holds any, however deep: the row's own value finds it.
   db.run('set people {meta: $1} where id = 2', [{ n: [['x', 1], [true]] }]);
   assert.deepEqual(ids('get people where meta.n = $1', [[['x', 1], [true]]]), [2]);

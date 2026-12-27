@@ -1698,6 +1698,17 @@ fn what_is_left_of_a_condition_is_what_is_asked() {
         "nope(n)",
         "zip = 5",
         "n != $4",
+        // Of several values, one of them its statement's own.
+        "coalesce(n, $1) = 5",
+        "coalesce(n, $4) != 5",
+        "coalesce(at, $1) != $1",
+        "coalesce(n, $1)",
+        "least(n, $1) = 5",
+        "greatest(at, $1) > '2026-01-01'",
+        "case when $1 = '' then n else $1 end = 5",
+        "case when t = $1 then n else 'a' end != 'a'",
+        "n in (get w select coalesce(n, $1) as k)",
+        "t in (get w select max(n) as k)",
     ];
     let mut r = Rng(0x2545_f491_4f6c_dd1d);
     let (mut refused, mut asked) = (0, 0);
@@ -1956,6 +1967,28 @@ fn a_definition_is_refused_where_each_call_of_it_is() {
         "n != $d",
         "at < $d",
         "t = $d",
+        "coalesce(n, $a) != 5",
+        "coalesce(n, $b) != 5",
+        "coalesce(n, $d) != 5",
+        "coalesce(at, $a) < '2026-06-01'",
+        "coalesce($a, n) = 'a'",
+        "coalesce($d, n) = 5",
+        "least(n, $b) = 5",
+        "least(n, $d) = 5",
+        "greatest(at, $a) > '2026-01-01'",
+        "case when $a = '' then n else $a end = 5",
+        "case when $a = 'a' then 'a' when $b > 4 then n else $a end = 5",
+        "coalesce(n, '0') in $c",
+        "t in $c and coalesce(t, $b) in $c",
+        "coalesce(at, 0) > $a",
+        "coalesce(at, 0) > $b",
+        "coalesce(at, '1970-01-01') <= $b",
+        "coalesce(at, n) > $a",
+        "coalesce(at, n) > $d",
+        "coalesce(coalesce(j.a, n), $a) != 5",
+        "coalesce(coalesce(j.a, n), $b) != 5",
+        "n in (get w select coalesce(n, $a) as k)",
+        "t in (get w select max(n) as k)",
     ];
     // A `check`'s, of the values it is handed and no row, some refused by type.
     let asked = [
@@ -1969,6 +2002,11 @@ fn a_definition_is_refused_where_each_call_of_it_is() {
         "$a like 'x'",
         "$b like 'x'",
         "$a < 'b'",
+        "coalesce($b, 'x') = 5",
+        "coalesce($d, 'x') = 'x'",
+        "least($b, $d) = 5",
+        "case when $a = '' then $b else $a end = 5",
+        "greatest(now(), $a) > '2026-01-01'",
     ];
     let calls = [
         ("'', 5", "''"),
@@ -2213,10 +2251,12 @@ fn said_of(said: &Error, c: &str) -> Error {
 }
 
 /// `in (get ...)` of two kinds is an `in` of such values, whatever the inner
-/// `get` finds: refused where its column's type and what is looked for in it
-/// share none, but beside another in an `or`. `not id in (get b select name)`
-/// took every row. What is worked out, a path and a json field may be of any
-/// kind, and a collection that is not there is refused for that.
+/// `get` finds: refused where its column and what is looked for in it share
+/// none, but beside another in an `or`. `not id in (get b select name)` took
+/// every row, and so did one whose column has another name, is a group's key,
+/// the `max` of one or worked out of one, asked nothing until each was found by
+/// what it is made of. A path and a json field may be of any kind, and a
+/// collection that is not there is refused for that.
 #[test]
 fn an_inner_get_answers_values_of_its_column_s_kind() {
     fennec_ql::install();
@@ -2296,7 +2336,97 @@ fn an_inner_get_answers_values_of_its_column_s_kind() {
             &not("`t`", "text", "b.tags", "[text]"),
             0,
         ),
+        // A field by another name, a group's key and an aggregate of one are of
+        // its type, and what is worked out of it of the kind it comes to.
+        ("get a where not id in (get b select name as m)", &id, 2),
+        (
+            "select id from a where id not in (select name as m from b)",
+            &id,
+            2,
+        ),
+        (
+            "select id from a where id not in (select name from b group by name)",
+            &id,
+            2,
+        ),
+        (
+            "select id from a where id not in (select name from b group by name having count(*) > 0)",
+            &id,
+            2,
+        ),
+        (
+            "select id from a where id in (select distinct name as m from b)",
+            &id,
+            0,
+        ),
+        (
+            "select id from a where id not in (select max(name) from b)",
+            &not("`id`", "int", "b.max(name)", "a text"),
+            2,
+        ),
+        (
+            "select id from a where not id = (select max(name) from b)",
+            &not("`id`", "int", "b.max(name)", "a text"),
+            2,
+        ),
+        (
+            "select id from a where id = (select name as m from b limit 1)",
+            &id,
+            0,
+        ),
+        (
+            "get a where not id in (get b select min(name) as m group aid)",
+            &not("`id`", "int", "b.m", "a text"),
+            2,
+        ),
+        (
+            "get a where t in (get b select count(*) as n group name)",
+            &not("`t`", "text", "b.n", "a number"),
+            0,
+        ),
+        (
+            "get a where not t in (get b select sum(x) as n)",
+            &not("`t`", "text", "b.n", "a number"),
+            2,
+        ),
+        (
+            "get a where t in (get b select avg(aid) as n)",
+            &not("`t`", "text", "b.n", "a number"),
+            0,
+        ),
+        (
+            "get a where t in (get b select aid + 1 as n)",
+            &not("`t`", "text", "b.n", "a number"),
+            0,
+        ),
+        (
+            "get a where not id in (get b select name + 'x' as m)",
+            &not("`id`", "int", "b.m", "a text"),
+            2,
+        ),
+        (
+            "get a where not id in (get b select lower(name) as m group m)",
+            &not("`id`", "int", "b.m", "a text"),
+            2,
+        ),
+        (
+            "get a where at in (get b select tags as m)",
+            &not("`at`", "timestamp", "b.tags", "[text]"),
+            0,
+        ),
         // Its own rows are held to their kinds as any are.
+        (
+            "get a where '5' in (get b select aid as m)",
+            &"`b.aid` is int, and '5' is text: `=` between them holds for every row or for none"
+                .to_string(),
+            0,
+        ),
+        (
+            "get a where '5' in (get b select max(aid) as m)",
+            &"`b.m` is a number, and '5' is text: `=` between them holds for every row or for none"
+                .to_string(),
+            0,
+        ),
         (
             "get a where '5' in (get b select aid)",
             &"`b.aid` is int, and '5' is text: `=` between them holds for every row or for none"
@@ -2313,8 +2443,13 @@ fn an_inner_get_answers_values_of_its_column_s_kind() {
         }
         assert_eq!(ids(&db, text, &[]).len(), found, "{text}");
     }
-    let del = "del a where not id in (get b select name)";
-    assert_eq!(held(&empty, del, &[]), Err(Error::Query(id.clone())));
+    for del in [
+        "del a where not id in (get b select name)",
+        "delete from a where id not in (select name from b group by name)",
+        "update a set n = 0 where id not in (select name as m from b)",
+    ] {
+        assert_eq!(held(&empty, del, &[]), Err(Error::Query(id.clone())));
+    }
     for (text, want) in [
         ("get a where id in (get b select aid)", &[1][..]),
         ("get a where id in (get b select x)", &[2]),
@@ -2335,13 +2470,23 @@ fn an_inner_get_answers_values_of_its_column_s_kind() {
         ("get a where not id in (get b select j)", &[2]),
         ("get a where not j in (get b select name)", &[1, 2]),
         ("get a where not id in (get b select j.k)", &[1, 2]),
+        ("get a where not id in (get b select j as m)", &[2]),
+        ("get a where not id in (get b select j as m group m)", &[2]),
+        ("get a where not id in (get b select max(j) as m)", &[1, 2]),
+        ("get a where not id in (get b select j.k + 1 as m)", &[1, 2]),
+        // Each of its own kind, however it is named or worked out.
+        ("get a where not id in (get b select aid as m)", &[2]),
+        ("get a where id in (get b select aid as m group m)", &[1]),
+        ("get a where id in (get b select min(aid) as m)", &[1]),
+        ("get a where id in (get b select count(*) as m)", &[2]),
+        ("get a where id in (get b select aid - 8 as m)", &[1]),
+        ("get a where t in (get b select max(name) as m)", &[]),
+        ("get a where at in (get b select max(at) as m)", &[1]),
+        ("get a where at in (get b select now() as m)", &[]),
+        ("get a where id in (get b select max(at) as m)", &[]),
         (
-            "get a where not id in (get b select max(name) as m)",
-            &[1, 2],
-        ),
-        (
-            "get a where not id in (get b select name + 'x' as name)",
-            &[1, 2],
+            "get a where id in (get b select max(name) as m) or t = 'b'",
+            &[2],
         ),
         ("select a.id from a join b on b.aid = a.id", &[1]),
     ] {
@@ -2350,10 +2495,10 @@ fn an_inner_get_answers_values_of_its_column_s_kind() {
         }
         assert_eq!(ids(&db, text, &[]), want, "{text}");
     }
-    assert_eq!(
-        held(&db, "get a where id in (get nowhere select name)", &[]),
-        Ok(())
-    );
+    for column in ["name", "name as m", "max(name) as m", "count(*) as m"] {
+        let text = format!("get a where id in (get nowhere select {column})");
+        assert_eq!(held(&db, &text, &[]), Ok(()), "{text}");
+    }
 }
 
 /// `has` looks into a list for a value of its items' kind, `~`, `like` and
@@ -2529,6 +2674,10 @@ fn every_place_a_statement_compares_in_is_asked() {
         ("get w select sum(case when n < 'x' then 1 else 0 end) as low", int.into()),
         ("get w select count(*) as k group case when n < 'x' then 1 else 0 end", int.into()),
         ("get w select n, count(*) as k group n having n < 'x'", int.into()),
+        // A key's field goes before a column of its name, and a column before a
+        // field no key is.
+        ("get w select n as k, max(t) as n group k having n < 'x'", int.into()),
+        ("get w select t, sum(at - 0) as at group t having at < 'x'", format!("`at` {number}")),
         ("get w select t, max(n) as m group t having m < 'x'", format!("`m` {number}")),
         ("get w select t, count(*) as k group t having k < 'x'", format!("`k` {number}")),
         ("get w select t, sum(n) + 1 as s group t having s < 'x'", format!("`s` {number}")),
@@ -2570,11 +2719,11 @@ fn every_place_a_statement_compares_in_is_asked() {
     for text in [
         "get w where n < 5 and t < 'x' and at < '2026-01-01' and at < now() and t < now()",
         "get w where j.n < 'x' and j.n < 5 and j < 'x' and j.at < 'yesterday'",
-        "get w where n * 2 < len(t) and n < at and at < t and greatest(at, 'x') < 'y'",
+        "get w where n * 2 < len(t) and n < at and at < t and greatest(at, t) < t",
         "get w where n < j.n and j.n < t and j < at and coalesce(n, t) < n",
         "get w select t, max(n) as m group t having m < 5 and t < 'x' and max(n) < 5",
-        // `n` is a key of the group and a column of its own: left to it.
-        "get w select n as k, max(t) as n group k having n < 'x' and n < 5",
+        "get w select n as k, max(t) as n group k having n < 5",
+        "get w select t, max(t) as n group t having n < 'x' and max(n) < 5",
         "get w lookup c on w where n < 'x'",
         "get w where id in (get c select w where n < 'x')",
         "put w {id: 1, n: 2} if absent else set {t: case when j.n < 'x' then 'a' else 'b' end}",
@@ -2585,11 +2734,6 @@ fn every_place_a_statement_compares_in_is_asked() {
             assert_eq!(held(&db, &text, &[]), Ok(()), "{text}");
         }
     }
-    // A name that is a key's and another column's is of either's kind.
-    let both = "get w select n as k, max(t) as n group k having n < true";
-    let why = "`n` is a number or a text, and true is bool: `<` between them goes by their \
-               kinds, not by what they hold";
-    assert_eq!(held(&db, both, &[]), Err(Error::Query(why.into())));
     // A long text is named by its first characters, cut between two.
     let long = Value::Text("ü".repeat(1000));
     let e = held(&db, "get w where at < $1", &[long]).unwrap_err();
@@ -2712,7 +2856,7 @@ fn what_is_worked_out_of_a_row_is_compared_with_its_own_kind() {
     }
     for text in [
         "get w where j.n < 'x' and coalesce(j.n, 0) < 'x' and lower(j.t) < 5",
-        "get w where coalesce(n, t) < 'x' and coalesce(n, t) < 5 and greatest(at, 'x') < 'y'",
+        "get w where coalesce(n, t) < 'x' and coalesce(n, t) < 5 and greatest(at, t) < 'y'",
         "get w where n * 2 < len(t) and n + 1 < f",
         "get w where t + 1 < 'x' and at * 2 < 5 and null + 1 < 'x'",
     ] {
@@ -2721,6 +2865,2835 @@ fn what_is_worked_out_of_a_row_is_compared_with_its_own_kind() {
             assert_eq!(held(&db, &text, &[]), Ok(()), "{text}");
         }
     }
+}
+
+/// The collection the tests of a value among others are over: a row of each
+/// field, and one of none.
+fn among() -> Database {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection w (n int, f float, t text, b bool, at timestamp, until timestamp, \
+           y bytes, xs [int], tags [text], v vector<2>, j json);
+         create collection c (w int @hash, n text, at timestamp);
+         put w [{n: 9, f: 1.5, t: '9', b: true, at: '2026-01-05T10:00:00Z', \
+           until: '2026-02-01', xs: [1], tags: ['a'], j: {n: 9, at: '2026-01-05'}}, \
+         {n: 12, t: 'x', b: false, at: '2026-02-05T10:00:00Z', until: '2026-01-01', j: {n: 'x'}}, \
+         {}];
+         put c [{w: 1, n: '1', at: '2026-01-05'}, {w: 1, n: 'x'}]",
+    );
+    db
+}
+
+/// `a` and `b`, two values `of` answers one or the other of, as `by` refuses
+/// them, saying what to `write`.
+fn mixed(a: &str, b: &str, of: &str, by: &str, write: &str) -> Error {
+    Error::Query(format!(
+        "{a}, and {b}: `{of}` is the one or the other, and {by} goes by their kinds, not by what \
+         they hold; write {write}"
+    ))
+}
+
+/// `least` and `greatest` choose as a comparison does, and are refused as one is
+/// beside a value of another kind, wherever they stand: `set c {qty: least(qty +
+/// 5, $1)}` handed `"10"`, as a form sends it, wrote 14 and 17, a cap that was
+/// never applied, every number being below every text. A text beside a time is
+/// the time it names, and one that names none is refused.
+#[test]
+fn least_and_greatest_choose_among_one_kind() {
+    let db = among();
+    let tail = "between them goes by their kinds, not by what they hold";
+    let text = |t: &str| Value::Text(t.into());
+    let n = |given: &str, is: &str, f: &str| {
+        Error::Query(format!("`n` is int, and {given} is {is}: `{f}` {tail}"))
+    };
+    let time = |t: &str| {
+        Error::Query(format!(
+            "`{t}` names no time: `until` is compared with an ISO time, `2026-12-25T07:00:00Z`, \
+             or epoch milliseconds"
+        ))
+    };
+    // Compared itself, as what is one of several values is.
+    let either = |a: &str, given: &str, f: &str, by: &str| {
+        let write = format!("a number in place of {given}");
+        mixed(
+            a,
+            &format!("{given} is text"),
+            &format!("{f}(...)"),
+            by,
+            &write,
+        )
+    };
+    let ten = [text("10")];
+    for (sql, params, why) in [
+        (
+            "set w {n: least(n + 5, $1)}",
+            &ten[..],
+            Error::Query(format!(
+                "`n + 5` is a number, and $1 is text: `least` {tail}"
+            )),
+        ),
+        ("set w {n: least(n, '10')}", &[], n("'10'", "text", "least")),
+        (
+            "update w set n = least('10', n)",
+            &[],
+            n("'10'", "text", "least"),
+        ),
+        (
+            "set w {n: least(n, null, 5, $1)}",
+            &ten,
+            n("$1", "text", "least"),
+        ),
+        (
+            "set w {n: greatest(n, $1)} order id limit 1",
+            &ten,
+            n("$1", "text", "greatest"),
+        ),
+        (
+            "get w select greatest(n, '3') as v",
+            &[],
+            n("'3'", "text", "greatest"),
+        ),
+        (
+            "get w select greatest(n, t) as v",
+            &[],
+            n("`t`", "text", "greatest"),
+        ),
+        (
+            "get w select greatest(n, true) as v",
+            &[],
+            n("true", "bool", "greatest"),
+        ),
+        (
+            "get w where greatest(n, $1) = n",
+            &ten,
+            either("`n` is int", "$1", "greatest", "`=`"),
+        ),
+        (
+            "get w where n = 9 or least(n, '3') = 3",
+            &[],
+            either("`n` is int", "'3'", "least", "`=`"),
+        ),
+        (
+            "get w where not least(n, $1) != n",
+            &ten,
+            either("`n` is int", "$1", "least", "`!=`"),
+        ),
+        ("get w order least(n, '3')", &[], n("'3'", "text", "least")),
+        (
+            "get w select max(least(n, '3')) as v",
+            &[],
+            either("`n` is int", "'3'", "least", "`max`"),
+        ),
+        (
+            "get w select t, count(*) as k group t having least(k, '3') = 3",
+            &[],
+            either("`count(...)` is a number", "'3'", "least", "`=`"),
+        ),
+        (
+            "get w select id lookup c on w where greatest(w, '3') = 3",
+            &[],
+            either("`w` is int", "'3'", "greatest", "`=`"),
+        ),
+        (
+            "put w {id: 1, n: 2} if absent else set {n: least(new.n, n, $1)}",
+            &ten,
+            Error::Query(format!("`new.n` is int, and $1 is text: `least` {tail}")),
+        ),
+        (
+            "delete from w where id in (select id from w where least(n, '3') = 3)",
+            &[],
+            either("`n` is int", "'3'", "least", "`=`"),
+        ),
+        // Among the values of a `coalesce`, and of the statement's own.
+        (
+            "set w {n: least(coalesce(n, 0), $1)}",
+            &ten,
+            n("$1", "text", "least"),
+        ),
+        (
+            "set w {n: least($1, 100)}",
+            &ten,
+            Error::Query(format!("$1 is text, and 100 is int: `least` {tail}")),
+        ),
+        (
+            "set w {until: least(until, $1)}",
+            &[text("2026-01-31 00:00:00 UTC")],
+            time("2026-01-31 00:00:00 UTC"),
+        ),
+        (
+            "set w {until: least(until, '2026-01-01', 'soon')}",
+            &[],
+            time("soon"),
+        ),
+        ("set w {until: greatest('soon', until)}", &[], time("soon")),
+    ] {
+        assert_eq!(held(&db, sql, params), Err(why), "{sql}");
+    }
+    // One kind, whichever values it is handed: a time and a number are one, a
+    // json path is of any, and a null is passed over.
+    let ms = Value::Int(1_767_225_600_000);
+    for (sql, params) in [
+        ("set w {n: least(n + 5, $1)}", vec![Value::Int(10)]),
+        ("set w {n: least(n, 2.5, f)}", vec![]),
+        ("set w {until: greatest(until, $1)}", vec![ms.clone()]),
+        (
+            "set w {until: greatest(until, $1)}",
+            vec![text("2026-01-31")],
+        ),
+        ("set w {until: greatest(until, $1)}", vec![Value::Null]),
+        (
+            "set w {until: least(until, at, now(), '2026-01-31', $1)}",
+            vec![text("2026-01-31T10:00:00Z")],
+        ),
+        ("set w {until: greatest(until, n)}", vec![]),
+        (
+            "set w {t: greatest(t, $1), y: least(y, 'b')}",
+            vec![text("5")],
+        ),
+        (
+            "get w select greatest(j.n, 5) as v, greatest(j.n, '5') as x, least(j, n) as z",
+            vec![],
+        ),
+        (
+            "get w select greatest(j.n, $1) as v",
+            vec![Value::Bool(true)],
+        ),
+        ("get w select greatest(at, t) as v", vec![]),
+        (
+            "get w select greatest(null, n) as v, least(n, $1) as x",
+            vec![Value::Null],
+        ),
+        ("get w where greatest(until, $1) = until", vec![ms]),
+        ("get w where $1 = '' or least(n, $1) = n", vec![text("")]),
+        ("get w where least(n, $1) = n or $1 = ''", vec![text("")]),
+    ] {
+        assert_eq!(held(&db, sql, &params), Ok(()), "{sql} {params:?}");
+    }
+    // An `or` whose other side does not decide leaves it to be asked.
+    let sql = "get w where $1 = '' or least(n, $1) = n";
+    let why = either("`n` is int", "$1", "least", "`=`");
+    assert_eq!(held(&db, sql, &ten), Err(why));
+}
+
+/// A `coalesce` or a `case` that answers a field in one row and a value of
+/// another kind in the next is compared with nothing: `coalesce(n, '0') != '5'`
+/// was every row, and `coalesce(b, 'false')`, a test by itself, held for the row
+/// of a null. Refused by both values, what to write among its words, wherever a
+/// comparison or a test stands; a list shows it, and a json field's is of any
+/// kind.
+#[test]
+fn a_value_of_two_kinds_is_compared_with_nothing() {
+    let db = among();
+    let text = |t: &str| Value::Text(t.into());
+    let zero = |by: &str| {
+        mixed(
+            "`n` is int",
+            "'0' is text",
+            "coalesce(...)",
+            by,
+            "a number in place of '0'",
+        )
+    };
+    let case = |by: &str| {
+        mixed(
+            "`n` is int",
+            "'none' is text",
+            "case ... end",
+            by,
+            "a number in place of 'none'",
+        )
+    };
+    let done = |by: &str| {
+        mixed(
+            "`b` is bool",
+            "'false' is text",
+            "coalesce(...)",
+            by,
+            "a bool in place of 'false'",
+        )
+    };
+    for (sql, params, why) in [
+        ("get w where coalesce(n, '0') != '5'", vec![], zero("`!=`")),
+        ("get w where coalesce(n, '0') = 9", vec![], zero("`=`")),
+        ("get w where 9 = coalesce(n, '0')", vec![], zero("`=`")),
+        ("get w where coalesce(n, '0') < 9", vec![], zero("`<`")),
+        (
+            "get w where coalesce(n, '0') >= 1 and coalesce(n, '0') <= 9",
+            vec![],
+            zero("`>=`"),
+        ),
+        (
+            "get w where not coalesce(n, '0') = '5'",
+            vec![],
+            zero("`=`"),
+        ),
+        (
+            "get w where coalesce(n, '0') = 9 or t = 'x'",
+            vec![],
+            zero("`=`"),
+        ),
+        (
+            "get w where t = 'x' or coalesce(n, '0') = 9",
+            vec![],
+            zero("`=`"),
+        ),
+        (
+            "get w where coalesce(n, '0') in (9, 12)",
+            vec![],
+            zero("`=`"),
+        ),
+        (
+            "get w where 9 in (coalesce(n, '0'), 5)",
+            vec![],
+            zero("`=`"),
+        ),
+        (
+            "get w where coalesce(n, '0') in $1",
+            vec![Value::List(vec![Value::Int(9), text("0")])],
+            zero("`=`"),
+        ),
+        (
+            "get w where coalesce(n, '0') = any($1)",
+            vec![Value::List(vec![text("0")])],
+            zero("`=`"),
+        ),
+        (
+            "get w where coalesce(n, '0') in (get c select w)",
+            vec![],
+            zero("`=`"),
+        ),
+        (
+            "get w where n in (get w select coalesce(n, '0') as k)",
+            vec![],
+            mixed(
+                "`n` is int",
+                "'0' is text",
+                "w.k",
+                "`=`",
+                "a number in place of '0'",
+            ),
+        ),
+        (
+            "get w where tags has coalesce(n, '0')",
+            vec![],
+            zero("`has`"),
+        ),
+        ("get w where coalesce(n, '0') ~ '9'", vec![], zero("`~`")),
+        (
+            "get w where coalesce(n, '0') like '9%'",
+            vec![],
+            zero("`like`"),
+        ),
+        (
+            "get w where lower(coalesce(n, '0')) = '0'",
+            vec![],
+            mixed(
+                "`n` is int",
+                "'0' is text",
+                "lower(...)",
+                "`=`",
+                "a number in place of '0'",
+            ),
+        ),
+        (
+            "get w where coalesce(n, $1) = $2",
+            vec![text("0"), Value::Int(9)],
+            mixed(
+                "`n` is int",
+                "$1 is text",
+                "coalesce(...)",
+                "`=`",
+                "a number in place of $1",
+            ),
+        ),
+        (
+            "get w where coalesce(n + 1, '0') = 10",
+            vec![],
+            mixed(
+                "`n + 1` is a number",
+                "'0' is text",
+                "coalesce(...)",
+                "`=`",
+                "a number in place of '0'",
+            ),
+        ),
+        (
+            "get w where coalesce(t, 0) = 0",
+            vec![],
+            mixed(
+                "`t` is text",
+                "0 is int",
+                "coalesce(...)",
+                "`=`",
+                "a text in place of 0",
+            ),
+        ),
+        (
+            "get w where coalesce(b, 0) = false",
+            vec![],
+            mixed(
+                "`b` is bool",
+                "0 is int",
+                "coalesce(...)",
+                "`=`",
+                "a bool in place of 0",
+            ),
+        ),
+        (
+            "get w where coalesce(at, 'never') = 'never'",
+            vec![],
+            mixed(
+                "`at` is timestamp",
+                "'never' is text",
+                "coalesce(...)",
+                "`=`",
+                "a time in place of 'never'",
+            ),
+        ),
+        (
+            "get w where coalesce(at, '') <= $1",
+            vec![text("2026-06-01")],
+            mixed(
+                "`at` is timestamp",
+                "'' is text",
+                "coalesce(...)",
+                "`<=`",
+                "a time in place of ''",
+            ),
+        ),
+        (
+            "get w where case when b then n else 'none' end = 'none'",
+            vec![],
+            case("`=`"),
+        ),
+        (
+            "get w where case when b then 'none' else n end = 'none'",
+            vec![],
+            case("`=`"),
+        ),
+        (
+            "get w where case when b then 'none' when n > 5 then n end = 'none'",
+            vec![],
+            case("`=`"),
+        ),
+        // However deep, and a json field's beside the two.
+        (
+            "get w where coalesce(case when b then n end, 'none') = 'none'",
+            vec![],
+            mixed(
+                "`n` is int",
+                "'none' is text",
+                "coalesce(...)",
+                "`=`",
+                "a number in place of 'none'",
+            ),
+        ),
+        (
+            "get w where coalesce(j.n, n, '0') = '0'",
+            vec![],
+            zero("`=`"),
+        ),
+        // Two values of the statement's own a row chooses between.
+        (
+            "get w where case when b then 1 else '2' end = 2",
+            vec![],
+            mixed(
+                "1 is int",
+                "'2' is text",
+                "case ... end",
+                "`=`",
+                "a number in place of '2'",
+            ),
+        ),
+        // A test by itself, in each place a condition stands.
+        (
+            "get w where coalesce(b, 'false')",
+            vec![],
+            done("a condition"),
+        ),
+        (
+            "get w where not coalesce(b, 'false')",
+            vec![],
+            done("a condition"),
+        ),
+        (
+            "get w where n = 9 and coalesce(b, 'false')",
+            vec![],
+            done("a condition"),
+        ),
+        (
+            "get w where coalesce(b, 'false') or n = 9",
+            vec![],
+            done("a condition"),
+        ),
+        (
+            "get w where coalesce(b, 'false') = false",
+            vec![],
+            done("`=`"),
+        ),
+        (
+            "get w where coalesce(b, 'false') is true",
+            vec![],
+            done("`=`"),
+        ),
+        (
+            "get w select count(*) filter (where coalesce(b, 'false')) as k",
+            vec![],
+            done("a condition"),
+        ),
+        (
+            "get w select case when coalesce(b, 'false') then 1 end as k",
+            vec![],
+            done("a condition"),
+        ),
+        (
+            "set w {n: case when coalesce(b, 'false') then 1 else n end}",
+            vec![],
+            done("a condition"),
+        ),
+        (
+            "del w where coalesce(b, 'false')",
+            vec![],
+            done("a condition"),
+        ),
+        (
+            "get w select id lookup c on w where coalesce(at, 'soon') = at",
+            vec![],
+            mixed(
+                "`at` is timestamp",
+                "'soon' is text",
+                "coalesce(...)",
+                "`=`",
+                "a time in place of 'soon'",
+            ),
+        ),
+        // By the name a list gives it, in a `having`.
+        (
+            "get w select coalesce(n, '0') as k, count(*) as m group k having k = '0'",
+            vec![],
+            mixed(
+                "`n` is int",
+                "'0' is text",
+                "k",
+                "`=`",
+                "a number in place of '0'",
+            ),
+        ),
+        (
+            "get w select coalesce(b, 'false') as k, count(*) as m group k having k",
+            vec![],
+            mixed(
+                "`b` is bool",
+                "'false' is text",
+                "k",
+                "a condition",
+                "a bool in place of 'false'",
+            ),
+        ),
+    ] {
+        assert_eq!(held(&db, sql, &params), Err(why), "{sql}");
+    }
+    for (sql, params) in [
+        // A list shows what each row has, the `else` of a `case` with it, and a
+        // group tells them apart.
+        ("get w select coalesce(n, 'none') as v", vec![]),
+        ("get w select case when b then 1 else coalesce(n, 'none') end as v", vec![]),
+        ("get w select case when b then 1 else case when n > 9 then n else 'none' end end as v", vec![]),
+        ("set w {j: case when b then n else coalesce(n, 'none') end}", vec![]),
+        ("get w select coalesce(at, 'never') as v, case when b then n else 'none' end as x", vec![]),
+        ("get w select coalesce(n, 'none') as k, count(*) as m group k", vec![]),
+        ("get w select coalesce(n, 'none') as k, count(*) as m group k having m > 1 order m", vec![]),
+        ("set w {j: coalesce(n, 'none')}", vec![]),
+        ("get w select count(distinct coalesce(n, 'none')) as v", vec![]),
+        // Whether there is one is no comparison of it.
+        ("get w where coalesce(n, 'none') is null", vec![]),
+        // One kind, a null among them, a number and a time, an int and a float.
+        ("get w where coalesce(n, 0) = 0 and coalesce(n, 0.5) < 9 and coalesce(n, null, f) = 9", vec![]),
+        ("get w where coalesce(at, 0) < $1 and coalesce(at, $1) = $1", vec![Value::Int(5)]),
+        ("get w where coalesce(at, 0) < '2026-06-01' and coalesce(at, now()) > '2020-01-01'", vec![]),
+        ("get w where coalesce(b, false) and coalesce(b, null) and not coalesce(b, false)", vec![]),
+        ("get w where coalesce(t, '') = '' and coalesce(tags, []) has 'a' and coalesce(y, 'a') = 'a'",
+            vec![]),
+        ("get w where coalesce(v, [0, 0]) = [0, 0]", vec![]),
+        ("get w where case when at < $1 then n else 0 end = 0", vec![text("2026-01-01")]),
+        // Of a json field, whatever stands beside it.
+        ("get w where coalesce(j.n, 'x') = 'x' and coalesce(j.n, 5) = '5' and coalesce(j, 0) = 0", vec![]),
+        ("get w where coalesce(j.b, false) and case when b then j else 'x' end = 5", vec![]),
+        // Two fields', each row's as it is.
+        ("get w where coalesce(n, t) = 9 and case when b then n else t end = 'x'", vec![]),
+        // A value handed over ends a `coalesce`, and one beside it never comes.
+        ("get w where coalesce($1, n) = 5", vec![Value::Int(5)]),
+        ("get w where n = coalesce($1, 'x')", vec![Value::Int(5)]),
+        ("get w where coalesce(n, $1) = 5", vec![Value::Null]),
+        // By the statement's own values, the one it chooses.
+        ("get w where case when $1 = '' then n else $1 end = 5", vec![text("")]),
+        ("get w where n = case when $1 = '' then 5 else $1 end", vec![text("")]),
+        ("get w where case when $1 = 'a' then 'none' when $1 = '' then n else 'x' end = 5", vec![text("")]),
+        ("get w where $1 = '' or coalesce(n, $1) = 5", vec![text("")]),
+    ] {
+        assert_eq!(held(&db, sql, &params), Ok(()), "{sql} {params:?}");
+    }
+    // And what is chosen is asked as it stands.
+    for sql in [
+        "get w where case when $1 = '' then n else $1 end = 5",
+        "get w where n = case when $1 = '' then 5 else $1 end",
+    ] {
+        assert!(held(&db, sql, &[text("x")]).is_err(), "{sql}");
+    }
+}
+
+/// What a `greatest` holds is worked out for each it stands in, and a `case` of
+/// many times is compared with each value of a list, both by the square of their
+/// text: 45 KB of it took 0.15 s, under the database's lock, and a megabyte would
+/// have held it for a minute. Past a million values together a statement is
+/// refused, by a limit no one's comes near.
+#[test]
+fn the_values_asked_by_their_arms_are_bounded() {
+    let db = among();
+    let nest = |deep: usize, wide: usize| {
+        let others: String = (0..wide).map(|k| format!("{k}, ")).collect();
+        let e = (0..deep).fold("n".to_string(), |e, _| format!("greatest(at, {others}{e})"));
+        format!("get w select {e} as v")
+    };
+    let cases = |n: usize, m: usize| {
+        let day = |i: usize| {
+            let (year, month) = (1000 + i / 336, 1 + i / 28 % 12);
+            format!("'{year}-{month:02}-{:02}'", 1 + i % 28)
+        };
+        let thens: String = (0..n)
+            .map(|i| format!(" when n = {i} then {}", day(i)))
+            .collect();
+        let list: Vec<String> = (n..n + m).map(day).collect();
+        format!(
+            "get w where case{thens} else at end in ({})",
+            list.join(", ")
+        )
+    };
+    for text in [nest(50, 100), cases(500, 500)] {
+        assert_eq!(held(&db, &text, &[]), Ok(()), "{} bytes", text.len());
+    }
+    let why = "too many values to compare in `coalesce`, `case`, `greatest` and `least`: at most \
+               1048576";
+    for text in [nest(50, 2_000), cases(1_100, 1_000)] {
+        let said = held(&db, &text, &[]);
+        assert_eq!(said, Err(Error::Query(why.into())), "{} bytes", text.len());
+    }
+}
+
+/// As deep as an expression goes, what answers one of several values is asked by
+/// them on the stack its statement is read on: a frame a level past it is no
+/// refusal, but the end of the server.
+#[test]
+fn the_deepest_values_are_asked_by_their_arms_on_a_connection_s_stack() {
+    // Half of a connection's in release, whose debug frames are five times as
+    // large: as `the_deepest_trees_are_answered_on_half_a_connections_stack`.
+    let half = if cfg!(debug_assertions) { 16 } else { 4 };
+    let run = || {
+        let db = among();
+        let deep = |levels: usize, from: &str, of: fn(String) -> String| {
+            (0..levels).fold(from.to_string(), |e, _| of(e))
+        };
+        // Of one kind, and of two at the bottom of it.
+        for (from, one) in [("n", true), ("coalesce(n, '0')", false)] {
+            for e in [
+                deep(509, from, |e| format!("coalesce({e}, 0)")),
+                deep(509, from, |e| format!("case when b then {e} else 0 end")),
+                deep(509, from, |e| format!("least({e}, 5)")),
+                deep(509, from, |e| format!("lower({e})")),
+                deep(254, from, |e| {
+                    format!("case when {e} = 5 then n else 0 end")
+                }),
+            ] {
+                for text in [
+                    format!("get w where {e} = 5"),
+                    format!("get w where {e}"),
+                    format!("get w select id order {e}"),
+                    format!("get w select max({e}) as v"),
+                ] {
+                    let said = held(&db, &text, &[]);
+                    assert_eq!(said.is_ok(), one, "{} ... of {}", &text[..50], text.len());
+                }
+            }
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(half << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
+/// A text of the statement's own beside a time is the time it names wherever that
+/// answers as SQL does, `coalesce(at, '1970-01-01') < '1980-01-01'`, and refused
+/// where it is compared as it is written: `'1970-01-01'` is no
+/// `'1970-01-01T00:00:00Z'`, and `!=` between them took the row never seen, and a
+/// text is above every number. What the refusal says to write answers each.
+#[test]
+fn a_text_beside_a_time_is_compared_as_the_time_it_names_or_refused() {
+    let db = among();
+    let text = |t: &str| Value::Text(t.into());
+    let as_time = |by: &str, given: &str, write: &str| {
+        mixed(
+            "`at` is timestamp",
+            &format!("{given} is text"),
+            "coalesce(...)",
+            by,
+            write,
+        )
+    };
+    let epoch = |by: &str| as_time(by, "'1970-01-01'", "`timestamp('1970-01-01')`");
+    let (spelt, ms) = ("1970-01-01T00:00:00Z", Value::Int(1_767_225_600_000));
+    for (cond, params, by) in [
+        (
+            "coalesce(at, '1970-01-01') = '1970-01-01T00:00:00Z'",
+            vec![],
+            "`=`",
+        ),
+        (
+            "coalesce(at, '1970-01-01') != '1970-01-01T00:00:00Z'",
+            vec![],
+            "`!=`",
+        ),
+        (
+            "coalesce(at, '1970-01-01') != $1",
+            vec![text(spelt)],
+            "`!=`",
+        ),
+        (
+            "not coalesce(at, '1970-01-01') = $1",
+            vec![text(spelt)],
+            "`=`",
+        ),
+        ("$1 = coalesce(at, '1970-01-01')", vec![text(spelt)], "`=`"),
+        (
+            "coalesce(at, '1970-01-01') < '1970-01-01T00:00:00Z'",
+            vec![],
+            "`<`",
+        ),
+        (
+            "coalesce(at, '1970-01-01') in ('2026-01-05', '1970-01-01T00:00:00Z')",
+            vec![],
+            "`=`",
+        ),
+        (
+            "coalesce(at, '1970-01-01') in $1",
+            vec![Value::List(vec![text(spelt)])],
+            "`=`",
+        ),
+        ("coalesce(at, '1970-01-01') < $1", vec![ms.clone()], "`<`"),
+        ("coalesce(at, '1970-01-01') < n", vec![], "`<`"),
+        (
+            "coalesce(until, '1970-01-01T00:00:00Z') = coalesce(at, '1970-01-01')",
+            vec![],
+            "`=`",
+        ),
+    ] {
+        let sql = format!("get w where {cond}");
+        let why = match cond.contains("until") {
+            true => mixed(
+                "`until` is timestamp",
+                "'1970-01-01T00:00:00Z' is text",
+                "coalesce(...)",
+                by,
+                "`timestamp('1970-01-01T00:00:00Z')`",
+            ),
+            false => epoch(by),
+        };
+        assert_eq!(held(&db, &sql, &params), Err(why), "{sql}");
+        // As it says to write it: the rows SQL finds.
+        let said = sql
+            .replace("(at, '1970-01-01')", "(at, timestamp('1970-01-01'))")
+            .replace(
+                "(until, '1970-01-01T00:00:00Z')",
+                "(until, timestamp('1970-01-01T00:00:00Z'))",
+            );
+        assert_eq!(held(&db, &said, &params), Ok(()), "{said}");
+        let want: &[u64] = match cond {
+            c if c.contains("!=") || c.starts_with("not") => &[1, 2],
+            c if c.contains("< '1970") || c.contains("< n") => &[],
+            _ => &[3],
+        };
+        assert_eq!(ids(&db, &said, &params), want, "{said}");
+    }
+    // A number of milliseconds is one too, as far as a time and it are compared.
+    let at_ms = "get w where coalesce(at, 9999999999999) > '2026-06-01'";
+    let why = mixed(
+        "`at` is timestamp",
+        "9999999999999 is int",
+        "coalesce(...)",
+        "`>`",
+        "`timestamp(9999999999999)`",
+    );
+    assert_eq!(held(&db, at_ms, &[]), Err(why));
+    let said = at_ms.replace("9999999999999", "timestamp(9999999999999)");
+    assert_eq!(ids(&db, &said, &[]), [3]);
+    // One that is no whole number of them is below every text, as a number is.
+    let half = "get w where coalesce(at, 0.5) >= '1960-01-01'";
+    let why = mixed(
+        "`at` is timestamp",
+        "0.5 is float",
+        "coalesce(...)",
+        "`>=`",
+        "a time in place of 0.5",
+    );
+    assert_eq!(held(&db, half, &[]), Err(why));
+    // The same as it is with the time in its place, and so an answer.
+    for (cond, params, want) in [
+        (
+            "coalesce(at, '1970-01-01') < '1980-01-01'",
+            vec![],
+            &[3][..],
+        ),
+        (
+            "coalesce(at, '1970-01-01') >= '1970-01-01'",
+            vec![],
+            &[1, 2, 3],
+        ),
+        ("coalesce(at, '1970-01-01') = '1970-01-01'", vec![], &[3]),
+        (
+            "coalesce(at, '9999-12-31') > $1",
+            vec![text("2026-02-01T00:00:00Z")],
+            &[2, 3],
+        ),
+        (
+            "coalesce(at, '1970-01-01') >= '1960-01-01' and coalesce(at, '1970-01-01') <= \
+             '2026-01-31'",
+            vec![],
+            &[1, 3],
+        ),
+        ("coalesce(at, '1970-01-01') < now()", vec![], &[1, 2, 3]),
+        ("coalesce(at, '1970-01-01') < until", vec![], &[1]),
+        (
+            "coalesce(at, '1970-01-01') <= coalesce(until, '9999-12-31')",
+            vec![],
+            &[1, 3],
+        ),
+        ("coalesce(at, 0) < '2026-01-31'", vec![], &[1, 3]),
+        ("greatest(at, '2026-01-31') < '2026-02-01'", vec![], &[1, 3]),
+        (
+            "coalesce(at, '1970-01-01') in ('1970-01-01', '2026-01-05T10:00:00Z')",
+            vec![],
+            &[1, 3],
+        ),
+    ] {
+        let sql = format!("get w where {cond}");
+        assert_eq!(held(&db, &sql, &params), Ok(()), "{sql}");
+        assert_eq!(ids(&db, &sql, &params), want, "{sql}");
+    }
+    // Beside a text that names none, it is a time.
+    let why = "`soon` names no time: `coalesce(...)` is compared with an ISO time, \
+               `2026-12-25T07:00:00Z`, or epoch milliseconds";
+    let sql = "get w where coalesce(at, '1970-01-01') != 'soon'";
+    assert_eq!(held(&db, sql, &[]), Err(Error::Query(why.into())));
+}
+
+/// A key whose values are of two kinds puts every one of the first kind before
+/// each of the second, whatever they hold: the row never seen was the latest
+/// under `order coalesce(at, '1970-01-01') desc limit 1`, and `del .. order ..
+/// limit 1` took another than the oldest. Refused, and `max`, `min` and what
+/// `first` and `last` go by with it, naming what to write: which is then the row
+/// SQL answers.
+#[test]
+fn a_key_of_two_kinds_puts_no_rows_in_order() {
+    let db = among();
+    let text = |t: &str| Value::Text(t.into());
+    let seen = |by: &str| {
+        mixed(
+            "`at` is timestamp",
+            "'1970-01-01' is text",
+            "coalesce(...)",
+            by,
+            "`timestamp('1970-01-01')`",
+        )
+    };
+    let zero = |by: &str| {
+        mixed(
+            "`n` is int",
+            "'0' is text",
+            "coalesce(...)",
+            by,
+            "a number in place of '0'",
+        )
+    };
+    let key = "coalesce(at, '1970-01-01')";
+    // Each statement, and the row it is about once its key is of one kind.
+    for (sql, by, want) in [
+        ("get w select id order {} desc limit 1", "`order`", &[2][..]),
+        ("get w select id order {} limit 1", "`order`", &[3]),
+        ("select id from w order by {}, id limit 1", "`order`", &[3]),
+        (
+            "select id from w where id in (select id from w order by {} limit 1)",
+            "`order`",
+            &[3],
+        ),
+        (
+            "select id from w where id = (select id from w order by {} limit 1)",
+            "`order`",
+            &[3],
+        ),
+        (
+            "select {} as v from w order by 1 desc limit 1",
+            "`order`",
+            &[2],
+        ),
+    ] {
+        let sql = sql.replace("{}", key);
+        assert_eq!(held(&db, &sql, &[]), Err(seen(by)), "{sql}");
+        let said = sql.replace("'1970-01-01'", "timestamp('1970-01-01')");
+        assert_eq!(held(&db, &said, &[]), Ok(()), "{said}");
+        assert_eq!(ids(&db, &said, &[]), want, "{said}");
+    }
+    for (sql, by) in [
+        ("del w order {} limit 1", "`order`"),
+        (
+            "delete from w where id in (select id from w order by {} limit 1)",
+            "`order`",
+        ),
+        ("set w {n: 0} order {} limit 1", "`order`"),
+        ("get w select max({}) as v", "`max`"),
+        ("get w select min({}) as v", "`min`"),
+        ("get w select t, max({}) as v group t", "`max`"),
+        ("get w select first(id by {}) as v", "`first`"),
+        ("get w select last(id by {}) as v", "`last`"),
+        (
+            "get w select t group t having max({}) > '2026-01-01'",
+            "`max`",
+        ),
+        (
+            "get w select id where id in (get w select max({}) as v)",
+            "`max`",
+        ),
+    ] {
+        let sql = sql.replace("{}", key);
+        assert_eq!(held(&db, &sql, &[]), Err(seen(by)), "{sql}");
+        let said = sql.replace("'1970-01-01'", "timestamp('1970-01-01')");
+        assert_eq!(held(&db, &said, &[]), Ok(()), "{said}");
+    }
+    // A column of a list that folds, by its name.
+    let max = "coalesce(max(at), '1970-01-01')";
+    for sql in [
+        "get w select t, {} as v group t order v",
+        "get w select t, {} as v, count(*) as k group t order k desc, v limit 1",
+        "select t, {} as v from w group by t order by v desc",
+        "select t, {} as v from w group by 1 order by 2 limit 1",
+        "get w select id lookup c on w select n, {} as v group n order v",
+    ] {
+        let sql = sql.replace("{}", max);
+        assert_eq!(held(&db, &sql, &[]), Err(seen("`order`")), "{sql}");
+        let said = sql.replace("'1970-01-01'", "timestamp('1970-01-01')");
+        assert_eq!(held(&db, &said, &[]), Ok(()), "{said}");
+    }
+    let sql = "get w select coalesce(n, '0') as v, count(*) as k group v order v";
+    assert_eq!(held(&db, sql, &[]), Err(zero("`order`")));
+    for (sql, params, why) in [
+        (
+            "get w order coalesce(at, $1)",
+            vec![text("1970-01-01")],
+            mixed(
+                "`at` is timestamp",
+                "$1 is text",
+                "coalesce(...)",
+                "`order`",
+                "`timestamp($1)`",
+            ),
+        ),
+        (
+            "get w order coalesce(at, 'never')",
+            vec![],
+            mixed(
+                "`at` is timestamp",
+                "'never' is text",
+                "coalesce(...)",
+                "`order`",
+                "a time in place of 'never'",
+            ),
+        ),
+        // By the row's kind, whichever of its values stands first.
+        (
+            "get w order case when n > 5 then 'zz' else case when b then 67 else n end end",
+            vec![],
+            mixed(
+                "`n` is int",
+                "'zz' is text",
+                "case ... end",
+                "`order`",
+                "a number in place of 'zz'",
+            ),
+        ),
+        (
+            "get w order case when at is null then '1970-01-01' else at end",
+            vec![],
+            mixed(
+                "`at` is timestamp",
+                "'1970-01-01' is text",
+                "case ... end",
+                "`order`",
+                "`timestamp('1970-01-01')`",
+            ),
+        ),
+        (
+            "get w order greatest(at, '2026-01-31') desc",
+            vec![],
+            mixed(
+                "`at` is timestamp",
+                "'2026-01-31' is text",
+                "greatest(...)",
+                "`order`",
+                "`timestamp('2026-01-31')`",
+            ),
+        ),
+        (
+            "get w select max(greatest(at, '1970-01-01')) as v",
+            vec![],
+            mixed(
+                "`at` is timestamp",
+                "'1970-01-01' is text",
+                "greatest(...)",
+                "`max`",
+                "`timestamp('1970-01-01')`",
+            ),
+        ),
+        ("get w order coalesce(n, '0')", vec![], zero("`order`")),
+        (
+            "get w select max(coalesce(n, '0')) as v",
+            vec![],
+            zero("`max`"),
+        ),
+        (
+            "get w order lower(coalesce(n, '0'))",
+            vec![],
+            mixed(
+                "`n` is int",
+                "'0' is text",
+                "lower(...)",
+                "`order`",
+                "a number in place of '0'",
+            ),
+        ),
+        (
+            "get w order coalesce(b, 0)",
+            vec![],
+            mixed(
+                "`b` is bool",
+                "0 is int",
+                "coalesce(...)",
+                "`order`",
+                "a bool in place of 0",
+            ),
+        ),
+        // Two fields too: no row's is before another's by what they hold.
+        (
+            "get w order coalesce(at, t)",
+            vec![],
+            mixed(
+                "`at` is timestamp",
+                "`t` is text",
+                "coalesce(...)",
+                "`order`",
+                "`timestamp(t)`",
+            ),
+        ),
+        (
+            "get w order coalesce(n, t)",
+            vec![],
+            mixed(
+                "`n` is int",
+                "`t` is text",
+                "coalesce(...)",
+                "`order`",
+                "a number in place of `t`",
+            ),
+        ),
+        (
+            "get w order case when b then 0 else 'z' end",
+            vec![],
+            mixed(
+                "0 is int",
+                "'z' is text",
+                "case ... end",
+                "`order`",
+                "a number in place of 'z'",
+            ),
+        ),
+    ] {
+        assert_eq!(held(&db, sql, &params), Err(why), "{sql}");
+    }
+    for (sql, params) in [
+        ("get w order coalesce(at, until), coalesce(at, 0) desc, coalesce(at, n)", vec![]),
+        ("get w order coalesce(at, now()), coalesce(at, $1)", vec![Value::Int(5)]),
+        ("get w order coalesce(at, $1)", vec![Value::Null]),
+        ("get w order coalesce(n, 0), coalesce(f, n, 0.5), coalesce(t, ''), coalesce(y, 'a')", vec![]),
+        ("get w order case when b then 0 else 1 end, case when t = $1 then null else n end", vec![text("x")]),
+        // A json path's are of any, as the page tells.
+        ("get w order coalesce(at, j.at), coalesce(j.at, '1970-01-01'), coalesce(j.n, 0), j.a + j.b", vec![]),
+        ("get w select max(coalesce(at, j.at)) as v, min(j.at) as x, max(coalesce(n, 0)) as z", vec![]),
+        ("get w select t, coalesce(max(at), '1970-01-01') as v group t", vec![]),
+        ("get w select coalesce(n, 'none') as k, count(*) as m group k order m", vec![]),
+        // By a statement's own value, the one it chooses.
+        ("get w order case when $1 = 'n' then n else t end", vec![text("n")]),
+        ("get w order case when $1 = 'n' then n else t end desc", vec![text("t")]),
+    ] {
+        assert_eq!(held(&db, sql, &params), Ok(()), "{sql} {params:?}");
+    }
+}
+
+/// Rows seen or never, whose list shows a field with something in its place.
+fn seen_or_never() -> Database {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection w (k int @hash, n int, at timestamp, made timestamp, b bool, ms int, \
+           f float, xs [int], p geo, j json);
+         create collection p (k int);
+         create collection c (w int @hash, n int, at timestamp);
+         put w [{k: 1, n: 9, at: '2026-01-05T10:00:00Z', made: '2025-01-01', b: true, xs: [2]}, \
+         {k: 1, n: 12, at: '2026-02-05T10:00:00Z', made: '2025-02-01', b: false, xs: [1]}, \
+         {k: 2, made: '2026-01-20', ms: 1767607200000, f: 0.5}];
+         put p [{k: 1}, {k: 2}];
+         put c [{w: 1, n: 9, at: '2026-01-05'}, {w: 1, n: 12}, {w: 2}]",
+    );
+    db
+}
+
+/// The values `text` answers, a row a list, in its order.
+fn shown(db: &Database, text: &str) -> Vec<Vec<Value>> {
+    let rows = answer(db, text, &[]).rows;
+    rows.into_iter().map(|r| r.values).collect()
+}
+
+/// A key a `having` writes again is that key (`query::Again`), whose names are the rows'
+/// whatever the list calls something: over a text named as its field is, `coalesce(n, 0)`
+/// was refused for the text, and `coalesce(n, '0') != '5'` let by.
+#[test]
+fn a_key_written_again_is_asked_as_the_key() {
+    let mut db = Database::new();
+    run(&mut db, "create collection w (n int, t text, at timestamp)");
+    run(&mut db, "put w [{n: 7, t: 'a'}, {n: 5, t: 'b'}, {t: 'c'}]");
+    let of = |key: &str, having: &str| {
+        let sql = format!(
+            "select t as n, {key} as k, count(*) as c from w group by 1, 2 having {having}"
+        );
+        let told = held(&db, &sql, &[]).map(|()| answer(&db, &sql, &[]).rows.len());
+        (told.map_err(|e| e.to_string()), sql)
+    };
+    for (key, having, want) in [
+        ("coalesce(n, 0)", "coalesce(n, 0) > 5", 1),
+        ("coalesce(n, 0)", "coalesce(n, 0) != 5", 2),
+        ("coalesce(n, 0)", "coalesce(n, 0) in (5, 7)", 2),
+        ("n + 1", "n + 1 > 6", 1),
+        ("coalesce(at, 0)", "coalesce(at, 0) = 0", 3),
+    ] {
+        let (got, sql) = of(key, having);
+        assert_eq!(got, Ok(want), "{sql}");
+    }
+    for (key, having, is) in [
+        ("coalesce(n, '0')", "coalesce(n, '0') != '5'", "`n` is int"),
+        (
+            "coalesce(at, '1970-01-01')",
+            "coalesce(at, '1970-01-01') >= 0",
+            "`at` is timestamp",
+        ),
+        ("n + 1", "n + 1 > 'x'", "`n + 1` is a number"),
+    ] {
+        let (got, sql) = of(key, having);
+        let e = got.expect_err(&sql);
+        assert!(e.contains(is), "{sql}: {e}");
+    }
+}
+
+/// A name in an `order`'s expression and within an aggregate of a `having` is the
+/// rows' field, whatever the list calls something: `select id, coalesce(n, '0') as n
+/// .. order by coalesce(n, 0)` was refused for the `'0'` it shows, and so was what
+/// the refusal said to write. A name by itself in a `having` is a key's or the
+/// list's column, and that is asked by its arms under the field's own name as under
+/// any: `coalesce(sum(n), '0') as n .. having n >= 100` was the group of no `n`.
+#[test]
+fn a_name_is_read_as_the_run_reads_it() {
+    let db = seen_or_never();
+    // Each beside its like under another name: the same rows.
+    let int = Value::Int;
+    for (sql, field, want) in [
+        (
+            "get w select id, coalesce(n, '0') as {} order coalesce(n, 0), id",
+            "n",
+            vec![3, 1, 2],
+        ),
+        (
+            "select id, coalesce(n, '0') as {} from w order by coalesce(n, 0), id",
+            "n",
+            vec![3, 1, 2],
+        ),
+        (
+            "get w select id, coalesce(at, '1970-01-01') as {} order coalesce(at, made) desc",
+            "at",
+            vec![2, 3, 1],
+        ),
+        (
+            "select id, coalesce(at, '1970-01-01') as {} from w order by coalesce(at, made) desc",
+            "at",
+            vec![2, 3, 1],
+        ),
+        (
+            "get w select id, coalesce(b, 'false') as {} order case when b then 0 else 1 end, id",
+            "b",
+            vec![1, 2, 3],
+        ),
+        (
+            "select id, coalesce(b, 'false') as {} from w order by case when b then 0 else 1 end, \
+             id",
+            "b",
+            vec![1, 2, 3],
+        ),
+        // As the refusal of `coalesce(at, 'never')` as the key says to write it.
+        (
+            "select id, coalesce(at, 'never') as {} from w order by coalesce(at, \
+             timestamp('1970-01-01')) desc",
+            "at",
+            vec![2, 1, 3],
+        ),
+        // Two fields', and one a list gives another's name.
+        (
+            "select id, coalesce(n, 'none') as {}, n as at from w order by greatest(at, made), id",
+            "made",
+            vec![1, 3, 2],
+        ),
+        (
+            "get w select k, coalesce(max(n), '0') as {} group k having max(n) > 5",
+            "n",
+            vec![1],
+        ),
+        (
+            "select k, coalesce(max(n), '0') as {} from w group by k having max(n) > 5",
+            "n",
+            vec![1],
+        ),
+        (
+            "select k, coalesce(max(at), 'never') as {} from w group by k having max(at) > \
+             '2026-01-01' and count(at) > 1",
+            "at",
+            vec![1],
+        ),
+        (
+            "select k, coalesce(max(n), 'none') as {} from w group by k having coalesce(max(n), \
+             0) = 0 and not coalesce(max(b), false)",
+            "n",
+            vec![2],
+        ),
+        (
+            "select k, count(*) as {} from w group by k having count(case when b then 1 end) = 1 \
+             and max(coalesce(n, 0)) = 12 and first(n by coalesce(at, 0)) = 9",
+            "b",
+            vec![1],
+        ),
+        // The name itself beside an aggregate of the field.
+        (
+            "select k, coalesce(max(n), 0) as {} from w group by k having {} > 5 and max(n) > 5 \
+             and coalesce({}, max(n)) = 12",
+            "n",
+            vec![1],
+        ),
+        (
+            "select k, count(n) as {} from w group by k having {} = 2",
+            "at",
+            vec![1],
+        ),
+    ] {
+        let other = sql.replace("{}", "zz");
+        let own = sql.replace("{}", field);
+        for text in [&other, &own] {
+            assert_eq!(held(&db, text, &[]), Ok(()), "{text}");
+            let first: Vec<_> = shown(&db, text).into_iter().map(|r| r[0].clone()).collect();
+            let want: Vec<_> = want.iter().map(|k| int(*k)).collect();
+            assert_eq!(first, want, "{text}");
+        }
+        assert_eq!(shown(&db, &own), shown(&db, &other), "{own}");
+    }
+    // One stored before, called.
+    let old = [
+        (
+            "create statement a() as select id, coalesce(n, '0') as n from w order by coalesce(n, 0), id",
+            &["w"][..],
+        ),
+        (
+            "create statement b() as select k, coalesce(max(n), '0') as n from w group by k having max(n) > 5",
+            &["w"][..],
+        ),
+    ];
+    let mut old = crate::calls::with_stored(&db, &old);
+    for (call, rows) in [("call a()", 3), ("call b()", 1)] {
+        let r = with(&mut old, call, &[]).unwrap_or_else(|e| panic!("{call}: {e}"));
+        assert_eq!(r.rows().unwrap().rows.len(), rows, "{call}");
+    }
+    // A `lookup` level's and an inner `get`'s.
+    for name in ["n", "zz"] {
+        let sql = format!(
+            "get w select id lookup c on w = id select w, coalesce(max(n), '0') as {name} group w \
+             having max(n) > 5"
+        );
+        assert_eq!(held(&db, &sql, &[]), Ok(()), "{sql}");
+        let nested = answer(&db, &sql, &[]).nested.unwrap();
+        let of: Vec<_> = nested.groups.iter().map(Vec::len).collect();
+        assert_eq!(of, [1, 0, 0], "{sql}");
+    }
+    let sql = "select id from p where k in (select k from w group by k having max(n) > 5)";
+    assert_eq!(ids(&db, sql, &[]), [1]);
+    // And what a list's column is, by its arms, whichever name it has.
+    let either = |a: &str, b: &str, of: &str, by: &str, write: &str| {
+        mixed(a, &format!("{b} is text"), of, by, write)
+    };
+    let sum = "`sum(...)` is a number";
+    let (nought, no) = ("a number in place of '0'", "a bool in place of 'false'");
+    for (sql, field, a, b, by, write) in [
+        (
+            "get w select k, coalesce(sum(n), '0') as {} group k having {} >= 100",
+            "n",
+            sum,
+            "'0'",
+            "`>=`",
+            nought,
+        ),
+        (
+            "select k, coalesce(sum(n), '0') as {} from w group by k having {} >= 100",
+            "n",
+            sum,
+            "'0'",
+            "`>=`",
+            nought,
+        ),
+        (
+            "get w select coalesce(n, '0') as {}, count(*) as c group {} having {} > 5",
+            "n",
+            "`n` is int",
+            "'0'",
+            "`>`",
+            nought,
+        ),
+        (
+            "select coalesce(n, '0') as {}, count(*) as c from w group by 1 having {} != 12",
+            "n",
+            "`n` is int",
+            "'0'",
+            "`!=`",
+            nought,
+        ),
+        (
+            "select coalesce(n, '0') as {}, count(*) as c from w group by 1 having {} between 5 \
+             and 100",
+            "n",
+            "`n` is int",
+            "'0'",
+            "`>=`",
+            nought,
+        ),
+        (
+            "select coalesce(n, '0') as {}, count(*) as c from w group by 1 having {} in (5, 9)",
+            "n",
+            "`n` is int",
+            "'0'",
+            "`=`",
+            nought,
+        ),
+        (
+            "select coalesce(b, 'false') as {}, count(*) as c from w group by 1 having {} = false",
+            "b",
+            "`b` is bool",
+            "'false'",
+            "`=`",
+            no,
+        ),
+        (
+            "select coalesce(b, 'false') as {}, count(*) as c from w group by 1 having {}",
+            "b",
+            "`b` is bool",
+            "'false'",
+            "a condition",
+            no,
+        ),
+        (
+            "select k, coalesce(max(at), 'never') as {} from w group by k having {} > '2026-01-01'",
+            "at",
+            "`at` is timestamp",
+            "'never'",
+            "`>`",
+            "a time in place of 'never'",
+        ),
+        (
+            "get p select k lookup w on k select k, coalesce(sum(n), '0') as {} group k having {} \
+             < 5",
+            "n",
+            sum,
+            "'0'",
+            "`<`",
+            nought,
+        ),
+    ] {
+        for name in [field, "zz"] {
+            let text = sql.replace("{}", name);
+            let why = either(a, b, name, by, write);
+            assert_eq!(held(&db, &text, &[]), Err(why), "{text}");
+        }
+        // As it says to write it, an answer, and SQL's.
+        let old = write.rsplit(' ').next().unwrap();
+        let new = ["0", "false", "timestamp(0)"]
+            [usize::from(old == "'false'") + 2 * usize::from(old == "'never'")];
+        let said = sql.replace("{}", field).replace(old, new);
+        assert_eq!(held(&db, &said, &[]), Ok(()), "{said}");
+        answer(&db, &said, &[]);
+    }
+    // A key that is a field goes before a column of its name, as the run has it, two
+    // under each other's names too.
+    let zero = Value::Text("0".into());
+    let one = Value::Bool(true);
+    for (sql, row) in [
+        (
+            "select k as g, coalesce(max(n), '0') as k from w group by g having k > 1",
+            vec![int(2), zero],
+        ),
+        (
+            "select k as b, b as k, count(*) as c from w group by 1, 2 having k < 2 and b",
+            vec![int(1), one, int(1)],
+        ),
+    ] {
+        assert_eq!(held(&db, sql, &[]), Ok(()), "{sql}");
+        assert_eq!(shown(&db, sql), [row], "{sql}");
+        let why = "`k` is int, and 'x' is text: `=` between them holds for every row or for none";
+        let (sql, _) = sql.split_once(" having ").unwrap();
+        let sql = format!("{sql} having k = 'x'");
+        assert_eq!(held(&db, &sql, &[]), Err(Error::Query(why.into())), "{sql}");
+    }
+    // An `order` by the name reads the column, whose arms are its key: written with
+    // one kind, or by another name and the field.
+    let sql = "select id, coalesce(n, '-') as n from w order by n";
+    let write = "a number in place of '-', or name the column otherwise and order by `n`";
+    let why = either("`n` is int", "'-'", "coalesce(...)", "`order`", write);
+    assert_eq!(held(&db, sql, &[]), Err(why.clone()));
+    let by_field = "get w select id, coalesce(n, '-') as n order coalesce(n, '-')";
+    assert_eq!(held(&db, by_field, &[]), Err(why));
+    let first = |sql: &str| -> Vec<Value> {
+        assert_eq!(held(&db, sql, &[]), Ok(()), "{sql}");
+        shown(&db, sql).into_iter().map(|r| r[0].clone()).collect()
+    };
+    let one = first(&sql.replace("'-'", "-1"));
+    let two = first(&sql.replace("as n", "as shown"));
+    assert_eq!(
+        [one, two],
+        [[int(3), int(1), int(2)], [int(3), int(1), int(2)]]
+    );
+    // Not of a name that is in no one's way, nor over groups, whose columns alone
+    // an `order` names.
+    for (sql, a) in [
+        (
+            "select id, coalesce(n, '-') as shown from w order by shown",
+            "`n` is int",
+        ),
+        (
+            "select id, coalesce(n + 1, '-') as n from w order by n",
+            "`n + 1` is a number",
+        ),
+        ("del w order coalesce(n, '-') limit 1", "`n` is int"),
+        (
+            "select coalesce(n, '-') as n, count(*) as c from w group by 1 order by n",
+            "`n` is int",
+        ),
+    ] {
+        let write = "a number in place of '-'";
+        let why = either(a, "'-'", "coalesce(...)", "`order`", write);
+        assert_eq!(held(&db, sql, &[]), Err(why), "{sql}");
+    }
+}
+
+/// What stands for a time, `coalesce(at, 0) > $1`, is asked by the operator beside
+/// it: refused where that answers the row never seen otherwise by what is written
+/// than by the time it says, and nowhere else. A sync's first cursor is the epoch,
+/// which nothing is after either way, and `>` was refused for it; `>=` finds the
+/// row by the one reading alone.
+#[test]
+fn what_stands_for_a_time_is_asked_by_its_operator() {
+    let db = among();
+    let text = |t: &str| Value::Text(t.into());
+    let (mut let_by, mut refused) = (0, 0);
+    for stand in [
+        "0",
+        "5",
+        "-1",
+        "0.5",
+        "'1970-01-01'",
+        "'1970-01-01T00:00:00Z'",
+    ] {
+        for (beside, given) in [
+            (
+                "'1970-01-01T00:00:00.000Z'",
+                text("1970-01-01T00:00:00.000Z"),
+            ),
+            ("'1970-01-01T00:00:00Z'", text("1970-01-01T00:00:00Z")),
+            ("'1970-01-01'", text("1970-01-01")),
+            (
+                "'1970-01-01T00:00:00.001Z'",
+                text("1970-01-01T00:00:00.001Z"),
+            ),
+            ("'1969-12-31'", text("1969-12-31")),
+            ("'2026-01-05T10:00:00Z'", text("2026-01-05T10:00:00Z")),
+            ("0", Value::Int(0)),
+            ("5", Value::Int(5)),
+            ("-5", Value::Int(-5)),
+        ] {
+            for op in ["=", "!=", "<", "<=", ">", ">="] {
+                for left in [true, false] {
+                    let of = |stand: &str, beside: &str| match left {
+                        true => format!("get w where coalesce(at, {stand}) {op} {beside}"),
+                        false => format!("get w where {beside} {op} coalesce(at, {stand})"),
+                    };
+                    let sql = of(stand, beside);
+                    // The time it says, as SQL has the column's kind.
+                    let time = match stand {
+                        "0.5" => "'1970-01-01T00:00:00.0005Z'".into(),
+                        stand => format!("timestamp({stand})"),
+                    };
+                    let alike = match stand {
+                        // No time says it, and it is a number beside a text.
+                        "0.5" => given.as_text().is_none(),
+                        _ => ids(&db, &sql, &[]) == ids(&db, &of(&time, beside), &[]),
+                    };
+                    for (sql, params) in [(&sql, vec![]), (&of(stand, "$1"), vec![given.clone()])] {
+                        let said = held(&db, sql, &params);
+                        assert_eq!(said.is_ok(), alike, "{sql} {params:?}: {said:?}");
+                        *(if alike { &mut let_by } else { &mut refused }) += 1;
+                    }
+                    if !alike && stand != "0.5" {
+                        assert_eq!(held(&db, &of(&time, beside), &[]), Ok(()), "{sql}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        let_by > 700 && refused > 200,
+        "{let_by} let by, {refused} refused"
+    );
+    // In a definition it is asked at the call by what is handed over, one stored
+    // before with it.
+    let of = "create statement since($since text) as get w select id where coalesce(at, 0)";
+    let calls = |db: &mut Database, op: &str, since: &str| {
+        let call = fennec_ql::parse_one(&format!("call since('{since}')")).unwrap();
+        db.execute(&call)
+            .map(|r| (op.to_string(), r.rows().unwrap().rows.len()))
+    };
+    for (op, epoch, later) in [
+        (">", Some(2), 2),
+        ("<=", Some(1), 1),
+        (">=", None, 2),
+        ("<", None, 1),
+    ] {
+        let mut new = among();
+        let def = format!("{of} {op} $since");
+        run(&mut new, &def);
+        let mut old = crate::calls::with_stored(&among(), &[(&def, &["w"])]);
+        for db in [&mut new, &mut old] {
+            let said = calls(db, op, "1970-01-01T00:00:00.000Z");
+            match epoch {
+                Some(n) => assert_eq!(said, Ok((op.to_string(), n))),
+                None => {
+                    let said = said.unwrap_err().to_string();
+                    let why = format!("and `{op}` goes by their kinds, not by what they hold; write `timestamp(0)`");
+                    assert!(said.contains(&why), "{said}");
+                }
+            }
+            let said = calls(db, op, "1970-01-01T00:00:00.001Z");
+            assert_eq!(said, Ok((op.to_string(), later)));
+        }
+    }
+}
+
+/// A source's time may be a text that names none, and what stands for one that is
+/// null may be too: `coalesce(created, '') != ''` leaves both out, as `created !=
+/// ''` does the one. A text that names a time is asked as in a `get`, and so is
+/// every order, which puts a text by its letters.
+#[test]
+fn a_source_s_time_may_stand_beside_a_text_that_names_none() {
+    use fennec_core::engine::kinds_held_over;
+    let schema = Schema::new(
+        "c",
+        vec![
+            Field::new("created", DataType::Timestamp),
+            Field::new("ms", DataType::Int),
+            Field::new("n", DataType::Int),
+            Field::new("t", DataType::Text),
+        ],
+    )
+    .unwrap();
+    let asked = |cond: &str| {
+        let sql = format!("get c where {cond}");
+        let Statement::Select(s) = fennec_ql::parse_one(&sql).unwrap() else {
+            panic!("{sql}")
+        };
+        kinds_held_over(&schema, &s.filter.unwrap())
+    };
+    for cond in [
+        "created != ''",
+        "coalesce(created, '') != ''",
+        "coalesce(created, '') = ''",
+        "'' != coalesce(created, '')",
+        "not coalesce(created, '') = ''",
+        "coalesce(created, '') not in ('', 'infinity')",
+        "case when n = 1 then '' else created end != ''",
+        "case when created is null then '' else created end != 'infinity'",
+        "coalesce(created, '') != '2026-01-05' and coalesce(created, '1970-01-01') != ''",
+        "coalesce(created, '1970-01-01') > '2026-01-01' and coalesce(created, 0) != ''",
+        "coalesce(created, timestamp(ms)) != ''",
+        "coalesce(created, ms) != '' and coalesce(created, ms) not in ('', 'infinity')",
+    ] {
+        assert_eq!(asked(cond), Ok(()), "{cond}");
+    }
+    let mixed = |other: &str, of: &str, by: &str, write: &str| {
+        Err(mixed("`created` is timestamp", other, of, by, write))
+    };
+    let empty = "a time in place of ''";
+    for (cond, why) in [
+        (
+            "coalesce(created, '') > '2026-01-01'",
+            mixed("'' is text", "coalesce(...)", "`>`", empty),
+        ),
+        (
+            "case when n = 1 then '' else created end <= 'x'",
+            mixed("'' is text", "case ... end", "`<=`", empty),
+        ),
+        (
+            "coalesce(created, '1970-01-01') != '1970-01-01T00:00:00Z'",
+            mixed(
+                "'1970-01-01' is text",
+                "coalesce(...)",
+                "`!=`",
+                "`timestamp('1970-01-01')`",
+            ),
+        ),
+        (
+            "coalesce(created, ms) != '2026-01-05'",
+            mixed("`ms` is int", "coalesce(...)", "`!=`", "`timestamp(ms)`"),
+        ),
+        (
+            "coalesce(created, ms) > ''",
+            mixed("`ms` is int", "coalesce(...)", "`>`", "`timestamp(ms)`"),
+        ),
+        (
+            "coalesce(n, '') != ''",
+            Err(Error::Query(
+                "`n` is int, and '' is text: `coalesce(...)` is the one or the other, and `!=` \
+                 goes by their kinds, not by what they hold; write a number in place of ''"
+                    .into(),
+            )),
+        ),
+    ] {
+        assert_eq!(asked(cond), why, "{cond}");
+    }
+    // A `get`'s time is one, and holds no such text.
+    let sql = "get w where coalesce(at, '') != ''";
+    assert!(held(&among(), sql, &[]).is_err());
+}
+
+/// A row's own number of milliseconds beside its time is one kind with it, but
+/// beside a text: `coalesce(at, ms) > '2026-01-01'` never found the row whose number
+/// is later, every number being below every text, and `del .. where coalesce(at,
+/// ms) < '2026-01-01'` took it.
+#[test]
+fn a_row_s_milliseconds_beside_its_time_are_compared_with_no_text() {
+    let db = seen_or_never();
+    let iso = Value::Text("2026-01-01T00:00:00Z".into());
+    let of =
+        |e: &str, by: &str| mixed("`at` is timestamp", "`ms` is int", e, by, "`timestamp(ms)`");
+    for (cond, params, e, by, want) in [
+        (
+            "coalesce(at, ms) > '2026-01-01'",
+            vec![],
+            "coalesce(...)",
+            "`>`",
+            vec![1, 2, 3],
+        ),
+        (
+            "coalesce(at, ms) > $1",
+            vec![iso.clone()],
+            "coalesce(...)",
+            "`>`",
+            vec![1, 2, 3],
+        ),
+        (
+            "$1 <= coalesce(at, ms)",
+            vec![iso.clone()],
+            "coalesce(...)",
+            "`<=`",
+            vec![1, 2, 3],
+        ),
+        (
+            "coalesce(at, ms) < '2026-01-01'",
+            vec![],
+            "coalesce(...)",
+            "`<`",
+            vec![],
+        ),
+        (
+            "coalesce(at, ms) = '2026-01-05T10:00:00Z'",
+            vec![],
+            "coalesce(...)",
+            "`=`",
+            vec![1, 3],
+        ),
+        (
+            "coalesce(at, ms) != '2026-01-05T10:00:00Z'",
+            vec![],
+            "coalesce(...)",
+            "`!=`",
+            vec![2],
+        ),
+        (
+            "coalesce(at, ms) in ('2026-01-05T10:00:00Z', 5)",
+            vec![],
+            "coalesce(...)",
+            "`=`",
+            vec![1, 3],
+        ),
+        (
+            "greatest(at, ms) > '2026-01-01'",
+            vec![],
+            "greatest(...)",
+            "`>`",
+            vec![1, 2, 3],
+        ),
+        (
+            "case when b then at else ms end > '2026-01-01'",
+            vec![],
+            "case ... end",
+            "`>`",
+            vec![1, 3],
+        ),
+        (
+            "coalesce(at, null, ms, 0) > '2026-01-01'",
+            vec![],
+            "coalesce(...)",
+            "`>`",
+            vec![1, 2, 3],
+        ),
+        (
+            "coalesce(at, ms) > coalesce(made, '2026-01-01')",
+            vec![],
+            "coalesce(...)",
+            "`>`",
+            vec![1, 2],
+        ),
+    ] {
+        let sql = format!("get w where {cond}");
+        assert_eq!(held(&db, &sql, &params), Err(of(e, by)), "{sql}");
+        let said = sql.replace("ms", "timestamp(ms)");
+        assert_eq!(held(&db, &said, &params), Ok(()), "{said}");
+        assert_eq!(ids(&db, &said, &params), want, "{said}");
+    }
+    for (sql, by) in [
+        ("del w where coalesce(at, ms) < '2026-01-01'", "`<`"),
+        ("set w {n: 0} where coalesce(at, ms) > '2026-01-01'", "`>`"),
+        (
+            "get w select k group k having coalesce(max(at), max(ms)) > '2026-01-01'",
+            "`>`",
+        ),
+        (
+            "select k, coalesce(max(at), max(ms)) as at from w group by k having at > '2026-01-01'",
+            "`>`",
+        ),
+        (
+            "get p lookup w on k where coalesce(at, ms) > '2026-01-01'",
+            "`>`",
+        ),
+    ] {
+        let e = if sql.contains("as at") {
+            "at"
+        } else {
+            "coalesce(...)"
+        };
+        assert_eq!(held(&db, sql, &[]), Err(of(e, by)), "{sql}");
+    }
+    // The statement's own time beside it, and a number that is no whole one of
+    // milliseconds, which `timestamp` reads none of.
+    let sql = "get w where coalesce(ms, now()) > '2026-01-01'";
+    let why = mixed(
+        "`ms` is int",
+        "`now(...)` is a time",
+        "coalesce(...)",
+        "`>`",
+        "`timestamp(ms)`",
+    );
+    assert_eq!(held(&db, sql, &[]), Err(why));
+    let sql = "get w where coalesce(at, f) > '2026-01-01'";
+    let why = mixed(
+        "`at` is timestamp",
+        "`f` is float",
+        "coalesce(...)",
+        "`>`",
+        "a time in place of `f`",
+    );
+    assert_eq!(held(&db, sql, &[]), Err(why));
+    // Beside a number, a time and `now()` each is by what it holds, and as a key.
+    for (cond, params, want) in [
+        ("coalesce(at, ms) > $1", vec![Value::Int(MS)], vec![1, 2, 3]),
+        (
+            "coalesce(at, ms) > 5 and coalesce(at, ms) != made",
+            vec![],
+            vec![1, 2, 3],
+        ),
+        (
+            "coalesce(at, ms) > timestamp('2026-01-06')",
+            vec![],
+            vec![2],
+        ),
+        ("coalesce(at, ms) < now()", vec![], vec![1, 2, 3]),
+        (
+            "coalesce(at, ms) in ($1, made)",
+            vec![Value::Int(1_767_607_200_000)],
+            vec![1, 3],
+        ),
+        (
+            "greatest(at, ms, $1) = $1",
+            vec![Value::Int(1_767_607_200_000)],
+            vec![1, 3],
+        ),
+        ("coalesce(at, ms) > $1", vec![Value::Null], vec![]),
+    ] {
+        let sql = format!("get w where {cond}");
+        assert_eq!(held(&db, &sql, &params), Ok(()), "{sql}");
+        assert_eq!(ids(&db, &sql, &params), want, "{sql}");
+    }
+    for sql in [
+        "get w order coalesce(at, ms) desc",
+        "get w select max(coalesce(at, ms)) as v, coalesce(at, ms) as x group x",
+        "set w {at: greatest(at, ms), made: coalesce(at, ms)}",
+    ] {
+        assert_eq!(held(&db, sql, &[]), Ok(()), "{sql}");
+    }
+    // As it is defined, whatever text a call hands over; a json one at its call.
+    let mut db = db;
+    let of = "as get w select id where coalesce(at, ms) > $t";
+    let e = with(&mut db, &format!("create statement a($t text) {of}"), &[]).unwrap_err();
+    assert!(e.to_string().contains("write `timestamp(ms)`"), "{e}");
+    run(
+        &mut db,
+        &format!("create statement b($t json) {of}; call b(5)"),
+    );
+    let e = with(&mut db, "call b('2026-01-01')", &[]).unwrap_err();
+    assert!(e.to_string().contains("write `timestamp(ms)`"), "{e}");
+}
+
+/// A group's key and what a `distinct` counts tell a time from the text that names
+/// it: `group by coalesce(at, '2026-01-05T10:00:00Z')` answered two rows written
+/// alike, one moment twice. Refused, and `timestamp(..)` told; a text that names no
+/// time is a label, and a group of its own, and so is one beside a value of any
+/// other kind.
+#[test]
+fn a_group_s_key_is_one_moment_once() {
+    let db = seen_or_never();
+    let text = |t: &str| Value::Text(t.into());
+    let moment = "'2026-01-05T10:00:00Z'";
+    let why = |e: &str, given: &str, by: &str| {
+        let (b, write) = (format!("{given} is text"), format!("`timestamp({given})`"));
+        mixed("`at` is timestamp", &b, e, by, &write)
+    };
+    for (sql, e, by) in [
+        (
+            "get w select coalesce(at, {}) as v, count(*) as c group v",
+            "coalesce(...)",
+            "`group`",
+        ),
+        (
+            "select coalesce(at, {}) as at, count(*) as c from w group by 1",
+            "coalesce(...)",
+            "`group`",
+        ),
+        (
+            "select greatest(at, at, {}) as v, count(*) as c from w group by 1",
+            "greatest(...)",
+            "`group`",
+        ),
+        (
+            "get w select count(*) as c group coalesce(at, {})",
+            "coalesce(...)",
+            "`group`",
+        ),
+        (
+            "get w select k, count(*) as c group k, case when b then at else {} end",
+            "case ... end",
+            "`group`",
+        ),
+        (
+            "select distinct coalesce(at, {}) as v from w",
+            "coalesce(...)",
+            "`group`",
+        ),
+        (
+            "select distinct k, coalesce(at, {}) as v from w order by k",
+            "coalesce(...)",
+            "`group`",
+        ),
+        (
+            "get p select k lookup w on k select coalesce(at, {}) as v, count(*) as c group v",
+            "coalesce(...)",
+            "`group`",
+        ),
+        (
+            "get w select count(distinct coalesce(at, {})) as v",
+            "coalesce(...)",
+            "`distinct`",
+        ),
+        (
+            "get w select k group k having count(distinct coalesce(at, {})) > 1",
+            "coalesce(...)",
+            "`distinct`",
+        ),
+        (
+            "get w select approx_count_distinct(coalesce(at, {})) as v",
+            "coalesce(...)",
+            "`approx_count_distinct`",
+        ),
+        (
+            "get w select hll_accumulate(coalesce(at, {})) as v",
+            "coalesce(...)",
+            "`hll_accumulate`",
+        ),
+        (
+            "get w where at in (get w select coalesce(at, {}) as v group v)",
+            "",
+            "",
+        ),
+    ] {
+        let (own, handed) = (sql.replace("{}", moment), sql.replace("{}", "$1"));
+        if e.is_empty() {
+            assert!(held(&db, &own, &[]).is_err(), "{own}");
+            continue;
+        }
+        assert_eq!(held(&db, &own, &[]), Err(why(e, moment, by)), "{own}");
+        let given = [text("2026-01-05T10:00:00Z")];
+        assert_eq!(
+            held(&db, &handed, &given),
+            Err(why(e, "$1", by)),
+            "{handed}"
+        );
+        // As it says to write it, and one group of the two.
+        let said = own.replace(moment, &format!("timestamp({moment})"));
+        assert_eq!(held(&db, &said, &[]), Ok(()), "{said}");
+        // A label is a group of its own, which no `greatest` chooses beside a time.
+        for given in ["never", ""] {
+            let said = held(&db, &handed, &[text(given)]);
+            assert_eq!(
+                said.is_ok(),
+                !handed.contains("greatest"),
+                "{handed} {given}"
+            );
+        }
+        assert_eq!(held(&db, &handed, &[Value::Int(5)]), Ok(()), "{handed}");
+    }
+    let sql = "select coalesce(at, timestamp('2026-01-05T10:00:00Z')) as at, count(*) as c from w \
+               group by 1";
+    let of: Vec<_> = shown(&db, sql).into_iter().map(|r| r[1].clone()).collect();
+    assert_eq!(of, [Value::Int(2), Value::Int(1)]);
+    for (sql, groups) in [
+        (
+            "select coalesce(at, 'never') as v, count(*) as c from w group by 1",
+            3,
+        ),
+        (
+            "select coalesce(b, 'false') as v, count(*) as c from w group by 1",
+            3,
+        ),
+        (
+            "select coalesce(n, '9') as v, count(*) as c from w group by 1",
+            3,
+        ),
+        (
+            "select coalesce(at, j.at, 0) as v, count(*) as c from w group by 1",
+            3,
+        ),
+        (
+            "select coalesce(j.at, '2026-01-05') as v, count(*) as c from w group by 1",
+            1,
+        ),
+        ("select distinct coalesce(at, made) as v from w", 3),
+        (
+            "select coalesce(at, 1767607200000) as v, count(*) as c from w group by 1",
+            2,
+        ),
+    ] {
+        assert_eq!(held(&db, sql, &[]), Ok(()), "{sql}");
+        assert_eq!(answer(&db, sql, &[]).rows.len(), groups, "{sql}");
+    }
+    // A definition is asked at each call, by the text it hands over.
+    let mut db = db;
+    run(
+        &mut db,
+        "create statement s($d text) as get w select coalesce(at, $d) as v, count(*) as c group v; \
+         call s('never')",
+    );
+    let e = with(&mut db, "call s('2026-01-05')", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("and `group` goes by their kinds") && e.contains("write `timestamp($d)`"),
+        "{e}"
+    );
+}
+
+/// A path into a json field may hold any kind, and hides none beside it from a
+/// call around the two: `coalesce(coalesce(j.zz, n), '0') != '9'` was every row, and
+/// `least(coalesce(j.zz, n), $1)` handed `"10"` wrote 12, where the same in one call
+/// is refused. By itself it refuses nothing, however deep.
+#[test]
+fn a_json_path_hides_no_kind_beside_it() {
+    let db = seen_or_never();
+    let ten = [Value::Text("10".into())];
+    let zero = |of: &str, by: &str| {
+        mixed(
+            "`n` is int",
+            "'0' is text",
+            of,
+            by,
+            "a number in place of '0'",
+        )
+    };
+    for (deep, flat, by) in [
+        (
+            "coalesce(coalesce(j.zz, n), '0') {}",
+            "coalesce(j.zz, n, '0') {}",
+            "!= '9'",
+        ),
+        (
+            "coalesce(coalesce(n, j.zz), '0') {}",
+            "coalesce(n, j.zz, '0') {}",
+            "> 5",
+        ),
+        (
+            "coalesce(case when b then j.zz else n end, '0') {}",
+            "coalesce(j, n, '0') {}",
+            "in (5)",
+        ),
+        (
+            "coalesce(coalesce(coalesce(j.zz, n), j), '0') {}",
+            "coalesce(j.zz, n, j, '0') {}",
+            "= 9",
+        ),
+        (
+            "coalesce(coalesce(j.a, j.b), coalesce(j.b, n, '0')) {}",
+            "coalesce(j.a, j.b, j.b, n, '0') {}",
+            "= 9",
+        ),
+        (
+            "lower(coalesce(lower(coalesce(j.zz, n)), '0')) {}",
+            "lower(coalesce(j.zz, n, '0')) {}",
+            "= '9'",
+        ),
+    ] {
+        let op = by.split(' ').next().unwrap().replace("in", "=");
+        let e = if deep.starts_with("lower") {
+            "lower(...)"
+        } else {
+            "coalesce(...)"
+        };
+        for cond in [deep, flat] {
+            let sql = format!("get w where {}", cond.replace("{}", by));
+            assert_eq!(
+                held(&db, &sql, &[]),
+                Err(zero(e, &format!("`{op}`"))),
+                "{sql}"
+            );
+        }
+    }
+    for (sql, params, why) in [
+        (
+            "get w where coalesce(coalesce(j.zz, b), 'false')",
+            &[][..],
+            mixed(
+                "`b` is bool",
+                "'false' is text",
+                "coalesce(...)",
+                "a condition",
+                "a bool in place of 'false'",
+            ),
+        ),
+        (
+            "get w order coalesce(coalesce(j.zz, n), '0')",
+            &[],
+            zero("coalesce(...)", "`order`"),
+        ),
+        (
+            "get w select max(coalesce(coalesce(j.zz, n), '0')) as v",
+            &[],
+            zero("coalesce(...)", "`max`"),
+        ),
+        (
+            "get w select coalesce(first(j.zz), max(n)) as v group k having coalesce(v, '0') > 5",
+            &[],
+            zero("coalesce(...)", "`>`"),
+        ),
+        (
+            "set w {n: least(coalesce(j.zz, n), $1)}",
+            &ten,
+            Error::Query(
+                "`n` is int, and $1 is text: `least` between them goes by their kinds, not by \
+                 what they hold"
+                    .into(),
+            ),
+        ),
+        (
+            "get w select coalesce(coalesce(j.zz, at), '2026-01-05') as v, count(*) as c group v",
+            &[],
+            mixed(
+                "`at` is timestamp",
+                "'2026-01-05' is text",
+                "coalesce(...)",
+                "`group`",
+                "`timestamp('2026-01-05')`",
+            ),
+        ),
+    ] {
+        assert_eq!(held(&db, sql, params), Err(why), "{sql}");
+    }
+    for (sql, params) in [
+        ("get w where coalesce(coalesce(j.zz, n), 0) != 9 and coalesce(j.zz, n) = 'x'", &[][..]),
+        ("get w where coalesce(coalesce(j.zz, 'a'), j.b) = 5 and coalesce(coalesce(j.a, false), false)", &[]),
+        ("get w order coalesce(coalesce(at, j.at), made), coalesce(j.at, coalesce(at, 0))", &[]),
+        ("get w select max(coalesce(coalesce(at, j.at), j)) as v", &[]),
+        ("set w {n: least(coalesce(j.zz, n), 5), at: greatest(coalesce(at, j.at), $1)}", &[Value::Int(5)]),
+        ("get w select coalesce(coalesce(j.zz, n), 'none') as v, count(*) as c group v", &[]),
+    ] {
+        assert_eq!(held(&db, sql, params), Ok(()), "{sql}");
+    }
+}
+
+/// A list of numbers written beside a field of them is a vector, and no number in
+/// its place makes it a list: a refusal says to leave it out, which is taken. A
+/// point's is one too, and a list of texts is one wherever it is written.
+#[test]
+fn a_list_of_numbers_stands_for_no_row_s_in_a_key() {
+    let db = seen_or_never();
+    let list = Value::Vector(vec![0.0]);
+    for (field, is, given, params) in [
+        ("xs", "[int]", "[0]", vec![]),
+        ("xs", "[int]", "$1", vec![list.clone()]),
+        ("p", "geo", "[13.4,52.5]", vec![]),
+    ] {
+        for (sql, by) in [
+            ("get w order {e} desc", "`order`"),
+            ("select id from w order by {e}", "`order`"),
+            ("get w select max({e}) as v", "`max`"),
+            ("get w select first(id by {e}) as v", "`first`"),
+            ("del w order {e} limit 1", "`order`"),
+        ] {
+            let e = format!("coalesce({field}, {given})");
+            let text = sql.replace("{e}", &e);
+            let why = format!(
+                "`{field}` is {is}, and {given} is vector: `coalesce(...)` is the one or the \
+                 other, and {by} goes by their kinds, not by what they hold; leave {given} out, a \
+                 list of numbers beside it being a vector"
+            );
+            assert_eq!(held(&db, &text, &params), Err(Error::Query(why)), "{text}");
+            for left in [field.to_string(), format!("coalesce({field}, null)")] {
+                let said = sql.replace("{e}", &left);
+                assert_eq!(held(&db, &said, &[]), Ok(()), "{said}");
+            }
+        }
+    }
+    assert_eq!(ids(&db, "get w where coalesce(xs, [0]) = [0]", &[]), [3]);
+}
+
+/// An expression drawn at random that answers one of several values: its text,
+/// and the kinds of the fields among them.
+struct Among {
+    text: String,
+    fields: Vec<char>,
+    /// Whether a time of the statement's own is one, which a text field beside it
+    /// need not name.
+    time: bool,
+    /// Whether it is one value written or handed over.
+    value: bool,
+}
+
+impl Among {
+    fn of(r: &mut Rng, deep: u64) -> Among {
+        let leaf = |(text, kind, field): (&str, char, bool)| Among {
+            text: text.into(),
+            fields: if field { vec![kind] } else { Vec::new() },
+            time: !field && kind == 'd',
+            value: !field && !text.contains('('),
+        };
+        // Names no other text holds, for what a refusal names to be found.
+        let leaves = [
+            ("num", 'n', true),
+            ("frac", 'n', true),
+            ("txt", 't', true),
+            ("done", 'b', true),
+            ("seen", 'd', true),
+            ("gone", 'd', true),
+            ("num + 1", 'n', true),
+            ("41", 'n', false),
+            ("0.25", 'n', false),
+            ("'5'", 't', false),
+            ("'zz'", 't', false),
+            ("true", 'b', false),
+            ("null", '0', false),
+            ("'1970-01-01'", 't', false),
+            ("'1970-01-01T00:00:00Z'", 't', false),
+            ("'2026-01-05'", 't', false),
+            ("now()", 'd', false),
+            ("timestamp('2026-01-05')", 'd', false),
+            ("$1", '0', false),
+            ("$2", 'n', false),
+        ];
+        if deep == 0 || r.below(3) == 0 {
+            return leaf(leaves[r.below(leaves.len() as u64) as usize]);
+        }
+        let (a, b) = (Among::of(r, deep - 1), Among::of(r, deep - 1));
+        let (x, y) = (&a.text, &b.text);
+        let text = match r.below(6) {
+            0..=2 => format!("coalesce({x}, {y})"),
+            3 => {
+                let when = ["done", "num > 5", "txt is null", "$1 = ''", "$2 = 5"];
+                let when = when[r.below(when.len() as u64) as usize];
+                format!("case when {when} then {x} else {y} end")
+            }
+            4 => format!("greatest({x}, {y})"),
+            _ => format!("least({x}, {y})"),
+        };
+        Among {
+            text,
+            fields: a.fields.into_iter().chain(b.fields).collect(),
+            time: a.time || b.time,
+            value: false,
+        }
+    }
+
+    /// Whether two of the fields `of` them are of two kinds, a time being a
+    /// number, or one is a text beside a time: which each row is of one of,
+    /// whatever is written beside them.
+    fn two(of: &[&Among]) -> bool {
+        let number = |k: &char| if *k == 'd' { 'n' } else { *k };
+        let mut kinds: Vec<char> = of
+            .iter()
+            .flat_map(|a| a.fields.iter().map(number))
+            .collect();
+        kinds.dedup();
+        kinds.len() > 1 || of.iter().any(|a| a.time) && kinds.contains(&'t')
+    }
+}
+
+/// What a refusal of an expression's arms says to write, in place of what: none
+/// of another refusal.
+fn told(said: &str) -> Option<(String, String)> {
+    let (_, what) = said.split_once("not by what they hold; ")?;
+    // The other way, for a column that has the field's name.
+    let what = what.split_once(", or name ").map_or(what, |(w, _)| w);
+    if let Some(left) = what.strip_prefix("leave ") {
+        let (old, _) = left.split_once(" out, ").unwrap();
+        return Some((old.trim_matches('`').into(), "null".into()));
+    }
+    let write = what.strip_prefix("write ").unwrap();
+    let (old, new) = match write.split_once(" in place of ") {
+        Some((kind, old)) => (old, kind),
+        None => {
+            let new = write.trim_matches('`');
+            (&new["timestamp(".len()..new.len() - 1], new)
+        }
+    };
+    let new = match new {
+        "a number" => "67",
+        "a text" => "'q'",
+        "a bool" => "false",
+        "a time" => "timestamp('2026-01-01')",
+        new => new,
+    };
+    Some((old.trim_matches('`').into(), new.into()))
+}
+
+/// The statement `written` of two `sides`, refused, written as each refusal of
+/// its arms says, one after another, until none does: how many did, and what it
+/// is refused for then, empty where it is not or where a refusal's words leave
+/// open which of the two sides it is of.
+fn as_told(
+    db: &Database,
+    params: &[Value],
+    mut sides: [String; 2],
+    written: &dyn Fn(&str, &str) -> String,
+) -> (usize, String) {
+    for writes in 0.. {
+        let text = written(&sides[0], &sides[1]);
+        let Ok(s) = fennec_ql::parse_one(&text) else {
+            return (writes, String::new());
+        };
+        let Err(e) = db.kinds_held(&s, params) else {
+            return (writes, String::new());
+        };
+        let said = e.to_string();
+        let Some((old, new)) = told(&said) else {
+            return (writes, said);
+        };
+        assert!(writes < 12, "{text} {params:?}: {said}");
+        assert!(text.contains(&old), "{text}: {said}");
+        // Not where it is written so already.
+        let hold: Vec<usize> = (0..2).filter(|&i| sides[i].contains(&old)).collect();
+        let [at] = hold[..] else {
+            return (writes, String::new());
+        };
+        let so = format!("timestamp({old})");
+        let parts = sides[at].split(&so).map(|t| t.replace(&old, &new));
+        sides[at] = parts.collect::<Vec<_>>().join(&so);
+    }
+    unreachable!()
+}
+
+/// How SQL compares two values of one kind, a text beside a time as the time it
+/// names, one of a row that names none above each: none of two kinds.
+fn compares(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering::{Greater, Less};
+    match (a, b) {
+        (Value::Timestamp(_), Value::Text(_)) => match b.clone().coerce(&DataType::Timestamp) {
+            Ok(b) => compares(a, &b),
+            Err(_) => Some(Less),
+        },
+        (Value::Text(_), Value::Timestamp(_)) => match a.clone().coerce(&DataType::Timestamp) {
+            Ok(a) => compares(&a, b),
+            Err(_) => Some(Greater),
+        },
+        (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
+        (Value::Text(a), Value::Text(b)) => Some(a.cmp(b)),
+        _ => a.as_f64()?.partial_cmp(&b.as_f64()?),
+    }
+}
+
+/// Whatever is made of them, `coalesce`, `case`, `greatest` and `least` are let
+/// by only where every row's value is compared, put in order and chosen by what
+/// it holds, as SQL has it with each value of its field's type: over rows of every
+/// kind of field and of none. And what is refused for its arms is an answer once
+/// what its words say to write is written.
+#[test]
+fn what_is_let_by_compares_what_each_row_holds() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection w (num int, frac float, txt text, done bool, seen timestamp, \
+           gone timestamp);
+         put w [{num: 5, frac: 0.25, txt: '5', done: true, seen: 0, gone: 5}, \
+         {num: 41, txt: 'zz', done: false, seen: '2026-01-05'}, \
+         {frac: 5.0, txt: '1970-01-01', gone: '2026-01-05T00:00:00Z'}, \
+         {num: 0, done: true, txt: '1970-01-01T00:00:00Z', seen: 5}, {}]",
+    );
+    // One `now()` for what is shown and what is found, which each reads anew.
+    db.set_clock(Some(1_798_379_375_191));
+    let mut r = Rng(0xD1B5_4A32_D192_ED03);
+    let (mut let_by, mut mended, mut otherwise) = ([0; 3], 0, 0);
+    for of in 0..9_000 {
+        let first = ["", "5", "1970-01-01", "zz"][of % 4];
+        let first = match of % 6 {
+            4 => Value::Null,
+            5 => Value::Int(5),
+            _ => Value::Text(first.into()),
+        };
+        let params = [first, Value::Int(5)];
+        let (a, b) = (Among::of(&mut r, 2), Among::of(&mut r, 2));
+        let op = ["=", "!=", "<", ">=", "in"][r.below(5) as usize];
+        let shown = format!("get w select id, {} as a, {} as b", a.text, b.text);
+        let shape = match r.below(4) {
+            0 => "get w select id order {a}".to_string(),
+            1 => "get w select id, least({a}, {b}) as c".to_string(),
+            _ if op == "in" => "get w select id where {a} in ({b}, 7)".to_string(),
+            _ => format!("get w select id where {{a}} {op} {{b}}"),
+        };
+        let written = |a: &str, b: &str| shape.replace("{a}", a).replace("{b}", b);
+        let text = written(&a.text, &b.text);
+        // What the parser refuses is another test's: a key of no field.
+        let Ok(s) = fennec_ql::parse_one(&text) else {
+            continue;
+        };
+        let two = match text.contains(" as c") {
+            true => Among::two(&[&a, &b]),
+            false => Among::two(&[&a]) || Among::two(&[&b]),
+        };
+        if db.kinds_held(&s, &params).is_err() {
+            // No value written beside fields of two kinds is of both.
+            if two {
+                continue;
+            }
+            // A key's one side is all there is.
+            let other = shape.contains("{b}").then(|| b.text.clone());
+            let sides = [a.text.clone(), other.unwrap_or_default()];
+            let (writes, said) = as_told(&db, &params, sides, &written);
+            mended += writes;
+            otherwise += usize::from(!said.is_empty());
+            continue;
+        }
+        // Two fields of two kinds stand beside another as each row has them, and
+        // two values of the statement's own by whatever they are.
+        if two || a.value && b.value {
+            continue;
+        }
+        let rows = answer(&db, &shown, &params).rows;
+        let of = |row: &Row| {
+            let at = |i: usize| row.values[i].clone();
+            (at(0), at(1), at(2))
+        };
+        if text.contains(" order ") {
+            let values = rows.iter().map(|row| of(row).1).filter(|v| !v.is_null());
+            let kinds: Vec<_> = values
+                .map(|v| (v.as_text().is_some(), v.as_f64().is_some()))
+                .collect();
+            assert!(kinds.windows(2).all(|k| k[0] == k[1]), "{text} {params:?}");
+            let_by[0] += 1;
+            continue;
+        }
+        let found = answer(&db, &text, &params).rows;
+        let least = text.contains(" as c");
+        // As SQL has a side's value: the time that a text or a number is, where
+        // another row's is a time, one side's the other's too under a `least`.
+        let times = |i: usize| {
+            rows.iter()
+                .any(|r| matches!(r.values[i], Value::Timestamp(_)))
+        };
+        let (one, two) = (times(1) || least && times(2), times(2) || least && times(1));
+        let typed = |v: &Value, times: bool| match v {
+            Value::Text(_) | Value::Int(_) if times => (v.clone().coerce(&DataType::Timestamp))
+                .unwrap_or_else(|_| panic!("{text} {params:?}: {v:?} beside a time")),
+            v => v.clone(),
+        };
+        for row in &rows {
+            let (id, x, y) = of(row);
+            if x.is_null() || y.is_null() {
+                continue;
+            }
+            let order = compares(&typed(&x, one), &typed(&y, two));
+            // A time that no row's is, by the statement's own values: what it answers
+            // is one of those, whatever another would have made of it.
+            let loose = |a: &Among, i| !times(i) && (a.time || a.fields.contains(&'d'));
+            if order.is_none() && (loose(&a, 1) || loose(&b, 2)) {
+                continue;
+            }
+            let got = found.iter().find(|f| f.values[0] == id);
+            if least {
+                let order = order.unwrap_or_else(|| panic!("{text} {params:?}: {x:?}, {y:?}"));
+                let least = if order.is_gt() { &y } else { &x };
+                let got = &got.unwrap().values[1];
+                let same = compares(&typed(got, one), &typed(least, one));
+                assert_eq!(same, Some(std::cmp::Ordering::Equal), "{text} {params:?}");
+                let_by[1] += 1;
+                continue;
+            }
+            let holds = match (op, order) {
+                ("in", order) => {
+                    let seven = compares(&typed(&x, one), &Value::Int(7));
+                    [order, seven].iter().any(|o| o.is_some_and(|o| o.is_eq()))
+                }
+                (_, None) => panic!("{text} {params:?}: {x:?} beside {y:?}"),
+                ("=", Some(o)) => o.is_eq(),
+                ("!=", Some(o)) => o.is_ne(),
+                ("<", Some(o)) => o.is_lt(),
+                (_, Some(o)) => o.is_ge(),
+            };
+            assert_eq!(got.is_some(), holds, "{text} {params:?}: {x:?}, {y:?}");
+            let_by[2] += 1;
+        }
+    }
+    assert!(
+        let_by.iter().all(|&n| n > 500) && mended > 1_000 && otherwise > 200,
+        "{let_by:?} let by, {mended} mended, {otherwise} refused for its sides"
+    );
+}
+
+/// What a list calls something is read by nobody but who names it: a statement
+/// whose column has a field's own name is let by, answered and refused as the same
+/// one with another name for it, and what a refusal says to write is taken by both.
+#[test]
+fn what_a_list_calls_something_changes_nothing_else() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection w (num int, frac float, txt text, done bool, seen timestamp, \
+           gone timestamp);
+         put w [{num: 5, frac: 0.25, txt: '5', done: true, seen: 0, gone: 5}, \
+         {num: 41, txt: '5', done: false, seen: '2026-01-05'}, \
+         {frac: 5.0, txt: '1970-01-01', gone: '2026-01-05T00:00:00Z'}, \
+         {num: 0, done: true, txt: '1970-01-01T00:00:00Z', seen: 5}, {}]",
+    );
+    db.set_clock(Some(1_798_379_375_191));
+    let mut r = Rng(0x5851_F42D_4C95_7F2D);
+    let params = [Value::Text("5".into()), Value::Int(5)];
+    let (mut let_by, mut refused, mut mended) = ([0; 2], [0; 2], 0);
+    for _ in 0..6_000 {
+        let (a, b) = (Among::of(&mut r, 1), Among::of(&mut r, 1));
+        // A key that is a name alone is the column's, which another name changes.
+        if !b.text.contains(['(', '+']) {
+            continue;
+        }
+        let of = |r: &mut Rng, list: &[&'static str]| list[r.below(list.len() as u64) as usize];
+        let field = of(&mut r, &["num", "frac", "done", "seen", "gone"]);
+        let fold = of(&mut r, &["max", "min", "first"]);
+        let (op, v) = (
+            of(&mut r, &["=", "!=", "<", ">="]),
+            of(&mut r, &["5", "'5'", "$2", "now()"]),
+        );
+        let groups = r.below(2) == 1;
+        let shape = match r.below(6) {
+            _ if !groups && r.below(2) == 0 => "get w select id, {a} as {n} order {b}, id",
+            _ if !groups => "select id, {a} as {n} from w order by {b} desc, id",
+            0 => "get w select txt, first({a}) as {n} group txt having {f}({b}) {op} {v}",
+            1 => "select txt, first({a}) as {n}, count(*) as c from w group by txt having count({b}) > 0 and {n} is null or {f}({b}) {op} {v}",
+            2 => "select txt, coalesce({f}(num), {a}) as {n} from w group by txt having {n} {op} {v}",
+            3 => "select txt, {f}({b}) as {n} from w group by txt having coalesce({n}, {f}({b})) {op} {v}",
+            4 => "select {a} as {n}, count(*) as c from w group by 1 having {n} {op} {v} and {f}({b}) is not null",
+            _ => "select txt, first({a}) as {n} from w group by txt having case when {f}({b}) {op} {v} then true else {n} is null end",
+        };
+        let named = |name: &str, a: &str, b: &str| {
+            let text = shape
+                .replace("{a}", a)
+                .replace("{b}", b)
+                .replace("{f}", fold);
+            text.replace("{op}", op)
+                .replace("{v}", v)
+                .replace("{n}", name)
+        };
+        let (own, other) = (
+            named(field, &a.text, &b.text),
+            named("zz1", &a.text, &b.text),
+        );
+        let read = |t: &str| fennec_ql::parse_one(t);
+        let (Ok(one), Ok(two)) = (read(&own), read(&other)) else {
+            assert_eq!(read(&own).is_ok(), read(&other).is_ok(), "{own}");
+            continue;
+        };
+        // In the words of the other, but for the way that leaves its name.
+        let said = |s: &Statement| {
+            db.kinds_held(s, &params).map_err(|e| {
+                let said = e.to_string().replace("`zz1`", &format!("`{field}`"));
+                let (said, _) = said.split_once(", or name ").unwrap_or((&said, ""));
+                said.to_string()
+            })
+        };
+        let (was, is) = (said(&two), said(&one));
+        assert_eq!(is, was, "{own}");
+        if is.is_err() {
+            refused[usize::from(groups)] += 1;
+            // No value written beside fields of two kinds is of both.
+            let beside_num = shape.contains("(num), {a}") && a.fields.iter().any(|k| *k != 'n');
+            if Among::two(&[&a]) || Among::two(&[&b]) || beside_num {
+                continue;
+            }
+            for name in [field, "zz1"] {
+                let side = |x: &Among, at: &str| match shape.contains(at) {
+                    true => x.text.clone(),
+                    false => String::new(),
+                };
+                let sides = [side(&a, "{a}"), side(&b, "{b}")];
+                mended += as_told(&db, &params, sides, &|a, b| named(name, a, b)).0;
+            }
+            continue;
+        }
+        let rows = |s: &Statement| {
+            let r = db.query(s, &params).map(|r| r.rows().unwrap().rows.clone());
+            r.map(|rows| rows.into_iter().map(|r| r.values).collect::<Vec<_>>())
+        };
+        assert_eq!(rows(&one), rows(&two), "{own}");
+        let_by[usize::from(groups)] += 1;
+    }
+    assert!(
+        let_by.iter().chain(&refused).all(|&n| n > 200) && mended > 500,
+        "{let_by:?} let by, {refused:?} refused, {mended} mended"
+    );
+}
+
+/// What a program writes of its rows every day, of a time, a number and a json
+/// field's member that may be missing or of another kind, stands beside each
+/// check: each of these is written by a program in use.
+#[test]
+fn what_stays_an_answer_beside_a_time_and_a_json_field() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection sites (name text, made timestamp, ends timestamp, copied timestamp, \
+           at timestamp, size int, rate float, rewound json, polar json);
+         put sites [{name: 'a', made: 5, ends: 9, copied: 5, at: 5, size: 1, rate: 0.5, \
+           rewound: {going: true}, polar: {status: 'active'}}, \
+         {name: 'b', made: 7, ends: 3, rewound: null, polar: {status: 5}}, {name: 'c'}]",
+    );
+    let object = Value::Object(vec![("going".into(), Value::Bool(true))]);
+    let int = Value::Int;
+    for (cond, params, want) in [
+        ("made = $1", vec![int(5)], &[1][..]),
+        ("made != $1", vec![int(5)], &[2, 3]),
+        ("ends <= $1", vec![int(5)], &[2]),
+        ("made between $1 and $2", vec![int(1), int(6)], &[1]),
+        ("made in ($1, 7)", vec![int(5)], &[1, 2]),
+        ("coalesce(at, 0) < $1", vec![int(5)], &[2, 3]),
+        ("coalesce(at, 0) = 0", vec![], &[2, 3]),
+        ("coalesce(at, made, $1) = $1", vec![int(7)], &[2, 3]),
+        ("greatest(copied, $1) = $1", vec![int(6)], &[1, 2, 3]),
+        ("least(ends, made) = made", vec![], &[1, 3]),
+        (
+            "case when at < $1 then 1 else 0 end = 1",
+            vec![int(6)],
+            &[1],
+        ),
+        (
+            "case when at < $1 then made else ends end = 5",
+            vec![int(6)],
+            &[1],
+        ),
+        ("rewound.going = true", vec![], &[1]),
+        ("not rewound.going = true", vec![], &[2, 3]),
+        ("rewound.going", vec![], &[1]),
+        ("coalesce(rewound.going, false)", vec![], &[1]),
+        ("coalesce(rewound.going, false) = false", vec![], &[2, 3]),
+        ("polar.status = 'active'", vec![], &[1]),
+        ("polar.status != 'active'", vec![], &[2, 3]),
+        ("coalesce(polar.status, 'none') = 'none'", vec![], &[3]),
+        (
+            "coalesce(polar.status, 'none') in ('none', 'active')",
+            vec![],
+            &[1, 3],
+        ),
+        (
+            "polar.status = 5 or polar.status = 'active'",
+            vec![],
+            &[1, 2],
+        ),
+        ("rewound = $1", vec![object.clone()], &[1]),
+        ("rewound = $1", vec![Value::Null], &[2, 3]),
+        ("coalesce(rewound, $1) = $1", vec![object], &[1, 2, 3]),
+        ("coalesce(rewound, 0) = 0", vec![], &[2, 3]),
+        (
+            "size < 1.5 and rate < 1 and coalesce(size, 0.5) = 1",
+            vec![],
+            &[1],
+        ),
+        ("coalesce(size, $1) = 1", vec![Value::Null], &[1]),
+        (
+            "case when name = 'a' then size else null end = 1",
+            vec![],
+            &[1],
+        ),
+    ] {
+        let sql = format!("get sites where {cond}");
+        assert_eq!(held(&db, &sql, &params), Ok(()), "{sql} {params:?}");
+        assert_eq!(ids(&db, &sql, &params), want, "{sql} {params:?}");
+    }
+    for (sql, params) in [
+        (
+            "set sites {copied: greatest(copied, $1)} where id = $2",
+            vec![int(9), int(1)],
+        ),
+        (
+            "set sites {at: coalesce(at, $1), rewound: $2} where id = 1",
+            vec![int(9), Value::Null],
+        ),
+        (
+            "set sites {size: case when at < $1 then size + 1 else size end}",
+            vec![int(9)],
+        ),
+        ("set sites {made: least(made, $1, ends)}", vec![int(9)]),
+        (
+            "get sites order coalesce(at, 0) desc, coalesce(polar.status, '') limit 1",
+            vec![],
+        ),
+        (
+            "get sites select max(coalesce(at, 0)) as a, min(coalesce(made, $1)) as b",
+            vec![int(5)],
+        ),
+        (
+            "get sites order coalesce(at, rewound.at), greatest(copied, $1)",
+            vec![int(5)],
+        ),
+        (
+            "get sites select polar.status, count(*) as n group polar.status order polar.status",
+            vec![],
+        ),
+        (
+            "del sites where ends <= $1 and not rewound.going = true",
+            vec![int(1)],
+        ),
+    ] {
+        assert_eq!(held(&db, sql, &params), Ok(()), "{sql} {params:?}");
+        with(&mut db, sql, &params).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+}
+
+/// A key SQL's join or its `exists` pairs is of two fields that fold their case
+/// alike: of a `nocase` field and one that is not, or one in Turkish and one in no
+/// language, which rows match goes by the one looked in, so `left join u on
+/// u.email = o.email` named a user for each order that the same join `where u.id
+/// is null`, and `not exists`, said had none. A `lookup` and an `in (get ..)` say
+/// which is looked in, and keep their rules.
+#[test]
+fn a_key_sql_pairs_is_of_two_fields_that_fold_alike() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection u (email text nocase @hash, tr text collate tr nocase @hash, \
+           sorts text collate tr @hash, code text @hash, name text);
+         create collection o (email text @hash, alt text nocase @hash, code text @hash, \
+           u int @hash, j json);
+         put u [{email: 'Ada@x', code: 'Ada', sorts: 'Ada@x', name: 'Ada'}, \
+           {email: 'bob@x', code: 'bob', sorts: 'bob@x', name: 'Bob'}];
+         put o [{email: 'ada@x', alt: 'ada@x', code: 'Ada', u: 1}, \
+           {email: 'Ada@x', alt: 'Ada@x', code: 'x', u: 1}, {email: 'BOB@X', alt: 'BOB@X', u: 2}]",
+    );
+    let apart = |a: &str, b: &str| {
+        Error::Query(format!(
+            "{a}, and {b}: which of their rows a join pairs would go by the one it looks in; \
+             declare the two alike"
+        ))
+    };
+    let (u, o) = ("`u.email` is text nocase", "`o.email` is text");
+    for (sql, why) in [
+        (
+            "select o.id, u.name from o join u on u.email = o.email",
+            apart(u, o),
+        ),
+        (
+            "select o.id, u.name from o join u on o.email = u.email",
+            apart(u, o),
+        ),
+        (
+            "select o.id, u.name from o left join u on u.email = o.email",
+            apart(u, o),
+        ),
+        (
+            "select o.id from o left join u on u.email = o.email where u.id is null",
+            apart(u, o),
+        ),
+        (
+            "select u.name, o.id as oid from u join o on o.email = u.email",
+            apart(o, u),
+        ),
+        (
+            "select distinct u.name from u join o on o.email = u.email",
+            apart(o, u),
+        ),
+        (
+            "select distinct u.name from u, o where o.email = u.email and o.u > 0",
+            apart(o, u),
+        ),
+        (
+            "select o.id, u.name from o join u using (email)",
+            apart(u, o),
+        ),
+        (
+            "select id from o where exists (select 1 from u where u.email = o.email)",
+            apart(u, o),
+        ),
+        (
+            "select id from o where not exists (select 1 from u where u.email = o.email)",
+            apart(u, o),
+        ),
+        (
+            "delete from o where not exists (select 1 from u where u.email = o.email)",
+            apart(u, o),
+        ),
+        (
+            "update u set name = 'x' where not exists (select 1 from o where o.email = u.email)",
+            apart(o, u),
+        ),
+        (
+            "get o where not exists (select 1 from u where u.email = o.email)",
+            apart(u, o),
+        ),
+        (
+            "select o.id, u.name from o join u on u.code = o.code and u.email = o.email",
+            apart(u, o),
+        ),
+        (
+            "select u.name, o.id as oid from u join o on o.alt = u.tr",
+            apart("`o.alt` is text nocase", "`u.tr` is text collate tr nocase"),
+        ),
+    ] {
+        let said = held(&db, sql, &[]);
+        assert_eq!(said, Err(why), "{sql}");
+    }
+    // Two that fold alike, or neither, a collation alone tying no two texts; and
+    // FennecQL's own, which say what is looked in.
+    for (sql, want) in [
+        ("select o.id, u.name from o join u on u.email = o.alt", 3),
+        (
+            "select o.id from o left join u on u.email = o.alt where u.id is null",
+            0,
+        ),
+        (
+            "select id from o where not exists (select 1 from u where u.email = o.alt)",
+            0,
+        ),
+        ("select o.id, u.name from o join u on u.code = o.code", 1),
+        (
+            "select id from o where not exists (select 1 from u where u.code = o.code)",
+            2,
+        ),
+        ("select o.id, u.name from o join u on u.sorts = o.email", 1),
+        (
+            "select u.name, o.id as oid from u join o on o.email = u.sorts",
+            1,
+        ),
+        (
+            "select id from o where not exists (select 1 from u where u.sorts = o.email)",
+            2,
+        ),
+        ("select o.id, u.name from o join u on u.id = o.u", 3),
+        ("get o select id where email in (get u select email)", 1),
+        ("get u select id where email in (get o select email)", 2),
+        (
+            "select id from o where email not in (select email from u)",
+            2,
+        ),
+    ] {
+        assert_eq!(held(&db, sql, &[]), Ok(()), "{sql}");
+        assert_eq!(answer(&db, sql, &[]).rows.len(), want, "{sql}");
+    }
+    // A json path declares no fold, and stays as it is beside anything.
+    for sql in [
+        "get o select id lookup u on email = email select name",
+        "select id from u where exists (select 1 from o where o.j.email = u.email)",
+        "select id from o where not exists (select 1 from u where u.email = o.j.email)",
+    ] {
+        assert_eq!(held(&db, sql, &[]), Ok(()), "{sql}");
+    }
+    // A verdict kept is asked anew once a field is declared otherwise.
+    for sql in [
+        "select o.id, u.name from o join u on u.code = o.code",
+        "select id from o where exists (select 1 from u where u.code = o.code)",
+    ] {
+        let s = fennec_ql::parse_one(sql).unwrap();
+        let text = fennec_core::engine::Compares::kept(std::slice::from_ref(&s));
+        for (code, folds) in [("text", false), ("text nocase", true), ("text", false)] {
+            let made = "alter collection u drop code; alter collection u add code";
+            run(&mut db, &format!("{made} {code}"));
+            let want = match folds {
+                true => Err(apart("`u.code` is text nocase", "`o.code` is text")),
+                false => Ok(()),
+            };
+            for _ in 0..2 {
+                assert_eq!(db.kinds_settled(text, &s, &[]), want, "{sql}: {code}");
+            }
+        }
+    }
+    // As it is defined, and stored before it was asked at its call.
+    let def = "create statement s() as select id from o where not exists (select 1 from u where \
+               u.email = o.email)";
+    let said = with(&mut db, def, &[]).unwrap_err().to_string();
+    assert!(
+        said.contains("`u.email` is text nocase, and `o.email` is text"),
+        "{said}"
+    );
+    let mut old = crate::calls::with_stored(&db, &[(def, &["o", "u"])]);
+    let call = with(&mut old, "call s()", &[]).unwrap_err().to_string();
+    assert!(
+        call.contains("`u.email` is text nocase, and `o.email` is text"),
+        "{call}"
+    );
+    // Its digest is the one it had: read as the `in (get ..)` it means.
+    let as_in = "create statement s() as get o select id where not email in (get u select email)";
+    let digest = |t: &str| match fennec_ql::parse_one(t).unwrap() {
+        Statement::CreateStatement(d) => d.digest(),
+        s => panic!("{s:?}"),
+    };
+    assert_eq!(digest(def), digest(as_in));
 }
 
 /// Two columns are refused a comparison between them where the engine answers
@@ -2942,6 +5915,27 @@ fn a_verdict_kept_is_the_one_asked_anew() {
         "get w where zip in ()",
         "del w where expired()",
         "get w where not n in (get w select t)",
+        "get w where not n in (get w select max(t) as k)",
+        // By each of the values it answers one of, and a key by them.
+        "get w where coalesce(n, $1) = 5",
+        "get w where coalesce($1, n) = 5",
+        "get w where coalesce(at, $1) = '2026-01-01T00:00:00Z'",
+        "get w where coalesce(at, '2026-01-01T00:00:00Z') = $1",
+        "get w where coalesce(n, $1) in (5, $2)",
+        "get w where case when $1 = '5' then n else $1 end = 5",
+        "get w where coalesce(n, $1)",
+        "get w where coalesce(at, 0) > $1",
+        "get w where coalesce(at, '2026-01-01') >= $1 or $2 = 6",
+        "get w where coalesce(at, n) > $1",
+        "get w where coalesce(coalesce(j.a, n), $1) = 5",
+        "get w select coalesce(at, $1) as k, count(*) as c group k",
+        "get w select count(distinct coalesce(at, $1)) as k",
+        "get w select t, coalesce(max(n), $1) as n group t having max(n) > 5 and n = $2",
+        "get w select id, coalesce(n, 'x') as n order coalesce(n, $1)",
+        "get w order coalesce(at, $1)",
+        "get w select max(coalesce(n, $1)) as m",
+        "get w select coalesce(t, $1) as k, count(*) as c group k order k",
+        "set w {n: least(n, $1)}",
     ]
     .iter()
     .map(|t| fennec_ql::parse_one(t).unwrap())

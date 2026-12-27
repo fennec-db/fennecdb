@@ -474,6 +474,26 @@ fn a_rule_that_reaches_leaves_the_statement_s_kinds_asked() {
     }
     let (_, body) = n.query(&alice, "get messages select key where text < 'z'");
     assert_eq!(body, r#"[{"key":"k1"}]"#);
+    // And what answers one of several values, by each of them.
+    for (sql, why) in [
+        (
+            "get messages select key where coalesce(text, 0) != 'z'",
+            "`text` is text, and 0 is int: `coalesce(...)` is the one or the other, and `!=` goes",
+        ),
+        (
+            "del messages order coalesce(text, 0) limit 1",
+            "`text` is text, and 0 is int: `coalesce(...)` is the one or the other, and `order` goes",
+        ),
+        (
+            "set messages {text: least(text, 5)}",
+            "`text` is text, and 5 is int: `least` between them goes by their kinds",
+        ),
+    ] {
+        for (status, body) in [n.query(&alice, sql), n.batch(&alice, &[sql])] {
+            assert_eq!(status, 400, "{sql}: {body}");
+            assert!(body.contains(why), "{sql}: {body}");
+        }
+    }
 }
 
 /// A rule's list is held to a list claim's bound and refused past it,

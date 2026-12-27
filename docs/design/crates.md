@@ -785,7 +785,10 @@ FennecQL, the query string, an import -- naming the number, where it was
 and the range: `1e400` read as an infinity, which JSON writes as `null`,
 and `1e-400` as 0 (`num::read_f64`,
 [vector-search.md](vector-search.md#numbers-in), *Past the range,
-refused*). Full table in `site/content/docs/limits.html`.
+refused*). A statement's `coalesce`s, `case`s, `greatest`s and `least`s of
+two kinds are asked of 1 048 576 values together at most, before a row is read
+([indexes.md](indexes.md#between-kinds)). Full table in
+`site/content/docs/limits.html`.
 
 *What a statement makes for one row out of values it was given or the row
 holds is at most 16 MiB of memory* (`query::MAX_MADE`): the text a `+`

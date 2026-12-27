@@ -183,7 +183,14 @@ FennecQL text asks for.</p>
     <code>LEFT JOIN … IS NULL</code> over a larger joined table is refused,
     never cut. Its other conditions read one table's columns. A comma between tables is a join
     whose key is in the <code>WHERE</code>, and <code>USING (k)</code> pairs
-    <code>k</code> of each. After another join, SQL pairs the column the
+    <code>k</code> of each. <span id="nocase-key">The two are declared
+    alike</span>: a <code>citext</code> column, a <code>nocase</code> field,
+    beside a plain <code>text</code> one is refused, in an
+    <code>EXISTS</code> too, for which rows match would go by the one that is
+    looked in, and a <code>LEFT JOIN</code> would name a user for an order that
+    <code>NOT EXISTS</code> says has none. Declare both <code>nocase</code>, or
+    neither.
+    After another join, SQL pairs the column the
     joins before it merged, the first table's. That is the column of the table
     just before it where each of them is an inner join by <code>USING</code>
     of the same one; after a <code>LEFT JOIN</code>, or a join <code>ON</code>
@@ -230,7 +237,8 @@ FennecQL text asks for.</p>
 
 <h2 id="refused">Refused, and what to write</h2>
 
-<p>Each is refused with the FennecQL in its error.</p>
+<p>Each is refused with the FennecQL in its error, or with what to write in
+its place where the types the tables declare refuse it.</p>
 
 <div class="tbl">
 <table>
@@ -253,6 +261,14 @@ FennecQL text asks for.</p>
 <tr data-refused><td><code>SELECT * FROM t WHERE x = (SELECT y FROM u)</code></td><td><code>get t where x in (get u select y)</code></td><td>the query may answer several rows, where SQL's <code>=</code> refuses a second: <code>IN</code>, or <code>LIMIT 1</code></td></tr>
 <tr data-refused><td><code>SELECT (SELECT name FROM products p WHERE p.id = l.product_id) AS name FROM lines l</code></td><td><code>select p.name from lines l join products p on p.id = l.product_id</code></td><td>another table's row beside each row is a join</td></tr>
 <tr data-refused><td><code>SELECT * FROM t WHERE meta-&gt;&gt;'source' = 'web'</code></td><td><code>get t where meta.source = 'web'</code></td><td>a json field's member is a path; <code>meta #&gt;&gt; '{source}'</code> and <code>json_extract(meta, '$.source')</code> are answered so too</td></tr>
+<tr data-typed><td><code>SELECT * FROM t WHERE coalesce(n, '0') &lt;&gt; '5'</code></td><td><code>get t where coalesce(n, 0) != 5</code></td><td>over an <code>int</code> <code>n</code>: a number in one row, a text in the next, and no text is a number (<a href="#literals">below</a>)</td></tr>
+<tr data-typed><td><code>SELECT * FROM t WHERE coalesce(paid, 'false')</code></td><td><code>get t where coalesce(paid, false)</code></td><td>over a <code>boolean</code>: a text that is not empty held for the row of a null</td></tr>
+<tr data-typed><td><code>SELECT * FROM t ORDER BY coalesce(at, '1970-01-01') DESC LIMIT 1</code></td><td><code>get t order coalesce(at, timestamp('1970-01-01')) desc limit 1</code></td><td>over a <code>timestamp</code>: an order puts every text after every time, so the row with no time was the latest, and <code>max(…)</code> of it the text</td></tr>
+<tr data-typed><td><code>SELECT coalesce(at, '2026-01-05') AS day, count(*) FROM t GROUP BY 1</code></td><td><code>get t select coalesce(at, timestamp('2026-01-05')) as day, count(*) group day</code></td><td>over a <code>timestamp</code>: a group tells a text from the time it names, and the day was two; <code>'never'</code>, which names none, is a <a href="/docs/fennecql-schema#labels">group of its own</a></td></tr>
+<tr data-typed><td><code>SELECT * FROM t WHERE coalesce(at, n) &gt; '2026-01-01'</code></td><td><code>get t where coalesce(at, timestamp(n)) &gt; '2026-01-01'</code></td><td>over a <code>timestamp</code> and an <code>int</code> of milliseconds: a number is below every text, so no row of the second was found, and <code>&lt;</code> took each</td></tr>
+<tr data-typed><td><code>UPDATE t SET n = least(n + 5, '10')</code></td><td><code>set t {n: least(n + 5, 10)} where true</code></td><td><code>least</code> and <code>greatest</code> compare: every number is below every text, a cap never applied</td></tr>
+<tr data-typed><td><code>DELETE FROM t WHERE n NOT IN (SELECT k FROM u GROUP BY k)</code></td><td><code>del t where not (n in (get u select id))</code></td><td>over an <code>int</code> and a <code>text</code>: none is among them, and every row was deleted</td></tr>
+<tr data-typed><td><code>SELECT t.id, u.name FROM t LEFT JOIN u ON u.email = t.email</code></td><td><code>create collection t (email text nocase, …)</code></td><td><code>u</code>'s a <code>citext</code>, <code>t</code>'s a <code>text</code>: which rows match would go by the one looked in (<a href="#nocase-key">above</a>)</td></tr>
 <tr data-refused><td><code>SELECT * FROM t WHERE k = 'a' OR 'b'</code></td><td><code>get t where k = "a" or k = "b"</code></td><td>a value alone is <a href="/docs/fennecql-reading#conditions">no test</a>: it held for every row</td></tr>
 <tr data-refused><td><code>SELECT * FROM t WHERE at &gt;= 2026-01-01</code></td><td><code>get t where at &gt;= "2026-01-01"</code></td><td>with no quotes a date is two subtractions, 2024</td></tr>
 <tr data-refused><td><code>SELECT count(*) FROM t LIMIT 1</code></td><td><code>get t select count(*)</code></td><td>SQL pages the one row, where a <code>limit</code> beside an aggregate with no <code>group</code> picks <a href="/docs/fennecql-aggregates#ungrouped">the rows it folds</a>; with an <code>ORDER BY</code>, which says which those are, it is read</td></tr>
@@ -348,7 +364,9 @@ id = '5'</code> is the row 5 in both. Here <code>'5'</code> is a text, and an
 href="/docs/fennecql-schema#compared">refused</a>, under <code>=</code>,
 <code>&lt;&gt;</code>, <code>IN ('5')</code> and an order alike, and so is a
 <code>JOIN</code> or an <code>IN (SELECT …)</code> of an <code>int</code> and
-a <code>text</code>. Write <code>id = 5</code>, and hand a parameter over as
+a <code>text</code>, and a <code>COALESCE</code> or a <code>CASE</code> that is
+<a href="/docs/fennecql-schema#arms">the one or the other</a>. Write <code>id =
+5</code>, and hand a parameter over as
 JSON's <code>5</code>. A <code>boolean</code> is <code>TRUE</code> or
 <code>FALSE</code>, never <code>1</code> or <code>'t'</code>. A filter left
 out goes on as in SQL: <code>WHERE $1 = '' OR created &gt;= $1</code> handed

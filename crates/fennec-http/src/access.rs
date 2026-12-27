@@ -2474,6 +2474,7 @@ fn holds_get(sel: &Select) -> bool {
         fuse: _,
         require: _,
         flat: _,
+        pairs: _,
     } = sel;
     let items = (aggregate.iter().chain(computed)).map(|Column { expr, name: _ }| expr);
     let sorts = order.iter().filter_map(
@@ -3722,6 +3723,7 @@ fn reads_time(sel: &Select) -> bool {
         count: _,
         require: _,
         flat: _,
+        pairs: _,
     } = sel;
     let now = |e: &Expr| e.calls_now();
     let item = |Column { expr, name: _ }: &Column| now(expr);

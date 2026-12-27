@@ -383,8 +383,10 @@ sources.</p>
     one, is a time (<code>created &gt; '2024-01-01'</code>), and a column
     compared without case is compared so. A text that names no time, such as
     <code>''</code> or PostgreSQL's <code>infinity</code>, is read as it is,
-    so <code>created != ''</code> leaves its row out; the import stops at a
-    row it keeps with one. A column beside a value of another kind,
+    so <code>created != ''</code> leaves its row out, and
+    <code>coalesce(created, '') != ''</code> the rows of a null with it; the
+    import stops at a row it keeps with one. A column beside a value of another
+    kind,
     <code>year = '2024'</code> over an int, is refused before anything is
     read (<a href="fennecql-schema.html#compared">a value of another
     kind</a>).</li>

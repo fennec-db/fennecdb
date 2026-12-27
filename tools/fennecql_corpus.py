@@ -560,6 +560,9 @@ ACCEPTED = [
     {"text": "select distinct x.*, upper(x.a) as u from t x", "base": ["ok c03b9e0b1888dd7dd", "ok c03b9e0b1888dd7dd", "-"], "head": ["err", "err", "-"], "pr": "#EQ", "why": "`distinct` over one table's whole rows dropped none, each having an `id`: refused now, the fields to be named"},
     {"text": "select distinct *, highlight(b) from t match b 'x'", "base": ["ok c462ec07b5ba81a4d", "ok c462ec07b5ba81a4d", "-"], "head": ["err", "err", "-"], "pr": "#EQ", "why": "`distinct` over one table's whole rows dropped none, each having an `id`: refused now, the fields to be named"},
     {"text": "UPDATE users SET nickname =\n\"firstName\"", "base": ["ok c059f5ba801a6cc6f", "ok c059f5ba801a6cc6f", "-"], "head": ["err", "err", "-"], "pr": "#EQ", "why": "a double-quoted text where SQL reads a column was one text for every row: refused now, naming the column, and '..' for the text"},
+    {"text": "select id, coalesce(n, '-') as n from w order by n", "base": ["ok cb83de368427cddf3", "ok cb83de368427cddf3", "-"], "head": ["ok ca020dab8dfd3f621", "ok ca020dab8dfd3f621", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "select id, coalesce(n, '-') as shown from w order by shown", "base": ["ok c91eead8997792128", "ok c91eead8997792128", "-"], "head": ["ok cd96304f07d8a3d89", "ok cd96304f07d8a3d89", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "select id, coalesce(n + 1, '-') as n from w order by n", "base": ["ok cd89f84a3348c8210", "ok cd89f84a3348c8210", "-"], "head": ["ok cf3f594a421f8a801", "ok cf3f594a421f8a801", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
 ]
 
 # The words a statement begins with: FennecQL's, SQL's that it reads, and
