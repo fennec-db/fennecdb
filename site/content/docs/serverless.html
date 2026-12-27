@@ -214,8 +214,9 @@ none it is the module's memory, as at a server past its
 <h3 id="http-not">What it does not take</h3>
 
 <p>What only a server does is refused in words, never passed over: with a 501,
-or a 400 where it says so here. So is any other path, and any other header
-whose name begins <code>Fennec-</code> or <code>If-</code>, but a poll's
+or a 400 where the table says so. What it leaves out is refused too: any other
+path, a method a path does not take, and any other header whose name begins
+<code>Fennec-</code> or <code>If-</code>, but a poll's
 <code>If-None-Match</code>.</p>
 
 <div class="tbl">
@@ -223,7 +224,7 @@ whose name begins <code>Fennec-</code> or <code>If-</code>, but a poll's
 <thead><tr><th>Refused</th><th>What to do instead</th></tr></thead>
 <tbody>
 <tr><td>the REST API: <code>/</code>, <code>/collections</code>, <code>/&lt;name&gt;</code> and what is under it (<code>/&lt;id&gt;</code>, <code>/all</code>, <code>/near</code>)</td><td>the same in FennecQL at <code>/query</code> or <code>/batch</code>, as the official clients send it</td></tr>
-<tr><td><code>If-Match</code> (400)</td><td>the condition in the statement, <code>set notes {n: 2} where id = 1 and n = 1 require 1</code>: a 412 where it does not hold</td></tr>
+<tr><td><code>If-Match</code> with a statement (400)</td><td>the condition in the statement, <code>set notes {n: 2} where id = 1 and n = 1 require 1</code>: a 412 where it does not hold</td></tr>
 <tr><td><code>/_call/&lt;name&gt;</code></td><td><code>call &lt;name&gt; $1</code> at <code>/query</code>, as <code>db.call</code> sends it</td></tr>
 <tr><td>change streams, <code>/&lt;name&gt;/changes</code>: <code>subscribe</code>, and <code>live</code> without <code>poll</code></td><td><code>live(query, cb, { poll: 30000 })</code>. Each asking is a request that runs the query again, 2 880 a day of a page left open</td></tr>
 <tr><td>a <a href="/docs/sync">replica that syncs</a>, in a page, an app or a server; <code>/_changes</code> and its consumers, <code>/_replication</code>, <code>/_digest</code></td><td>a <code>fennec-server</code>, started on <a href="#copies">a copy</a> of the database</td></tr>
