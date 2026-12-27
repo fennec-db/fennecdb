@@ -651,7 +651,7 @@ struct Longest {
 impl Longest {
     fn of(lengths: &DocMap) -> Longest {
         let mut it = Longest::default();
-        lengths.each(|n| it.add(n));
+        lengths.each(&mut |n| it.add(n));
         it
     }
 
@@ -1415,6 +1415,7 @@ impl TextIndex {
                      index, and a word reaches {MAX_EXPANSIONS} at most: refused rather than cut"
                 )));
             }
+            let own = self.postings.get(read);
             let mut found = Vec::new();
             for &(t, d) in &near {
                 // A word read as written has its fold, its other
@@ -1423,13 +1424,16 @@ impl TextIndex {
                 if (t == w && read == w) || qtf.contains_key(t) {
                     continue;
                 }
-                if let Some(list) = self.postings.get(t) {
+                // Scaled beside a word the index holds (`loose_cursors`), a
+                // variant's score is made of its greatest count: the one
+                // there is, never the bound a plain `match` prunes by.
+                if let Some(list) = self.postings.held(t, own.is_some()) {
                     found.push((t, d, list));
                 }
             }
             out.push(Reach {
                 count: *count,
-                own: self.postings.get(read),
+                own,
                 found,
             });
         }
@@ -1493,7 +1497,7 @@ impl TextIndex {
                 .and_then(|l| self.cursor(l, r.count as f32, n, within));
             for (d, scale) in NEAR_WEIGHT.iter().enumerate() {
                 let lists = r.of(d as u8);
-                let mut list = match lists.len() {
+                let list = match lists.len() {
                     0 => continue,
                     1 => lists[0],
                     _ => match next.next() {
@@ -1501,16 +1505,15 @@ impl TextIndex {
                         None => continue,
                     },
                 };
-                // Scaled by it, a score is made of the greatest count: the
-                // one there is, among the rows counted, never the bound a
-                // plain `match` prunes by.
-                if own.is_some() {
-                    list.max_tf = match within {
-                        Some(w) if cfg!(not(target_arch = "wasm32")) => most_in(list, w),
-                        _ if lists.len() == 1 => self.exact(r, d as u8, list),
-                        _ => list.max_tf,
-                    };
-                }
+                // Among the rows counted alone, where not every one is.
+                #[cfg(not(target_arch = "wasm32"))]
+                let list = match (within, &own) {
+                    (Some(w), Some(_)) => Postings {
+                        max_tf: most_in(list, w),
+                        ..list
+                    },
+                    _ => list,
+                };
                 cursors.extend(self.cursor(list, r.count as f32 * scale, n, within));
             }
             let Some(own) = own else {
@@ -1548,12 +1551,6 @@ impl TextIndex {
                 self.longest.get_or_init(look).terms
             }
         }
-    }
-
-    /// The greatest count of the one variant `d` edits away, `list` its own.
-    fn exact(&self, r: &Reach, d: u8, list: Postings) -> u32 {
-        let word = r.found.iter().find(|f| f.1 == d).map_or("", |f| f.0);
-        self.postings.exact(word).map_or(list.max_tf, |l| l.max_tf)
     }
 
     /// The words `query` reaches read loosely besides its own terms: what
@@ -2010,7 +2007,7 @@ fn held_by(docs: &[DocId], within: &[DocId]) -> usize {
 }
 
 /// The greatest count of a term among the documents of `within`.
-#[cfg(feature = "text")]
+#[cfg(all(feature = "text", not(target_arch = "wasm32")))]
 fn most_in(list: Postings, within: &[DocId]) -> u32 {
     let (mut most, mut at) = (0, 0);
     if list.docs.len() <= within.len() {

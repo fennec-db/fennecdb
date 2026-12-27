@@ -41,4 +41,4 @@ words is refused, never cut. [What a variant is scaled
 by](../../../../docs/design/text.md#what-a-variant-is-scaled-by) -- the longest
 document, a list's greatest count -- is of the rows there are, or of `within`'s,
 never the bound a write leaves: looked for by who scales by it
-(`TextIndex::longest`, `Terms::exact`), never by a write.
+(`TextIndex::longest`, `Terms::held`), never by a write.

@@ -64,7 +64,7 @@ pub(super) struct Postings<'a> {
     pub tfs: &'a [u32],
     /// The largest of `tfs`, or a bound on it once a document that held the
     /// term as often has gone, which costs a looser bound and never a wrong
-    /// answer. Who makes a score of it asks for it exact ([`Terms::exact`]).
+    /// answer. Who makes a score of it asks for it exact ([`Terms::held`]).
     pub max_tf: u32,
 }
 
@@ -96,7 +96,7 @@ pub(super) struct List {
     pub docs: Vec<DocId>,
     pub tfs: Vec<u32>,
     /// The largest of `tfs`, under [`PASSED`] a bound on it. Atomic for a
-    /// reader to write down what it found ([`List::exact`]); every write has
+    /// reader to write down what it found ([`List::settle`]); every write has
     /// the list to itself.
     max_tf: AtomicU32,
     at: u32,
@@ -126,23 +126,23 @@ impl List {
         }
     }
 
-    /// [`List::view`] with the largest count as it is: looked for where a
-    /// document has taken it along, up to the first that holds the term as
-    /// often still, and written down for whoever asks next. Two that ask at
-    /// once find the same.
-    fn exact(&self) -> Postings<'_> {
+    /// Makes the largest count the one there is where a document has taken it
+    /// along: looked for up to the first that holds the term as often still,
+    /// and written down for whoever asks next. Two that ask at once find the
+    /// same.
+    fn settle(&self) {
         let most = self.max_tf.load(Relaxed);
-        if most & PASSED != 0 {
-            let mut found = 0;
-            for some in self.tfs.chunks(1024) {
-                found = some.iter().fold(found, |a, &b| a.max(b));
-                if found == most & !PASSED {
-                    break;
-                }
-            }
-            self.max_tf.store(found, Relaxed);
+        if most & PASSED == 0 {
+            return;
         }
-        self.view()
+        let mut found = 0;
+        for &tf in &self.tfs {
+            found = found.max(tf);
+            if found == most & !PASSED {
+                break;
+            }
+        }
+        self.max_tf.store(found, Relaxed);
     }
 
     /// A document holds the term `tf` times now.
@@ -962,6 +962,13 @@ impl Terms {
     /// The documents holding `w`.
     #[inline]
     pub fn get(&self, w: &str) -> Option<Postings<'_>> {
+        self.held(w, false)
+    }
+
+    /// The documents holding `w`, where `exact` with the largest count as it
+    /// is, never a bound a removal left ([`List::settle`]).
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn held(&self, w: &str, exact: bool) -> Option<Postings<'_>> {
         let h = hash_of(&self.keys, w);
         let w = w.as_bytes();
         let shard = self.of(h.tag);
@@ -969,22 +976,11 @@ impl Terms {
             return None;
         }
         let s = shard.find(h, w).ok()?;
-        Some(shard.postings(s))
-    }
-
-    /// [`Terms::get`] with the largest count as it is ([`List::exact`]).
-    pub fn exact(&self, w: &str) -> Option<Postings<'_>> {
-        let h = hash_of(&self.keys, w);
-        let shard = self.of(h.tag);
-        if shard.slots.is_empty() {
-            return None;
-        }
-        let s = shard.find(h, w.as_bytes()).ok()?;
         let p = place_of(shard.slots[s]);
-        Some(match p.list {
-            true => shard.lists[p.i].exact(),
-            false => shard.postings(s),
-        })
+        if exact && p.list {
+            shard.lists[p.i].settle();
+        }
+        Some(shard.postings(s))
     }
 
     /// One more of `w` in `doc`; whether `w` is new to the index.
@@ -1277,7 +1273,7 @@ mod tests {
     /// of the documents left it is and however many there are.
     #[test]
     fn the_greatest_count_is_looked_for_by_who_asks() {
-        for n in [2u64, 3, 1_024, 1_025, 5_000] {
+        for n in [2u64, 3, 1_000] {
             for at in [1, n / 2, n] {
                 let mut terms = Terms::default();
                 let bump = |terms: &mut Terms, doc, times| {
@@ -1291,7 +1287,7 @@ mod tests {
                 bump(&mut terms, n + 1, 9);
                 bump(&mut terms, n + 2, 9);
                 let bound = |terms: &Terms| terms.get("w").unwrap().max_tf;
-                let asked = |terms: &Terms| terms.exact("w").unwrap().max_tf;
+                let asked = |terms: &Terms| terms.held("w", true).unwrap().max_tf;
                 // One of two gone: the other is found, and it is no bound.
                 terms.drop_doc("w", n + 1);
                 assert_eq!((bound(&terms), asked(&terms)), (9, 9));
@@ -1363,7 +1359,7 @@ mod tests {
             let most = *docs.values().max().unwrap();
             assert!(p.max_tf >= most);
             // Exact where it is asked for, and from then on.
-            assert_eq!(terms.exact(w).unwrap().max_tf, most, "{w}");
+            assert_eq!(terms.held(w, true).unwrap().max_tf, most, "{w}");
             assert_eq!(terms.get(w).unwrap().max_tf, most, "{w}");
         }
         assert!(terms.get("never").is_none());

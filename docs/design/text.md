@@ -800,7 +800,7 @@ out of the scores of its own.
   document walks the lengths under its `OnceLock` (`DocMap::each`), whoever asks
   beside it waiting for that walk; a list's greatest count is looked for up to
   the first as great as the bound, which another row's often is, and written down
-  (`Terms::exact`). A word no row holds as typed scales nothing and asks neither.
+  (`List::settle`). A word no row holds as typed scales nothing and asks neither.
 - *Under `within`* both are read off the rows it names, as BM25's count and mean
   length are (`counted`): the lengths in one pass more, the counts asked whose
   they are only where they are above the greatest so far (`most_in`).

@@ -1811,7 +1811,7 @@ impl DocMap {
     /// Every number held, in no order: a text index looking for its longest
     /// document (`TextIndex::longest`), the one walk of it there is.
     #[cfg(feature = "text")]
-    pub fn each(&self, mut f: impl FnMut(u32)) {
+    pub fn each(&self, f: &mut dyn FnMut(u32)) {
         self.dense.iter().filter(|n| **n != 0).for_each(|&n| f(n));
         self.sparse.values().for_each(|&n| f(n));
         if let Some(under) = &self.under {
