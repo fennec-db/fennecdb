@@ -865,6 +865,21 @@ rule's `courier = $jwt.sub`) -- nothing finer is proved. The terms are the
 policy's: what holds a comparison in one to its value's kind (`kind_held`),
 which no caller knows to write, is left out of the match (`as_written`).
 
+**Two files that differ only in what a token is not shown answer it alike**:
+the status, the rows and their order, the counts, the tag, the words of a
+refusal. Every rule below is for that, and
+`drawn_statements_tell_nothing_of_what_a_token_is_not_shown` asks it of two
+such nodes, by 900 statements over columns that are called as fields are. Told
+all the same: that a `@unique` value or an id is taken; how many writes landed
+(`Fennec-Seq`, [above](#scoped-tokens)); time; which rows a rule's own filter
+admits, whatever field it reads; a field every read rule grants, to an update
+rule that reaches rows no read rule does (below); a field's kind, to a token
+granted `insert` whose value does not fit it; and the kind of what stands on
+the way of a path a `set` writes, to one that may change the `json` field on a
+row that withholds it (`update(meta)` beside `read(title)`): refusing it would
+refuse a write the policy grants, and PostgreSQL 17 asks no `SELECT` for `SET
+meta['k']['z'] = ..` either, and names the scalar in its way.
+
 **An `order` key is held as the engine reads it** (`View::ordered`): a
 field's, but over groups, where a key names a column of the list. Rows are put
 in order by what each holds, and the engine looks a name up among the

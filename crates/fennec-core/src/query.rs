@@ -4777,7 +4777,7 @@ pub fn group_keys<'a>(list: &'a [Column], group: &'a [Expr]) -> Vec<&'a Expr> {
 /// they always were, and looked up where both they and the names asked are
 /// many, but in a page's module. A `having` naming each of 100 000 sums was a
 /// minute for one row.
-pub(crate) struct Named<'a> {
+pub struct Named<'a> {
     list: &'a [Column],
     #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     many: Option<crate::maps::Map<&'a str, usize>>,

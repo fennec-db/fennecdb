@@ -94,8 +94,8 @@ use super::{
 };
 use fennec_core::prelude::*;
 use fennec_core::query::{
-    eval, group_keys, having_folds, param_list, too_deep, truthy, EvalCtx, Lookup, Pick, RowAccess,
-    MAX_EXPR_DEPTH,
+    eval, group_keys, having_folds, param_list, too_deep, truthy, EvalCtx, Lookup, Named, Pick,
+    RowAccess, MAX_EXPR_DEPTH,
 };
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -159,6 +159,34 @@ struct Made<'a> {
 /// statement.
 const FEW: usize = 32;
 
+/// Names, each once in the order they come: past a [`FEW`] told apart by a set.
+#[derive(Default)]
+struct Once<'a> {
+    names: Vec<&'a str>,
+    seen: HashSet<&'a str>,
+}
+
+impl<'a> Once<'a> {
+    fn add(&mut self, name: &'a str) {
+        if self.names.len() < FEW {
+            if !self.names.contains(&name) {
+                self.names.push(name);
+            }
+            return;
+        }
+        if self.seen.is_empty() {
+            self.seen.extend(self.names.iter().copied());
+        }
+        if self.seen.insert(name) {
+            self.names.push(name);
+        }
+    }
+
+    fn owned(self) -> Vec<String> {
+        self.names.into_iter().map(str::to_string).collect()
+    }
+}
+
 impl<'a> Made<'a> {
     fn of(own: &'a [String]) -> Made<'a> {
         let many = || own.iter().map(String::as_str).collect();
@@ -185,9 +213,13 @@ impl<'a> Made<'a> {
     }
 }
 
-/// A field's name, or the field a path reads into.
+/// A field's name, or the field a path reads into. Read byte by byte: a name is
+/// short, and asked of at every use of one.
 fn base(name: &str) -> &str {
-    name.split('.').next().unwrap_or(name)
+    match name.bytes().position(|b| b == b'.') {
+        Some(dot) => &name[..dot],
+        None => name,
+    }
 }
 
 /// The fields `e` reads, outside an inner `get` -- whose are its own
@@ -200,34 +232,21 @@ fn fields_of(e: &Expr) -> Vec<String> {
 /// `new.` names the document written, the token's own, and is no field of
 /// the row.
 ///
-/// Each once, in the order they are read. Past a [`FEW`] they are told apart by
-/// a set.
+/// Each once, in the order they are read.
 pub(crate) fn read_by(e: &Expr, upsert: bool) -> Vec<String> {
-    fn walk<'e>(e: &'e Expr, upsert: bool, out: &mut Vec<&'e str>, seen: &mut HashSet<&'e str>) {
+    fn walk<'e>(e: &'e Expr, upsert: bool, out: &mut Once<'e>) {
         if let Expr::Field(name) = e {
             let b = base(name);
-            if b == "id" || upsert && name.starts_with(super::NEW) {
-                return;
-            }
-            if out.len() < FEW {
-                if !out.contains(&b) {
-                    out.push(b);
-                }
-                return;
-            }
-            if seen.is_empty() {
-                seen.extend(out.iter().copied());
-            }
-            if seen.insert(b) {
-                out.push(b);
+            if b != "id" && !(upsert && name.starts_with(super::NEW)) {
+                out.add(b);
             }
             return;
         }
-        e.each_child(&mut |c| walk(c, upsert, out, seen));
+        e.each_child(&mut |c| walk(c, upsert, out));
     }
-    let mut out = Vec::new();
-    walk(e, upsert, &mut out, &mut HashSet::new());
-    out.into_iter().map(str::to_string).collect()
+    let mut out = Once::default();
+    walk(e, upsert, &mut out);
+    out.owned()
 }
 
 /// The terms of `e`'s top-level `and` chain.
@@ -267,6 +286,9 @@ fn all_of(mut terms: Vec<Expr>) -> Option<Expr> {
 struct Reach<'p> {
     terms: Vec<Expr>,
     params: &'p [Value],
+    /// Whether they hold the filter of each of the level's rules, by its place,
+    /// once asked: 10 000 sums over a `where` of as many terms asked it of each.
+    held: RefCell<Vec<Option<bool>>>,
     /// The fields the level was let read for the rule its `where` holds
     /// ([`View::open`]), whose rows it is then held to ([`View::narrow`]).
     relied: RefCell<Vec<String>>,
@@ -281,21 +303,31 @@ impl<'p> Reach<'p> {
         Reach {
             terms: terms.into_iter().map(|t| written_in(t, params)).collect(),
             params,
+            held: RefCell::default(),
             relied: RefCell::default(),
         }
     }
 
-    /// Whether the `where` holds `filter`, a rule's, as the policy writes
-    /// it: each of its `and` terms one of the `where`'s. What the server
-    /// puts beside a comparison to hold it to its value's kind
+    /// Whether the `where` holds `filter`, the level's `i`th rule's, as the
+    /// policy writes it: each of its `and` terms one of the `where`'s. What the
+    /// server puts beside a comparison to hold it to its value's kind
     /// ([`super::kind_held`]) no caller knows to write, and is left out.
-    fn holds(&self, filter: &Expr) -> bool {
+    fn holds(&self, i: usize, filter: &Expr) -> bool {
+        if let Some(Some(held)) = self.held.borrow().get(i) {
+            return *held;
+        }
         let every = |f: &Expr| {
             let mut terms = Vec::new();
             and_terms(f, &mut terms);
             terms.iter().all(|t| self.terms.contains(t))
         };
-        every(filter) || every(&super::as_written(filter, true))
+        let is = every(filter) || every(&super::as_written(filter, true));
+        let mut held = self.held.borrow_mut();
+        if held.len() <= i {
+            held.resize(i + 1, None);
+        }
+        held[i] = Some(is);
+        is
     }
 
     /// Notes that the level is let read `f` for the rule its `where` holds.
@@ -452,9 +484,10 @@ impl<'a> View<'a> {
     /// a read under the lock that answered the rules, `select=max(secret)&
     /// owner=in.(zed)` was 200 where the list was `['zed']` and 403 where it was
     /// not.
-    fn holdable<'v>(&'v self, f: &'v str) -> impl Iterator<Item = &'v Expr> {
+    fn holdable<'v>(&'v self, f: &'v str) -> impl Iterator<Item = (usize, &'v Expr)> {
         let may = move |r: &&&Bound| !r.reads_out && Self::grants(r, f);
-        self.rules.iter().filter(may).filter_map(|r| r.filter())
+        let rules = self.rules.iter().enumerate().filter(move |(_, r)| may(r));
+        rules.filter_map(|(i, r)| Some((i, r.filter()?)))
     }
 
     /// Whether every row `reach` holds shows `f`: each row of the
@@ -464,9 +497,14 @@ impl<'a> View<'a> {
         if self.always(f) {
             return true;
         }
-        let held = self.holdable(f).any(|flt| reach.holds(flt));
+        let held = self.holdable(f).any(|(i, flt)| reach.holds(i, flt));
         if held {
-            reach.rely(f);
+            // Every name no rule lists is shown by the same rules, those listing
+            // none: noted once, whatever it is, and not looked for among the
+            // 30 000 others a statement makes up.
+            let mut lists = self.rules.iter().filter_map(|r| r.read_fields.as_deref());
+            let listed = lists.any(|list| list.iter().any(|x| x == f));
+            reach.rely(if listed { f } else { "" });
         }
         held
     }
@@ -703,22 +741,19 @@ impl<'a> View<'a> {
         })
     }
 
-    /// An `order` key: a field, a column of a grouped list (`columns`, each
-    /// with what it reads), or an expression, whose names are fields.
+    /// An `order` key: a field, or an expression, whose names are fields.
     ///
-    /// Groups alone have columns to be put in order by. Rows not grouped are
-    /// put in order by what each holds, and a key named as a column of their
-    /// list reads the field of that name: taken for the column, `select id,
-    /// name as salary order salary` answered the rows in the order of a field
-    /// the token may not read, and `order case when salary > 20000 then 0 else
-    /// 1 end limit 1` told it to the unit by halving, in 1.0.0-rc.1 and before.
-    fn ordered(&self, s: &Sort, reach: &Reach, columns: &[(String, Vec<String>)]) -> Result<()> {
+    /// Groups alone have columns to be put in order by ([`Self::folded`]). Rows
+    /// not grouped are put in order by what each holds, and a key named as a
+    /// column of their list reads the field of that name: taken for the column,
+    /// `select id, name as salary order salary` answered the rows in the order of
+    /// a field the token may not read, and `order case when salary > 20000 then 0
+    /// else 1 end limit 1` told it to the unit by halving, in 1.0.0-rc.1 and
+    /// before.
+    fn ordered(&self, s: &Sort, reach: &Reach) -> Result<()> {
         const WHAT: &str = "an `order` by it";
-        if let Some(e) = &s.expr {
-            return (fields_of(e).iter()).try_for_each(|f| self.reached(f, reach, WHAT));
-        }
-        match columns.iter().find(|(l, _)| *l == s.field) {
-            Some((_, reads)) => reads.iter().try_for_each(|f| self.reached(f, reach, WHAT)),
+        match &s.expr {
+            Some(e) => (fields_of(e).iter()).try_for_each(|f| self.reached(f, reach, WHAT)),
             None => self.reached(&s.field, reach, WHAT),
         }
     }
@@ -743,14 +778,10 @@ impl<'a> View<'a> {
         order: &[Sort],
         reach: &Reach,
     ) -> Result<()> {
-        // The list's columns by name, each with what it reads.
-        let mut labels: Vec<(String, Vec<String>)> = Vec::new();
         for c in aggregate {
-            let reads = fields_of(&c.expr);
-            for f in &reads {
-                self.reached(f, reach, "an aggregate over it")?;
+            for f in fields_of(&c.expr) {
+                self.reached(&f, reach, "an aggregate over it")?;
             }
-            labels.push((c.name.clone(), reads));
         }
         let keys = group_keys(aggregate, group);
         for k in &keys {
@@ -763,12 +794,13 @@ impl<'a> View<'a> {
                 self.reached(&f, reach, "a `having` over it")?;
             }
         }
-        let columns = match group.is_empty() {
-            true => &[],
-            false => &labels[..],
-        };
+        // Groups are put in order by the list's columns, what each reads held above.
+        let columns = Named::new(aggregate, order.len());
         for s in order {
-            self.ordered(s, reach, columns)?;
+            let column = !group.is_empty() && s.expr.is_none();
+            if !(column && columns.at(&s.field).is_some()) {
+                self.ordered(s, reach)?;
+            }
         }
         Ok(())
     }
@@ -999,7 +1031,7 @@ pub(super) fn write(
     }
     if let Some(p) = pick.as_deref() {
         for s in &p.order {
-            v.ordered(s, &reach, &[])?;
+            v.ordered(s, &reach)?;
         }
     }
     if let Some(f) = filter.take() {
@@ -1243,9 +1275,12 @@ impl Scope {
         let here = || self.rules.iter().filter(|r| r.covers(collection));
         let shown = |f: &str| always(here().filter(|r| r.ops & READ != 0), f);
         let keys = set.iter().map(|(key, _)| base(key));
-        let named: Vec<String> = keys.filter(|f| !shown(f)).map(str::to_string).collect();
+        let mut hidden = keys.filter(|f| !shown(f)).peekable();
+        hidden.peek()?;
+        let mut named = Once::default();
+        hidden.for_each(|f| named.add(f));
         let judged = |r: &Bound| r.ops & UPDATE != 0 && (r.fields.is_some() || r.transition);
-        (!named.is_empty() && here().any(judged)).then(|| named.into())
+        here().any(judged).then(|| named.owned().into())
     }
 
     /// Whether a read rule shows this token `field` of `row`, a document of the

@@ -637,6 +637,183 @@ fn a_field_called_as_a_highlight_is_withheld_as_any_field_is() {
     assert!(!body.contains("hidden"), "{body}");
 }
 
+/// `of` each number below `n`, a comma between them.
+fn listed(n: usize, of: &dyn Fn(usize) -> String) -> String {
+    (0..n).map(of).collect::<Vec<_>>().join(", ")
+}
+
+/// `of` each number of `at`, `by` between them, no deeper than an expression
+/// may be.
+fn joined(at: std::ops::Range<usize>, by: &str, of: &dyn Fn(usize) -> String) -> String {
+    if at.len() <= 32 {
+        return at.map(of).collect::<Vec<_>>().join(by);
+    }
+    let half = at.start + at.len() / 2;
+    let [a, b] = [at.start..half, half..at.end].map(|at| joined(at, by, of));
+    format!("({a}){by}({b})")
+}
+
+/// Past 32 a list's names are looked up and no longer looked through, and what
+/// a rule is asked of them is the same on both sides of it.
+#[test]
+fn a_long_list_is_held_as_a_short_one_is() {
+    let reader = twins("reader");
+    let whole = reader
+        .each_ref()
+        .map(|(n, _)| n.token(r#"{"sub":"u1","role":"whole"}"#));
+    let n = start();
+    let courier = n.courier();
+    for many in [1, 31, 32, 33, 34, 80] {
+        let last = many - 1;
+        // Columns the list makes, under names of fields the rules read or keep.
+        let made = listed(many, &|i| format!("n + {i} as c{i}"));
+        for sql in [
+            format!("get notes select {made}, 'u1' as owner, secret"),
+            format!("get notes select 'u1' as owner, secret, {made}"),
+            format!("get notes select secret, {made}, {{o: 'u1'}} as meta, 'u1' as owner"),
+        ] {
+            let (status, body) = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            assert_eq!(status, 200, "{sql}: {body}");
+            let shown = |is: &str| body.matches(&format!("\"secret\":{is}")).count();
+            assert_eq!((shown("11"), shown("null")), (1, 3), "{sql}: {body}");
+        }
+        let sql = format!("get notes select {made}, title as secret where n = 2");
+        let (status, body) = alike(&reader, &|n, t| n.query(t, &sql, ""));
+        assert!(status == 200 && body.contains(r#""secret":"b""#), "{body}");
+        // Groups, whose names are the list's columns or the rows' fields.
+        let folds = listed(many, &|i| format!("count(*) as c{i}"));
+        let keys = listed(many, &|i| format!("title as c{i}"));
+        let by = listed(many, &|i| format!("c{i}"));
+        let sum = "count(*) as secret";
+        for sql in [
+            format!("get notes select {folds}, {sum}, title group title having c{last} > 1 and secret > 1"),
+            format!("get notes select {folds}, {sum}, title group title order c{last} desc, secret, {by}"),
+            format!("get notes select {keys}, {sum} group {by} order c{last} desc, secret, {by}"),
+        ] {
+            let answer = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            assert_eq!(answer, reader[0].0.query(&whole[0], &sql, ""), "{sql}");
+            assert_eq!(answer.0, 200, "{sql}: {}", answer.1);
+        }
+        for (sql, what) in [
+            (
+                format!(
+                    "get notes select {folds}, {sum}, title group title having max(secret) > 30"
+                ),
+                "a `having` over it",
+            ),
+            (
+                format!("get notes select {keys}, {sum} group {by}, secret + 0"),
+                "a `group` by it",
+            ),
+        ] {
+            let (status, body) = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            assert!(status == 403 && body.contains(what), "{sql}: {body}");
+        }
+        // A `where` that holds a rule's filter lets as many read what it shows.
+        let terms = joined(0..many, " and ", &|i| format!("dropoff != 'x{i}'"));
+        let doors = listed(many, &|i| format!("coalesce(dropoff, '{i}') as c{i}"));
+        let sql = format!(
+            "get orders where courier = 'c1' and ({terms}) select id, {doors} order dropoff"
+        );
+        let rows = n.rows(&courier, &sql, "");
+        assert_eq!(ids(&rows), [3], "{sql}");
+        assert_eq!(text(get(&rows[0], &format!("c{last}"))), Some("D3"));
+        // And no other row is one of them, whatever else the `where` names.
+        let sql = format!("get orders where {terms} select id, {doors} order dropoff");
+        assert!(n.refused(&courier, &sql, "").contains("an `order` by it"));
+    }
+    // A `set` of more fields than are looked through, each one its row withholds.
+    let fields = |of: &dyn Fn(usize) -> String| listed(40, of);
+    let n = start_with(
+        "wide read(title) for u\nwide read where owner = $jwt.sub for u\n\
+         wide update(title) for u\nwide update where owner = $jwt.sub for u\n",
+        &[
+            &format!(
+                "create collection wide (title text, owner text, {})",
+                fields(&|i| format!("f{i} int"))
+            ),
+            &format!(
+                "put wide [{{owner: 'u2', {}}}]",
+                fields(&|i| format!("f{i}: {i}"))
+            ),
+        ],
+        false,
+    );
+    let t = n.token(r#"{"sub":"u1","role":"u"}"#);
+    let set = |by: usize| {
+        let sql = format!(
+            "set wide {{{}}} where id = 1",
+            fields(&|i| format!("f{i}: {}", i + by))
+        );
+        n.refused(&t, &sql, "")
+    };
+    assert_eq!(set(0), set(1));
+    assert!(
+        set(0).contains("`f0`, `f1`") && set(0).contains("`f39` of that row"),
+        "{}",
+        set(0)
+    );
+}
+
+/// A statement names what its text has room for, 30 000 columns, keys and terms
+/// in 500 KB, and a token whose rules name fields has each asked of them: once,
+/// and not beside every other, which took a server's thread up to 4.6 s in
+/// 1.0.0-rc.1, where a token without such rules had its answer in a tenth of one.
+#[test]
+fn a_statement_of_many_names_is_no_work_for_a_thread() {
+    const MANY: usize = 16_000;
+    let n = start_with(
+        "notes read(title, n)                       for lists\n\
+         notes read          where owner = $jwt.sub for lists\n\
+         notes read          where owner = $jwt.sub for plain\n",
+        &[
+            "create collection notes (title text, n int, secret int, owner text)",
+            r#"put notes [{title: "a", n: 1, secret: 11, owner: "u1"}, {title: "b", n: 2, secret: 22}]"#,
+        ],
+        false,
+    );
+    let [lists, plain] =
+        ["lists", "plain"].map(|role| n.token(&format!(r#"{{"sub":"u1","role":"{role}"}}"#)));
+    let many = |of: &dyn Fn(usize) -> String| listed(MANY, of);
+    let all = |by: &str, of: &dyn Fn(usize) -> String| joined(0..MANY, by, of);
+    let last = format!("c{}", MANY - 1);
+    for sql in [
+        // The columns the list makes, the groups' among them, what the `where`
+        // holds and the fields it lets the level read.
+        format!(
+            "get notes select secret, {}",
+            many(&|i| format!("title as c{i}"))
+        ),
+        format!(
+            "get notes select {} group title order {}",
+            many(&|i| format!("count(*) as c{i}")),
+            many(&|_| last.clone())
+        ),
+        format!(
+            "get notes where {}",
+            all(" and ", &|i| format!("secret != {i}"))
+        ),
+        format!(
+            "get notes where owner = 'u1' and {} > 0",
+            all(" + ", &|i| format!("x{i}"))
+        ),
+    ] {
+        let took = |token: &str| {
+            let from = Instant::now();
+            n.query(token, &sql, "");
+            from.elapsed()
+        };
+        let long = 10 * took(&plain) + Duration::from_secs(2);
+        let took = took(&lists);
+        assert!(
+            took < long,
+            "{}..: {took:?}, where ten times what it takes without field lists and two \
+             seconds are {long:?}",
+            &sql[..48]
+        );
+    }
+}
+
 /// Statements over the notes of [`twins`], their columns called by the notes'
 /// own fields oftener than anyone would.
 struct Draw {
