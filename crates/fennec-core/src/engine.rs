@@ -83,17 +83,19 @@ mod room;
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 use room::build_graph;
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub use room::one_more;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
 pub use room::set_asks;
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(not(feature = "vector"), allow(unused_imports))]
 pub(crate) use room::short;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(crate) use room::spares;
 pub use room::{asked_back, read_on, refused, set_short};
 #[cfg(not(target_arch = "wasm32"))]
 pub use room::{charge, give_back, Charged, Values, PAST_VALUES};
 #[cfg(target_arch = "wasm32")]
 pub use room::{no_room_for_answer, no_room_to_read};
-#[cfg(all(target_arch = "wasm32", feature = "statements"))]
-pub(crate) use room::{one_more, spares};
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -4081,6 +4083,20 @@ impl<T> Names<T> {
 
     pub fn contains_key(&self, name: &str) -> bool {
         self.at(name).is_ok()
+    }
+
+    /// Room for one more, asked of the browser module's memory where the list
+    /// doubles, which past some thousands of collections takes more in one
+    /// piece than the reserve holds (`room.rs`): refused, the list as it was,
+    /// where the memory has none.
+    #[cfg(target_arch = "wasm32")]
+    fn holds_one_more(&mut self) -> Result<()> {
+        let was = self.held.capacity();
+        if self.held.len() < was || self.held.try_reserve(1).is_ok() && !room::short() {
+            return Ok(());
+        }
+        self.held.shrink_to(was);
+        Err(room::refused())
     }
 
     /// Puts `v` under `name`, handing back what was there.
@@ -10925,6 +10941,8 @@ impl Database {
                     schema.name
                 )));
             }
+            #[cfg(target_arch = "wasm32")]
+            self.collections.holds_one_more()?;
             // Below `u32::MAX`: a record naming it or one past it is
             // refused as it is read ([`unmade_collection`]).
             #[allow(clippy::arithmetic_side_effects)]
@@ -13184,6 +13202,14 @@ impl Database {
                 )));
             }
             return Err(Error::Exists(format!("collection `{}`", schema.name)));
+        }
+        // Asked at each, as a document is before it is written: a schema of
+        // 12 000 collections, applied in one block, was made from the reserve
+        // with nothing asked before it landed, and stopped the module.
+        #[cfg(target_arch = "wasm32")]
+        {
+            room::room_for(&schema.name)?;
+            self.collections.holds_one_more()?;
         }
         // Whoever built it: no read refuses what a write took. A schema
         // whose fields were pushed past `Schema::new` was written as handed,

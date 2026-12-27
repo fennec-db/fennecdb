@@ -1828,6 +1828,18 @@ each row, a delete too (`takes_away`). `parity.test.js` fills modules of 24 MiB
 until they refuse and asks eleven statements of each in turn, none of which may
 stop it; without these asks they did.
 
+What a schema or a text of many definitions is read into asked nothing either:
+its collections, a collection's fields and a text's statements are lists that
+double past 4 MiB at some thousands of entries, and the collections themselves
+were made one after the other until their block landed. Which requests stopped
+the module went by how full it was: 12 000 collections did over 2 MB of rows
+and were refused over none and over 4; in the next build they did over 5 to 7.
+Each list is asked at each entry now (`one_more`, in `declared.rs` and the
+parser), and each collection as a document is (`room_for`,
+`Names::holds_one_more`, in the page's module too). Ten such requests over
+twelve fills of 24 MiB: 12 of the 120 stopped the module (December 2026), and
+none does.
+
 *A long body's values are asked for as often as its statement copies them*, before
 it runs (`Asked::copies`), where those copies come to more than the 3 MiB the
 reserve holds: a value takes 16 bytes, eight times a body of `1,1,1`, and each copy

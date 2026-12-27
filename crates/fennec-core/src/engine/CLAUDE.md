@@ -38,9 +38,9 @@ browser module's allocator holds a 4 MiB reserve once its memory is 16 MiB
 (fennec-wasm's `Reserve`, counted in pages): an allocation the memory cannot
 grow for is made from it, and the module is short (`room.rs`) until a call
 into it takes the reserve back. Meanwhile each further document of a `put`
-or a `set` (`room_for`, before its id is handed out) and every block that
-adds, as it lands (`land`), is refused and put back; what only takes away,
-and the database's own collections, land. What reads a statement or its
+or a `set` (`room_for`, before its id is handed out), each collection made
+and every block that adds, as it lands (`land`), is refused and put back;
+what only takes away, and the database's own collections, land. What reads a statement or its
 parameters -- fennec-ql's lexer and parser, the JSON reader, then
 `fennec_abi::prepare` -- asks `read_on` as it goes, refused once the call
 gave the reserve up. What doubles past the reserve falls back rather than

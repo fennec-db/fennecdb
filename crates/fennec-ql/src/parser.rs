@@ -863,6 +863,10 @@ fn statements(
     while !p.ended() {
         #[cfg(feature = "statements")]
         let first = p.i;
+        // In a Durable Object's module, whose reserve is less than the list
+        // doubled past some thousands of statements.
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        fennec_core::engine::one_more(&mut out)?;
         // Pushed first and its text filled in place, so a statement is moved
         // once, as before named statements: the corpus parses in main's time.
         out.push(p.statement()?);
@@ -2366,7 +2370,11 @@ impl<'s> Parser<'s> {
             // a line of the collection's own among its fields.
             match self.peek() {
                 Tok::At => composites.push(self.composite_line()?),
-                _ => fields.push(self.field_def()?),
+                _ => {
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    fennec_core::engine::one_more(&mut fields)?;
+                    fields.push(self.field_def()?)
+                }
             }
             if !matches!(self.peek(), Tok::Comma) {
                 break;

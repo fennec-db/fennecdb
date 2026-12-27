@@ -375,6 +375,8 @@ fn listed(
                 "is listed with its `text`, the definition as written",
             ));
         };
+        #[cfg(target_arch = "wasm32")]
+        crate::engine::one_more(&mut out)?;
         out.push((n, schedule, text.clone()));
     }
     Ok(out)
@@ -402,6 +404,9 @@ fn collections(all: &[Value], broken: &mut Vec<String>) -> Result<(Vec<Schema>, 
     let mut out: Vec<Schema> = Vec::new();
     let mut bound = Vec::new();
     for c in all {
+        // A schema is several times its JSON, which was asked as it was read.
+        #[cfg(target_arch = "wasm32")]
+        crate::engine::one_more(&mut out)?;
         let s = collection(c)?;
         if out.iter().any(|o| o.name == s.name) {
             return Err(bad(&s.name, "is declared twice"));
@@ -423,6 +428,8 @@ fn collections(all: &[Value], broken: &mut Vec<String>) -> Result<(Vec<Schema>, 
                     "is listed with its `text`, the definition as written",
                 ));
             };
+            #[cfg(target_arch = "wasm32")]
+            crate::engine::one_more(&mut bound)?;
             bound.push((s.name.clone(), n, events, text.clone()));
         }
         out.push(s);
@@ -451,6 +458,8 @@ fn collection(v: &Value) -> Result<Schema> {
     }
     for f in declared {
         let (field, its) = field(&cname, f)?;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        crate::engine::one_more(&mut fields)?;
         fields.push(field);
         paths.extend(its);
     }
