@@ -917,6 +917,21 @@ rows is told by the functions the run reads it by, `group_keys` and
 `having_folds` (fennec-core's `query.rs`), rather than by a reading of the
 rules' own: three such readings had come apart from the engine's.
 
+**A statement's own inner `get`s are held before a rule's stands beside them**
+(`Scope::select`), wherever they stand (`Scope::inner_held`). A `where` over a
+field some rows withhold takes the filter of the rule that shows it, which may
+read another collection by fields the token is shown nowhere: the policy's
+own, held once a token. Held again as the caller's, it refused `get kids where
+note = 1` for a field of `teams` the statement does not name, by every route
+that holds a statement before the lock, its rules unanswered yet -- `/query`,
+`/batch`, MCP -- where REST answered it, in 0.2.0 and 1.0.0-rc.1. And the
+engine answers no inner `get` in a list, a key, a `having` or a `set`'s value,
+refusing it at the first row that comes to it, but asks the kinds it compares
+before, of the statement as it was sent: `n in (get pay select n) as c` told a
+token granted nothing on `pay` that it is there and what its field holds.
+Those are held to the rules too now, a collection a token is granted nothing
+on missing there as anywhere.
+
 A level let read a field so is then held to the rows that show it, ahead of
 every term of its `where` (`View::narrow`): the one rule's terms, each asked
 once, where the `where` holds them all, else the `or` of the rules granting

@@ -1576,6 +1576,69 @@ fn a_disjunctive_facet_counts_the_rows_that_show_it() {
     assert!(body.contains("ops") && !body.contains("law"), "{body}");
 }
 
+/// The fields a rule's own inner `get` reads are the policy's, whatever the
+/// token is shown of them: a `where` over a field that rule shows is asked beside
+/// it, and was refused for a field of `teams` the statement does not name, by
+/// every route that holds a statement before it takes the lock.
+#[test]
+fn a_where_over_a_field_is_not_refused_for_what_its_rule_reads() {
+    // The rows `note` is shown on, where `teams` shows the token who alone, and
+    // where nothing of it.
+    for (teams, one) in [("teams read(who)\n", "[1]"), ("", "[]")] {
+        let n = start_with(
+            &format!(
+                "kids read(w)\n\
+                 kids read(w, note) where note in (get teams select kid where flag)\n\
+                 kids update(w),delete\n\
+                 notes read\n{teams}"
+            ),
+            &[
+                "create collection notes (title text, kid int @hash)",
+                "create collection kids (w text, note int @hash)",
+                "create collection teams (who text, flag bool, kid int)",
+                r#"put notes [{title: "a", kid: 1}, {title: "b", kid: 2}]"#,
+                r#"put kids [{w: "a", note: 1}, {w: "b", note: 2}]"#,
+                r#"put teams [{who: "x", flag: true, kid: 1}, {who: "y", flag: false, kid: 2}]"#,
+            ],
+            false,
+        );
+        let t = n.token(r#"{"sub":"u1"}"#);
+        let found = |sql: &str| format!("{:?}", ids(&n.rows(&t, sql, "")));
+        for sql in [
+            "get kids where note = 1",
+            "get kids where note = 1 or note = 2",
+            "get notes where id in (get kids select note)",
+            "get notes where id in (get kids select id where note = 1)",
+            "select n.id, k.w from notes n join kids k on k.id = n.kid and k.note = 1",
+        ] {
+            assert_eq!(found(sql), one, "{sql}");
+            let (status, body) = n.call(&t, "POST", "/batch", &line(sql, ""));
+            assert_eq!(status, 200, "{sql}: {body}");
+        }
+        assert_eq!(found("get kids where not (note = 1) and w = 'b'"), "[2]");
+        let (status, body) = n.call(&t, "GET", "/kids?note=eq.1&select=id", "");
+        assert_eq!(
+            (status, format!("{:?}", ids(&rows_of(&body))).as_str()),
+            (200, one)
+        );
+        // The caller's own `get` of them is held as ever.
+        let own = "get kids where w in (get teams select kid where flag)";
+        assert!([403, 404].contains(&n.query(&t, own, "").0), "{own}");
+        for sql in [
+            "set kids {w: 'c'} where note = 1",
+            "del kids where note = 1",
+        ] {
+            let (status, body) = n.query(&t, sql, "");
+            let count = if one == "[1]" { 1 } else { 0 };
+            assert_eq!(
+                (status, body),
+                (200, format!(r#"{{"affected":{count}}}"#)),
+                "{sql}"
+            );
+        }
+    }
+}
+
 /// A field no read rule grants is not there for the token: `select *`
 /// leaves it out, `\d`, `/collections` and `/_schema` do not list it, and
 /// naming it is refused as naming a field the collection lacks is.

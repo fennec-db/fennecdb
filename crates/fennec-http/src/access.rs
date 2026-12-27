@@ -4363,6 +4363,17 @@ impl Scope {
                 }
             }
         }
+        // The statement's own inner `get`s first: once a rule's filter stands
+        // beside them, one it holds is the policy's, held already
+        // ([`Self::held`]), and not the caller's. Asked after, `get kids where
+        // note = 1` was refused for a field of `teams` the statement does not
+        // name, read by the rule that shows `note`.
+        sel.each_filter_mut(&mut |_, filter| self.inner(filter, params))?;
+        // Most lists are fields alone, and nothing groups.
+        let plain = sel.computed.is_empty() && sel.aggregate.is_empty();
+        if !(plain && sel.group.is_empty() && sel.having.is_none() && sel.lookup.is_none()) {
+            self.inner_lists(&sel, params)?;
+        }
         // What a rule withholds is held out of what the statement does
         // with it before the rules are ANDed in, which read it as they must.
         if self.fielded {
@@ -4372,7 +4383,6 @@ impl Scope {
             }
         }
         sel.each_filter_mut(&mut |collection, filter| {
-            self.inner(filter, params)?;
             let f = self.reaping(collection, filter.take())?;
             *filter = self.restrict(collection, f)?;
             Ok(())
@@ -4404,6 +4414,38 @@ impl Scope {
                 "this token may not read the rows of `{collection}` past their time: \
                  that is the `expired` grant's"
             ))),
+        }
+    }
+
+    /// [`Self::inner_held`] of what `sel` lists, groups by and holds its groups
+    /// to, its levels' too.
+    fn inner_lists(&self, sel: &Select, params: &[Value]) -> Result<()> {
+        for c in sel.computed.iter().chain(&sel.aggregate) {
+            self.inner_held(&c.expr, params)?;
+        }
+        for e in sel.group.iter().chain(&sel.having) {
+            self.inner_held(e, params)?;
+        }
+        for l in sel.lookup.iter().flat_map(|l| l.chain()) {
+            for e in l.list_exprs() {
+                self.inner_held(e, params)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Each inner `get` in `e`, which is no filter, held to the read rules as one
+    /// in a filter is ([`Self::inner`]). The engine answers none there, and
+    /// refuses it at the first row that comes to it -- but its kinds are asked
+    /// before, of the statement as it was sent (`kinds_held`), and told a token
+    /// that may read `notes` alone that there is a `pay`, and what its field
+    /// holds: `title in (get pay select amount) as c` was refused naming an int,
+    /// and over a collection nobody has as any inner `get` there is.
+    #[inline]
+    fn inner_held(&self, e: &Expr, params: &[Value]) -> Result<()> {
+        match e.has_subquery() {
+            true => self.inner(&mut Some(e.clone()), params),
+            false => Ok(()),
         }
     }
 
@@ -4611,6 +4653,9 @@ impl Scope {
                 if let Some(set) = &else_set {
                     self.writable(&collection, UPDATE)?;
                     self.assignable(&collection, set)?;
+                    for (_, e) in set {
+                        self.inner_held(e, params)?;
+                    }
                 }
                 if self.fielded {
                     let set = (else_set.as_deref(), true);
@@ -4658,11 +4703,14 @@ impl Scope {
             } => {
                 let f = self.writable(&collection, UPDATE)?;
                 self.assignable(&collection, &set)?;
+                for (_, e) in &set {
+                    self.inner_held(e, params)?;
+                }
+                self.inner(&mut filter, params)?;
                 if self.fielded {
                     let s = (Some(&set[..]), false);
                     *mask = fields::write(self, &collection, &mut filter, s, &mut pick, params)?;
                 }
-                self.inner(&mut filter, params)?;
                 let filter = self.reaping(&collection, filter)?;
                 // The rules first: no term of the statement's is asked of a
                 // row they keep from it ([`and`]).
@@ -4682,11 +4730,11 @@ impl Scope {
                 mut pick,
             } => {
                 let f = self.writable(&collection, DELETE)?;
+                self.inner(&mut filter, params)?;
                 if self.fielded {
                     let s = (None, false);
                     *mask = fields::write(self, &collection, &mut filter, s, &mut pick, params)?;
                 }
-                self.inner(&mut filter, params)?;
                 let filter = self.reaping(&collection, filter)?;
                 let rules = self.returning(&collection, &pick, None, f);
                 Statement::Delete {
