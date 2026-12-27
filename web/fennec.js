@@ -4209,13 +4209,15 @@ export class FennecSync {
     this.#queue.splice(at, 1);
     const until = seq || NO_SEQ;
     const wrote = this.#unwritten(op, until, body);
-    this.#local.run('del _sync_queue where id = $1', [op.n]);
     for (const t of this.#temps) {
       if (t.op !== op.n) continue;
       t.op = 0;
       t.until = until;
       this.#saveTemp(t);
     }
+    // Last: a page that ends before it (`openFile`) sends the write again and is
+    // answered the same. Gone first, it left the row it made for good.
+    this.#local.run('del _sync_queue where id = $1', [op.n]);
     // A stream already past it: the server's copy came, or the shape does
     // not hold the row.
     for (const s of this.#shapes.values()) if (s.cursor >= until) this.#dropPassed(s.collection, s.cursor);
