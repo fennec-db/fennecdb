@@ -813,8 +813,9 @@ fn fennecql_seeds() -> Vec<Vec<u8>> {
         "SELECT a, b FROM t JOIN u ON t.id = u.t_id WHERE a > 1 ORDER BY 1 LIMIT 3",
         "create table t (a integer primary key, b text[], c jsonb, d vector(3))",
         "get docs where title like 'a%' or not (n between 1 and 5) and highlight(title) is not null",
-        // Lists of lists beside what may hold them.
+        // Lists of lists beside what may hold them, and a filter left out.
         "get docs where meta = [['x', 1], [true]] or meta.a has [[[0, 0.5]], {k: [['x']]}]",
+        "get docs where ($1 = '' or at >= $1) and case when $2 is null then true else n != $2 end",
     ]
     .iter()
     .map(|t| t.as_bytes().to_vec())
@@ -906,7 +907,15 @@ fn kinds_settled(s: &Statement) {
         ]
     };
     let text = fennec_core::engine::Compares::kept(std::slice::from_ref(s));
-    for params in [handed(time, 1), handed("soon", 2), handed(time, 1), vec![]] {
+    // An empty text leaves out a filter that begins with `$1 = ''`.
+    let turns = [
+        handed(time, 1),
+        handed("soon", 2),
+        handed("", 1),
+        handed(time, 1),
+        vec![],
+    ];
+    for params in turns {
         let held = db.kinds_held(s, &params);
         assert_eq!(db.kinds_settled(text, s, &params), held);
     }

@@ -1330,6 +1330,437 @@ fn json_is_compared_with_any_value_however_deep() {
     }
 }
 
+/// A side of an `or` or an `and`, or a `case`'s condition, made of the
+/// statement's own values alone is worked out first, and what it leaves is asked
+/// where the whole stands: `$1 = '' or at >= $1`, a filter a caller leaves out,
+/// was refused where it was, for `''` names no time.
+#[test]
+fn a_filter_left_out_is_asked_nothing() {
+    fennec_ql::install();
+    let made = "create collection w (n int, t text, at timestamp, j json);
+                create collection c (n text)";
+    let mut empty = Database::new();
+    run(&mut empty, made);
+    let mut db = Database::new();
+    run(&mut db, made);
+    run(
+        &mut db,
+        "put w [{n: 5, t: '5', at: '2026-01-01', j: 5}, {n: 6, t: 'x', at: '2025-01-01', j: 'x'}]",
+    );
+    let text = |t: &str| Value::Text(t.into());
+    let (all, none): (&[u64], &[u64]) = (&[1, 2], &[]);
+    // Each handed what leaves its filter out, and then what does not.
+    for (cond, out, of, given, found) in [
+        (
+            "$1 = '' or at >= $1",
+            text(""),
+            all,
+            text("2025-06-01"),
+            &[1][..],
+        ),
+        (
+            "$1 = '' or at = $1",
+            text(""),
+            all,
+            text("2025-01-01"),
+            &[2],
+        ),
+        (
+            "$1 = '' or at != $1",
+            text(""),
+            all,
+            text("2025-01-01"),
+            &[1],
+        ),
+        ("$1 = '' or n != $1", text(""), all, Value::Int(5), &[2]),
+        ("$1 = '' or n > $1", text(""), all, Value::Int(5), &[2]),
+        ("$1 = '' or not n = $1", text(""), all, Value::Int(5), &[2]),
+        ("$1 = '' or n = $1", text(""), all, Value::Int(5), &[1]),
+        (
+            "$1 = 'all' or n in [$1, 7]",
+            text("all"),
+            all,
+            Value::Int(6),
+            &[2],
+        ),
+        (
+            "$1 is null or n >= $1",
+            Value::Null,
+            all,
+            Value::Int(6),
+            &[2],
+        ),
+        (
+            "coalesce($1, '') = '' or at > $1",
+            Value::Null,
+            all,
+            text("2025-06-01"),
+            &[1],
+        ),
+        (
+            "len($1) = 0 or at > $1",
+            text(""),
+            all,
+            text("2025-06-01"),
+            &[1],
+        ),
+        // The value's side last, and both halves of a range.
+        (
+            "at >= $1 or $1 = ''",
+            text(""),
+            all,
+            text("2025-06-01"),
+            &[1],
+        ),
+        (
+            "($1 = '' or at >= $1) and ($1 = '' or at < $1)",
+            text(""),
+            all,
+            text("2025-06-01"),
+            none,
+        ),
+        (
+            "($1 = '' or $1 = 'all') or n != $1",
+            text("all"),
+            all,
+            Value::Int(5),
+            &[2],
+        ),
+        (
+            "$1 = '' or ($1 = 'all' or n != $1)",
+            text("all"),
+            all,
+            Value::Int(5),
+            &[2],
+        ),
+        // By an `and`, a `not` and a `case`.
+        (
+            "not ($1 != '' and at < $1)",
+            text(""),
+            all,
+            text("2025-06-01"),
+            &[1],
+        ),
+        (
+            "$1 != '' and at >= $1",
+            text(""),
+            none,
+            text("2025-06-01"),
+            &[1],
+        ),
+        (
+            "at >= $1 and $1 != ''",
+            text(""),
+            none,
+            text("2025-06-01"),
+            &[1],
+        ),
+        (
+            "not ($1 = '' or at < $1)",
+            text(""),
+            none,
+            text("2025-06-01"),
+            &[1],
+        ),
+        (
+            "case when $1 = '' then true else at >= $1 end",
+            text(""),
+            all,
+            text("2025-06-01"),
+            &[1],
+        ),
+        (
+            "case when $1 != '' then n != $1 else true end",
+            text(""),
+            all,
+            Value::Int(5),
+            &[2],
+        ),
+        (
+            "case when n = 5 then true when $1 = '' then true else at > $1 end",
+            text(""),
+            all,
+            text("2025-06-01"),
+            &[1],
+        ),
+        // One beside another that a type decides: what is left goes on by it.
+        (
+            "$1 = '' or n = $1 or t = $1",
+            text(""),
+            all,
+            text("5"),
+            &[1],
+        ),
+        (
+            "n = $1 or $1 = '' or t = $1",
+            text(""),
+            all,
+            text("x"),
+            &[2],
+        ),
+        ("$1 = '' or j != $1", text(""), all, text("x"), &[1]),
+        (
+            "$1 = '' or id in (get w select id where n > $1)",
+            text(""),
+            all,
+            Value::Int(5),
+            &[2],
+        ),
+    ] {
+        let sql = format!("get w where {cond}");
+        for (v, want) in [(out, of), (given, found)] {
+            let v = [v];
+            for db in [&empty, &db] {
+                assert_eq!(held(db, &sql, &v), Ok(()), "{sql} {v:?}");
+            }
+            assert_eq!(ids(&db, &sql, &v), want, "{sql} {v:?}");
+        }
+    }
+    // What is left stands where the `or` did: by itself it is refused as it is.
+    let int = "`n` is int, and $1 is text: `=` between them holds for every row or for none";
+    let time = "`x` names no time: `at` is compared with an ISO time, `2026-12-25T07:00:00Z`, or \
+                epoch milliseconds";
+    let like = "`n` is int, not a text: `like` finds nothing";
+    for (cond, v, why) in [
+        ("$1 = '' or at >= $1", "x", time),
+        ("$1 = '' or n = $1", "x", int),
+        ("n = $1 or $1 = ''", "x", int),
+        ("$1 = '' or n != $1", "x", &int.replace("`=`", "`!=`")),
+        ("($1 = '' or n = $1) and t = 'x'", "x", int),
+        ("t = 'x' and ($1 = '' or n = $1)", "x", int),
+        ("not ($1 != '' and at < $1)", "x", time),
+        ("$1 != '' and at >= $1", "x", time),
+        ("case when $1 = '' then true else at >= $1 end", "x", time),
+        ("case when $1 = 'x' then n = $1 else true end", "x", int),
+        ("1 = 0 or n = $1", "x", int),
+        ("false or n = $1", "x", int),
+        // What is an error where it is written first is one whatever follows it.
+        ("n like $1 or $1 = 'x'", "x", like),
+        ("$1 = 'y' or n like $1", "x", like),
+        // An own side that cannot be worked out leaves the other as it stood.
+        ("$1 + 1 = 2 or n != $1", "x", &int.replace("`=`", "`!=`")),
+    ] {
+        let sql = format!("get w where {cond}");
+        for db in [&empty, &db] {
+            let why = Err(Error::Query(why.into()));
+            assert_eq!(held(db, &sql, &[text(v)]), why, "{sql} {v}");
+        }
+    }
+    // Beside another alternative it goes on, and by itself it does not: both by
+    // one text and one value's kind, so neither is kept for the other.
+    use fennec_core::engine::Compares;
+    let s = fennec_ql::parse_one("get w where ($1 = 1 and n = 5) or t = $1").unwrap();
+    let kept = Compares::kept(std::slice::from_ref(&s));
+    let why = "`t` is text, and $1 is int: `=` between them holds for every row or for none";
+    for _ in 0..2 {
+        assert_eq!(db.kinds_settled(kept, &s, &[Value::Int(1)]), Ok(()));
+        let e = db.kinds_settled(kept, &s, &[Value::Int(2)]);
+        assert_eq!(e, Err(Error::Query(why.into())));
+    }
+    // One of literals alone, as a tool writes it.
+    let own = "get w where 1 = 1 and (true or n = '5') and not (1 = 2 and n != '5')";
+    assert_eq!(held(&db, own, &[]), Ok(()));
+    assert_eq!(ids(&db, own, &[]), all);
+}
+
+/// A condition drawn at random: its text, and what it comes to where it is made
+/// of its statement's own values alone.
+enum Drawn {
+    Row(&'static str),
+    Own(&'static str, bool),
+    And(Box<Drawn>, Box<Drawn>),
+    Or(Box<Drawn>, Box<Drawn>),
+    Not(Box<Drawn>),
+    Case(Box<Drawn>, Box<Drawn>, Box<Drawn>),
+}
+
+impl Drawn {
+    fn of(r: &mut Rng, own: &[(&'static str, bool)], row: &[&'static str], deep: u64) -> Drawn {
+        let next = |r: &mut Rng| Box::new(Drawn::of(r, own, row, deep - 1));
+        match if deep == 0 { 0 } else { r.below(8) } {
+            0 | 1 if r.below(3) == 0 => {
+                let (text, is) = own[r.below(own.len() as u64) as usize];
+                Drawn::Own(text, is)
+            }
+            0 | 1 => Drawn::Row(row[r.below(row.len() as u64) as usize]),
+            2 | 3 => Drawn::And(next(r), next(r)),
+            4 | 5 => Drawn::Or(next(r), next(r)),
+            6 => Drawn::Not(next(r)),
+            _ => Drawn::Case(next(r), next(r), next(r)),
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Drawn::Row(t) | Drawn::Own(t, _) => format!("({t})"),
+            Drawn::And(a, b) => format!("({} and {})", a.text(), b.text()),
+            Drawn::Or(a, b) => format!("({} or {})", a.text(), b.text()),
+            Drawn::Not(a) => format!("(not {})", a.text()),
+            Drawn::Case(c, a, b) => {
+                let (c, a, b) = (c.text(), a.text(), b.text());
+                format!("(case when {c} then {a} else {b} end)")
+            }
+        }
+    }
+
+    /// What it comes to, where all of it is made of the statement's own values.
+    fn is(&self) -> Option<bool> {
+        Some(match self {
+            Drawn::Row(_) => return None,
+            Drawn::Own(_, is) => *is,
+            Drawn::And(a, b) => a.is()? & b.is()?,
+            Drawn::Or(a, b) => a.is()? | b.is()?,
+            Drawn::Not(a) => !a.is()?,
+            Drawn::Case(c, a, b) => match (c.is()?, a.is()?, b.is()?) {
+                (true, a, _) => a,
+                (_, _, b) => b,
+            },
+        })
+    }
+
+    /// Its text with each side made of the statement's own values taken out as
+    /// it decides or does not, by hand: what is then left to ask, or what the
+    /// whole comes to. A `case`'s value stays in one, where it stands by itself.
+    fn left(&self) -> std::result::Result<String, bool> {
+        if let Some(is) = self.is() {
+            return Err(is);
+        }
+        let alone = |t: String| format!("(case when n is null then {t} end)");
+        match self {
+            Drawn::Row(t) => Ok(format!("({t})")),
+            Drawn::Own(_, is) => Err(*is),
+            Drawn::And(a, b) => match (a.left(), b.left()) {
+                (Err(false), _) | (_, Err(false)) => Err(false),
+                (Err(true), left) | (left, Err(true)) => left,
+                (Ok(a), Ok(b)) => Ok(format!("({a} and {b})")),
+            },
+            Drawn::Or(a, b) => match (a.left(), b.left()) {
+                (Err(true), _) | (_, Err(true)) => Err(true),
+                (Err(false), left) | (left, Err(false)) => left,
+                (Ok(a), Ok(b)) => Ok(format!("({a} or {b})")),
+            },
+            Drawn::Not(a) => a.left().map(|a| format!("(not {a})")).map_err(|is| !is),
+            Drawn::Case(c, a, b) => {
+                let value = |v: &Drawn| alone(v.left().unwrap_or("true".into()));
+                match c.left() {
+                    Err(is) => Ok(value(if is { a } else { b })),
+                    Ok(c) => {
+                        let left = |v: &Drawn| v.left().unwrap_or("true".into());
+                        Ok(format!(
+                            "(case when {c} then {} else {} end)",
+                            left(a),
+                            left(b)
+                        ))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whatever is made of them, a condition is asked what is left once its sides
+/// made of the statement's own values are worked out: as the same condition is
+/// with those taken out by hand, over no rows as over three, and as it is kept.
+#[test]
+fn what_is_left_of_a_condition_is_what_is_asked() {
+    use fennec_core::engine::Compares;
+    fennec_ql::install();
+    let made = "create collection w (n int, t text, at timestamp, xs [int], j json)";
+    let mut empty = Database::new();
+    run(&mut empty, made);
+    let mut db = Database::new();
+    run(&mut db, made);
+    run(
+        &mut db,
+        "put w [{n: 5, t: 'a', xs: [5], j: 5}, {n: 6, t: '5', at: 0}, {}]",
+    );
+    let row = [
+        "n = $1",
+        "n != $1",
+        "n < $2",
+        "n = $2",
+        "t = $1",
+        "t != $2",
+        "t = 'a'",
+        "at >= $1",
+        "at != 'soon'",
+        "n in ['a', 5]",
+        "n in ['a']",
+        "n in $3",
+        "xs has $1",
+        "xs has 5",
+        "j = $1",
+        "j != 'a'",
+        "n is null",
+        "t > $1",
+        "n + 1 = $1",
+        "n like 'a'",
+        "n != $4",
+    ];
+    let mut r = Rng(0x2545_f491_4f6c_dd1d);
+    let (mut refused, mut asked) = (0, 0);
+    let handed = |first: &str| {
+        let list = Value::List(vec![Value::Text("5".into())]);
+        [Value::Text(first.into()), Value::Int(5), list, Value::Null]
+    };
+    for first in ["", "a", "2026-01-01"] {
+        let params = handed(first);
+        let own = [
+            ("$1 = ''", first.is_empty()),
+            ("$1 != ''", !first.is_empty()),
+            ("$1 = 'a'", first == "a"),
+            ("$2 > 4", true),
+            ("$1 is null", false),
+            ("len($1) = 0", first.is_empty()),
+            ("$1 in ('', 'a')", first.is_empty() || first == "a"),
+            ("true", true),
+            ("1 = 2", false),
+            ("$4 = 5", false),
+            ("$4 = true", false),
+            ("coalesce($4, true)", true),
+        ];
+        for _ in 0..4_000 {
+            let drawn = Drawn::of(&mut r, &own, &row, 4);
+            let text = format!("get w select id where {}", drawn.text());
+            let s = fennec_ql::parse_one(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let verdict = db.kinds_held(&s, &params);
+            assert_eq!(empty.kinds_held(&s, &params), verdict, "{text}");
+            // Kept by its text and their kinds, whichever values came before.
+            let kept = Compares::kept(std::slice::from_ref(&s));
+            for of in [first, "", "a", "2026-01-01", first] {
+                let of = handed(of);
+                let held = db.kinds_held(&s, &of);
+                assert_eq!(db.kinds_settled(kept, &s, &of), held, "{text} {of:?}");
+            }
+            // What is let by is no error at any row it comes to.
+            if verdict.is_ok() {
+                assert_eq!(db.query(&s, &params).err(), None, "{text}");
+            }
+            // What is an error where it is come to is one whatever is after it:
+            // what is passed over by hand says less there.
+            let left = drawn.left();
+            let by_hand = match &left {
+                Err(_) => Ok(()),
+                Ok(left) => held(&db, &format!("get w select id where {left}"), &params),
+            };
+            let fails = |e: &Error| {
+                let why = e.to_string();
+                why.contains("`like` finds nothing")
+            };
+            match &verdict {
+                Err(e) if fails(e) && by_hand.is_ok() => continue,
+                _ => assert_eq!(verdict.is_err(), by_hand.is_err(), "{text} {left:?}"),
+            }
+            asked += 1;
+            refused += usize::from(verdict.is_err());
+        }
+    }
+    assert!(
+        refused * 5 > asked && refused * 5 < asked * 4,
+        "{refused} of {asked}"
+    );
+}
+
 /// A list a definition declares is refused as it is defined by the kind of its
 /// items, beside a list, a vector, a point and bytes alike, where none a call
 /// hands over could be met but an empty one. How long one is and what it holds is
@@ -1476,6 +1907,128 @@ fn a_declared_list_is_refused_by_the_kind_of_its_items() {
         let sql = format!("create statement s($v {ty}) as get l select id where {cond}");
         let why = format!("statement `s`, statement 1 of its body: {why}");
         assert_eq!(with(&mut db, &sql, &[]), Err(Error::Query(why)));
+    }
+}
+
+/// A definition is refused only where each call of it is, whatever it is
+/// handed, and one a call of which is refused is asked at the call: each drawn
+/// condition, a body's and a `check`'s, stored as it is and called with values
+/// of its parameters' types.
+#[test]
+fn a_definition_is_refused_where_each_call_of_it_is() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection w (n int, t text, at timestamp, xs [int], j json);
+         put w [{n: 5, t: 'a', xs: [5], j: 5}, {n: 6, t: '5', at: 0}, {}]",
+    );
+    let own = [
+        "$a = ''",
+        "$a != ''",
+        "$b > 4",
+        "$a is null",
+        "1 = 2",
+        "true",
+        "$b < 100",
+    ];
+    let row = [
+        "n = $a",
+        "n != $a",
+        "n < $b",
+        "n != $b",
+        "t = $a",
+        "t != $b",
+        "at >= $a",
+        "at != 'soon'",
+        "n in ['a', $b]",
+        "n in $c",
+        "t in $c",
+        "xs = $c",
+        "xs has $a",
+        "j = $a",
+        "j != $c",
+        "n is null",
+        "n like $a",
+        "n != $d",
+        "at < $d",
+        "t = $d",
+    ];
+    // A `check`'s, of the values it is handed and no row, some refused by type.
+    let asked = [
+        "$b < 'x'",
+        "$a = 5",
+        "$a >= now()",
+        "$b != $a",
+        "$d < 'x'",
+        "$b in ['1', '2']",
+        "$c has 5",
+        "$a like 'x'",
+        "$b like 'x'",
+        "$a < 'b'",
+    ];
+    let calls = [
+        ("'', 5", "''"),
+        ("'', 200", "5"),
+        ("'a', 5", "null"),
+        ("'a', 2", "'x'"),
+        ("'2026-01-01', 5", "true"),
+        ("'2026-01-01', 2", "'2026-01-01'"),
+        ("'', 2", "[1, 'a']"),
+        ("'a', 200", "5"),
+    ];
+    let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+    for check in [false, true] {
+        let own: Vec<_> = own.iter().map(|t| (*t, true)).collect();
+        let row = if check { &asked[..] } else { &row[..] };
+        let texts: Vec<String> = (0..1_500)
+            .map(|i| {
+                let cond = Drawn::of(&mut r, &own, row, 3).text();
+                let of = format!("create statement s{i}($a text, $b int, $c [text], $d json)");
+                match check {
+                    false => format!("{of} as get w select id where {cond}"),
+                    true => format!("{of} check {cond} as get w select id"),
+                }
+            })
+            .collect();
+        let depends: &[&str] = &["w"];
+        let stored: Vec<_> = texts.iter().map(|t| (t.as_str(), depends)).collect();
+        // As an older version stored them: asked nothing.
+        let mut old = crate::calls::with_stored(&db, &stored);
+        let told = old.miskinded();
+        let (mut refused, mut some) = (0, 0);
+        for (i, text) in texts.iter().enumerate() {
+            let s = fennec_ql::parse_one(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            db.begin().unwrap();
+            let defined = db.execute(&s).map(drop);
+            let mut answered = 0;
+            for (ab, d) in calls {
+                let sql = format!("call s{i}({ab}, ['5'], {d})");
+                let call = fennec_ql::parse_one(&sql).unwrap();
+                let was = old.execute(&call);
+                answered += usize::from(was.is_ok());
+                if defined.is_ok() {
+                    // One stored before is asked no less than one defined now.
+                    assert_eq!(db.execute(&call), was, "{text}: {sql}");
+                }
+            }
+            db.rollback();
+            if let Err(e) = &defined {
+                assert_eq!(answered, 0, "{text}: {e}");
+                let Error::Query(why) = e else {
+                    panic!("{text}: {e}")
+                };
+                assert!(told.contains(why), "{text}: {why}");
+                refused += 1;
+            } else {
+                some += usize::from(answered > 0 && answered < calls.len());
+            }
+        }
+        assert_eq!(told.len(), refused);
+        assert!(
+            refused > 200 && some > 200,
+            "{refused} refused, {some} some"
+        );
     }
 }
 
@@ -2051,6 +2604,13 @@ fn a_verdict_kept_is_the_one_asked_anew() {
         "get w where j = $1",
         "set w {n: case when n = $1 then 1 else 0 end}",
         "put w {n: $1}",
+        // By what the statement's own values come to, and beside it.
+        "get w where $1 = '5' or n = $1",
+        "get w where at >= $1 or $1 is null",
+        "get w where ($1 = 5 and n = 5) or t = $1",
+        "get w where n != $1 or not $1 > 1",
+        "del w where case when $1 = 5 then true else t != $1 end",
+        "get w where $2 = 5 and n = $1",
         "get w where n in [5, $1]",
         "get w where not n in [5, $1]",
     ]
