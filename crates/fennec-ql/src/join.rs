@@ -647,6 +647,32 @@ impl<'a> Listed<'a> {
 /// ([`LOOKED_UP`]).
 const FEW: usize = 32;
 
+/// The first of `asked` that is none of `names`: each looked for among them for
+/// the first few asked, and looked up for the rest ([`LOOKED_UP`]).
+#[inline(never)]
+pub(crate) fn unlisted<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    asked: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let mut many: Option<fennec_core::maps::Map<&str, ()>> = None;
+    for (i, name) in asked.enumerate() {
+        let listed = if LOOKED_UP && i >= FEW {
+            crate::walked(1);
+            let all = || names.clone().map(|n| (n, ())).collect();
+            many.get_or_insert_with(all).contains_key(name)
+        } else {
+            names.clone().any(|n| {
+                crate::walked(1);
+                n == name
+            })
+        };
+        if !listed {
+            return Some(name);
+        }
+    }
+    None
+}
+
 /// What a text lists, in its order, each to be put once: asked of the few
 /// there are one by one, and looked up past them ([`LOOKED_UP`]). The 56 000
 /// fields of a join's list, 512 KB of text, were each compared with every one

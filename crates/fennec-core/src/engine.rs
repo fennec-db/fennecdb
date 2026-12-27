@@ -6054,15 +6054,17 @@ fn flat_page(f: &Flat, columns: &[String], n: &Nested, params: &[Value]) -> Resu
             let hidden = c.column.is_empty()
                 && name != "id"
                 && shown.is_some_and(|s| !s.iter().any(|f| f == name));
-            if hidden {
-                continue;
+            if !hidden {
+                names.push(name);
             }
-            if names.contains(&name.as_str()) {
-                return Err(Error::Query(format!(
-                    "the join answers two columns named `{name}`: name one with `as`"
-                )));
-            }
-            names.push(name);
+        }
+    }
+    let mut met = Met::default();
+    for (i, name) in names.iter().enumerate() {
+        if met.again(&names, i, |n| n) {
+            return Err(Error::Query(format!(
+                "the join answers two columns named `{name}`: name one with `as`"
+            )));
         }
     }
     Ok(Box::new(Flat {

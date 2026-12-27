@@ -528,7 +528,7 @@ its own up) and the pairs of names beside an `exists` or a join's keys (each
 query its own, in order). A text twice as long took four times the
 instructions, and one of 512 KB, from whoever may ask a server anything, held a
 thread of it for 15 s, a list's left side for 43, where it reads in 50 ms.
-`what_a_text_s_items_ask_is_walked_once` holds the steps of fourteen such texts
+`what_a_text_s_items_ask_is_walked_once` holds the steps of sixteen such texts
 to twice where the text is twice as long. The same walk finds each definition's
 own text in a text of many, which 1.0.0-rc.1 found from the text's start.
 

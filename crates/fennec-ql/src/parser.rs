@@ -1657,12 +1657,21 @@ fn keys_alone(sel: &mut Select) {
     if sel.group.is_empty() || !sel.aggregate.is_empty() || !sel.marks.is_empty() {
         return;
     }
-    let Some(names) = sel.project.take() else {
-        return;
-    };
+    if let Some(names) = sel.project.take() {
+        items_alone(sel, names);
+    }
+}
+
+/// The items `names` answer, as a list that aggregates holds them: a field, or
+/// what the list works out. Those are taken as they come, in the list's own
+/// order: looked for among all of them, and taken out from under the rest,
+/// 40 000 were 1.6 billion moved.
+fn items_alone(sel: &mut Select, names: Vec<String>) {
+    let mut worked = std::mem::take(&mut sel.computed).into_iter().peekable();
     for name in names {
-        let expr = match sel.computed.iter().position(|c| c.name == name) {
-            Some(i) => sel.computed.remove(i).expr,
+        crate::walked(1);
+        let expr = match worked.next_if(|c| c.name == name) {
+            Some(c) => c.expr,
             None => Expr::Field(name.clone()),
         };
         sel.aggregate.push(Column { expr, name });
@@ -4774,15 +4783,21 @@ impl<'s> Parser<'s> {
     #[inline(never)]
     fn distinct(&self, sel: &mut Select) -> Result<()> {
         if !sel.aggregate.is_empty() || !sel.group.is_empty() {
-            let listed = |k: &Expr| {
-                sel.aggregate
-                    .iter()
-                    .any(|c| is_key(k, &c.expr) || matches!(k, Expr::Field(f) if *f == c.name))
-                    || (sel.project.as_deref().unwrap_or_default())
-                        .iter()
-                        .any(|p| matches!(k, Expr::Field(f) if f == p))
-            };
-            return match sel.group.iter().all(listed) {
+            // A key is listed by its item's name, or as the field it is; what is
+            // worked out where the key is written, by neither.
+            fn field(e: &Expr) -> Option<&str> {
+                match e {
+                    Expr::Field(f) => Some(f),
+                    _ => None,
+                }
+            }
+            let items = sel.aggregate.iter();
+            let items = items.flat_map(|c| [Some(c.name.as_str()), field(&c.expr)]);
+            let named = sel.project.iter().flatten().map(|p| Some(p.as_str()));
+            let keys = sel.group.iter().map(field);
+            return match keys.clone().all(|k| k.is_some())
+                && crate::join::unlisted(items.chain(named).flatten(), keys.flatten()).is_none()
+            {
                 true => Ok(()),
                 false => self.err("`distinct` over groups: list their keys"),
             };
@@ -4790,21 +4805,15 @@ impl<'s> Parser<'s> {
         let Some(names) = sel.project.take() else {
             return Ok(());
         };
-        for name in names {
-            sel.group.push(Expr::Field(name.clone()));
-            let expr = match sel.computed.iter().position(|c| c.name == name) {
-                Some(i) => sel.computed.remove(i).expr,
-                None => Expr::Field(name.clone()),
-            };
-            sel.aggregate.push(Column { expr, name });
-        }
+        sel.group.extend(names.iter().cloned().map(Expr::Field));
+        items_alone(sel, names);
         // Each a row's, once made one, the rows hold no other to go by: SQL
         // refuses it too, and the engine at the run, naming no `distinct`.
-        let listed = |s: &Sort| s.expr.is_some() || sel.aggregate.iter().any(|c| c.name == s.field);
-        match sel.order.iter().find(|s| !listed(s)) {
-            Some(s) if !crate::stored() => self.err(format!(
-                "`distinct` orders by what its list names, and `{}` is not in it",
-                s.field
+        let named = sel.order.iter().filter(|s| s.expr.is_none());
+        let items = sel.aggregate.iter().map(|c| c.name.as_str());
+        match crate::join::unlisted(items, named.map(|s| s.field.as_str())) {
+            Some(field) if !crate::stored() => self.err(format!(
+                "`distinct` orders by what its list names, and `{field}` is not in it"
             )),
             _ => Ok(()),
         }
@@ -8977,7 +8986,7 @@ mod tests {
             }
         }
         type Text = fn(usize) -> String;
-        let texts: [(&str, Text); 14] = [
+        let texts: [(&str, Text); 16] = [
             ("a number and a name", |n| {
                 format!("select {} from t", list(n, |i| format!("1 a{i}"), ","))
             }),
@@ -9048,6 +9057,15 @@ mod tests {
                 let fields = list(n, |i| format!("z.x{i}"), ",");
                 let worked = list(n, |i| format!("z.n + 1 as c{i}"), ",");
                 format!("select {fields}, {worked} from a z")
+            }),
+            ("the items a `distinct` orders by", |n| {
+                let items = list(n, |i| format!("a + 1 as c{i}"), ",");
+                let named = list(n, |i| format!("c{i}"), ",");
+                format!("select distinct {items} from t order by {named}")
+            }),
+            ("the keys a `distinct` lists", |n| {
+                let keys = list(n, |i| format!("a{i}"), ",");
+                format!("select distinct {keys}, count(*) as c from t group by {keys}")
             }),
             ("a definition's text", |n| {
                 #[cfg(feature = "statements")]

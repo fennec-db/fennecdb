@@ -5780,6 +5780,13 @@ impl ResultSet {
             at += l.columns.len();
             level = l.nested.as_deref();
         }
+        // Each level's columns by name, where the list names many.
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        let many: Vec<_> = levels
+            .iter()
+            .filter(|_| f.columns.len() > FEW_NAMES)
+            .map(|(cols, _)| placed(cols.iter().map(|c| &**c)))
+            .collect();
         let (mut places, mut columns) = (Vec::new(), Vec::new());
         for c in &f.columns {
             let Some(&(cols, start)) = levels.get(c.level) else {
@@ -5792,7 +5799,14 @@ impl ResultSet {
                 }
                 continue;
             }
-            let j = cols.iter().position(|x| *x == c.column);
+            let j = || cols.iter().position(|x| *x == c.column);
+            #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
+            let j = j();
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            let j = match many.get(c.level) {
+                Some(placed) => placed.get(&*c.column).copied(),
+                None => j(),
+            };
             places.push(j.map_or(usize::MAX, |j| start + j));
             columns.push(c.name.clone());
         }
