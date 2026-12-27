@@ -657,6 +657,33 @@ test("a shape's in follows the texts it lists, whatever they hold", opts, async 
   }
 });
 
+// JavaScript writes 2 ** 60 as 1152921504606847000, which is another int.
+test("a shape's number follows the rows of the int it is", opts, async () => {
+  const s = await server();
+  await s.run('create collection wide (n int, x float)');
+  await s.run('put wide [{n: 1152921504606846976, x: 0.1}, {n: 1152921504606847000, x: 1e300}, {n: 5, x: 5}]');
+  try {
+    for (const [where, ids] of [
+      [{ n: 2 ** 60 }, [1]],
+      [{ n: 2n ** 60n }, [1]],
+      [{ n: { in: [5, 2 ** 60] } }, [1, 3]],
+      [{ n: { gt: 2 ** 60 } }, [2]],
+      [{ x: 0.1 }, [1]],
+      [{ x: 1e300 }, [2]],
+    ]) {
+      const db = await open(s.url, { shapes: [{ collection: 'wide', where }] });
+      try {
+        await db.ready();
+        assert.deepEqual((await db.from('wide').order('id').rows()).map((r) => r.id), ids, String(Object.values(where)[0]));
+      } finally {
+        db.close();
+      }
+    }
+  } finally {
+    s.close();
+  }
+});
+
 /** The titles a shape of the `named` tasks by `title` seeds; the error its stream is refused by, thrown. */
 async function followed(url, title) {
   let refused;
@@ -1133,6 +1160,37 @@ function streamOf(signal, pieces, more, ms) {
   return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
+// Rows of another schema than the replica's have it read the server's again:
+// at once the first time, and from the second on, no seed landed between,
+// after the backoff. At the network's speed, a page a release behind its
+// server asked 207 times in 1.8 s and told no one.
+test("rows naming what the server's listing does not are asked for after a wait, and onError is told why", opts, async () => {
+  const s = await server();
+  const asked = [];
+  const told = [];
+  const db = await open(s.url, {
+    onError: (e) => told.push(e.message),
+    fetch: async (u, init) => {
+      if (String(u).includes('/changes')) return streamOf(init.signal, ['event: seed\ndata: {"seq":1,"rows":[{"id":1,"key":"a","_at":7}]}\n\n']);
+      // The fourth is never answered: what was told until then is told.
+      if (String(u).endsWith('/collections') && asked.push(performance.now()) === 4) return never(init.signal);
+      return fetch(u, init);
+    },
+  });
+  try {
+    await until(() => asked.length === 4, 'asked after its second wait');
+    const waits = asked.slice(1).map((at, i) => at - asked[i]);
+    // A timer fires within a millisecond before its time.
+    assert.ok(waits[1] >= 249 && waits[2] >= 499, `waited ${waits} ms`);
+    const why = '`tasks` is asked for again after a wait: its rows name `_at`, which the server did not list';
+    assert.deepEqual(told, [why, why]);
+    assert.equal(db.status()[0].seeded, false);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
 test("a replica's stream that keeps coming stays open past its bound: its clock starts again at each piece", opts, async () => {
   const s = await server();
   let opens = 0;
@@ -1393,6 +1451,226 @@ test('a tab joining before the leader is seeded is not left hanging', opts, asyn
   } finally {
     a.close();
     b.close();
+    s.close();
+  }
+});
+
+// The leader's rows reach every tab, the one that opens too, before it has read
+// the server's collections, as they always do here: with no collection to land
+// in, they told `onError` "not found: collection `tasks`" in every second tab
+// of a page as it opened.
+test('a second tab is told nothing as it opens, and asks for its rows once it can hold them', opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  const Channel = globalThis.BroadcastChannel;
+  const wait = globalThis.setTimeout;
+  let name;
+  let handed;
+  const early = new Promise((r) => (handed = r));
+  globalThis.BroadcastChannel = class extends Channel {
+    constructor(n) {
+      super(n);
+      name = n;
+    }
+    set onmessage(f) {
+      super.onmessage = (e) => {
+        f(e);
+        if (e.data.t === 'seed') handed();
+      };
+    }
+  };
+  // The hello repeated every 400 ms, which brought the rows before, never comes.
+  globalThis.setTimeout = (f, ms, ...args) => (ms === 400 ? { unref() {} } : wait(f, ms, ...args));
+  const told = [];
+  let a;
+  let b;
+  let old;
+  try {
+    a = await open(s.url, { leader: 'auto', locks });
+    await a.ready();
+    b = await open(s.url, {
+      leader: 'auto',
+      locks,
+      onError: (e) => told.push(e.message),
+      // A tab of an earlier release asks for every shape's rows as it opens.
+      fetch: async (u, init) => {
+        if (String(u).endsWith('/collections')) {
+          old = new Channel(name);
+          old.postMessage({ t: 'hello' });
+          await early;
+        }
+        return fetch(u, init);
+      },
+    });
+    await until(() => b.status()[0].seeded, 'its rows, asked for once it can hold them', 30_000);
+    assert.deepEqual(told, []);
+    assert.deepEqual((await b.from('tasks').order('key').rows()).map((r) => r.title), ['one', 'two']);
+    assert.equal(b.status()[0].leader, false, 'fed by the first');
+  } finally {
+    globalThis.BroadcastChannel = Channel;
+    globalThis.setTimeout = wait;
+    old?.close();
+    a?.close();
+    b?.close();
+    s.close();
+  }
+});
+
+// The leader posts the rows a hello asks for to every tab. Said every 400 ms by
+// a tab with a collection it could not make, it was every shape's each time.
+test('a second tab asks the leader for the rows it has room for and none of, and for nothing while there are none', opts, async () => {
+  const s = await server();
+  await s.run('create collection notes (key text @unique, body text)');
+  await s.run('put notes {key: "n", body: "red fox"}');
+  const locks = fakeLocks();
+  const Channel = globalThis.BroadcastChannel;
+  const wait = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const said = [];
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage(m) {
+      if (m.t === 'hello' || m.t === 'seed') said.push(`${m.t} ${m.c}`);
+      super.postMessage(m);
+    }
+  };
+  // The hello said again every 400 ms runs as it is asked to (`due`), counted.
+  const waiting = new Set();
+  globalThis.setTimeout = (f, ms, ...args) => {
+    if (ms !== 400) return wait(f, ms, ...args);
+    const t = { f, unref() {} };
+    waiting.add(t);
+    return t;
+  };
+  globalThis.clearTimeout = (t) => waiting.delete(t) || clear(t);
+  const due = async () => {
+    for (const t of [...waiting]) if (waiting.delete(t)) t.f();
+    await new Promise((r) => wait(r, 20));
+  };
+  const shapes = [{ collection: 'tasks', where: { status: 'open' }, key: 'key' }, { collection: 'notes', key: 'key' }];
+  let listed = false;
+  let a;
+  let b;
+  try {
+    a = await open(s.url, { leader: 'auto', locks, shapes });
+    await until(() => said.length === 2, 'its own seeds, told to every tab');
+    said.length = 0;
+    b = await open(s.url, {
+      leader: 'auto',
+      locks,
+      shapes,
+      onError: () => {},
+      // `notes` is not listed yet for the second tab: a node behind the first's.
+      fetch: async (u, init) => {
+        const r = await fetch(u, init);
+        if (listed || !String(u).endsWith('/collections')) return r;
+        return Response.json((await r.json()).filter((c) => c.name !== 'notes'));
+      },
+    });
+    const seeded = () => b.status().filter((x) => x.seeded).map((x) => x.collection);
+    await until(() => seeded().includes('tasks'), 'the rows it has room for', 30_000);
+    assert.deepEqual(said, ['hello tasks', 'seed tasks']);
+    for (let i = 0; i < 5; i++) await due();
+    assert.deepEqual(said, ['hello tasks', 'seed tasks'], 'nothing for a collection it cannot make');
+    listed = true;
+    b.setOnline(true);
+    await until(() => seeded().length === 2, 'the rows of the one made since', 30_000);
+    assert.deepEqual(said.slice(2), ['hello notes', 'seed notes']);
+    for (let i = 0; i < 5; i++) await due();
+    assert.equal(said.length, 4, 'nothing once it holds them all');
+    assert.deepEqual((await b.from('notes').rows()).map((r) => r.body), ['red fox']);
+    assert.equal(b.status()[0].leader, false, 'fed by the first');
+  } finally {
+    globalThis.BroadcastChannel = Channel;
+    globalThis.setTimeout = wait;
+    globalThis.clearTimeout = clear;
+    a?.close();
+    b?.close();
+    s.close();
+  }
+});
+
+// An older client kept no word of what it made a collection of (`_sync_schema`),
+// so nothing tells a listing that says the same: it is made again, and once.
+// The native core's is crates/fennec-abi/tests/sync.rs's.
+test('a replica an older client wrote has its collections made again once, at its next seed', opts, async () => {
+  const s = await server();
+  const local = await Fennec.open(wasm);
+  const asked = [];
+  // A resume is answered by a seed, as one past the server's change ring is.
+  const seeded = (u, init) => {
+    asked.push(new URL(u).pathname + (String(u).includes('since=') ? '?since' : ''));
+    return fetch(String(u).replace(/&since=\d+/, ''), init);
+  };
+  const again = async (asks, priority) => {
+    asked.length = 0;
+    const db = await open(s.url, { local, fetch: seeded });
+    try {
+      await until(() => asked.length >= asks && local.run('get _sync_schema').rows?.[0]?.sure, 'the listing looked at', 30_000);
+      await s.run("set tasks {priority: $1} where key = 'b'", [priority]);
+      await until(async () => (await db.from('tasks').where({ key: 'b' }).first())?.priority === priority, 'a change after it', 30_000);
+      return [...asked];
+    } finally {
+      db.close();
+    }
+  };
+  try {
+    const db = await open(s.url, { local });
+    await db.ready();
+    db.close();
+    local.run('drop collection _sync_schema');
+    const resumed = ['/tasks/changes?since', '/collections'];
+    assert.deepEqual(await again(4, 7), [...resumed, '/tasks/changes', '/collections'], 'made again, its own seed looked at too');
+    assert.deepEqual(await again(2, 8), resumed, 'looked at, and left as it is');
+  } finally {
+    local.close();
+    s.close();
+  }
+});
+
+// The leader finds by the listing alone what no stream told it, so nothing told
+// the tabs it feeds either: their `match` was refused beside one whose ran.
+test('an index made between the listing and the stream reaches the tab that leads and the one that follows', opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  let next = null;
+  const asked = { a: 0, b: 0 };
+  // As a migration's second statement does, it lands once the first had the listing read again.
+  const by = (tab) => async (u, init) => {
+    const r = await fetch(u, init);
+    if (!String(u).endsWith('/collections')) return r;
+    asked[tab]++;
+    const body = await r.text();
+    if (next) {
+      const q = next;
+      next = null;
+      await s.run(q);
+    }
+    return new Response(body, { status: r.status });
+  };
+  const a = await open(s.url, { leader: 'auto', locks, fetch: by('a') });
+  let b;
+  try {
+    await a.ready();
+    b = await open(s.url, { leader: 'auto', locks, fetch: by('b') });
+    await b.ready();
+    assert.deepEqual(asked, { a: 1, b: 1 });
+    next = 'create index on tasks (title) @text';
+    await s.run('alter collection tasks add field due int');
+    const found = (db) => {
+      try {
+        return db.local.run(`get tasks match title 'two' select key`).rows?.length === 1;
+      } catch {
+        return false;
+      }
+    };
+    await until(() => found(a) && found(b), 'the index in both', 30_000);
+    await until(() => a.status()[0].seeded && a.status()[0].connected, 'the stream open again', 30_000);
+    await s.run("set tasks {title: 'second', due: 7} where key = 'b'");
+    await until(async () => (await b.from('tasks').where({ key: 'b' }).first())?.due === 7, 'a change after it', 30_000);
+    assert.deepEqual(asked, { a: 4, b: 1 }, 'the change, its seed and the seed of the collection made again; the tab that follows asks nothing');
+  } finally {
+    a.close();
+    b?.close();
     s.close();
   }
 });
@@ -1759,6 +2037,38 @@ test('a lock taken back stays back when the write behind it is refused, and two 
     assert.deepEqual(await names(), ['daily', 'hourly', 'weekly']);
     assert.equal((await held()).length, 4);
   } finally {
+    db.close();
+    s.close();
+  }
+});
+
+// A step of undo a document: each held the id of every row the stream had
+// brought, 425 MB of 5 000 documents, and the page ran out of memory.
+test('the undo of an insert if absent of many documents holds an id once, its rows come before its answer', opts, async () => {
+  const s = await server();
+  await s.run('create collection locks (name text @unique, owner text @hash)');
+  let answer;
+  const answered = new Promise((r) => (answer = r));
+  const db = await open(s.url, {
+    shapes: [{ collection: 'locks', key: 'name' }],
+    fetch: async (u, init) => {
+      const r = await fetch(u, init);
+      if (init?.method === 'POST') await answered;
+      return r;
+    },
+  });
+  try {
+    await db.ready();
+    const docs = Array.from({ length: 300 }, (_, i) => ({ name: `n${i}`, owner: 'w2' }));
+    const p = db.from('locks').insert(docs, { ifAbsent: true });
+    await until(() => db.local.rows('get _sync_temps count')[0].count === 0, "the server's copies");
+    const steps = JSON.parse(db.local.rows('get _sync_queue select undo')[0].undo);
+    assert.deepEqual(steps.map((st) => st.kept), steps.map((st) => st.del));
+    answer();
+    assert.equal(await p, 300);
+    assert.equal(await db.from('locks').count(), 300);
+  } finally {
+    answer();
     db.close();
     s.close();
   }
@@ -2597,6 +2907,14 @@ test("tabs that move to their account's election are seeded again by its leader"
   const s = await server();
   const locks = fakeLocks();
   const token = fakeJwt({ sub: 'alice', exp: 1 });
+  const hellos = [];
+  const Channel = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage(msg) {
+      if (msg.t === 'hello') hellos.push(msg.c);
+      super.postMessage(msg);
+    }
+  };
   const m = await open(s.url, { leader: 'auto', locks, token });
   await m.ready();
   const l = await open(s.url, { leader: 'auto', locks, persist: 'tabs' });
@@ -2614,7 +2932,10 @@ test("tabs that move to their account's election are seeded again by its leader"
       await until(async () => (await t.from('tasks').where('key', 'z').first())?.title === 'missed', `${name} was seeded by alice's leader`);
     }
     assert.deepEqual([m, l, f].map((t) => t.status()[0].leader), [true, false, false]);
+    // The leader that moved asked who leads there, and had no tab posted rows for it.
+    assert.ok(hellos.some((c) => c?.length === 0) && hellos.every(Array.isArray), JSON.stringify(hellos));
   } finally {
+    globalThis.BroadcastChannel = Channel;
     m.close();
     l.close();
     f.close();
@@ -3857,44 +4178,39 @@ test('a BigInt goes from a replica to the server as its digits, a row made by on
   const s = await server();
   await s.run('create collection w (ref int @unique, n int, m json)');
   await s.run('create collection u (n int, m json)');
+  await s.run('create collection x (sid text @unique, n int, m json)');
   const db = await sync({
     url: s.url,
     local: await Fennec.open(wasm),
     leader: false,
-    shapes: [{ collection: 'w', key: 'ref' }, { collection: 'u' }],
+    shapes: [{ collection: 'w', key: 'ref' }, { collection: 'u' }, { collection: 'x', key: 'sid' }],
   });
   const odd = 2n ** 53n + 1n;
   const text = async (query) => (await fetch(`${s.url}/query`, { method: 'POST', body: JSON.stringify({ query }) })).text();
   const refs = async () => (await db.from('w').select('ref').order('ref').rows()).map((r) => r.ref);
   try {
     await db.ready();
-    const all = async () => {
-      await s.run('del w where true');
-      await s.run('del u where true');
-      await until(async () => (await db.from('w').count()) + (await db.from('u').count()) === 0, 'the replica emptied');
-      await db.from('w').insert({ ref: 7n, n: odd, m: { a: [odd, 5n] } });
-      await db.from('w').insert({ ref: 2n ** 60n, n: 5n });
-      await db.from('w').where('ref', 7n).update({ n: inc(odd) });
-      await db.from('w').upsert({ ref: 8n, n: 1n }, { n: 1n });
-      await db.from('w').upsert({ ref: 8n, n: 1n }, { n: odd });
-      // One the replica waits for the server on, its line walked.
-      await db.from('u').insert({ n: odd, m: [odd] });
-      // By an id of the caller's own, and taken back where the server refuses it.
-      await db.from('u').insert({ id: 40n, n: 1 });
-      await db.pushed();
-      const w = await text('get w select ref, n, m order ref');
-      assert.equal(w, '[{"ref":7,"n":18014398509481986,"m":{"a":[9007199254740993,5]}},{"ref":8,"n":9007199254740993,"m":null},{"ref":1152921504606846976,"n":5,"m":null}]');
-      assert.equal(await text('get u select n, m where id != 40'), '[{"n":9007199254740993,"m":[9007199254740993]}]');
-      // Each the server's row by now, none left beside it under an id of the replica's own.
-      await until(async () => (await db.from('w').where('id', '>=', 2 ** 52).count()) === 0, 'the server\'s rows in the place of the replica\'s');
-      assert.deepEqual(await refs(), [7, 8, 2 ** 60]);
-      await s.run('put w {ref: 9, n: 1}');
-      await s.run('put u {id: 41, n: 2}');
-      await until(async () => (await refs()).length === 4 && (await db.from('u').count()) === 3, 'the rows another client wrote');
-      await assert.rejects(db.from('u').insertNew({ id: 41n, n: 3 }), FennecError);
-      assert.deepEqual(await db.from('u').select('id', 'n').where('id', 'in', [40n, 41n]).order('id').rows(), [{ id: 40, n: 1 }, { id: 41, n: 2 }]);
-    };
-    await all();
+    await db.from('w').insert({ ref: 7n, n: odd, m: { a: [odd, 5n] } });
+    await db.from('w').insert({ ref: 2n ** 60n, n: 5n });
+    await db.from('w').where('ref', 7n).update({ n: inc(odd) });
+    await db.from('w').upsert({ ref: 8n, n: 1n }, { n: 1n });
+    await db.from('w').upsert({ ref: 8n, n: 1n }, { n: odd });
+    // One the replica waits for the server on, its line walked.
+    await db.from('u').insert({ n: odd, m: [odd] });
+    // By an id of the caller's own, and taken back where the server refuses it.
+    await db.from('u').insert({ id: 40n, n: 1 });
+    await db.pushed();
+    const w = await text('get w select ref, n, m order ref');
+    assert.equal(w, '[{"ref":7,"n":18014398509481986,"m":{"a":[9007199254740993,5]}},{"ref":8,"n":9007199254740993,"m":null},{"ref":1152921504606846976,"n":5,"m":null}]');
+    assert.equal(await text('get u select n, m where id != 40'), '[{"n":9007199254740993,"m":[9007199254740993]}]');
+    // Each the server's row by now, none left beside it under an id of the replica's own.
+    await until(async () => (await db.from('w').where('id', '>=', 2 ** 52).count()) === 0, 'the server\'s rows in the place of the replica\'s');
+    assert.deepEqual(await refs(), [7, 8, 2 ** 60]);
+    await s.run('put w {ref: 9, n: 1}');
+    await s.run('put u {id: 41, n: 2}');
+    await until(async () => (await refs()).length === 4 && (await db.from('u').count()) === 3, 'the rows another client wrote');
+    await assert.rejects(db.from('u').insertNew({ id: 41n, n: 3 }), FennecError);
+    assert.deepEqual(await db.from('u').select('id', 'n').where('id', 'in', [40n, 41n]).order('id').rows(), [{ id: 40, n: 1 }, { id: 41, n: 2 }]);
     // One no JavaScript number holds names no row a replica finds: refused
     // before anything is applied or sent.
     await assert.rejects(db.from('w').insert({ ref: odd }), { message: `ref is ${odd}, which no JavaScript number holds, and a replica finds its rows by numbers` });
@@ -3902,11 +4218,18 @@ test('a BigInt goes from a replica to the server as its digits, a row made by on
     await assert.rejects(db.from('u').insert({ id: odd, n: 1 }), /^Error: id is 9007199254740993, which no JavaScript number holds/);
     assert.equal((await db.from('u').count()) + (await refs()).length, 7);
     assert.equal(db.status()[0].pending, 0);
+    // An app that gave the type a way to write itself has a key and a value
+    // of one go so, here and to the server.
     t.after(() => delete BigInt.prototype.toJSON);
     BigInt.prototype.toJSON = function () {
       return this.toString();
     };
-    await all();
+    await db.from('x').insert({ sid: odd, n: 1, m: { of: odd } });
+    await db.from('x').upsert({ sid: odd, n: 1 }, { n: 2 });
+    await db.from('x').where('sid', odd).update({ n: inc(1) });
+    await db.pushed();
+    assert.equal(await text('get x select sid, n, m'), '[{"sid":"9007199254740993","n":3,"m":{"of":"9007199254740993"}}]');
+    assert.equal(await db.from('x').where('sid', odd).count(), 1);
   } finally {
     db.close();
     s.close();
@@ -3956,6 +4279,108 @@ test('a seed and a change land in the replica as the server holds them, a vector
     assert.equal(db.local.rows('get p where n = 1152921504606846976 select u')[0]?.u, 'c');
   } finally {
     db.close();
+    s.close();
+  }
+});
+
+// An int no JavaScript number holds was the nearest one in a replica, which
+// a filter by the int its server holds passed over, and an end of an int64,
+// read as a number past it, was refused by the replica's own field, its
+// stream opened again at each backoff for good.
+test("a replica holds every digit of its server's ints, whichever way a row reaches it", opts, async (t) => {
+  const s = await server();
+  await s.run('create collection w (key text @unique, n int @hash, l [int], m json, t text)');
+  await s.run('create collection e (key text @unique, n int, v vector<2>)');
+  const ints = [2n ** 53n + 1n, 1234567890123456789n, -1234567890123456789n, 2n ** 63n - 1n, -(2n ** 63n), 2n ** 60n];
+  // A text of the row's own holds its like, where a list's or a member's int stands.
+  const like = '[1234567890123456789,1234567890123456789],"n":1234567890123456789,"';
+  const write = async (as) => {
+    for (const [i, n] of ints.entries()) {
+      await s.run(`put w {key: "${as}${i}", n: ${n}, l: [1, ${n}], m: {id: ${n}, of: [${n}, 0.5]}, t: $1}`, [like]);
+      await s.run(`put e {key: "${as}${i}", n: ${n}, v: [0.1, ${i}]}`);
+    }
+  };
+  const held = (db, as) => {
+    for (const [i, n] of ints.entries()) {
+      // `has` reads no literal of the lowest int64, whose digits alone are past one.
+      const has = n === ints[4] ? [] : [`l has ${n}`, `m.of has ${n}`];
+      for (const cond of [`n = ${n}`, `m.id = ${n}`, ...has]) {
+        assert.equal(db.local.rows(`get w where key = "${as}${i}" and t = $1 and ${cond} count`, [like])[0].count, 1, `${as}${i}: ${cond}`);
+      }
+      assert.equal(db.local.rows(`get e where key = "${as}${i}" and n = ${n} count`)[0].count, 1, `${as}${i} beside a vector`);
+    }
+  };
+  const told = [];
+  let refuse = false;
+  const locks = fakeLocks();
+  const tab = async () =>
+    sync({
+      url: s.url,
+      local: await Fennec.open(wasm),
+      locks,
+      shapes: ['w', 'e'].map((collection) => ({ collection, key: 'key' })),
+      onError: (e) => told.push(e.message),
+      fetch: async (u, init) => (refuse && init?.method === 'POST' ? new Response('{"error":"nope"}', { status: 403 }) : fetch(u, init)),
+    });
+  const count = (db, c) => db.local.rows(`get ${c} count`)[0].count;
+  const seeded = (db) => until(() => db.status().every((x) => x.seeded), 'the seeds landed');
+  const both = [];
+  try {
+    await write('seed');
+    const a = await tab();
+    both.push(a);
+    await seeded(a);
+    held(a, 'seed');
+    // The tab that follows is handed the rows the leader holds, and each change.
+    const b = await tab();
+    both.push(b);
+    await seeded(b);
+    held(b, 'seed');
+    // The stream's ints go as digits, however the app has its own written.
+    t.after(() => delete BigInt.prototype.toJSON);
+    BigInt.prototype.toJSON = function () {
+      return this.toString();
+    };
+    await write('change');
+    for (const db of both) {
+      await until(() => count(db, 'w') === 12 && count(db, 'e') === 12, 'the changes in both tabs');
+      held(db, 'change');
+    }
+    // What a refused write puts back is what stood there.
+    refuse = true;
+    for (const c of ['w', 'e']) {
+      await assert.rejects(a.from(c).where('key', 'seed0').update({ n: 5 }), /nope/);
+      await assert.rejects(a.from(c).upsert({ key: 'seed1' }, { n: 5 }), /nope/);
+      await assert.rejects(a.from(c).where('key', 'like', 'seed%').delete(), /nope/);
+      const [row] = await a.from(c).where('key', 'seed3').rows();
+      await assert.rejects(a.from(c).insert({ id: row.id, key: 'seed3', n: 5 }), /nope/);
+      // One waiting behind the refused one is put back to it too.
+      const two = [1, 2].map((n) => a.from(c).where('key', 'seed4').update({ n }));
+      for (const p of two) await assert.rejects(p, /nope/);
+    }
+    refuse = false;
+    held(a, 'seed');
+    // Their rows are kept as the collection is made again, till its next seed.
+    for (const c of ['w', 'e']) await s.run(`alter collection ${c} add field z int`);
+    for (const db of both) {
+      await until(() => ['w', 'e'].every((c) => db.local.schemas().find((x) => x.name === c).fields.some((f) => f.name === 'z')), 'the field in both tabs', 30_000);
+      await until(() => count(db, 'w') === 12 && count(db, 'e') === 12, 'the rows in both tabs', 30_000);
+      held(db, 'seed');
+      held(db, 'change');
+    }
+    // An id is the number a replica reads its row back with, as it was.
+    for (const c of ['w', 'e']) {
+      await s.run(`put ${c} {id: 1234567890123456789, key: "wide", n: 1}`);
+      await s.run(`put ${c} {id: 9223372036854775807, key: "last", n: 1}`);
+      for (const db of both) await until(() => count(db, c) === 14, 'two rows of ids no number holds');
+      const [{ id }] = await a.from(c).where('key', 'wide').rows();
+      assert.deepEqual((await a.from(c).where('id', id).rows()).map((r) => r.key), ['wide']);
+      await s.run(`del ${c} where key = "wide"`);
+      for (const db of both) await until(() => count(db, c) === 13, 'the row gone');
+    }
+    assert.deepEqual(told, []);
+  } finally {
+    for (const db of both) db.close();
     s.close();
   }
 });
@@ -4777,6 +5202,138 @@ test('a held claim over HTTP takes the job enqueued meanwhile, and a signal give
 // measures every vector as `exact` does.
 const liteWasm = await readFile(new URL('./fennec-lite.wasm', import.meta.url)).catch(() => null);
 needs(['web/fennec-lite.wasm', liteWasm, 'make wasm-lite']);
+
+// Each tab has an `onError` of its own: the one that leads reads the server's
+// schema, and hands it to the tabs that follow.
+test("a tab that follows is told what its collection is kept without, and one its onError closes nothing more", opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  // `due` as a later server lists it.
+  const later = async (u, init) => {
+    const r = await fetch(u, init);
+    if (!String(u).endsWith('/collections')) return r;
+    const as = (f) => (f.name === 'due' ? { ...f, type: 'decimal(12, 2)' } : f);
+    return Response.json((await r.json()).map((c) => ({ ...c, fields: c.fields.map(as) })));
+  };
+  const told = [[], [], []];
+  const tabs = [];
+  let opened;
+  const isOpen = new Promise((r) => (opened = r));
+  try {
+    for (const heard of told.slice(0, 2)) {
+      tabs.push(await open(s.url, { leader: 'auto', locks, fetch: later, onError: (e) => heard.push(e.message) }));
+      await tabs.at(-1).ready();
+    }
+    await s.run('alter collection tasks add due json');
+    await until(() => told[0].length && told[1].length, 'told in both tabs', 30_000);
+    tabs.push(
+      await open(s.url, {
+        leader: 'auto',
+        locks,
+        fetch: async (u, init) => {
+          if (!String(u).endsWith('/collections')) return fetch(u, init);
+          await isOpen;
+          return Response.json([]);
+        },
+        onError: (e) => {
+          told[2].push(e.message);
+          tabs[2].close();
+        },
+      }),
+    );
+    opened();
+    await until(() => told[2].length, 'told of a collection not listed', 30_000);
+    await new Promise((r) => setImmediate(r));
+    const said =
+      "`tasks` is kept without what this client does not read of its server's schema: " +
+      'the type `decimal(12, 2)` of `due`, held as json; a release of the app with a later client reads it';
+    assert.deepEqual(told, [[said], [said], ['the server has no `tasks` collection']]);
+  } finally {
+    for (const t of tabs) t.close();
+    s.close();
+  }
+});
+
+const minWasm = await readFile(new URL('./fennec-min.wasm', import.meta.url)).catch(() => null);
+needs(['web/fennec-min.wasm', minWasm, 'make wasm-min']);
+
+// A module made without a feature reads its words and refuses them as they
+// run: a page of one synced nothing from a server with one collated field.
+test('a module made without collations keeps a collection of what it reads, and is told once what it does not', { ...opts, skip: skip || (minWasm ? false : 'no web/fennec-min.wasm (make wasm-min)') }, async () => {
+  const s = await server();
+  await s.run('create collection names (key text @unique, name text collate tr nocase @sorted, at timestamp)');
+  const told = [];
+  let db;
+  try {
+    db = await sync({
+      url: s.url,
+      local: await Fennec.open(minWasm),
+      leader: false,
+      shapes: [{ collection: 'names', key: 'key' }],
+      onError: (e) => told.push(e.message),
+      fetch: async (u, init) => {
+        if (!String(u).includes('/changes')) return fetch(u, init);
+        // In parts, which a collated field's data is fetched for: there is none for this module.
+        return streamOf(init.signal, [
+          'event: seed\ndata: {"seq":1,"rows":[{"id":1,"key":"a","name":"Ali"}],"more":true}\n\n',
+          'event: seed\ndata: {"seq":1,"part":1,"rows":[{"id":2,"key":"b","name":"Çiğdem"}]}\n\n',
+        ]);
+      },
+    });
+    await until(() => db.status()[0].seeded, 'its rows', 30_000);
+    const said =
+      "`names` is kept without what this client does not read of its server's schema: " +
+      'the collation `tr` of `name`, the `nocase` of `name`; a release of the app with a later client reads it';
+    assert.deepEqual(told, [said]);
+    assert.equal(db.status()[0].error, said, 'the status says it while it stands');
+    await db.from('names').insert({ key: 'c', name: 'Zeynep' });
+    assert.deepEqual((await db.from('names').order('key').rows()).map((r) => r.name), ['Ali', 'Çiğdem', 'Zeynep']);
+    assert.equal(db.local.schemas().find((x) => x.name === 'names').fields[1].index, 'sorted');
+  } finally {
+    db?.close();
+    s.close();
+  }
+});
+
+// A listing no client reads much of is a hostile server's or a broken one's:
+// each piece tried in turn, 100 000 indexes held the page's thread four minutes.
+test("a listing's pieces are tried a thousand at most, fields declared alike once, and the rest are left out", opts, async () => {
+  const of = async (fields) => {
+    const local = await Fennec.open(wasm);
+    const run = local.run;
+    let tries = 0;
+    local.run = function (q, ...more) {
+      if (q.startsWith('create collection _sync_reads')) tries++;
+      return run.call(this, q, ...more);
+    };
+    const told = [];
+    const db = await sync({
+      url: 'http://127.0.0.1:1',
+      local,
+      leader: false,
+      shapes: [{ collection: 'tasks', key: 'f0' }],
+      onError: (e) => told.push(e.message),
+      fetch: async (u, init) => (String(u).endsWith('/collections') ? Response.json([{ name: 'tasks', fields }]) : streamOf(init.signal, [])),
+    });
+    try {
+      await until(() => told.length, 'the collection made', 60_000);
+      return [tries, told[0], local.describe().collections.find((c) => c.name === 'tasks').fields];
+    } finally {
+      db.close();
+      local.close();
+    }
+  };
+  const field = (i, more) => ({ name: `f${i}`, type: 'text', index: null, required: false, collate: 'de', ...more });
+  const [once, , alike] = await of(Array.from({ length: 600 }, (_, i) => field(i)));
+  assert.ok(once < 10, `${once} tries for fields declared alike`);
+  assert.equal(alike[599].collate, 'und');
+  // Two tries a field, but for what the first says of them all.
+  const face = (i) => ({ name: `f${i}`, type: 'vector<4>', index: `hnsw(l2, m=16, ef_search=${i + 1}, prune=${i})`, required: false });
+  const [tries, told, made] = await of(Array.from({ length: 600 }, (_, i) => face(i)));
+  assert.equal(tries, 1000);
+  assert.match(told, /schema: the setting `prune=0` of `f0`'s index, .*`prune=19` of `f19`'s index, and 682 more; a release of the app/);
+  assert.deepEqual([9, 497, 599].map((i) => made[i].index.ef_search), [10, 498, 100]);
+});
 
 test('sync opens the full module by default, and the module it is given', { ...opts, skip: skip || (liteWasm ? false : 'no web/fennec-lite.wasm (make wasm-lite)') }, async () => {
   const s = await server();

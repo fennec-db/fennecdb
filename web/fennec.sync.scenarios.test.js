@@ -385,7 +385,8 @@ class Run {
       case 'change': {
         const data = { seq: st.seq ?? 0 };
         for (const k of ['part', 'rows', 'puts', 'dels', 'schema', 'more', 'history']) if (k in st) data[k] = st[k];
-        this.event(st.shape ?? 0, st.do, data);
+        // Members no release writes there yet, a later server's.
+        this.event(st.shape ?? 0, st.do, { ...data, ...st.after });
         break;
       }
       // A `change` whose `data:` line goes on past the figure, a mebibyte
@@ -494,6 +495,7 @@ class Run {
     if (e.requests) matches(e.requests, this.requests, binds, 'requests');
     if (e.streams) matches(e.streams, this.streams, binds, 'streams');
     for (const [c, rows] of Object.entries(e.rows ?? {})) matches(rows, this.rows(c), binds, `rows.${c}`);
+    for (const [q, rows] of Object.entries(e.reads ?? {})) matches(rows, this.db.local.run(q).rows, binds, `reads \`${q}\``);
     if ('pending' in e) matches(e.pending, this.db.status()[0].pending, binds, 'pending');
     // A status alone is a refusal told with no quota.
     if (e.refused) matches(e.refused.map((r) => (typeof r === 'number' ? { status: r, quota: null } : r)), this.refused, binds, 'refused');

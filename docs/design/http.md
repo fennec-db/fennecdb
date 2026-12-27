@@ -2122,6 +2122,17 @@ refused, as a scoped token is told it (404 or 409, by what the binding met).
 They go out as they are. A batch and the shell, which say every error's
 kind, say it before these too.
 
+*A kind is said once, and is one of what happened.* The parser asks an
+engine's checks and passes their refusals on with the place in the text, and
+it wrote them whole: `get t group a` was `query error: position 13: query
+error: ...` in the shell and over HTTP, and a key given twice in an object
+`query error: position 22: type error: ...`. Its words are the check's alone
+now (`parser::Words`, `Error::message`). And a field named twice in one
+`create collection` was `already exists: duplicate field`, a 409 where the
+schema came whole (`/_schema/apply`), though nothing is there: it is a query
+error, a 400, as the parser's own of `create table t (id int, id int)`. An
+`alter collection ... add` of a field the collection holds stays a 409.
+
 *Who reads the words.* Two readers of ours tell an answer by them. A global
 router told a tenant its region holds already by `already exists` anywhere
 in a 409 (`region::EXISTS`), which an engine's refusal may begin with now,
@@ -2131,6 +2142,16 @@ its 404 for `/_replication/digest`, whose words stay as that release writes
 them (`compare::OLDER`). The database in a page answers the studio in a
 server's words (`studio/engine.js`), and the studio, which began every 409
 with "A value is taken", leaves it to the words to say what is there.
+
+Two more were published and cannot be mended: the LangChain and LlamaIndex
+stores of `fennecdb` 0.2.0 and 1.0.0-rc.1 take a 404 for an empty store by
+words that begin ``collection ` ``, so over this server a search, a `get` or
+a `delete` in a store nothing was written to raises. No form of the words
+suits every published store -- LangChain.js's takes nothing after the name,
+Python's nothing before it -- and whoever prints an error is served by its
+kind for all of 1.x, so the kind stays; the stores of this tree read the
+first name the words quote, and the pages say to upgrade the package with
+the server.
 
 *What it costs.* Nothing where nothing is refused: an answer that is one
 formats a kind and its message, a few dozen bytes, once.
@@ -5395,7 +5416,9 @@ refuses an answer that is two alternatives of a `oneOf` at once. Read so, 8 of
 were both every write's, a batch's and a facet's, whose `affected`, `ok` and
 `results` neither named; and with one member more, 14 of 20 answers of the
 other routes. So every object an answer holds writes `additionalProperties:
-true`, one described in words alone too; no answer has an `enum`, its words
+true`, one described in words alone too, but for one: `facets` is a map by the
+field's name, each member a list of counts, and a facet of another shape comes
+as a member of its own beside it. No answer has an `enum`, its words
 told in the description with that a later server may name others; and the
 alternatives of a `oneOf` differ by their JSON type -- `Answer` is a list or one
 object, `AnswerObject`, which lists what any of its forms holds -- or each
@@ -5634,12 +5657,16 @@ is closed in the document too (`additionalProperties: false`: `Query`,
 `Call`, `Near`, `Description`, `Quota`, a consumer's), `Query` as two whole
 objects, one for each name of its text, so that a body holding both fits
 neither; fennec-server's `tests/openapi.rs` sends each closed body with a
-member `nosuch` and holds the 400 to name it, and each answer's status and
-JSON to what the document says of them. The bodies a router and a node send
-each other (`Promote`, `Follow`, `LeaseGrant`, `Reclaim`) are open on
-purpose, and say so: a router is upgraded before its nodes, and what a
+member `nosuch` and holds the 400 to name it, and each answer's status, media
+type and JSON to what the document says of them. The media type came last: a
+replica's stream was `application/octet-stream` in the document and
+`application/x-fennec-replication` on the wire, so a client that takes a body
+by its type refused it, and the 202 with no body that `/_mcp` answers a
+notification stood in no document. Version 5 says both. The bodies a router and
+a node send each other (`Promote`, `Follow`, `LeaseGrant`, `Reclaim`) are open
+on purpose, and say so: a router is upgraded before its nodes, and what a
 newer one adds an older one passes over. So is every answer, each of its
-objects saying so ([OpenAPI](#openapi)): a client reads
+objects but the map `facets` saying so ([OpenAPI](#openapi)): a client reads
 past a member it does not know. Seven of a node's
 26 bodies were a bare `{"type": "object"}` before, and a hook's event `{}`,
 in which a field made required or removed showed nothing. A body taking any field -- a

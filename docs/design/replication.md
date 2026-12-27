@@ -446,6 +446,39 @@ after each -- in fennec-server's.
   least, the count of header lines is held by the bytes, as a request's
   is; a line runs a buffer's fill past the bound at the most before it
   is refused.
+- *The body is read out of the chunks a proxy put it into* (`past_head`,
+  `http::answer::Body`). A stream's answer has no length and ends with
+  its connection, and what speaks HTTP/1.1 between the two -- a
+  platform's front, a service mesh, Caddy, nginx -- puts such a body
+  into chunks. The head's `X-Accel-Buffering: no` was there for such a
+  proxy and its `Transfer-Encoding` was not read, so the first chunk's
+  size was taken for a message -- `a message of a kind none is sent of
+  (55)` in 1.0.0-rc.1, `a message longer than any database` in 0.2.0 --
+  the replica asking again for good, an archive never begun, and `fennec
+  backup https://db.example.com`, as the cloud page has it, refused. The
+  framing is held as a bucket's answer's is (`http::answer`, one reader
+  for both), the last chunk is the stream's end, a refusal's words are
+  read out of it too, and any other coding is refused by its name. What
+  a proxy may write beside its chunks, extensions, is held to 16 KiB
+  past the data it stands beside, not to 16 KiB of a stream's life,
+  which 4 096 events spent; and a read that a signal ended is asked
+  again where it stood, a stopped process going on in the middle of a
+  size line having read the rest of it for the whole. A replica, a
+  node's archiver, `fennec archive`, `fennec backup` and the digest a
+  replica asks for all begin there, and the server's own pipe, which has
+  none. The digest's head asks nginx to let it by as the streams' heads
+  do (`X-Accel-Buffering: no`): held to the walk's end, it named a
+  change the copy had passed, and eleven comparisons of fourteen were
+  passed over under writes. A stream that comes as it is pays a test of
+  an `Option` a read, nothing that could be counted a write (6 001
+  instructions before, 5 988 after; 6 014 in chunks). Tried through a
+  real nginx, on its defaults too, and a real Caddy. Held by
+  `a_replica_follows_through_a_proxy_that_answers_in_chunks`,
+  fennec-archive's
+  `a_node_behind_a_proxy_that_answers_in_chunks_is_archived_and_backed_up`,
+  `a_stream_in_chunks_reads_as_it_comes`,
+  `a_read_a_signal_ended_loses_nothing_of_the_framing`,
+  `a_coding_no_reader_takes_off_is_named` and the fuzzer's `stream`.
 - *A panic anywhere in a session is that session's failure*
   (`Follower::session_caught`), caught in words, logged as a broken
   stream is (`replication: a panic in the session: ...; connecting

@@ -322,10 +322,20 @@ these, one rule each in every language it touches.
   reads as that midnight UTC and a text or a json field keeps as the day.
   NumPy lists a `datetime64` of nanoseconds as integers, which a timestamp
   reads as milliseconds: it is asked in milliseconds first, the builder's
-  too. What neither takes, a `Decimal` or a `UUID`, is `json`'s own error,
-  which names its type. One encoder is kept (`_json`), since `json.dumps`
-  given a `default` makes one a call: a statement of five values costs 7.9%
-  fewer instructions to write than by `json.dumps`, one of 20 documents 2.9%.
+  too.
+- **What a program taught `json` it goes on writing.** `query` and `batch`
+  wrote with `json.dumps`, so a program that gave `json.JSONEncoder.default` a
+  function of its own, as the recipe for a `UUID` and a `Decimal` has it, sent
+  those; an encoder with a `default` of ours hid it, and each was refused.
+  `_plain` asks it (`_JSON.default`), and asks it first for a `datetime`,
+  whose rows in a text or a json field are found by the text it wrote them as;
+  the builder's insert never asked it. What no one writes is `json`'s own
+  error, which names the type, with the parameter's place before it and what
+  to hand over after (`$2: Object of type Decimal is not JSON serializable:
+  hand over what it has, ...`), the place looked for once it was refused. One
+  encoder is kept (`_encode`), since `json.dumps` given a `default` makes one a
+  call: a statement of five values costs 8.6% fewer instructions to write
+  than by `json.dumps`, one of 20 documents 2.3%.
 - **A token is read without the white space around it.** One read whole from a
   file ends in a line break, and each client had its own word for it. Python's
   `http.client`, Node's `fetch`, the JVM's `HttpURLConnection` and Dart's
@@ -356,7 +366,7 @@ these, one rule each in every language it touches.
 ### What a later server says
 
 A 1.x server adds members to its answers and values to its strings, and the
-SDK that meets them is 1.0's, in an app nobody builds again (#PR). Each was
+SDK that meets them is 1.0's, in an app nobody builds again (#1024). Each was
 run against a server that says more, and these read it as something else.
 
 - **An object whose `rows` is a list is an answer, whatever stands beside.**
@@ -366,8 +376,11 @@ run against a server that says more, and these read it as something else.
   object was one row in Go and .NET, `RowsAs[T]` and `RowsAsync<T>()` answering
   one of defaults with no error, and a dict where `rows()` is a list in Python;
   JavaScript's `run` read `affected` before the rows, a write's count for an
-  answer holding both. No answer holds a list under `rows` that is not its
-  rows; an object holding none is the one row it was.
+  answer holding both. Grafana's data source, installed apart from the server
+  as an SDK is, took `rows` and `facets` with nothing beside them, and a panel
+  over anything more said "the statement answered no rows". No answer holds a
+  list under `rows` that is not its rows; an object holding none is the one row
+  it was.
 - **A schema's 409 is its plan where it names a difference.**
   `/_schema/apply` answers 409 with the plan it refused, or with a refusal as
   any other's where the rows refuse what the schema asks:
@@ -397,7 +410,19 @@ run against a server that says more, and these read it as something else.
   run's `outcome`, a quota and a refusal's `kind` are handed on as they came,
   one an SDK does not know too, and each doc comment says that later releases
   may add to it, as `code`'s did alone: a C# `switch` written from the three an
-  event's named threw at a fourth.
+  event's named threw at a fourth. So is the `outcome` an error names, which
+  JavaScript's and Python's have as a member: both passed over any word but
+  `unknown`, and with it the `seq` that says where the write left the database.
+  Go and .NET tell that one word by the error's code, `outcome_unknown`; over
+  another it is the status's, `http_500`. Two words do not arrive. JavaScript's
+  `subscribe` passes over an event it does not know, since it hands a caller a
+  seed or a change, and an `else` written for the two would take a third for
+  the second. And on the JVM a 401's code may be missing: `HttpURLConnection`
+  keeps no body of a 401 whose request went with its length fixed, as
+  `FennecRemote` sends what must not run twice, a text with no idempotency key.
+  The status is 401 there and `errorCode` null. Rejected: asking once more for
+  the body. The server refuses that as well, and makes each refusal in a row
+  wait longer, so that five expired calls took 26 s where they take 3.
 - **An aggregate a release does not know is read with `rows()`.** A builder
   knows one by the engine's ten names and takes any other call for a value of
   each row, so `first()` over a later server's, written through `expr()`, asks
@@ -438,31 +463,59 @@ runs over.
   items, on a subclass of the tuple, as `os.stat_result` holds what came after
   its ten: all five go on, and pickling and copying keep it. `test_growth.py`
   holds the fields. An option is a keyword with a default.
-- **Kotlin: 1.0's signature stays beside the new one, hidden.** A function
-  with defaults, a data class's constructor and its `copy` are each one method
-  holding every parameter, so a library compiled over 1.0 finds none of them
-  once an option is added: `NoSuchMethodError` for `Shape(..)`, `near(.., ef =
-  64)`, `connect`, `toUpdate`, `SyncStatus(..)` and its `copy`, though its
-  source compiles again. With 1.0's form kept beside as `@Deprecated(level =
-  DeprecationLevel.HIDDEN)`, which the compiler no longer offers and a compiled
-  caller still finds, all of it held. `@JvmOverloads` moves to the hidden one:
-  on both, they declare the same shorter methods and clash. No option follows a
-  last lambda, `Fennec.sync`'s `tokenProvider`: `{ refusal -> .. }` after the
-  parentheses goes to the last parameter, an `argument type mismatch` where
-  that is an option, and it holds where the option stands before it.
-- **Swift and Dart: an option anywhere, with a default.** Both are built from
-  source with the app, which names an option by its label. Dart's classes are
-  interfaces too: a test's stand-in that `implements Replica` and writes out
-  every member stops compiling at the release that adds one, where one that
-  `extends Fake`, or a mocking package's `Mock`, goes on, as the README says.
-  And what the package's libraries share is no member of a class: `Fennec`'s
+- **Kotlin: 1.0's declaration as it stands, the grown one beside it.** A
+  function with defaults, a data class's constructor and its `copy` are each
+  one method holding every parameter, so a library compiled over 1.0 finds none
+  of them once an option is added in place: `NoSuchMethodError` for `Shape(..)`,
+  `near(.., ef = 64)`, `connect`, `toUpdate`, `SyncStatus(..)` and its `copy`,
+  though its source compiles again. So what 1.0 declared stays to the letter,
+  its defaults and its `@JvmOverloads` with it, and the form beside it takes the
+  option without a default: a call that leaves the option out has 1.0's to go
+  to and one that gives it the other, neither ambiguous. Grown again, the
+  newest option alone has no default. A data class grows so in its primary
+  constructor, 1.0's a second one. Its `copy` alone is kept as
+  `@Deprecated(level = DeprecationLevel.HIDDEN)`, which the compiler no longer
+  offers and a compiled caller still finds: the compiler writes the new `copy`
+  itself, defaults and all, and a call would fit both. An option stands before
+  a last lambda, `Fennec.sync`'s `tokenProvider`: `{ refusal -> .. }` after the
+  parentheses goes to the last parameter, and an option behind it cannot be
+  given in the same call. Rejected: 1.0's functions and constructors hidden too,
+  `@JvmOverloads` moved to them. Every compiled caller went on, and every Kotlin
+  source; but the package is Java's as well, and `javac` sees neither a hidden
+  function nor the shorter ones written of it: of a Java app's seven calls to
+  `near`, `Shape` and `Computed.bucket`, none compiled again. With 1.0's left to
+  stand all seven do (the SDK's own sources, Kotlin 2.0.21, JDK 17), Java giving
+  the option by writing the new form out. What stops compiling is Java source
+  that calls a grown class's `copy`, which Java always writes in full: it gives
+  the new member too.
+- **Swift: an overload beside, the option without a default.** An app is built
+  from source and names an option by its label, so its calls go on over an
+  option added in place. The method is another one, though: `run(_:params:)`
+  given a `timeout: Double? = nil` no longer met the protocol an app writes to
+  hand its tests a stand-in (`extension Fennec: Notes {}`), and was not there to
+  pass on as `db.run(_:params:)`. With 1.0's left and the one that takes the
+  option beside it, the calls, the protocol and the method passed on all compile
+  (the SDK's own sources, Swift 6.2.4). An initializer is a method here.
+- **Dart: a new method, or an option the changelog names.** There are no
+  overloads. An option leaves every call as it was, and a method passed on. But
+  a class is an interface too, and a test's stand-in that writes the method out
+  stops compiling without the option (`invalid_override`), whether it `extends
+  Fake` or not. A new method, as any member, reaches only a stand-in that writes
+  out every one, `implements Replica` alone; one that `extends Fake`, or a
+  mocking package's `Mock`, goes on. So a method a stand-in is likely to write
+  out, `Replica.ready`, grows by one beside it where that reads well, and else
+  the package's changelog says which took an option. The README says both. And
+  what the package's libraries share is no member of a class: `Fennec`'s
   `lives`, `writing` and `runQuiet` were public since `live.dart` is a library
   of its own, and 1.x would have kept them. They are an extension
   `lib/fennecdb.dart` leaves out (`Inside`), and a test holds them off the
   class.
 - **Go: a field on a struct, a function for an option.** A caller's literal
   names its fields, and a step takes its options as values, so both are
-  additions as they stand.
+  additions, the first where a struct that can be compared stays so. A field
+  that is a slice, a map or a function ends that: `a == b` and `map[HeldSlot]bool`
+  stop compiling, so `FacetCount`, `LastRun` or `HeldSlot` gains a pointer to
+  one, never the thing itself. `growth_test.go` holds the eleven that compare.
 
 ## Audit of the published packages' dependencies
 
@@ -3568,7 +3621,13 @@ On 22 December main's was 14 132 389 bytes and 26 350 453. The bound on what a
 statement makes over its rows (#996) and a row charged by its weight (#997)
 grew each library by about 100 KB, two thirds of it the second's
 ([quotas.md](quotas.md#a-rows-weight)): 14 694 916 and 27 362 345, and the
-ceilings are 14.9 MB and 27.7 MB, that and about 1% room.
+ceilings rose to 14.9 MB and 27.7 MB, that and about 1% room.
+
+What 1.0 refuses of a statement, a parameter and an option (#1019, #1021,
+#1023) grew each library by some 3.5%: 15 232 557 and 28 342 413 on
+26 December. The job that measures it needs a Mac runner and is not among the
+required ones, so the archive stood past its ceilings through three pull
+requests. They are 15.4 MB and 28.7 MB now.
 
 macOS takes a dylib, the owner's choice over a framework: a framework
 without versions is iOS's layout, which code signing on macOS refuses.

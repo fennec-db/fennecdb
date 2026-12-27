@@ -3200,18 +3200,7 @@ pub fn status_of(e: &Error) -> u16 {
 pub fn words(e: &Error) -> std::borrow::Cow<'_, str> {
     match e {
         Error::NotFound(m) | Error::Exists(m) if !is_sentence(m) => e.to_string().into(),
-        Error::NotFound(m)
-        | Error::Exists(m)
-        | Error::Duplicate(m)
-        | Error::Type(m)
-        | Error::Query(m)
-        | Error::Corrupt(m)
-        | Error::Io(m)
-        | Error::Plugin(m)
-        | Error::ReadOnly(m)
-        | Error::Denied(m)
-        | Error::Unmet(m)
-        | Error::Quota(m) => m.as_str().into(),
+        _ => e.message().into(),
     }
 }
 

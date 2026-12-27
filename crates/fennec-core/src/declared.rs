@@ -87,13 +87,17 @@ pub const SYNC_HISTORY: &str = "_sync_history";
 /// Whose a synced replica is: the account of the first token it held, a
 /// start or a token of another refused (`fennec_abi::sync::account`).
 pub const SYNC_ACCOUNT: &str = "_sync_account";
+/// What each shape's collection was made of, and whether the server's schema
+/// was looked at since its last seed, which says nothing of one
+/// (`fennec_abi::sync`).
+pub const SYNC_SCHEMA: &str = "_sync_schema";
 
 /// The collections the database's own code makes, writes and reads, named
 /// once here for every crate that keeps one. Every name starting with `_`
 /// is the database's ([`own`]), these and any added later, so a surface
 /// holding them out asks [`own`] and never this list: it is what the tests
 /// walk and the docs name, and a new one goes here beside its constant.
-pub const OWN: [&str; 11] = [
+pub const OWN: [&str; 12] = [
     MIGRATIONS,
     IDEMPOTENCY,
     CONSUMERS,
@@ -105,6 +109,7 @@ pub const OWN: [&str; 11] = [
     SYNC_SEED,
     SYNC_HISTORY,
     SYNC_ACCOUNT,
+    SYNC_SCHEMA,
 ];
 
 /// A description read: the collections declared, and the migrations.
@@ -129,7 +134,7 @@ pub struct Declared {
     /// (`fennec_ql::bound_into`), each held to the collection it is listed
     /// beside and to the events listed: the text's are the binding's, and
     /// a description claiming others is refused.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     pub bound: Vec<(String, String, Option<String>, String)>,
     /// The scheduled statements a description's JSON lists after its
     /// collections (`"schedules"`, as `GET /_schema` writes them to the
@@ -139,7 +144,7 @@ pub struct Declared {
     /// schedule listed as the text writes it. What `GET /_schema` says of
     /// its runs beside them -- `next`, `last`, `held` -- is the server's
     /// to tell, and no plan reads it.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     pub scheduled: Vec<(String, Option<String>, String)>,
     /// The webhook consumers a description's JSON lists after its
     /// collections (`"hooks"`, as `GET /_schema` writes them to the
@@ -147,14 +152,14 @@ pub struct Declared {
     /// where it is, and its text, read back as the scheduled ones are and
     /// held to the hook its text takes. Whether the server holds a secret
     /// for it (`armed`) is the server's to tell, and no plan reads it.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     pub hooked: Vec<(String, Option<String>, String)>,
     /// The bound, scheduled and hooked statements a description's JSON lists
     /// `broken`, as `GET /_schema` lists one whose dependency the schema
     /// lost: read back as their definitions held to no dependency
     /// (`fennec_ql::bound_into`), so the server's own description plans
     /// nothing for them, and the plan compares them as it does any other.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     pub broken: Vec<String>,
 }
 
@@ -229,9 +234,9 @@ pub fn parse(src: &str) -> Result<Declared> {
     // A server's `schedules` and `hooks` natively; the browser module,
     // which runs none and reads a description as `fennecql`, takes no such
     // member.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
     let members: &[&str] = &["format", "collections", "fennecql", "migrations"];
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     let members: &[&str] = &[
         "format",
         "collections",
@@ -259,7 +264,7 @@ pub fn parse(src: &str) -> Result<Declared> {
     };
     // The browser module reads a schema as FennecQL alone: it carries the
     // parser already, where reading the collections' JSON was 8 KB of it.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
     let collections = match member(top, "collections") {
         Some(_) => {
             return Err(bad(
@@ -269,20 +274,20 @@ pub fn parse(src: &str) -> Result<Declared> {
         }
         None => Vec::new(),
     };
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     let mut broken = Vec::new();
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     let (collections, bound) = collections(
         list(member(top, "collections"), "collections")?,
         &mut broken,
     )?;
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     let scheduled = listed(
         list(member(top, "schedules"), "schedules")?,
         &SCHEDULED,
         &mut broken,
     )?;
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     let hooked = listed(list(member(top, "hooks"), "hooks")?, &HOOKED, &mut broken)?;
     let mut migrations = Vec::new();
     for m in list(member(top, "migrations"), "migrations")? {
@@ -310,13 +315,13 @@ pub fn parse(src: &str) -> Result<Declared> {
         collections,
         text,
         migrations,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         bound,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         scheduled,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         hooked,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         broken,
     })
 }
@@ -324,13 +329,13 @@ pub fn parse(src: &str) -> Result<Declared> {
 /// What a scheduled statement is listed with: its name, its schedule, its
 /// text, `broken`, and what the server tells of its runs (`next`, `last`,
 /// `held`), which no plan reads.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 const SCHEDULED: [&str; 7] = ["name", "schedule", "text", "broken", "next", "last", "held"];
 
 /// What a webhook consumer is listed with: its name, its hook, its text,
 /// `broken`, and whether the server holds a secret for it (`armed`), which
 /// no plan reads.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 const HOOKED: [&str; 5] = ["name", "hook", "text", "broken", "armed"];
 
 /// A description's scheduled statements ([`Declared::scheduled`]) or its
@@ -338,7 +343,7 @@ const HOOKED: [&str; 5] = ["name", "hook", "text", "broken", "armed"];
 /// its name, then what it is listed with (`schedule`, `hook`), then its
 /// text: each a name, what it is listed with where it is, and its text.
 /// One reader for both lists: a copy each was the plan's size twice.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn listed(
     all: &[Value],
     members: &[&str],
@@ -377,12 +382,12 @@ fn listed(
 
 /// A description's bound statements, read from its collections
 /// ([`Declared::bound`]).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 type Bound = Vec<(String, String, Option<String>, String)>;
 
 /// A bound, scheduled or hooked statement listed `broken`, with why, noted in
 /// `broken` ([`Declared::broken`]).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn listed_broken(o: &[(String, Value)], n: &str, broken: &mut Vec<String>) -> Result<()> {
     match member(o, "broken") {
         None => {}
@@ -392,7 +397,7 @@ fn listed_broken(o: &[(String, Value)], n: &str, broken: &mut Vec<String>) -> Re
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn collections(all: &[Value], broken: &mut Vec<String>) -> Result<(Vec<Schema>, Bound)> {
     let mut out: Vec<Schema> = Vec::new();
     let mut bound = Vec::new();

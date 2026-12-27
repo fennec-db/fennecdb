@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "fennecdb: fennec-server",
-  "version": "4",
+  "version": "5",
   "description": "fennec-server's REST API over one database file. A request takes `Authorization: Bearer` with the server's token (--http-token) or a scoped JSON Web Token (--jwt-secret, --jwt-keys), held to the --policy rules; a server started with neither takes requests with no token. Every answer carries X-Request-Id; a refusal is {\"error\": \"...\"} under a status that says what to do about it, and a 429 or a 503 says when to come back in Retry-After and its body's retry_after: a scoped token's caller past --request-rate is answered 429 on every route, before anything of the request runs. A request whose body reads into more than 4194304 values -- each value of its JSON, each token and expression of its statements one -- is refused 413 naming the bound, nothing of it run. A route marked x-fennec-flag is served under those flags. A GET answering HEAD lists a head operation beside it, and every path answers a CORS preflight under --http-cors.",
   "license": {
    "name": "Apache-2.0",
@@ -2058,10 +2058,10 @@
        }
       },
       "content": {
-       "application/octet-stream": {
+       "application/x-fennec-replication": {
         "schema": {
          "type": "string",
-         "contentMediaType": "application/octet-stream"
+         "contentMediaType": "application/x-fennec-replication"
         }
        }
       }
@@ -2454,6 +2454,9 @@
         }
        }
       }
+     },
+     "202": {
+      "$ref": "#/components/responses/Taken"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -3689,7 +3692,7 @@
    },
    "Facets": {
     "type": "object",
-    "description": "Each facet's values and how many of the rows found hold each.",
+    "description": "By the field it counts, each facet's values and how many of the rows found hold each. A map of such lists and nothing else: a facet of another shape, a later server's, comes beside facets.",
     "additionalProperties": {
      "type": "array",
      "items": {
@@ -4501,6 +4504,14 @@
         }
        ]
       }
+     }
+    }
+   },
+   "Taken": {
+    "description": "A message that asks for no answer, a notification: taken, and answered with no body.",
+    "headers": {
+     "X-Request-Id": {
+      "$ref": "#/components/headers/RequestId"
      }
     }
    },

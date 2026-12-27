@@ -7,6 +7,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { inspect } from 'node:util';
@@ -235,6 +237,37 @@ test('a server without streams is told to onError once, and not asked again', as
     await until(() => errors.length > 2);
     stop();
   }
+});
+
+// Between two tries each loop waited its whole wait out, stopped or not: a
+// program that was done with its live query ran on for up to 15 s more, or as
+// long as the server's `Retry-After` or its own `poll` said. Here an hour.
+test('a program ends once its live queries are stopped, whatever they were waiting for', async () => {
+  const program = `
+    const { connect } = await import(${JSON.stringify(new URL('./client.js', import.meta.url).href)});
+    const fetch = async (url, init) =>
+      init?.method === 'POST' ? new Response('[]') : new Response('{"error":"busy"}', { status: 503, headers: { 'retry-after': '3600' } });
+    const db = connect('http://db.test', { fetch, retry: false });
+    for (const start of [
+      (told) => db.live('get docs', () => {}, { collections: ['docs'], onError: told }),
+      (told) => db.subscribe('docs', {}, () => {}, { onError: told }),
+      (told) => db.live('get docs', told, { poll: 3600000 }),
+    ]) {
+      let stop;
+      await new Promise((told) => (stop = start(told)));
+      // The loop goes on to its wait before a timer fires.
+      await new Promise((r) => setTimeout(r));
+      stop();
+    }
+    console.log('stopped');`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', program], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let said = '';
+  child.stdout.on('data', (d) => (said += d));
+  const late = setTimeout(() => child.kill('SIGKILL'), 30000);
+  const [code, signal] = await once(child, 'close');
+  clearTimeout(late);
+  assert.equal(said, 'stopped\n');
+  assert.deepEqual([code, signal], [0, null], 'it ran on once all three were stopped');
 });
 
 // A shape's subscription through the client: Trellis and its tests each
@@ -545,34 +578,28 @@ test('a whole number from 2^53 to 2^63 goes out as every digit of it, anything e
 });
 
 // `JSON.stringify` throws at a BigInt, "Do not know how to serialize a
-// BigInt", wherever it stood. Where the app gave the type a `toJSON`, as the
-// snippet everyone copies does, it went out as a text, which no int field
-// takes.
-test('a BigInt goes out as its digits, and one past 64 bits is refused before anything is sent', async (t) => {
+// BigInt", wherever it stood.
+test('a BigInt goes out as its digits, and one past 64 bits is refused before anything is sent', async () => {
   const { from, inc, raw, param, call } = await import('./builder.js');
   const { db, sent } = noted();
   const big = 2n ** 53n + 1n;
-  const params = (body) => /"params":(.*)\}$/.exec(body)[1];
-  const all = async () => {
-    const t0 = db.from('t');
-    const min = -(2n ** 63n);
-    for (const [name, run, want] of [
-      ['a text', () => db.run('put t {a: $1, b: $2, c: $3}', [5n, big, min]), '[5,9007199254740993,-9223372036854775808]'],
-      ['a document', () => db.run('put t $1', [[{ a: -5n, j: { deep: [big, 0.1, 'x', null] } }]]), '[[{"a":-5,"j":{"deep":[9007199254740993,0.1,"x",null]}}]]'],
-      // A number beside it is written as it always is.
-      ['a number beside', () => db.run('put t {a: $1}', [[big, 2 ** 60]]), '[[9007199254740993,1152921504606846976]]'],
-      ['a typed array', () => db.run('put t {a: $1}', [new BigInt64Array([1n, big])]), '[[1,9007199254740993]]'],
-      ['an insert', () => t0.insert({ a: 5n, b: big, c: new BigInt64Array([big]) }), '[5,9007199254740993,[9007199254740993]]'],
-      ['an update', () => t0.where('a', 'in', [1n, big]).update({ b: inc(big), a: inc(1n) }), '[9007199254740993,1,1,9007199254740993]'],
-      ['a condition', () => t0.where({ a: { gte: big } }).where(raw('b > ?', 7n)).where('c', param(big)).delete(), '[9007199254740993,7,9007199254740993]'],
-      ['a call', () => db.call('f', { a: 5n, b: big }), '[{"a":5,"b":9007199254740993}]'],
-      ['a batch', () => db.batch([['put t {a: $1}', [big]]]), '[9007199254740993]'],
-    ]) {
-      await run();
-      assert.equal(params(sent.pop().body), want, name);
-    }
-  };
-  await all();
+  const t0 = db.from('t');
+  const min = -(2n ** 63n);
+  for (const [name, run, want] of [
+    ['a text', () => db.run('put t {a: $1, b: $2, c: $3}', [5n, big, min]), '[5,9007199254740993,-9223372036854775808]'],
+    ['a document', () => db.run('put t $1', [[{ a: -5n, j: { deep: [big, 0.1, 'x', null] } }]]), '[[{"a":-5,"j":{"deep":[9007199254740993,0.1,"x",null]}}]]'],
+    // A number beside it is written as it always is.
+    ['a number beside', () => db.run('put t {a: $1}', [[big, 2 ** 60]]), '[[9007199254740993,1152921504606846976]]'],
+    ['a typed array', () => db.run('put t {a: $1}', [new BigInt64Array([1n, big])]), '[[1,9007199254740993]]'],
+    ['an insert', () => t0.insert({ a: 5n, b: big, c: new BigInt64Array([big]) }), '[5,9007199254740993,[9007199254740993]]'],
+    ['an update', () => t0.where('a', 'in', [1n, big]).update({ b: inc(big), a: inc(1n) }), '[9007199254740993,1,1,9007199254740993]'],
+    ['a condition', () => t0.where({ a: { gte: big } }).where(raw('b > ?', 7n)).where('c', param(big)).delete(), '[9007199254740993,7,9007199254740993]'],
+    ['a call', () => db.call('f', { a: 5n, b: big }), '[{"a":5,"b":9007199254740993}]'],
+    ['a batch', () => db.batch([['put t {a: $1}', [big]]]), '[9007199254740993]'],
+  ]) {
+    await run();
+    assert.equal(sentParams(sent.pop()), want, name);
+  }
   // Numbers where one holds it, so what a caller does with a statement's
   // parameters goes on.
   assert.deepEqual(from('t').where('a', 5n).toFennecQL()[1], [5]);
@@ -587,14 +614,45 @@ test('a BigInt goes out as its digits, and one past 64 bits is refused before an
   assert.throws(() => db.from('t').where('a', past).toFennecQL(), words('a', past));
   assert.throws(() => inc('5'), { message: 'inc() takes a number: "5"' });
   assert.equal(sent.length, 0);
-
-  // The app's own way of writing one.
-  t.after(() => delete BigInt.prototype.toJSON);
-  BigInt.prototype.toJSON = function () {
-    return this.toString();
-  };
-  await all();
 });
+
+// Up to 1.0's first candidate the one way to send a BigInt was to give the
+// type a `toJSON`, as MDN shows, so an app whose ids pass 2^53 holds what that
+// wrote: digits for it, no filter found a row of theirs, and no text field
+// took another.
+test('a BigInt goes out as the app has the type write itself', async (t) => {
+  const { inc } = await import('./builder.js');
+  const { db, sent } = noted();
+  const big = 2n ** 53n + 1n;
+  const past = 2n ** 64n;
+  t.after(() => delete BigInt.prototype.toJSON);
+  const all = async (toJSON, [five, odd, far]) => {
+    BigInt.prototype.toJSON = toJSON;
+    const t0 = db.from('t');
+    for (const [name, run, want] of [
+      ['a text', () => db.run('put t {a: $1, b: $2}', [5n, past]), `[${five},${far}]`],
+      // A number beside one goes as every digit of its int, as it always does.
+      ['a document', () => db.run('put t $1', [[{ a: 5n, j: { deep: [big, 2 ** 60] } }]]), `[[{"a":${five},"j":{"deep":[${odd},1152921504606846976]}}]]`],
+      ['a typed array', () => db.run('put t {a: $1}', [new BigInt64Array([5n, big])]), `[[${five},${odd}]]`],
+      ['an insert', () => t0.insert({ a: 5n, c: new BigInt64Array([big]) }), `[${five},[${odd}]]`],
+      ['an update', () => t0.where('a', 'in', [5n, big]).update({ b: past }), `[${far},${five},${odd}]`],
+      ['a batch', () => db.batch([['put t {a: $1}', [big]]]), `[${odd}]`],
+      // What `inc` adds is a number, whatever writes it.
+      ['an inc', () => t0.where('a', 5n).update({ b: inc(1) }), `[1,${five}]`],
+    ]) {
+      await run();
+      assert.equal(sentParams(sent.pop()), want, name);
+    }
+  };
+  await all(function () { return this.toString(); }, ['"5"', '"9007199254740993"', '"18446744073709551616"']);
+  // MDN's own, read back by a reviver.
+  await all(function () { return { $bigint: this.toString() }; }, ['{"$bigint":"5"}', '{"$bigint":"9007199254740993"}', '{"$bigint":"18446744073709551616"}']);
+  // By a number: rounded where none holds it, the app's own choice.
+  await all(function () { return Number(this); }, ['5', '9007199254740992', '18446744073709552000']);
+});
+
+/** The parameters of a request `noted` kept, as their JSON was written. */
+const sentParams = ({ body }) => /"params":(.*)\}$/.exec(body)[1];
 
 /** A client whose requests are noted and answered as a write's are. */
 function noted(opts = {}) {
@@ -947,6 +1005,21 @@ test('an answer is its rows, whatever a later server says beside them', async ()
   }
   const count = planned(answer(200, { affected: 3, ms: 3 }));
   assert.equal((await client.connect('http://db.test', { fetch: count.fetch }).run('put t {n: 1}')).count, 3);
+});
+
+// A call whose body writes may end in a read that counts facets. Its answer is
+// an object where a list of rows is one alone, and was handed on as it came:
+// the change its head named was lost, and with it that it was a replay.
+test('rows beside their facets say the change they came with, as rows alone do', async () => {
+  const rows = [{ brand: 'acme' }];
+  const facets = { brand: [{ value: 'acme', count: 1 }] };
+  const at = { seq: 7, history: '1-00000000000000ab', replayed: true };
+  const head = { 'fennec-seq': '7', 'fennec-history': at.history, 'idempotent-replayed': 'true' };
+  const server = planned(answer(200, rows, head), answer(200, { rows, facets }, head), answer(200, { rows, facets }));
+  const db = client.connect('http://db.test', { fetch: server.fetch });
+  assert.deepEqual(await db.call('restock', {}, { idempotencyKey: 'k' }), { rows, ...at });
+  assert.deepEqual(await db.call('restock', {}, { idempotencyKey: 'k' }), { rows, facets, ...at });
+  assert.deepEqual(await db.run('get products facet brand'), { rows, facets }, 'a read names no change');
 });
 
 // An apply over rows the code's schema cannot hold answers 409 in a

@@ -460,6 +460,13 @@ jobs:
       # the test job finds the panic's text in the built module).
       - run: cargo clippy -p fennec-wasm -p fennec-abi -p fennec-core -p fennec-ql --target wasm32-unknown-unknown -- -D warnings -D clippy::string_slice
 
+      # A Durable Object's module (`make wasm-object`): named statements on
+      # wasm32, which no other build compiles, and `object.rs`; natively its
+      # tests too.
+      - run: |
+          cargo clippy -p fennec-wasm --features object --target wasm32-unknown-unknown -- -D warnings -D clippy::string_slice
+          cargo clippy -p fennec-wasm --features object --all-targets -- -D warnings
+
       # A module made without some of its features (`make wasm FEATURES=...`)
       # compiles what the full one does not: the stand-ins in off.rs, the
       # folds of no value, and the engine with its paths through them dead.
@@ -2443,11 +2450,17 @@ jobs:
         run: make types-check
 
       # A database kept in a Durable Object's storage, against a stand-in
-      # holding to its limits, and storage that fails part way; then the
-      # example Worker under `wrangler dev`, workerd running it, stopped and
-      # started again over the same storage.
+      # holding to its limits, and storage that fails part way; what the
+      # object's own module answers, held to a fennec-server request by
+      # request; then the example Worker under `wrangler dev`, workerd running
+      # it, stopped and started again over the same storage. The module is
+      # built here, and held to what the page's is: neither piece of the
+      # standard library, no custom section.
       - name: Durable Object storage
-        run: make cloudflare-test
+        run: |
+          make cloudflare-test
+          python3 tools/module_bytes.py integrations/cloudflare/fennec.wasm
+          python3 tools/strip_check.py integrations/cloudflare/fennec.wasm
 
       # What PyPI, npm and NuGet would take, built as they build it,
       # installed and used. A published release publishes them

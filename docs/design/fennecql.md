@@ -122,8 +122,16 @@ given and stays, `{j: {}, j.at: now()}` being the one way a key of a new
 object takes an expression: an object in a text holds constants alone. The
 first 16 are compared one by one, and past those a set is asked for all
 (`fields_once`), as a text of 100 000 fields would compare 5 000 million
-pairs; the browser module compares them however many they are, 10 000 in a
-third of a second, the set being 4.1 KB of it, 1.4 KB by brotli. An object's
+pairs; the page's module compares them however many they are, 10 000 in a
+third of a second, the set being 4.1 KB of it, 1.4 KB by brotli, and a
+[Durable Object's](js-client.md#an-objects-own-module) asks the set, any
+caller's text being read before it is judged. A path is in the set by each
+field it leads into, hashed from its start, the first 64: a path of more keys
+(`MAX_PATH_KEYS`) is refused wherever it is written, and one of 50 000 beside
+twenty fields, 100 KB, took 5 s. A call's arguments, `call f {a: 1}` or
+`CALL f(a => 1)`, are looked for among those before them, past 32 by their
+hashes (`maps::Places`): compared each with every other, 130 982 of them, a
+megabyte, took a server 61 s before the call was judged. An object's
 members are left to `Value::object`, which refused a key
 given twice from the start: a `.` in a member's name is no path. Its two
 other writers are an insert's columns, `insert into t (a, a)`, and SQL's
@@ -1068,7 +1076,8 @@ the rows, and the same compare asks it before one is read.
 
 The count is the whole text's, asked before any of it runs, where a text is
 handed a list of its own: `/query`'s body and what MCP's `query` and `write`
-make of theirs (`api::alone`), a page's and an app's `run` as its text is
+make of theirs (`api::alone`), a Durable Object's request (`Asked::alone`,
+fennec-wasm's `object.rs`), a page's and an app's `run` as its text is
 read (`fennec_abi::prepare`) -- before the native library runs a lone
 `compact` or `create index` beside the database, which was asked nothing --
 and MCP's `search` of its filter. A query string's `where` and the shell have

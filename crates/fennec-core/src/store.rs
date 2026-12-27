@@ -692,6 +692,78 @@ fn map_bytes<V>(capacity: usize) -> usize {
     buckets * (std::mem::size_of::<(DocId, V)>() + 1) + 16
 }
 
+/// What a load takes to make a graph's `map` of nodes again, beside the map
+/// itself: its own size, the smaller ones it doubles through left in pieces
+/// behind it. Less 16 bytes for each place no id is in: else a delete, which
+/// gives none of a map back, made room for no write in a memory full of vectors
+/// (`Database::lists_again`). The rows' own maps are counted whole
+/// ([`Store::listed`]).
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+fn map_again<V>(map: &ById<V>) -> usize {
+    let bytes = map_bytes::<V>(map.capacity());
+    let places = bytes / (std::mem::size_of::<(DocId, V)>() + 1) * 7 / 8;
+    bytes - places.saturating_sub(map.len()) * 16
+}
+
+/// Room in `map` for `n` ids more, and for a sixty-fourth of those it holds
+/// besides: hashbrown makes room before it looks, so a full map doubles at a
+/// write over an id it holds; and rows deleted and put back, a statement
+/// refused, take up to 0.7% of a map more places than they left free, its
+/// tombstones none. `false` where a Durable Object's memory has none
+/// (`engine/room.rs`), nothing grown.
+///
+/// `opens`: nor where an opening could not double it so, with everything stored
+/// beside it and the smaller maps it doubled through in pieces behind it, which
+/// come to its own size again (`Database::lists_again`). Asked here: granted
+/// and refused as the block landed, the map had doubled, and every write after
+/// it was refused too, whatever was deleted.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(never)]
+fn apart_holds<V>(map: &mut ById<V>, n: usize, opens: bool) -> bool {
+    let (len, room) = (map.len(), map.capacity());
+    let more = n + 1 + len / 64;
+    if n == 0 || room - len >= more {
+        return true;
+    }
+    let [now, then] = [room, (room + 1).max(len + more)].map(map_bytes::<V>);
+    // What the landing block asks past the engine's own ask (`TO_OPEN`).
+    let opened = !opens || crate::engine::spares(2 * then - now + (2 << 20));
+    opened && map.try_reserve(more).is_ok()
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+impl IdIndex {
+    /// Room in the maps beside the array for those of `ids`, each written in
+    /// turn, that it does not take ([`Self::insert`]), asked before the first
+    /// is written. Ids a writer gives far apart, a random number's or a
+    /// clock's, all go there, 25 bytes a bucket: doubled unasked, the map
+    /// stopped a module of 64 MiB at 458 000 rows.
+    fn room_for(&mut self, ids: impl Iterator<Item = DocId>) -> bool {
+        let (mut len, mut below, mut past) = (self.dense.len() as u64, 0, 0);
+        for id in ids {
+            let at = id.wrapping_sub(self.floor);
+            if at < len {
+                continue;
+            }
+            if id < self.floor {
+                below += 1;
+                continue;
+            }
+            // As `insert` takes it, but where ids of the map lie below it: it
+            // may go to them, or they to the array.
+            let near = at - len < MAX_DENSE_GAP && (at == len || in_proportion(at, self.count));
+            if near {
+                len = at + 1;
+            }
+            let waits = at >= DENSE_FREE && !self.sparse.is_empty() && self.sparse_floor <= id;
+            past += usize::from((!near || waits) && !self.sparse.contains_key(&id));
+        }
+        let under = self.under.as_mut();
+        apart_holds(&mut self.sparse, past, true)
+            && under.is_none_or(|u| apart_holds(&mut u.map, below, true))
+    }
+}
+
 impl IdIndex {
     /// Allocated bytes. Approximate for `HashMap`: hashbrown also keeps one
     /// control byte per bucket.
@@ -1065,25 +1137,51 @@ impl IdIndex {
     #[inline(never)]
     fn order(&self) -> &Order {
         let o = self.order.get_or_init(|| {
-            // In the browser module, room for the ids that come after:
+            // In a page's module, room for the ids that come after:
             // [`Self::ordered`] never grows the list there.
-            let more = match cfg!(target_arch = "wasm32") {
+            let more = match cfg!(all(target_arch = "wasm32", not(feature = "statements"))) {
                 true => self.sparse.len() / 16 + 16,
                 false => 0,
             };
+            let idle = AtomicUsize::new(0);
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            if let Some(ids) = self.in_pieces() {
+                return Box::new(Order { ids, idle });
+            }
             let mut ids = Vec::with_capacity(self.sparse.len() + more);
             ids.extend(self.sparse.keys().copied());
             ids.sort_unstable();
-            Box::new(Order {
-                ids: Bucket::of(ids),
-                idle: AtomicUsize::new(0),
-            })
+            let ids = Bucket::of(ids);
+            Box::new(Order { ids, idle })
         });
         // Asked before it is written: walks on every core read it.
         if o.idle.load(Relaxed) != 0 {
             o.idle.store(0, Relaxed);
         }
         o
+    }
+
+    /// The sparse ids in order, put into their runs one at a time, where a
+    /// Durable Object's memory has no room for a list of them all to sort: the
+    /// read that walks them was given the last of it for its own, and `get t
+    /// count` stopped a module full of 451 000 rows. Refused at what it asks
+    /// for next, the reserve given up here.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    #[inline(never)]
+    fn in_pieces(&self) -> Option<Bucket> {
+        let mut list: Vec<DocId> = Vec::new();
+        let held = list.try_reserve_exact(self.sparse.len()).is_ok();
+        // Looked at, or the compiler makes none.
+        std::hint::black_box(&list);
+        drop(list);
+        if held && !crate::engine::short() {
+            return None;
+        }
+        let mut ids = Bucket::default();
+        for &id in self.sparse.keys() {
+            ids.add(id);
+        }
+        Some(ids)
     }
 
     /// `id` put among the sparse ids in order, or taken out, where a walk
@@ -1096,12 +1194,12 @@ impl IdIndex {
         let last = added && o.ids.last().is_none_or(|l| l < id);
         let idle = o.idle.get_mut();
         *idle += !last as usize;
-        // The browser module's is one list, all of it after `id` moved: a
-        // few moves are its sort. And past its room, grown by doubling, the
+        // A page's module has one list, all of it after `id` moved: a few
+        // moves are its sort. And past its room, grown by doubling, the
         // module would trap where it has none.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
         let keep = *idle <= (o.ids.len() / 16).min(16) && !(added && o.ids.full());
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         let keep = *idle <= o.ids.len() / 16;
         match (keep, added) {
             (false, _) => drop(self.order.take()),
@@ -2090,6 +2188,23 @@ impl DocMap {
         to <= self.dense.capacity() || self.grow(to)
     }
 
+    /// Room for `n` ids more in each map that holds some, as the id index asks
+    /// it ([`IdIndex::room_for`]), whose ids these are. An opening makes no
+    /// text's.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn room_apart(&mut self, n: usize) -> bool {
+        let mut maps = std::iter::once(&mut self.sparse).chain(&mut self.under);
+        maps.all(|m| m.is_empty() || apart_holds(m, n, false))
+    }
+
+    /// What a load takes to make its maps again, of ids far apart
+    /// ([`map_again`]).
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn apart(&self) -> usize {
+        let maps = std::iter::once(&self.sparse).chain(&self.under);
+        maps.map(map_again).sum()
+    }
+
     /// Allocated bytes, approximate for the `HashMap`s as [`IdIndex::bytes`].
     pub fn bytes(&self) -> usize {
         let under = self.under.as_ref().map_or(0, |u| u.capacity());
@@ -2522,6 +2637,35 @@ impl Store {
             true => pos,
             false => crate::schema::place(&self.dropped, pos),
         }
+    }
+
+    /// The rows the index holds in its array, and what a load takes to make the
+    /// maps again that it holds the others in, whose ids lie far apart: each
+    /// map's own size, its free places with it. With those counted out, 64 MiB
+    /// took 1 064 000 rows beside 58 000 of these, each write answered 200, and
+    /// their journal no longer opened in it.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn listed(&self) -> (usize, usize) {
+        let ix = &self.index;
+        let whole = |map: &ById<Loc>| map_bytes::<Loc>(map.capacity());
+        let (under, below) = (ix.under.as_ref()).map_or((0, 0), |u| (u.map.len(), whole(&u.map)));
+        (
+            ix.count - ix.sparse.len() - under,
+            whole(&ix.sparse) + below,
+        )
+    }
+
+    /// Room for rows of `ids` where the index keeps them, 0 for one handed out
+    /// ([`Self::allocate_id`]): `false` where a Durable Object's memory has
+    /// none ([`IdIndex::room_for`]).
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub fn room_for(&mut self, ids: impl Iterator<Item = DocId>) -> bool {
+        let mut next = self.next_id;
+        self.index.room_for(ids.map(|id| {
+            let id = if id == 0 { next } else { id };
+            next = next.max(id.saturating_add(1));
+            id
+        }))
     }
 
     pub fn len(&self) -> usize {
@@ -4104,7 +4248,14 @@ impl Store {
         fresh.cleared.clone_from(&self.dropped);
         let reclaims = self.reclaims();
         let mut out = Vec::new();
+        #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
         fresh.reserve(self.index.len());
+        // Up to the last id: with room for as many as there are, a table some of
+        // whose first rows were deleted outgrew it.
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        if self.ids_near() {
+            fresh.reserve(self.next_id as usize);
+        }
         let mut copied = 0u64;
         for (id, loc) in self.index.walk(0) {
             ask(copied)?;
@@ -4161,10 +4312,78 @@ impl Store {
             head.push(OP_PUT);
             put_uvarint(&mut head, id);
             put_uvarint(&mut head, payload.len() as u64);
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            if let Some(kept) = self.frame_kept(loc, &head) {
+                out.write_kept(kept)?;
+                continue;
+            }
             out.write(&head)?;
             out.write(payload)?;
         }
         Ok(())
+    }
+
+    /// The frame of the record at `loc` where it lies, `head` before its
+    /// payload as [`Self::write_live`] would write it, for a Durable Object's
+    /// image to hold rather than copy ([`Self::write_image`]): the live
+    /// records copied beside the store were the largest part of an image, and
+    /// what it had no room for near the memory's end. None for one too short
+    /// to be worth its place in the image's list.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    fn frame_kept(&self, loc: Loc, head: &[u8]) -> Option<crate::engine::Kept> {
+        if loc.len < 128 {
+            return None;
+        }
+        let (whole, off) = match loc.seg & MAPPED != 0 {
+            true => {
+                let at = ((loc.seg & !MAPPED) as u64) << 32 | loc.off as u64;
+                (&self.base.as_ref()?.0, at as usize)
+            }
+            false => (&self.segments.get(loc.seg as usize)?.data, loc.off as usize),
+        };
+        let at = off.checked_sub(head.len())?;
+        (whole.get(at..off)? == head).then(|| crate::engine::Kept {
+            whole: whole.clone(),
+            at,
+            len: head.len().saturating_add(loc.len as usize),
+        })
+    }
+
+    /// Whether a compact's copy lays the ids out in an array, the first within the
+    /// gap it begins over and the rest near one another.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    fn ids_near(&self) -> bool {
+        let first = self.index.walk(0).next().map_or(0, |(id, _)| id);
+        first <= MAX_DENSE_GAP && self.next_id <= 4 * self.index.len() as u64
+    }
+
+    /// The bytes a compact's copy lays the ids out in: 12 an id of the array's, or
+    /// a map's as it doubles, 25 a slot beside half of them. In the map a table
+    /// of 300 000 whose first quarter was deleted took 9.8 MB for the 2.7 of its
+    /// ids, asked of nothing, and its compact stopped the module.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn ids_room(&self) -> usize {
+        match self.ids_near() {
+            true => self.next_id as usize * 12,
+            false => (self.index.len() * 8 / 7).next_power_of_two() * 38,
+        }
+    }
+
+    /// Whether a compact in a Durable Object's module has anything to win of
+    /// the store: dead records, or values of a dropped field. The rest is
+    /// copied for nothing, with no room for it near the memory's end.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn worth_compacting(&self) -> bool {
+        self.dead_bytes > 0 || self.reclaims()
+    }
+
+    /// The bytes the store's own segments hold of the memory, and the bytes of
+    /// the image a load kept where it reads records from one, which every store
+    /// it made shares (`Database::frames_held`).
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn frames_held(&self) -> (usize, usize) {
+        let own = self.segments.iter().map(|s| s.data.capacity()).sum();
+        (own, self.base.as_ref().map_or(0, |(b, _)| b.capacity()))
     }
 
     /// [`Self::write_live`]'s bytes into a compact's file: where `out` asks

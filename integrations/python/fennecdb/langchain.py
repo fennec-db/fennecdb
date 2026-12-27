@@ -94,7 +94,9 @@ class FennecVectorStore(VectorStore):
             if ty not in _TYPES:
                 raise ValueError(f"{name}: a field is one of {sorted(_TYPES)}, not {ty!r}")
         self._embedding = embedding
-        self.collection = collection
+        # `$` takes a line break after the name, as one read from a file has:
+        # no part of it, and the server's words quote the name without.
+        self.collection = collection.removesuffix("\n")
         self._client = client or Client(url, token)
         self._metric = metric
         self._fields = fields

@@ -19,33 +19,85 @@ before anything is read or written
 its call's list, in `fennec.d.ts` and on its page. A filter, a replica's
 document and a call's arguments are an object of fields (`fieldsOf`), never
 one that shows none, which read as `{}` was every row, nor a filter one named
-by a symbol (`namedIn`).
+by a symbol (`namedIn`). A Durable Object's module is another, in no page
+(`make wasm-object`, [an object's own
+module](../docs/design/js-client.md#an-objects-own-module)):
+`request` answers a body as `fennec-server` answers it, status and bytes, from an envelope of its own (`crates/fennec-wasm/src/object.rs`), and
+an answer, a refusal or a limit either gains is a case of
+`integrations/cloudflare/parity.test.js`, which holds the two together. A
+caller's claims are judged on the statement read, never on its text. What
+only that module has is behind `statements` on wasm32, the page's code left to
+the byte as it was, and is called from `integrations/cloudflare/module.js`,
+never from `web/fennec.js`, whose one opening for it is
+`Symbol.for('fennecdb.module')`. What the engine keeps natively alone for the
+page's size is asked of it too: a path that decides an answer, and whatever a
+caller's rows, body or text -- read before it is judged -- can be written to make
+slow, are built there (`any(not(target_arch = "wasm32"), feature = "statements")`),
+what it keeps by a caller's keys, words and names hashing by a number its host
+draws (`maps::keyed`).
 
 **[A Durable Object keeps a database as a file
 would.](../docs/design/js-client.md#durable-objects)** `persist` writes an
 image, then a row a flush (`storage.sql`), a new image and the old's drop
-in one `transactionSync`; a failed flush stores nothing and rejects every
-later `persist`. An image the module refuses fails none: a flush keeps the
+in one `transactionSync`; a failed flush rejects every later `persist`, and
+stores nothing but where it fails past its commit, which its error says
+(`past`, `outcome: 'unknown'`). An image the module refuses fails none: a flush keeps the
 writes it drained beside the image due, and appends them to the generation
 stored where it is refused, at its first chunk or a later one (`imageOf`,
 `b.refused`), as `persist`'s fold in a page does -- but for a state's first image and the one a torn write owes,
 which nothing stored can be followed by
-(`integrations/cloudflare/test.js`). The example opens and restores inside
+(`integrations/cloudflare/test.js`). A row's `id` is where its bytes end, so
+an opening reads each row once, and an image row's `image` one more than the
+vectors its graphs hold (`insert`); a table of an earlier version, its rows
+numbered and `image` 1, is summed (`keptRows`) and always opens. A stored row
+is never read as records, which it may begin inside (`indexes` reads whole
+drains alone). `copyTo` puts the rows in R2 as they are, a `.fennec` file;
+`takeFrom` takes one into an empty object alone, every other call refused
+meanwhile, and gives it a history of its own in each image until it is opened
+from one (`withFork`). The example opens and restores inside
 `blockConcurrencyWhile`.
 
 **[An object's alarm keeps its
 database.](../docs/design/js-client.md#alarms)** `schedule` sets one only when
 something is due; `maintain` returns a failure as `error`, never a
 rejection; every database let go goes through `#retire`, a released one
-refusing `restore`.
+refusing `restore`. An image is owed for its price once an opening paid it in
+rows of writes read and vectors linked (`worth`), a minute after the last at
+the soonest and never for writes no opening read: an image stops the database
+for 25 ms a megabyte. A vector index made over rows already there has its
+image in the flush that makes it (`folds`). A graph worn by vectors written
+over is built again only after an image is stored, never because an opening
+finds it worn (`s.worn`): cut off as it links, the object opens owing nothing.
+A change to when an image is written runs `node rows.mjs prices` before and
+after (`ROWS_LIB`).
+
+**[An object says what became of each
+request.](../docs/design/js-client.md#a-database-behind-http)** A
+`FennecObject` (`integrations/cloudflare/object.js`) answers once what the
+request wrote, and what it read of others' writes, is stored. A 503, which
+every client sends again whatever it was, is said only where nothing of the
+request was kept; a write whose error says `outcome: 'unknown'`, or whose object was reset under it, is a 500 with `outcome: "unknown"`. `front`
+sends again only what may run twice -- texts that read by their first word
+(`READS`), a poll, a write under a key -- and takes a stub's error for a
+request never delivered by its words alone (`UNDELIVERED`), never by
+`.overloaded`. A request runs and is drained in one task, its database held
+(`#with`); one let go of is closed after its holders, and the next opened
+after that (`#retire`). A database its memory refuses is opened in a larger one
+(`ROOM`), held to its own, compacted and opened again, or read from there
+(`#restored`); what is tried is marked first (`setShort`), so an event cut off
+does not try it again on the same bytes for an hour. What an object does not do is refused in words, every
+`Fennec-*` and conditional header among it. A change here runs
+`object.test.js` by seed (`SEEDS=200`) and beside a `fennec-server` (*every
+status, body and header*), and `object.worker.test.js`.
 
 **[A live query learns what changed from the change
 ring.](../docs/design/js-client.md#live-queries)** `Query.reads` names each
 collection read (`Lives`), `fennec_changes` those written.
 
 **[A seed in parts lands in one task.](../docs/design/js-client.md#seeds-in-parts)**
-`FennecSync` holds a seed's parts as the text they came as (`#seedPart`),
-never in the module, and lands them once the last came, a part at a time
+`FennecSync` holds a seed's parts as the text they came as (`#seedPart`; one
+that does not end as this server's do is parsed whole, never taken for the
+last, `seedHead`), never in the module, and lands them once the last came, a part at a time
 with nothing awaited between the first write and the last (`#landParts`),
 never in a block, whose writes the module's memory would keep -- but one
 part into a collated collection (`#landSeed`), put back for the data it
@@ -188,10 +240,15 @@ notes nothing: the module's builder runs through it. A NaN, an infinity, a
 function and a symbol, which JSON writes `null` or leaves out, are refused
 wherever a value goes (`sent`: `normalize`, `counted`, `restValue`, the
 page's `written`), and so is a BigInt past an `i64`. Any other goes as its
-digits, by `jsonOf` everywhere, never by a `toJSON` an app gave the type; to
-the module with a space ahead, which says that every int in the text is
-written so (`#run`, fennec-wasm's `run`). A replica's id or key given as one
-is the number its rows are read back with (`numbered`). Kotlin's `Json.write`
+digits, by `jsonOf`, or as a `toJSON` the app gave the type writes it, whose
+rows are found by that; to the module with a space ahead, which says that
+every int in the text is written so (`#run`, fennec-wasm's `run`). A
+replica's id or key given as one is the number its rows are read back with
+(`numbered`). [A replica holds every digit of its server's
+ints](../docs/design/js-client.md#every-digit), an int64's ends among them:
+rows holding a number from 2^53 on (`longIn`) go into the module by the text
+they came in (`exactly`), a stream's, an undo's and a new tab's, never by
+what `JSON.parse` made of it, nor by that `toJSON`. Kotlin's `Json.write`
 and Swift's `ValueEncoder` write an integer as every digit too, or refuse
 one past an `i64` before anything is sent, never rounding it -- Kotlin a
 `Number` of a kind it does not name by its text (`Json.other`), never by

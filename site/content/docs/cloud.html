@@ -439,7 +439,7 @@ command is written out in a one-line <code>Dockerfile</code>:</p>
 CMD ["--http", "[::]:8080", "--file", "/data/data.fennec", "--sync", "250", "--max-memory", "340"]</pre>
 
 <pre data-lang="toml" data-label="fly.toml">app = "my-fennec"
-primary_region = "ams"
+primary_region = "fra"
 
 # The default is 5 s; 300 s is the most it takes.
 kill_timeout = 60
@@ -473,7 +473,7 @@ kill_timeout = 60
   cpus = 1</pre>
 
 <pre data-lang="bash">fly apps create my-fennec
-fly volumes create fennec_data --region ams --size 10
+fly volumes create fennec_data --region fra --size 10
 TOKEN=$(openssl rand -hex 32)     # keep it: Fly never shows a secret again
 fly secrets set FENNEC_HTTP_TOKEN="$TOKEN"
 fly deploy --ha=false
@@ -802,7 +802,7 @@ tokens a server takes, and R2 where files and archives go.</p>
 <tbody>
 <tr><td>where the data is</td><td>the object's storage, kept by <code>@fennecdb/cloudflare</code></td><td>a file a tenant, on nodes you run in regions of two zones or more</td></tr>
 <tr><td>what you run</td><td>a Worker</td><td>nodes, each region's router and its standby, a global router; the entry Worker and a tunnel a router in front</td></tr>
-<tr><td>a database's size</td><td>about 60 000 rows of 128 dimensions, or 12 000 of 768 (<a href="/docs/serverless#limits">Limits</a>)</td><td>the node's disk, the file mapped</td></tr>
+<tr><td>a database's size</td><td>about 10 MB: 10 000 rows of 128 dimensions, 3 000 of 768 (<a href="/docs/serverless#limits">Limits</a>)</td><td>the node's disk, the file mapped</td></tr>
 <tr><td>writers</td><td>one an object</td><td>one a tenant, many tenants a node</td></tr>
 <tr><td>a client far away</td><td>an object lives where it was first asked for</td><td>writes go to the tenant's home region; reads may stay in the client's, from a read replica</td></tr>
 <tr><td>a machine lost</td><td>Cloudflare's to handle</td><td>the region's router fails its node over to a replica in another zone, cut off from every other region</td></tr>
@@ -819,6 +819,11 @@ storage as a file would hold it: an image, then the writes since, each stored
 before its answer goes, and the object's alarm deleting expired rows and
 writing a new image when one is worth it. There is no process to run, no
 volume and no instance count: an object is one writer, as a file is.</p>
+
+<p>The shortest way there is <a href="/docs/serverless#http">a whole database
+behind HTTP</a>: an object that answers as a server does and the Worker in
+front of it, a dozen lines, called by every official client. The steps below
+are for a Worker with an interface of its own over the same library.</p>
 
 <ol class="steps-doc">
   <li>

@@ -592,6 +592,9 @@ export async function remote() {
   // After a position another client's write answered, home or near.
   if (done.seq !== null) await bare.run('get articles', [], { read: true, after: { seq: done.seq, history: done.history } });
   await near.call('mine', {}, { read: true, after: { seq: 41, history: null } });
+  // One whose statement ends in a read with facets answers them beside its rows.
+  const mine = await near.call('mine');
+  if ('rows' in mine) expect<number | undefined>(mine.facets?.lang?.[0]?.count);
   // @ts-expect-error -- a position's seq is a number
   void near.run('get articles', [], { after: { seq: '41', history: null } });
   // @ts-expect-error -- home or nearest

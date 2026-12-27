@@ -320,9 +320,9 @@ that an editor saved with a byte order mark before its text is refused too,
 since the mark is no part of the secret: save it as UTF-8 without one. A
 variable that is not text (UTF-8) is refused, never read as one not set: a
 token made with <code>openssl rand 32</code>, without <code>-hex</code>, is raw
-bytes. So is a token no request can send, in its variable or as a flag -- one ending in a
-space or a line's end, as a secret made with <code>echo</code> does, or
-holding a control character.</p>
+bytes. So is a token no request can send, in its variable or as a flag -- one
+that begins or ends in a space or a line's end, as a secret made with
+<code>echo</code> does, or holds a control character.</p>
 
 <p>A request refused for its token waits before it is answered — 100 ms,
 twice as long for each refusal from the same address within a minute, 5 s at

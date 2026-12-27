@@ -611,12 +611,12 @@ a walk of them (`loose_read`): 100 000 distinct words 8.8 s, and 20 000 followed
 by one letter 13.3 million times, a body of 26.7 MB, 150.6 s, for a server's
 token as for a scoped one, whose budget had been charged the distinct words'
 square alone (the independent check's finding). Past 32 distinct words
-(`THROUGH`) natively each is looked up in a map, so reading is a pass over the
+(`maps::FEW`) each is looked up by its hash (`maps::Places`), so reading is a pass over the
 words: 56 ns one, whether 2 000 are distinct or 32, 111 ns a row charged of
 one-letter words and 210 of 200 000 distinct ones, and the square is charged no
 more, as nothing takes it: that body is answered in 0.9 s over HTTP, the same
 rows. A query of fewer runs the walk it ran, 25 words by `fuzzy` within 2% of
-what they took. The browser module keeps the walk alone
+what they took. The page's module keeps the walk alone
 (`a_repeated_word_is_looked_for_among_few`, by the words compared). Of the rest a
 query's text goes through, its plain reading and `highlight()`'s words were in
 maps already, a loose word's variants are merged once a distinct word, a filter's

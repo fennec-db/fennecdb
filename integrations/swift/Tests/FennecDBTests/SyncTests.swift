@@ -208,6 +208,37 @@
             for await r in replica.refusals() { Issue.record("a refusal after the close: \(r)") }
         }
 
+        /// A close with the statuses and the refusals still listened to, as
+        /// a screen that shows them does until it goes: each stream was
+        /// ended under the lock its own end takes, so the close never came
+        /// back, nor a reopening after it.
+        @Test func aCloseEndsTheStreamsStillListenedTo() async throws {
+            let s = try await Server("listen-close")
+            defer { s.stop() }
+            let path = try scratch("sync-listen-close")
+            let db = try await Fennec.sync(url: s.url, shapes: [open], path: path)
+            await db.replica!.ready()
+            let (statuses, refusals) = (db.replica!.statuses(), db.replica!.refusals())
+            let ended = Box(0)
+            Task {
+                for await _ in statuses {}
+                ended.set { $0 + 1 }
+            }
+            Task {
+                for await _ in refusals {}
+                ended.set { $0 + 1 }
+            }
+            let closed = Box(false)
+            Task {
+                try await db.close()
+                closed.set { _ in true }
+            }
+            try await eventually("the close") { closed.get() }
+            try await eventually("both streams' end") { ended.get() == 2 }
+            guard closed.get() else { return }
+            try await Fennec.open(path: path).close()
+        }
+
         @Test func aLiveQueryRunsAgainOnAServerWrite() async throws {
             let s = try await Server("live")
             defer { s.stop() }

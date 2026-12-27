@@ -10,9 +10,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class LiveTest {
@@ -129,5 +132,23 @@ class LiveTest {
         val refused = runCatching { db.live(db.from("nowhere")).first() }.exceptionOrNull()
         assertEquals(FennecException.Code.NOT_FOUND, (refused as FennecException).code)
         db.close()
+    }
+
+    /**
+     * A flow still collected ends at the close, where its collector waited for good, and one that then
+     * closes too comes back: resumed in the close's place (`Dispatchers.Unconfined`), it waited for itself.
+     */
+    @Test
+    fun aCloseEndsAFlowStillCollected() = runBlocking {
+        for (on in listOf(Dispatchers.IO, Dispatchers.Unconfined)) {
+            val db = todos()
+            val seen = AtomicInteger()
+            val collecting = CoroutineScope(on).launch { db.use { it.live(it.from("todos")).collect { seen.incrementAndGet() } } }
+            until("the first rows") { seen.get() == 1 }
+            val closing = CoroutineScope(Dispatchers.IO).launch { db.close() }
+            assertNotNull(withTimeoutOrNull(10_000) { closing.join() }, "the close, over a collector on $on")
+            assertNotNull(withTimeoutOrNull(10_000) { collecting.join() }, "the flow's end, on $on")
+            assertEquals(1, seen.get())
+        }
     }
 }

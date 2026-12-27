@@ -27,4 +27,7 @@ its edits.
 
 **[A text index's words are a table of their own
 (`text/terms.rs`).](../../../../docs/design/text.md#term-table)** `memory_bytes`
-counts each list's allocation past its bytes (`ALLOC`).
+counts each list's allocation past its bytes (`ALLOC`). In a Durable Object's module
+a word or a document's length its memory has no room for is left out and its write
+refused (`Terms::missed`), and a query's words read loosely are asked for as they
+come (`loose_read`, `maps::Places`).

@@ -182,7 +182,8 @@ export class FennecHttp {
     if (replayed && body?.idempotent) {
       throw refused({ status: 200 }, null, `the write landed the first time, and its rows are not kept: ${body.idempotent}`);
     }
-    return body;
+    // Rows with facets, a call's after its writes.
+    return seq !== null && Array.isArray(body?.rows) ? { ...body, seq, history, replayed } : body;
   }
 
   /**
@@ -616,7 +617,7 @@ export class FennecHttp {
         if (stop.signal.aborted) return;
         if (proved(opened)) attempt = 0;
         // Never sooner than the server said (`Retry-After`): nothing ran.
-        await pause(Math.max(wait, Math.min(15000, 250 * 2 ** attempt)));
+        await idle(Math.max(wait, Math.min(15000, 250 * 2 ** attempt)), stop.signal);
       }
     };
     for (const c of collections) follow(c);
@@ -706,7 +707,7 @@ export class FennecHttp {
         if (stop.signal.aborted) return;
         if (proved(opened)) attempt = 0;
         heard(opts.onState, 'retry');
-        await pause(Math.max(wait, Math.min(15000, 250 * 2 ** attempt)));
+        await idle(Math.max(wait, Math.min(15000, 250 * 2 ** attempt)), stop.signal);
       }
     })();
     return () => stop.abort();
@@ -760,7 +761,7 @@ export class FennecHttp {
     (async () => {
       while (!stop.signal.aborted) {
         await round();
-        await pause(every);
+        await idle(every, stop.signal);
       }
     })();
     return () => stop.abort();
@@ -808,8 +809,9 @@ function refused(res, body, message) {
   if (quota) e.quota = quota;
   const wait = waitOf(res, body);
   if (wait) e.retryAfter = wait;
-  // Answered after its lease lapsed: its position, never the client's.
-  if (body?.outcome === 'unknown') Object.assign(e, { outcome: 'unknown', seq: body.seq, history: body.history });
+  // 'unknown' of a write answered after its lease lapsed, or a later server's
+  // word: its position, never the client's.
+  if (typeof body?.outcome === 'string' && body.outcome) Object.assign(e, { outcome: body.outcome, seq: body.seq, history: body.history });
   return e;
 }
 
@@ -921,6 +923,13 @@ function pause(ms, signal) {
     else signal?.addEventListener('abort', stop);
   });
 }
+
+/**
+ * The wait of a loop between two tries, `ms` or until `signal` stops it: left
+ * to run, it kept a Node program that had stopped its live query alive, up to
+ * 15 s, or as long as the server or a `poll` said.
+ */
+const idle = (ms, signal) => pause(ms, signal).catch(() => {});
 
 /**
  * A stream's count of attempts starts again once it stayed open this long,

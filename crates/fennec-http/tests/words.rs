@@ -162,7 +162,9 @@ fn a_refusal_says_whether_it_is_not_there_or_there_already() {
         let (got, body) = node.send(ROOT, "POST", "/batch", &line(q));
         assert_eq!((got, at(&body, &["error"])), (status, words.into()), "{q}");
     }
-    let twice = r#"{"format":1,"fennecql":"create collection a (x int, x int)"}"#;
+    let twice = r#"{"format":1,"fennecql":"create collection a (x int, y int)
+        create index on a (x, y) @sorted  create index on a (x, y) @sorted"}"#
+        .replace('\n', " ");
     for (method, target, body, status, words) in [
         ("GET", "/note", "", 404, missing),
         ("POST", "/note", "{\"title\":\"a\"}", 404, missing),
@@ -193,9 +195,9 @@ fn a_refusal_says_whether_it_is_not_there_or_there_already() {
         (
             "POST",
             "/_schema/apply",
-            twice,
+            &twice,
             409,
-            "already exists: duplicate field `x`",
+            "already exists: an index on `a` (x, y)",
         ),
     ] {
         let (got, body) = node.send(ROOT, method, target, body);
@@ -219,6 +221,35 @@ fn a_refusal_says_whether_it_is_not_there_or_there_already() {
     );
     let text = format!(r#""content":[{{"type":"text","text":"{missing}"}}]"#);
     assert!(body.contains(&text), "{body}");
+}
+
+/// A field named twice in one `create` is no statement, as `(id int, id
+/// int)` is none, and nothing it names is there: it was told that something
+/// already exists, by a 409 where the schema came whole. The field an
+/// `alter` adds and the collection holds is there, and is a 409 still.
+#[test]
+fn a_field_named_twice_in_a_create_is_no_conflict() {
+    let node = start();
+    let twice = "create collection a (x int, x int)";
+    let whole = r#"{"format":1,"fennecql":"create collection a (x int, x int)"}"#;
+    let error = |(status, body): (u16, String)| (status, at(&body, &["error"]));
+    for (got, words) in [
+        (node.query(ROOT, twice), "query error: duplicate field `x`"),
+        (
+            node.send(ROOT, "POST", "/batch", &line(twice)),
+            "batch line 1: query error: duplicate field `x`",
+        ),
+        (
+            node.send(ROOT, "POST", "/_schema/apply", whole),
+            "duplicate field `x`",
+        ),
+    ] {
+        assert_eq!(error(got), (400, words.into()));
+    }
+    assert_eq!(
+        error(node.query(ROOT, "alter collection notes add n int")),
+        (409, "already exists: duplicate field `n`".into())
+    );
 }
 
 /// Three refusals of the two kinds are sentences, whose kind before them

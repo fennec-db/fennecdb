@@ -179,7 +179,9 @@ children no longer sort them, and the maps a group's or a facet value's
 number is kept in are of the index's own type (`Bucket::one`): through
 `flatten` and a second map type the change was 1.3 KB brotli of the
 browser module. Its buckets stay one sorted list (the runs `cfg`'d out,
-a removal a `memmove` of the rest): 390 bytes, 0.4 KB brotli.
+a removal a `memmove` of the rest): 390 bytes, 0.4 KB brotli. A Durable
+Object's module has the runs, any user's rows sharing a key there
+([js-client.md](js-client.md#an-objects-own-module)).
 
 ## Sharded tables
 
@@ -1024,14 +1026,15 @@ over HTTP or in the page, and an app whose ids pass 2^53 had no way to name
 one. A BigInt a number holds is that number, made one where a value is
 normalized (`sent`), so all that reads a parameter after goes on as it was;
 one from 2^53 on stays a BigInt, whose digits `jsonOf` writes, and one past
-an `i64` is refused naming its field, in Kotlin's words. The snippet apps
-copy, a `BigInt.prototype.toJSON` that answers a text, made a text of it,
-which no `int` field takes and no row is found by: `jsonOf` reads the value
-as it is held (`this[k]`), not as that wrote it, and `counted` and the
-page's `odd` tell it that one is there. A `run` in the page pays for none:
-its `JSON.stringify` is the one it made, tried, and what `written` calls
-`odd` for is no text, number or boolean. Only where one is met is the text
-written again, every wide number as its digits, a space ahead of it: the
+an `i64` is refused naming its field, in Kotlin's words. An app that gave
+the type a `toJSON`, as MDN's page shows for a text, has said how its
+BigInts are written, and is heard as any value's `toJSON` is (`unsent`):
+its rows hold what that wrote, in a text or a json field, and are found by
+it. Read past it, as the first form of this did, a filter sent the digits to
+those rows and found none, and a write beside them made a second row. An
+`int` field refuses the text in words. A `run` in the page pays for none:
+its `JSON.stringify` is the one it made, tried, and only where that throws
+is the text written again, every wide number as its digits, a space ahead of it: the
 module, whose `as_double` would have read 2^53 + 1 as 2^53, looks through no
 text that begins with one (`fennec-wasm`'s `run`; 17 bytes). A flag beside
 the parameters would have been an argument more of an export whose length
@@ -1041,13 +1044,15 @@ which `JSON.parse` reads as numbers, so a write's `id` and its shape's key
 are made numbers first (`numbered`), and one no number holds is refused
 before anything is applied: left a BigInt, the row stood in the replica when
 the undo's `JSON.stringify` threw. What an answer holds is JavaScript's
-number still, an int past 2^53 rounded. Counted (a call less a run doing
+number still, an int past 2^53 rounded, though the replica it is read from
+holds every digit ([js-client.md](js-client.md#every-digit)): a row is asked
+for by the BigInt, not by the number a row showed. Counted (a call less a run doing
 nothing, `node --predictable`, the median of seven): a request's body of 100
 documents of nine fields -0.9%, a small one -1.9%, `sent` asking for a text
 before what JSON lacks, the builder's insert of the documents +0.3%, inside
 its runs' spread, a `put` of them in the page -1.6% and a `get` by id +0.03%.
 `web/fennec.client.test.js`, `web/fennec.test.js` and
-`web/fennec.sync.test.js` hold it, each with that `toJSON` and without.
+`web/fennec.sync.test.js` hold it, each with such a `toJSON` and without.
 
 **A sync line is told by the replica's run of its write.** `FennecSync`
 runs a page's write on its replica before it queues the lines, and the
@@ -1164,11 +1169,11 @@ once a level, not at each name of one: a `having` of many comparisons naming
 one long column would have walked it as often.
 
 It is asked once a statement, over its trees, by each way one comes in --
-`/query`, a line of `/batch`, REST, a stream's shape, MCP's tools, the
-shell, the module, the native library, a declared schema's migrations,
-`fennec import --where` (`kinds_held_over`, with the plan, so `--dry-run`
-says it) -- under the lock it then runs under, and never by
-`Database::execute` or `query` themselves. A token's rules are joined to a
+`/query`, a line of `/batch`, a Durable Object's of either, REST, a
+stream's shape, MCP's tools, the shell, the module, the native library, a
+declared schema's migrations, `fennec import --where` (`kinds_held_over`,
+with the plan, so `--dry-run` says it) -- under the lock it then runs
+under, and never by `Database::execute` or `query` themselves. A token's rules are joined to a
 statement as literals that hold a claim to its kind by this very order
 (`access::kind_held`), so what is asked is the statement as its writer sent
 it (`Sent`, fennec-http's), and asked once the rules let it through: before

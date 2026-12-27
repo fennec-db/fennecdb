@@ -44,7 +44,9 @@ type answer struct {
 }
 
 // parseAnswer reads /query's answer to a read: a bare array of rows, or
-// {"rows": [...], "facets": {...}} when the statement asked for facets.
+// {"rows": [...], "facets": {...}} when the statement asked for facets, and
+// whatever a later server says beside them. The plugin is installed apart
+// from the server: held to those two members, one more took a panel's rows.
 func parseAnswer(raw []byte) (answer, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
@@ -58,19 +60,20 @@ func parseAnswer(raw []byte) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	rowsRaw, hasRows := obj.get("rows")
-	facetsRaw, hasFacets := obj.get("facets")
-	if !hasRows || !hasFacets || len(obj) != 2 {
+	rowsRaw, _ := obj.get("rows")
+	if !bytes.HasPrefix(rowsRaw, []byte("[")) {
 		// A write's {"affected": n} or a create's {"message": ...}: the
 		// data source sends reads alone, so this is no answer it reads.
 		return answer{}, fmt.Errorf("the statement answered no rows: %s", clip(raw))
 	}
-	rows, err := parseRows(rowsRaw)
-	if err != nil {
+	var a answer
+	if a.rows, err = parseRows(rowsRaw); err != nil {
 		return answer{}, err
 	}
-	facets, err := parseFacets(facetsRaw)
-	return answer{rows: rows, facets: facets}, err
+	if f, ok := obj.get("facets"); ok {
+		a.facets, err = parseFacets(f)
+	}
+	return a, err
 }
 
 // parseBatch reads /batch's {"ok": n, "results": [...]}: each result an

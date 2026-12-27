@@ -36,6 +36,10 @@ language = ["geo", "nocase", "facets", "highlight", "analytics", "collate"]
 # `fennec_core::declared`): 23 KB of the module, 7.5 KB brotli, which a page
 # whose code declares none may leave out.
 schema = []
+# A Durable Object's module (`make wasm-object`), in no browser build: named
+# statements, `fennec_request` -- an HTTP request's body in, the server's
+# answer out -- and what a database is held to (src/object.rs).
+object = ["full", "schema", "fennec-abi/statements"]
 vector = ["fennec-core/vector"]
 text = ["fennec-core/text"]
 sparse = ["fennec-core/sparse"]

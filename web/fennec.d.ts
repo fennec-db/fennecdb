@@ -317,8 +317,9 @@ type ChildKey<C extends Fields> = keyof Row<C> & string;
 /**
  * The widened type accepted in write position, or a `param()` holding one. A
  * number's place takes a `bigint`, sent as every digit of its int, to a
- * server and to the module alike, and refused past 64 bits; an answer's ints
- * are JavaScript's numbers either way.
+ * server and to the module alike, and refused past 64 bits, or as the
+ * `toJSON` an app gave the type writes it; an answer's ints are JavaScript's
+ * numbers either way.
  */
 export type Writable<T> = Plain<T> | Param<Plain<T>>;
 
@@ -1064,6 +1065,12 @@ export declare class Query<
   run(): Promise<{ columns?: string[]; rows: P[]; facets?: Fa }>;
   /** The rows -- with what `facet` counted as `facets`, when it was asked. */
   rows(): Promise<Rows<P, Fa>>;
+  /**
+   * The first row, or `null`: `limit 1`, but over an ungrouped aggregate,
+   * which answers one row as it is. An aggregate this builder does not know,
+   * written through `expr()`, is read with `rows()`: a limit over one picks
+   * the rows it folds.
+   */
   first(): Promise<P | null>;
   /** Number of matching rows (`get ... count`); rows are not decoded. */
   count(): Promise<number>;
@@ -1276,7 +1283,7 @@ export interface CallOptions extends CallClaims {
  * changed.
  */
 export type CallAnswer<R = Record<string, unknown>> =
-  | { rows: R[]; seq?: number | null; history?: string | null; replayed?: boolean }
+  | { rows: R[]; facets?: Facets; seq?: number | null; history?: string | null; replayed?: boolean }
   | { kind: 'affected'; count: number; seq: number | null; history: string | null; replayed: boolean };
 
 /**
@@ -1574,7 +1581,8 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * stream that ends is opened again and seeds again; one refused or ended
    * for its token (a `FennecError` of status 401 to `onError`, as the server
    * ends one at its token's `exp`) is not, nor one a server without streams
-   * refuses (501). Returns the function that stops it.
+   * refuses (501). An event of a kind this release does not know is passed
+   * over. Returns the function that stops it.
    */
   subscribe<K extends keyof S & string>(
     collection: K,
@@ -2125,6 +2133,12 @@ export interface ShapeStatus {
   connected: boolean;
   /** Writes the server has not answered yet. */
   pending: number;
+  /**
+   * The last error: a connection's until it is back, a refused write's until
+   * the next, the token's while one is wanted. With none of these, why the
+   * server's schema was not read, or a collection not made of it, until one
+   * is; or what one is kept without.
+   */
   error: string | null;
   /**
    * The tenant's quota the error names: a stream refused by the quota of

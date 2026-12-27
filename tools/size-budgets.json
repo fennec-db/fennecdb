@@ -73,38 +73,38 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 353198,
-        "budget": 355847
+        "measured": 375105,
+        "budget": 377919
       },
       "gzip": {
-        "measured": 111070,
-        "budget": 112094
+        "measured": 118521,
+        "budget": 119545
       },
       "brotli": {
-        "measured": 93055,
-        "budget": 94079
+        "measured": 98872,
+        "budget": 99896
       }
     },
     "app-client": {
       "of": "an app that connects to a server through @fennecdb/web/client (web/client.js), bundled by esbuild 0.28.2 --bundle --minify (site/build.py's APP)",
       "raw": {
-        "measured": 42351,
-        "budget": 43375
+        "measured": 43467,
+        "budget": 44491
       },
       "gzip": {
-        "measured": 15279,
-        "budget": 16303
+        "measured": 15719,
+        "budget": 16743
       },
       "brotli": {
-        "measured": 13864,
-        "budget": 14888
+        "measured": 14264,
+        "budget": 15288
       }
     },
     "app": {
       "of": "the same app through @fennecdb/web (web/fennec.js), bundled the same way, the module not counted",
       "brotli": {
-        "measured": 18480,
-        "budget": 19504
+        "measured": 19428,
+        "budget": 20452
       }
     },
     "studio": {
@@ -300,8 +300,8 @@
         "measured": 3457
       },
       "fennecdb-cloudflare-*.tgz": {
-        "of": "@fennecdb/cloudflare; `npm pack` at 7477c513",
-        "measured": 22245
+        "of": "@fennecdb/cloudflare, a Durable Object's module inside; `npm pack` at 029101023",
+        "measured": 663654
       },
       "fennecdb-langchain-*.tgz": {
         "of": "@fennecdb/langchain; `npm pack` at 7477c513",
@@ -334,7 +334,7 @@
       "fennecdb_flutter.tar.gz": {
         "of": "pub.dev's fennecdb_flutter, each platform's library inside once; CI's at 7477c513",
         "measured": 13809812,
-        "ceiling": 14900000,
+        "ceiling": 15400000,
         "held": "tools/flutter_archive_check.py's LIMIT_PACKED"
       }
     }

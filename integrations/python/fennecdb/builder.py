@@ -310,11 +310,23 @@ def _normalize(v: Any, what: str = "value") -> Any:
 def _plain(v: Any) -> Any:
     """A parameter `json` does not write, as the builder writes it
     (`_normalize`). `json` asks for those alone, so a statement of texts,
-    numbers, lists and dicts pays nothing; and what the builder does not
-    take either is `json`'s own error, which names its type."""
-    if isinstance(v, (date, Mapping, Param, Computed, Cond)) or callable(getattr(v, "tolist", None)):
+    numbers, lists and dicts pays nothing. One the program taught `json` to
+    write (`json.JSONEncoder.default`) goes as it taught it: a UUID, and a
+    datetime too, whose rows in a text or a json field are found by the
+    text it wrote them as. What no one writes is `json`'s own error, which
+    names its type."""
+    if isinstance(v, (Mapping, Param, Computed, Cond)) or callable(getattr(v, "tolist", None)):
         return _normalize(v)
-    raise TypeError(f"Object of type {type(v).__name__} is not JSON serializable")
+    try:
+        return _JSON.default(v)
+    except TypeError as e:
+        if isinstance(v, date):
+            return _normalize(v)
+        e.args = (f"{e}: hand over what it has, `str(v)`, `float(v)` or `list(v)`",)
+        raise
+
+
+_JSON = json.JSONEncoder()
 
 
 # ---------------------------------------------------- one value in two places

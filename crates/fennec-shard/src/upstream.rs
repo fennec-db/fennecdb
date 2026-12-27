@@ -3,9 +3,11 @@
 //!
 //! The same scope as the server-side parser: a request with
 //! `Content-Length`, a response that is either `Content-Length` delimited
-//! or read to the close (an SSE stream). Nodes never send a chunked body,
-//! so none is decoded: one a proxy in front of a node chunks is a 502 in
-//! words (`Router::answer_out`), never its framing passed on as the body.
+//! or read to the close (an SSE stream). Nodes never send a chunked body; a
+//! proxy between the router and a node puts one of no length into chunks,
+//! a stream's among them, and its framing is taken off as it is relayed
+//! ([`Answer::relay`]), by the reader every answer this process asks for is
+//! read with (`fennec_http::http::answer`).
 //!
 //! Connections are kept per node address and reused, and a node closes one
 //! silent past its `--idle-timeout`. So a pooled connection is looked at
@@ -80,6 +82,7 @@
 
 use fennec_http::conn::{Conn as Client, Peer};
 use fennec_http::dial::Stream;
+use fennec_http::http::answer::{self, Framing};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -89,6 +92,14 @@ use std::time::{Duration, Instant};
 
 /// Response header ceiling, same as the server side's.
 const MAX_HEAD: usize = fennec_http::http::MAX_HEADER_BYTES;
+
+/// The header a proxy names its chunks by ([`Answer::coding`]).
+const CODING: &str = "transfer-encoding";
+/// The coding HTTP/1.1 once had for a body as it is: none.
+const IDENTITY: &str = "identity";
+
+/// Who framed an answer in chunks, in the words of one framed wrong.
+const PROXY: &str = "a proxy in front of the node";
 
 /// Idle connections kept per node. Beyond it a returned connection is
 /// closed: the pool bounds descriptors, the router's thread count bounds
@@ -194,6 +205,8 @@ pub struct Answer {
     reader: Option<Reader>,
     addr: String,
     reusable: bool,
+    /// Its head names a transfer coding ([`Answer::coding`]).
+    coded: bool,
     read_timeout: Duration,
     write_timeout: Duration,
     /// What the forward it answers was known by, which a stream is asked
@@ -637,6 +650,23 @@ impl Read for Reader {
         match self {
             Reader::Plain(r) => r.read(buf),
             Reader::Tls(r) => r.read(buf),
+        }
+    }
+}
+
+/// What a chunk's lines are read by ([`Answer::relay`]).
+impl BufRead for Reader {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self {
+            Reader::Plain(r) => r.fill_buf(),
+            Reader::Tls(r) => r.fill_buf(),
+        }
+    }
+
+    fn consume(&mut self, n: usize) {
+        match self {
+            Reader::Plain(r) => r.consume(n),
+            Reader::Tls(r) => r.consume(n),
         }
     }
 }
@@ -1599,42 +1629,56 @@ impl Pool {
             return Err(failed(flight, Stage::Unanswered, e));
         }
         let other = |e| Failure(Stage::Other, e);
-        let status = line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|c| c.parse().ok())
-            .ok_or_else(|| bad("malformed status line"))
-            .map_err(other)?;
         let mut headers = Vec::new();
         let mut total = line.len();
-        loop {
+        let status = loop {
+            let status: u16 = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|c| c.parse().ok())
+                .ok_or_else(|| bad("malformed status line"))
+                .map_err(other)?;
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).map_err(other)?;
+                total += n;
+                if n == 0 {
+                    return Err(other(bad("truncated response head")));
+                }
+                if total > MAX_HEAD {
+                    return Err(other(bad("response head too large")));
+                }
+                let l = line.trim_end_matches(['\r', '\n']);
+                if l.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = l.split_once(':') {
+                    headers.push((k.trim().to_string(), v.trim().to_string()));
+                }
+            }
+            // An answer before the answer, which no node sends: a proxy's
+            // `100`, its `103`. Taken for the answer, its head went to the
+            // client and the node's own after it, as the body. A `101`
+            // is one, to an upgrade nothing here asks for.
+            if status >= 200 || status == 101 {
+                break status;
+            }
+            headers.clear();
             line.clear();
-            let n = reader.read_line(&mut line).map_err(other)?;
-            total += n;
-            if n == 0 {
-                return Err(other(bad("truncated response head")));
-            }
-            if total > MAX_HEAD {
-                return Err(other(bad("response head too large")));
-            }
-            let l = line.trim_end_matches(['\r', '\n']);
-            if l.is_empty() {
-                break;
-            }
-            if let Some((k, v)) = l.split_once(':') {
-                headers.push((k.trim().to_string(), v.trim().to_string()));
-            }
+            total += reader.read_line(&mut line).map_err(other)?;
+        };
+        let (mut close, mut coded) = (false, false);
+        for (k, v) in &headers {
+            close |= k.eq_ignore_ascii_case("connection") && v.eq_ignore_ascii_case("close");
+            coded |= k.eq_ignore_ascii_case(CODING) && !v.eq_ignore_ascii_case(IDENTITY);
         }
-        let reusable = !kept_off
-            && !headers.iter().any(|(k, v)| {
-                k.eq_ignore_ascii_case("connection") && v.eq_ignore_ascii_case("close")
-            });
         Ok(Answer {
             status,
             headers,
             reader: Some(S::answer(reader)),
             addr: addr.to_string(),
-            reusable,
+            reusable: !kept_off && !close,
+            coded,
             read_timeout,
             write_timeout,
             flying,
@@ -2241,9 +2285,33 @@ impl Answer {
         self.status == 503 && self.header(crate::region::UNSENT_HEADER).is_some()
     }
 
-    /// `None` means the body runs to the close: a stream.
+    /// The body's length. `None` means that it runs to the close, a stream,
+    /// or is in a proxy's chunks, which go before a length beside them (RFC
+    /// 9112 §6.3): read by the length, the chunks' framing was the client's
+    /// body. A 204 and a 304 hold none, whatever their head says of one: a
+    /// proxy may take the length off a node's 204 -- Caddy does -- and a
+    /// tenant's delete, done, was told as a node that did not answer, the
+    /// directory placing it still.
     pub fn content_length(&self) -> Option<usize> {
-        self.header("content-length")?.parse().ok()
+        match self.status {
+            204 | 304 => Some(0),
+            _ if self.coded => None,
+            _ => self.header("content-length")?.parse().ok(),
+        }
+    }
+
+    /// The transfer coding its head names, every `Transfer-Encoding` line
+    /// one list (RFC 9110 §5.3): a proxy's, for no node names one.
+    /// [`IDENTITY`] is none.
+    pub fn coding(&self) -> Option<String> {
+        let mut named = String::new();
+        for (_, v) in (self.headers.iter()).filter(|(k, _)| k.eq_ignore_ascii_case(CODING)) {
+            if !named.is_empty() {
+                named.push_str(", ");
+            }
+            named.push_str(v.trim());
+        }
+        (!named.is_empty() && !named.eq_ignore_ascii_case(IDENTITY)).then_some(named)
     }
 
     /// [`Answer::read_body`], the answer kept for its head: the connection
@@ -2399,7 +2467,14 @@ impl Answer {
     /// The watch is the stream's, not each event's: the copy reads and
     /// writes as before, where a `poll` of both sockets before each read
     /// cost the router 3 us an event more (17.5 against 14.7, macOS).
+    ///
+    /// One a proxy put into chunks -- the caller has seen that its coding
+    /// is `chunked` and no other ([`Answer::coding`]) -- goes on without
+    /// them, each piece as it comes: its last chunk is its end, whatever
+    /// the proxy does with the connection, and the connection ending
+    /// before that one is an error, as a chunk that is none is.
     pub fn relay(self, pool: &Pool, client: &Client) -> io::Result<Relayed> {
+        let chunked = self.coding().is_some();
         let mut reader = self.streamed(pool)?;
         let mut out = client;
         // Over TLS the session may hold what the socket shows no more: a
@@ -2416,7 +2491,10 @@ impl Answer {
             let flight = Arc::clone(reader.flight());
             fennec_http::conn::watch::Watch::on(client.socket(), move || flight.end_stream())
         });
-        let copied = io::copy(&mut reader, &mut out);
+        let copied = match chunked {
+            false => io::copy(&mut reader, &mut out),
+            true => answer::read_body(&mut reader, Framing::Chunked, u64::MAX, &mut out, PROXY),
+        };
         if watch.as_ref().is_some_and(|w| w.moved()) {
             return match looked(client) {
                 Ok(Peer::Ended) | Err(_) => Ok(Relayed::Left),
@@ -2958,6 +3036,36 @@ mod tests {
             .read_body_by(&pool, by)
             .unwrap();
         assert!(body == whole);
+    }
+
+    /// What a proxy before a node makes of its answer's length: a 204 and a
+    /// 304 hold no body whatever their head says, a length beside chunks
+    /// says nothing, and an answer before the answer is passed over, its
+    /// headers with it. The connection of one read to its end goes back to
+    /// the pool.
+    #[test]
+    fn an_answer_a_proxy_wrote_again_is_read_for_what_it_is() {
+        let pool = Pool::new(Duration::from_secs(10));
+        let read = |head: &str, body: &'static str| {
+            let a = answered_with(&pool, head.to_string(), move |mut theirs| {
+                let _ = theirs.write_all(body.as_bytes());
+                let _ = theirs.read(&mut [0; 1]);
+            });
+            (a.status, a.headers.len(), a.read_body(&pool, false))
+        };
+        for head in [
+            "HTTP/1.1 204 No Content\r\n\r\n",
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 900\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n",
+        ] {
+            assert_eq!(read(head, "").2.unwrap(), b"", "{head}");
+        }
+        let early = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n\
+                     HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n";
+        let (status, headers, body) = read(early, "{}");
+        assert_eq!((status, headers, body.unwrap()), (200, 1, b"{}".to_vec()));
+        let both = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert!(read(both, "0\r\n\r\n").2.is_err());
     }
 
     /// An answer with no length is refused at its head by each of the

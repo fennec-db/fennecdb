@@ -478,13 +478,13 @@ standing where another's value was left out (--http-token $TOKEN
 
 A token or key set empty in the environment is unset; one given empty as a
 flag is refused at the start, as is a variable that is not text, and a token
-ending in white space, which no request can send. A token taken where --http
-or --metrics is past loopback is 32 bytes at least, refused at the start
-otherwise, since guesses there may come from any number of addresses:
-`openssl rand -hex 32` makes one. On loopback any length is taken; behind a
-proxy or a router, which reach it from past this machine, give it 32 bytes
-too: a shorter one is warned of at the first request one sends. A --hooks
-secret shorter than 32 bytes is taken, and warned of.
+that begins or ends in white space, which no request can send. A token taken
+where --http or --metrics is past loopback is 32 bytes at least, refused at
+the start otherwise, since guesses there may come from any number of
+addresses: `openssl rand -hex 32` makes one. On loopback any length is taken;
+behind a proxy or a router, which reach it from past this machine, give it 32
+bytes too: a shorter one is warned of at the first request one sends. A
+--hooks secret shorter than 32 bytes is taken, and warned of.
 
 With --tls-cert and --tls-key fennec-server serves HTTPS itself, no proxy
 in front needed; without them it speaks plain HTTP, for loopback or a TLS

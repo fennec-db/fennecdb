@@ -164,4 +164,30 @@ func until(_ what: String, _ done: () -> Bool) async {
         await #expect(throws: FennecError.self) { for try await _ in errors {} }
         try await db.close()
     }
+
+    /// A stream still iterated ends at the close, where its loop waited for good.
+    @Test func aCloseEndsAStreamStillIterated() async throws {
+        let db = try await todos()
+        let all = try db.from("todos").select("title")
+        let (rows, answers, typed) = (db.live(all), db.liveAnswers(all), db.live(all, as: Title.self))
+        var (first, ended) = (0, 0)
+        Task { @MainActor in
+            for try await _ in rows { first += 1 }
+            ended += 1
+        }
+        Task { @MainActor in
+            for try await _ in answers { first += 1 }
+            ended += 1
+        }
+        Task { @MainActor in
+            for try await _ in typed { first += 1 }
+            ended += 1
+        }
+        await until("the first rows") { first == 3 }
+        try await db.close()
+        await until("the streams' end") { ended == 3 }
+        #expect(first == 3)
+    }
+
+    struct Title: Decodable, Sendable { let title: String }
 }

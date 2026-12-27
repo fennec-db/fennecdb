@@ -29,16 +29,20 @@ final class Lives {
         let reads: Set<String>?
         let deliver: @MainActor (Answer) -> Void
         let fail: @MainActor (Error) -> Void
+        /// Told at the database's close, after which nothing is delivered.
+        let end: @MainActor () -> Void
         var on = true
 
         init(
             answer: @escaping @Sendable () async throws -> Answer, reads: Set<String>?,
-            deliver: @escaping @MainActor (Answer) -> Void, fail: @escaping @MainActor (Error) -> Void
+            deliver: @escaping @MainActor (Answer) -> Void, fail: @escaping @MainActor (Error) -> Void,
+            end: @escaping @MainActor () -> Void
         ) {
             self.answer = answer
             self.reads = reads
             self.deliver = deliver
             self.fail = fail
+            self.end = end
         }
     }
 
@@ -84,8 +88,12 @@ final class Lives {
         subs.removeAll { $0 === sub }
     }
 
+    /// The close: a stream still iterated ends, or its loop waited for good.
     func clear() {
-        subs.forEach { $0.on = false }
+        subs.forEach {
+            $0.on = false
+            $0.end()
+        }
         subs.removeAll()
     }
 
@@ -135,17 +143,18 @@ extension Fennec {
     func subscribe(
         _ target: LiveTarget,
         deliver: @escaping @MainActor (Answer) -> Void,
-        fail: @escaping @MainActor (Error) -> Void
+        fail: @escaping @MainActor (Error) -> Void,
+        end: @escaping @MainActor () -> Void = {}
     ) -> LiveHandle {
-        let sub = Lives.Sub(answer: target.answer(on: self), reads: target.reads, deliver: deliver, fail: fail)
+        let sub = Lives.Sub(answer: target.answer(on: self), reads: target.reads, deliver: deliver, fail: fail, end: end)
         let lives = self.lives
         Task { @MainActor in await lives.add(sub, db: self) }
         return LiveHandle { Task { @MainActor in lives.remove(sub) } }
     }
 
     /// The rows of `query` now, and again after every write to a collection
-    /// it reads, on the main actor. An error ends the stream; so does
-    /// letting go of it.
+    /// it reads, on the main actor. An error ends the stream; so do the
+    /// database's close and letting go of it.
     public func live(_ query: Query) -> AsyncThrowingStream<[Row], Error> {
         stream(LiveTarget(query: query))
     }
@@ -181,14 +190,16 @@ extension Fennec {
 
     private func stream(_ target: LiveTarget) -> AsyncThrowingStream<[Row], Error> {
         AsyncThrowingStream { cont in
-            let handle = subscribe(target, deliver: { cont.yield($0.rows) }, fail: { cont.finish(throwing: $0) })
+            let handle = subscribe(
+                target, deliver: { cont.yield($0.rows) }, fail: { cont.finish(throwing: $0) }, end: { cont.finish() })
             cont.onTermination = { _ in handle.stop() }
         }
     }
 
     private func answers(_ target: LiveTarget) -> AsyncThrowingStream<Answer, Error> {
         AsyncThrowingStream { cont in
-            let handle = subscribe(target, deliver: { cont.yield($0) }, fail: { cont.finish(throwing: $0) })
+            let handle = subscribe(
+                target, deliver: { cont.yield($0) }, fail: { cont.finish(throwing: $0) }, end: { cont.finish() })
             cont.onTermination = { _ in handle.stop() }
         }
     }

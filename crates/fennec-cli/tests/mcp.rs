@@ -345,7 +345,7 @@ fn an_option_that_cannot_hold_is_refused() {
     };
     refused(
         &mut bridge("s3cret\n".as_ref()),
-        "FENNEC_TOKEN ends in white space, which no request can send",
+        "FENNEC_TOKEN begins or ends in white space, which no request can send",
     );
     #[cfg(unix)]
     refused(

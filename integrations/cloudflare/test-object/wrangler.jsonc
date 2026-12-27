@@ -1,0 +1,15 @@
+{
+  // The Worker object.worker.test.js runs, never deployed.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "fennecdb-object-test",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "TENANT", "class_name": "Tenant" },
+      { "name": "SMALL", "class_name": "Small" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant", "Small"] }],
+  "alias": { "@fennecdb/web": "../../../web/fennec.js" }
+}

@@ -706,7 +706,8 @@ class Workflows(unittest.TestCase):
                                 # Each asset a PATH of its own: one holding no binary fails.
                                 (release, "sizes", "python3 tools/strip_check.py dist/*.tar.gz dist/*.zip dist/*.aar "
                                                    "dist/*.deb dist/*.rpm"),
-                                (packages, "build", "python3 tools/strip_check.py web/fennec.wasm dist-packages"),
+                                (packages, "build", "python3 tools/strip_check.py web/fennec.wasm "
+                                                    "integrations/cloudflare/fennec.wasm dist-packages"),
                                 (packages, "maven", "python3 workflow/tools/strip_check.py"),
                                 (packages, "pub", 'python3 workflow/tools/strip_check.py "$RUNNER_TEMP/$pkg.tar.gz"'),
                                 (swift, "build", "python3 tools/strip_check.py integrations/swift/build/FennecFFI"

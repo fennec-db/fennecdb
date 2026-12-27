@@ -549,15 +549,14 @@ fn fixed(s: &str) -> Option<i64> {
 const MAGIC: u32 = 0x5A54_4E46;
 
 /// The table's bytes as the build has them.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 fn bytes() -> Option<&'static [u8]> {
     Some(include_bytes!("tz/zones.bin"))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
 static HANDED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
 fn bytes() -> Option<&'static [u8]> {
     HANDED.get().map(|b| b.as_slice())
 }
@@ -566,7 +565,8 @@ static MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 
 /// Whether the build may lack the table: the browser module, handed it,
 /// where a `bucket` reads a zone at all.
-pub const PARTIAL: bool = cfg!(all(target_arch = "wasm32", feature = "analytics"));
+pub const PARTIAL: bool =
+    cfg!(all(target_arch = "wasm32", feature = "analytics")) && !cfg!(feature = "statements");
 
 /// Whether a statement since the last call named a zone the build had no
 /// table for; clears the note.
@@ -583,7 +583,7 @@ pub fn loaded() -> bool {
 /// for bytes that are not one, another version's among them.
 pub fn add_chunk(b: &[u8]) -> bool {
     let table = PARTIAL && Table::parse(b).is_some();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
     {
         if table {
             let _ = HANDED.set(b.to_vec());

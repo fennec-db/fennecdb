@@ -34,6 +34,10 @@ retriever = store.as_retriever(search_kwargs={"k": 8})
     <code>metadata_fields</code>.</li>
   <li><b>Keyword and hybrid search:</b> pass <code>full_text=True</code>, then
     <code>mode="text"</code> or <code>"hybrid"</code>.</li>
+  <li><b>Upgrade the package with the server:</b> over a 1.0 server the
+    stores of <code>fennecdb</code> 1.0.0-rc.1 and before, LlamaIndex's among
+    them, raise at a search, a get or a delete in a store nothing was written
+    to, where they answered none (<code>pip install -U fennecdb</code>).</li>
 </ul>
 
 <details class="deep"><summary>How the LangChain store maps documents and filters</summary>

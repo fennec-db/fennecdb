@@ -215,6 +215,7 @@ miri $X86 +sse4.2 "$FLAGS" -p fennec-abi --lib -- $ABI
 # by `tests/wipe.rs`'s own allocator. The rest of the crate asks the kernel.
 miri $X86 +sse4.2 "$FLAGS" -p fennec-http --lib --test wipe -- wipe
 miri $X86 +sse4.2 "$FLAGS" -p fennec-archive --lib -- $SEAL
-miri $X86 +sse4.2 "$FLAGS" -p fennec-wasm --lib --
+# With a Durable Object's module (`object.rs`), whose tests are beside the rest.
+miri $X86 +sse4.2 "$FLAGS" -p fennec-wasm --features object --lib --
 miri $X86 +sse4.2 "$FFI_FLAGS" -p fennec-ffi --lib --test all -- tests:: bounds:: $FFI_OPEN $(skips "$FFI_FILES")
 miri $ARM +crc "$FLAGS" -p fennec-core --lib -- $KERNELS $(skips "$SLOW") $(skips "$ARM_LACKS")

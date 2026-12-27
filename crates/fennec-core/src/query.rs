@@ -619,7 +619,7 @@ impl Expr {
     /// 110 ms, 100 000 took 95.8 ms and take 10.9. The filter still tests
     /// each row after it, so the floor need only be no higher than any
     /// match; it is taken from a whole number alone, which is what a page
-    /// passes. Native only: the browser module leaves it out.
+    /// passes. The browser module leaves it out, a Durable Object's does not.
     pub fn conjunct_id_floor(&self, params: &[Value]) -> Option<u64> {
         match self {
             Expr::And(a, b) => match (a.conjunct_id_floor(params), b.conjunct_id_floor(params)) {
@@ -3526,7 +3526,7 @@ impl Select {
         }
         // A computed column answers under its name, and a JSON row holds a
         // name once.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         let listed = (self.computed.len() > FEW_NAMES).then(|| {
             let mut n: crate::maps::Map<&str, usize> = Default::default();
             for name in self.project.iter().flatten() {
@@ -3538,9 +3538,9 @@ impl Select {
         for (i, c) in self.computed.iter().enumerate() {
             let named = |n: &&String| **n == c.name;
             let times = || self.project.iter().flatten().filter(named).count();
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
             let times = times();
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             let times = match &listed {
                 Some(n) => n.get(&*c.name).copied().unwrap_or(0),
                 None => times(),
@@ -3621,14 +3621,14 @@ impl Select {
                 return Err(Error::Query(format!("`{what}` marks {why}")));
             }
             // Each answers under its label, and a JSON row holds a name once.
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             let labels: Vec<String> = self.marks.iter().map(|m| m.label()).collect();
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             let mut met = Met::default();
             for (i, m) in self.marks.iter().enumerate() {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 let twice = met.again(&labels, i, |l| l);
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
                 let twice = self.marks[..i].iter().any(|n| n.label() == m.label());
                 if twice {
                     return Err(Error::Query(format!(
@@ -4307,12 +4307,12 @@ pub fn group_keys<'a>(list: &'a [Column], group: &'a [Expr]) -> Vec<&'a Expr> {
 }
 
 /// A list's columns by their names, the first of each: looked through, as
-/// they always were, and natively looked up where both they and the names
-/// asked are many. A `having` naming each of 100 000 sums was a minute for
-/// one row.
+/// they always were, and looked up where both they and the names asked are
+/// many, but in a page's module. A `having` naming each of 100 000 sums was a
+/// minute for one row.
 pub(crate) struct Named<'a> {
     list: &'a [Column],
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     many: Option<crate::maps::Map<&'a str, usize>>,
 }
 
@@ -4320,11 +4320,11 @@ impl<'a> Named<'a> {
     /// `list`'s, to be asked for some `asked` names.
     #[inline(always)]
     pub fn new(list: &'a [Column], asked: usize) -> Named<'a> {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
         let _ = asked;
         Named {
             list,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             many: (list.len() > FEW_NAMES && asked > FEW_NAMES)
                 .then(|| placed(list.iter().map(|c| &*c.name))),
         }
@@ -4332,7 +4332,7 @@ impl<'a> Named<'a> {
 
     #[inline(always)]
     pub fn at(&self, name: &str) -> Option<usize> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         if let Some(many) = &self.many {
             return many.get(name).copied();
         }
@@ -4347,7 +4347,7 @@ fn column(list: &[Column], name: &str) -> Option<usize> {
 }
 
 /// Where the first of each of `names` is.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 #[inline(never)]
 fn placed<'a>(names: impl Iterator<Item = &'a str>) -> crate::maps::Map<&'a str, usize> {
     let mut at = crate::maps::Map::default();
@@ -4358,26 +4358,27 @@ fn placed<'a>(names: impl Iterator<Item = &'a str>) -> crate::maps::Map<&'a str,
 }
 
 /// A group's keys, and which of them an expression is ([`is_key`]): looked
-/// through, and natively looked up once they are many, a field by its name
-/// and an item the list names by where it is. The list itself in the browser
-/// module, which grew by 150 bytes handed it in a struct.
-#[cfg(not(target_arch = "wasm32"))]
+/// through, and looked up once they are many, a field by its name and an item
+/// the list names by where it is. The list itself in the page's module, which
+/// grew by 150 bytes handed it in a struct; not in a Durable Object's, whose
+/// callers write the lists.
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub(crate) struct Keys<'a, 'k> {
     list: &'k [&'a Expr],
     many: Option<ManyKeys<'a>>,
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
 pub(crate) type Keys<'a> = [&'a Expr];
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 type ManyKeys<'a> = (
     crate::maps::Map<&'a str, usize>,
     crate::maps::Map<usize, usize>,
 );
 
 /// `list`'s keys, to ask which an expression is.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 #[inline(always)]
 pub(crate) fn keyed<'a, 'k>(list: &'k [&'a Expr]) -> Keys<'a, 'k> {
     Keys {
@@ -4386,7 +4387,7 @@ pub(crate) fn keyed<'a, 'k>(list: &'k [&'a Expr]) -> Keys<'a, 'k> {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
 #[inline(always)]
 pub(crate) fn keyed<'a, 'k>(list: &'k [&'a Expr]) -> &'k Keys<'a> {
     list
@@ -4395,11 +4396,11 @@ pub(crate) fn keyed<'a, 'k>(list: &'k [&'a Expr]) -> &'k Keys<'a> {
 /// Which of `keys` `e` is.
 #[inline(always)]
 pub(crate) fn key_of(keys: &Keys, e: &Expr) -> Option<usize> {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
     let list = keys;
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     let list = keys.list;
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     if let Some((fields, items)) = &keys.many {
         return match e {
             Expr::Field(n) => fields.get(&**n).copied(),
@@ -4415,7 +4416,7 @@ fn key(list: &[&Expr], e: &Expr) -> Option<usize> {
     list.iter().position(|k| is_key(k, e))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 #[inline(never)]
 fn many_keys<'a>(list: &[&'a Expr]) -> ManyKeys<'a> {
     let (mut fields, mut items) = ManyKeys::default();
@@ -4449,16 +4450,18 @@ fn picks_by_rows(list: &[Column], order: &[Sort]) -> Result<()> {
 /// those before it, a list of 100 000 aggregates took 11 s to read and as
 /// long again to run, so past [`FEW_NAMES`] natively they are looked up; a
 /// shorter list is looked through, holding nothing, and so is every one in
-/// the browser module, whose statements are its page's.
+/// the browser module, whose statements are its page's. A Durable Object's
+/// looks them up: a body is anyone's, and 900 KB of it, 82 500 names no request
+/// has, was read for 4.9 s and refused after.
 #[derive(Default)]
 pub(crate) struct Met<'a> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     many: Option<crate::maps::Map<&'a str, usize>>,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
     many: std::marker::PhantomData<&'a str>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 const FEW_NAMES: usize = 32;
 
 impl<'a> Met<'a> {
@@ -4472,7 +4475,7 @@ impl<'a> Met<'a> {
         name: impl Fn(&'a T) -> &'a str,
     ) -> bool {
         let this = name(&list[i]);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         if i >= FEW_NAMES {
             return self.known(this, i, &mut list[..i].iter().map(name));
         }
@@ -4481,7 +4484,7 @@ impl<'a> Met<'a> {
 
     /// Whether `this` is one of the names looked up, `before` it the first
     /// time; one of them from now on.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     #[inline(never)]
     fn known(
         &mut self,

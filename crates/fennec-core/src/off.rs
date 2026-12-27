@@ -53,6 +53,10 @@ impl VectorIndex {
     pub fn try_reserve(&mut self, n: usize) -> bool {
         match self.never {}
     }
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(crate) fn apart(&self) -> usize {
+        match self.never {}
+    }
     pub fn len(&self) -> usize {
         match self.never {}
     }

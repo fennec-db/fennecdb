@@ -11,14 +11,23 @@
 // JavaScript heap and the array buffers held above where they stood
 // before, what is still reachable at every copy of a part
 // (`Uint8Array.prototype.set`), and the most the process held resident.
-// ROWS sets the rows (50 000 by default, an image of 27.6 MB). Then
+// ROWS sets the rows (25 000 by default, an image of 15 MB). Then
 // maintenance, in a process of its own: the same rows with three in five
 // past their time, swept by `maintain` 10 000 an alarm, an image written
 // once half of storage is dead; then the rows left written over 1 000 a
 // request, `maintain` run whenever it comes due, as an alarm would, until
 // it asks for a reload, and a new module restored -- the module's memory
 // after each step, and the most the JavaScript heap and the array buffers
-// held at any storage call of it. Needs web/fennec.wasm (make wasm).
+// held at any storage call of it. Then what the module holds of a database by
+// its size, for the docs' tables (SIZES="10000x128 3000x768"): restored;
+// written, 100 rows a request (BATCH: 1 000 of 768 dimensions are 9 MB of
+// JSON, which the module held beside the rows, 66 MB for 39); then a
+// checkpoint; and, up to 20 000 vectors, the most as every row is written
+// over, 50 a request, kept as an object keeps it, `maintain` run whenever it
+// is due -- a vector's row given another vector, a plain one and an
+// application's, its four indexes read at each opening, another text. Each
+// part alone by `node --expose-gc memory.mjs restores`, `maintain` or `held`.
+// Needs web/fennec.wasm (make wasm).
 
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -30,7 +39,7 @@ import * as kept from './index.js';
 import { Rows, Values } from './fakes.js';
 
 const web = new URL('../../web/', import.meta.url);
-const ROWS = Number(process.env.ROWS ?? 50_000);
+const ROWS = Number(process.env.ROWS ?? 25_000);
 const DIM = 128;
 const MB = 1e6;
 
@@ -44,6 +53,19 @@ WebAssembly.instantiate = async (...a) => {
 };
 const { Fennec } = await import(new URL('fennec.js', web));
 const wasm = readFileSync(new URL('fennec.wasm', web));
+
+// 32 bits of arithmetic (mulberry32): the generator before multiplied past
+// 2^53 and went round after 14 470 numbers, so 50 000 vectors of 128
+// dimensions were 5 265, and the engine keeps a vector written again once: the
+// module held 42 MB of 20 000 rows that hold 57.
+let seed = 7;
+function rand() {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32 - 0.5;
+}
+const vector = (d) => Array.from({ length: d }, rand);
 
 const [, , phase, kind, dir] = process.argv;
 
@@ -70,8 +92,6 @@ if (phase === 'maintain') {
     console.log(`${what.padEnd(34)}  ${(memory.buffer.byteLength / MB).toFixed(1).padStart(6)} MB  ${(Math.max(0, peak - from) / MB).toFixed(1).padStart(6)} MB  ${extra}`);
     from = peak = use();
   };
-  let seed = 7;
-  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31) - 0.5;
   console.log('step                                module    JS peak  done');
   {
     const db = await Fennec.open(wasm);
@@ -82,7 +102,7 @@ if (phase === 'maintain') {
         n: i + j,
         at: new Date(clock.now - ((i + j) % 5 < 3 ? 5_400_000 : 0)).toISOString(),
         title: `doc ${i + j}`,
-        e: Array.from({ length: DIM }, rand),
+        e: vector(DIM),
       }));
       db.run('put docs $1', [docs]);
       await kept.persist(db, storage);
@@ -129,6 +149,75 @@ if (phase === 'maintain') {
       reloads += (await maintained(`written over ${(round + (i + 2500) / ROWS).toFixed(2)} times`)).reload;
     }
   }
+} else if (phase === 'held') {
+  const BATCH = Number(process.env.BATCH ?? 100);
+  // As long as an embedding API writes them.
+  const embedding = (d) => vector(d).map((x) => Math.round(x * 1e8) / 1e8);
+  const words = 'river stone cloud amber field north paper glass honey maple ocean pearl quiet raven solar tiger umbra velvet winter yellow'.split(' ');
+  const note = () => Array.from({ length: 12 }, () => words[Math.floor((rand() + 0.5) * words.length)]).join(' ');
+  /** The rows of `what`, and what a write over one sets. */
+  const kindOf = (what) => {
+    if (what === 'plain') return { schema: 'n int @unique, s text', doc: (n) => ({ n, s: 'x'.repeat(1000) }), over: (n) => ({ s: `${n}`.padEnd(1000, 'y') }), field: 's' };
+    if (what === 'app') {
+      return {
+        schema: 'n int @unique, customer text @hash, status text, at timestamp @sorted, note text @text',
+        doc: (n) => ({ n, customer: `c${n % 5000}`, status: 'open', at: new Date(1.76e12 + n * 60_000).toISOString(), note: note() }),
+        over: () => ({ note: note() }),
+        field: 'note',
+        // Built at the first read of each after an opening, not by it.
+        reads: ["customer = 'c7'", "at >= '2026-01-01T00:00:00Z' order at limit 20"].map((q) => `get docs where ${q}`).concat("get docs match note 'river honey' limit 10"),
+      };
+    }
+    const dim = Number(what);
+    return { schema: `n int @unique, title text, e vector<${dim}> @hnsw(cosine)`, doc: (n) => ({ n, title: `doc ${n}`, e: embedding(dim) }), over: () => ({ e: embedding(dim) }), field: 'e' };
+  };
+  const mb = () => (memory.buffer.byteLength / MB).toFixed(0).padStart(4);
+  console.log('rows x what      restored  written  checkpoint  the image  written over once, the most');
+  for (const size of (process.env.SIZES ?? '10000x128 20000x128 30000x128 50000x128 60000x128 3000x768 5000x768 10000x768 12000x768 10000xplain 30000xplain 60000xapp').split(' ')) {
+    const [n, what] = [Number(size.split('x')[0]), size.slice(size.indexOf('x') + 1)];
+    const { schema, doc, over, field, reads = [] } = kindOf(what);
+    const storage = new Rows(DatabaseSync);
+    const clock = { now: Date.now() };
+    const opened = async () => {
+      const db = await Fennec.open(wasm);
+      db.now = () => clock.now;
+      if (await kept.restore(db, storage)) await kept.schedule(db, storage);
+      if (db.stats().length > 0) for (const q of reads) db.run(q);
+      return db;
+    };
+    let db = await opened();
+    db.run(`create collection docs (${schema})`);
+    for (let i = 0; i < n; i += BATCH) {
+      db.run('put docs $1', [Array.from({ length: Math.min(BATCH, n - i) }, (_, j) => doc(i + j))]);
+      await kept.persist(db, storage);
+    }
+    const written = mb();
+    const image = (await kept.checkpoint(db, storage, { min: 0 })) || storage.db.prepare(`SELECT sum(length(data)) AS n FROM "${storage.tables()[0]}"`).get().n;
+    const imaged = mb();
+    db.close();
+    db = await opened();
+    const restored = mb();
+    let most = 0;
+    for (let i = 0; i < (what > 0 && n > 20_000 ? 0 : n); i += 50) {
+      await db.batch(Array.from({ length: 50 }, (_, j) => [`set docs {${field}: $1} where n = $2`, [over(i + j)[field], ((i + j) * 7919) % n]]));
+      await kept.persist(db, storage);
+      await kept.schedule(db, storage);
+      most = Math.max(most, memory.buffer.byteLength);
+      // A request a quarter of a second.
+      clock.now += 250;
+      if (storage.alarm === null || storage.alarm > clock.now) continue;
+      storage.alarm = null;
+      const { reload } = await kept.maintain(db, storage);
+      most = Math.max(most, memory.buffer.byteLength);
+      if (reload) {
+        await kept.release(db);
+        db.close();
+        db = await opened();
+      }
+    }
+    db.close();
+    console.log(`${`${n} x ${what}`.padEnd(15)}  ${restored} MB  ${written} MB    ${imaged} MB   ${(image / MB).toFixed(0).padStart(4)} MB  ${most ? `${(most / MB).toFixed(0).padStart(4)} MB` : '   -'}`);
+  }
 } else if (phase === 'measure') {
   // Each value a buffer of its own, as a value read out of storage is: as
   // deserialized they are views of one, which a clone copies whole.
@@ -169,14 +258,12 @@ if (phase === 'maintain') {
     // Kept the way requests keep it, a thousand rows a persist.
     const rows = new Rows(DatabaseSync, join(dir, 'rows.sqlite'));
     const values = new Values();
-    let seed = 7;
-    const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31) - 0.5;
     const db = await Fennec.open(wasm);
     db.run(`create collection docs (n int, title text, e vector<${DIM}> @hnsw(cosine))`);
     const twin = await Fennec.open(wasm);
     twin.run(`create collection docs (n int, title text, e vector<${DIM}> @hnsw(cosine))`);
     for (let i = 0; i < ROWS; i += 1000) {
-      const docs = Array.from({ length: Math.min(1000, ROWS - i) }, (_, j) => ({ n: i + j, title: `doc ${i + j}`, e: Array.from({ length: DIM }, rand) }));
+      const docs = Array.from({ length: Math.min(1000, ROWS - i) }, (_, j) => ({ n: i + j, title: `doc ${i + j}`, e: vector(DIM) }));
       db.run('put docs $1', [docs]);
       twin.run('put docs $1', [docs]);
       // A version from before the SQL layout has the key-value one alone.
@@ -199,8 +286,8 @@ if (phase === 'maintain') {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  if (kept.maintain) {
+  for (const next of kept.maintain && phase !== 'restores' ? ['maintain', 'held'] : []) {
     console.log('');
-    execFileSync(process.execPath, ['--expose-gc', '--no-warnings', new URL(import.meta.url).pathname, 'maintain'], { stdio: 'inherit' });
+    execFileSync(process.execPath, ['--expose-gc', '--no-warnings', new URL(import.meta.url).pathname, next], { stdio: 'inherit' });
   }
 }

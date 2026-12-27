@@ -66,7 +66,7 @@
     {"name":"two collections, comments between","fennecql":"-- the schema\ncreate collection a (x int)\n-- and another\ncreate collection b (y text collate und)","statements":["create collection a (x int)","create collection b (y text collate und)"]},
     {"name":"an index after its collection","fennecql":"create collection t (a int)\ncreate index on t (a) @sorted","statements":["create collection t (a int @sorted)"]},
     {"name":"a collection twice","fennecql":"create collection t (a int)\ncreate collection t (b int)","error":"query error: schema description: t is declared twice"},
-    {"name":"a field twice","fennecql":"create collection t (a int, a text)","error":"already exists: duplicate field `a`"},
+    {"name":"a field twice","fennecql":"create collection t (a int, a text)","error":"query error: duplicate field `a`"},
     {"name":"an id declared","fennecql":"create collection t (id int)","error":"query error: `id` is a reserved field, it cannot be declared in a schema"},
     {"name":"two indexes on a field","fennecql":"create collection t (a int @hash)\ncreate index on t (a) @sorted","error":"query error: schema description: t.a has two indexes: a field keeps one, and a text field @text beside a @hash, @unique or @sorted"},
     {"name":"two indexes declared on a field","fennecql":"create collection t (a text @unique @sorted)","error":"query error: `a` has two indexes it cannot keep together: a field keeps one, and a text field @text beside a @hash, @unique or @sorted"},

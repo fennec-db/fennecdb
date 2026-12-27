@@ -945,3 +945,34 @@ fn a_compact_after_a_drop_on_the_server_leaves_the_rows_the_server_holds() {
     assert_eq!(local_rows(&w).len(), 3);
     assert_eq!(local_rows(&w), server_rows(&w));
 }
+
+/// A replica an older library wrote keeps no text of what its collections
+/// were made of (`_sync_schema`), so the first seed it is sent again has them
+/// made again and sent whole, once; from there a seed has the listing looked
+/// at, which says the same, and nothing is made or sent again.
+#[test]
+fn a_replica_an_older_library_wrote_has_its_collections_made_again_once() {
+    let mut w = World::new();
+    w.client
+        .execute(&fennec_ql::parse_one("drop collection _sync_schema").unwrap())
+        .unwrap();
+    w.server.streams.clear();
+    w.requests.clear();
+    w.streams.clear();
+    w.sync = Sync::start(&mut w.client, &config(SHAPES)).unwrap();
+    w.settle();
+    let resumed = |w: &World| w.streams.iter().filter(|u| u.contains("since=")).count();
+    assert_eq!((w.requests.len(), resumed(&w)), (0, 1), "it goes on");
+    let reseed = |w: &mut World| {
+        (w.requests, w.streams) = Default::default();
+        let id = w.server.streams[0].0;
+        let (_, seed) = w.server.seed("tasks");
+        w.sync.bytes(&mut w.client, id, &seed);
+        w.settle();
+        (w.requests.len(), w.streams.len())
+    };
+    assert_eq!(reseed(&mut w), (2, 1), "made again, its seed looked at too");
+    assert_eq!(w.titles(), ["one", "two"]);
+    assert_eq!(reseed(&mut w), (1, 0), "looked at alone");
+    assert_eq!(w.state(), "online");
+}

@@ -318,25 +318,31 @@ pub(super) fn repeated(stmt: &Statement, params: &[Value]) -> usize {
     }
 }
 
+/// How often `stmt` names each of its `n` parameters: as a value, and, where
+/// `lists`, as the list of an `in`.
 #[cfg(feature = "statements")]
 #[inline(never)]
-fn read_again(stmt: &Statement, params: &[Value]) -> usize {
+fn named(stmt: &Statement, n: usize, lists: bool) -> Vec<usize> {
     #[inline(never)]
-    fn walk(e: &Expr, read: &mut [usize]) {
-        if let Expr::Param(i) | Expr::InParam(_, i) = e {
-            if let Some(n) = read.get_mut(*i) {
-                *n += 1;
-            }
+    fn walk(e: &Expr, lists: bool, read: &mut [usize]) {
+        let of = match e {
+            Expr::Param(i) => Some(i),
+            Expr::InParam(_, i) if lists => Some(i),
+            _ => None,
+        };
+        if let Some(n) = of.and_then(|i| read.get_mut(*i)) {
+            *n += 1;
         }
         if let Expr::InSelect(_, sel) = e {
-            sel.each_tree(&mut |e| walk(e, read));
+            sel.each_tree(&mut |e| walk(e, lists, read));
         }
-        e.each_child(&mut |c| walk(c, read));
+        e.each_child(&mut |c| walk(c, lists, read));
     }
-    let mut read = vec![0usize; params.len()];
+    let mut read = vec![0usize; n];
+    let mut each = |e: &Expr| walk(e, lists, &mut read);
     let (set, filter, pick): (&[(String, Expr)], _, _) = match stmt {
         Statement::Select(s) | Statement::Explain(s) => {
-            s.each_tree(&mut |e| walk(e, &mut read));
+            s.each_tree(&mut each);
             (&[], &None, &None)
         }
         Statement::Update {
@@ -344,24 +350,51 @@ fn read_again(stmt: &Statement, params: &[Value]) -> usize {
         } => (set, filter, pick),
         Statement::Delete { filter, pick, .. } => (&[], filter, pick),
         Statement::Put { docs, else_set, .. } => {
-            for (_, e) in docs.iter().flatten() {
-                walk(e, &mut read);
-            }
+            docs.iter().flatten().for_each(|(_, e)| each(e));
             (else_set.as_deref().unwrap_or(&[]), &None, &None)
         }
-        _ => return 0,
+        _ => return read,
     };
-    for (_, e) in set {
-        walk(e, &mut read);
+    set.iter().for_each(|(_, e)| each(e));
+    filter.iter().for_each(&mut each);
+    for e in pick.iter().flat_map(|p| &p.order) {
+        e.expr.iter().for_each(&mut each);
     }
-    if let Some(e) = filter {
-        walk(e, &mut read);
+    read
+}
+
+/// How many copies `stmt`, no call, holds at once of each of its `n` parameters,
+/// for a Durable Object to ask its memory for before it runs, each made whole
+/// with nothing asked between: one for each time it names it as a value, a
+/// `put`'s documents all made before the first is written; where that is a
+/// field's, one more as its kind reads it, and in a `set` one for the record,
+/// made beside the row it takes the place of; and one of a `put`'s own list
+/// (`put <c> $n`). None of the list of an `in`, looked up where it is: asked for
+/// copies it does not make, a `del` of 70 000 keys was refused in a full module,
+/// whose way back it is.
+#[cfg(feature = "statements")]
+pub fn copies(stmt: &Statement, n: usize) -> Vec<usize> {
+    let mut times = named(stmt, n, false);
+    let more = match stmt {
+        Statement::Put { .. } => 1,
+        Statement::Update { .. } => 2,
+        _ => 0,
+    };
+    (times.iter_mut().filter(|n| **n > 0)).for_each(|n| *n += more);
+    if let Statement::Put {
+        docs_param: Some(i),
+        ..
+    } = stmt
+    {
+        times.iter_mut().skip(*i).take(1).for_each(|n| *n += 1);
     }
-    if let Some(p) = pick {
-        for e in p.order.iter().filter_map(|s| s.expr.as_ref()) {
-            walk(e, &mut read);
-        }
-    }
+    times
+}
+
+#[cfg(feature = "statements")]
+#[inline(never)]
+fn read_again(stmt: &Statement, params: &[Value]) -> usize {
+    let read = named(stmt, params.len(), true);
     let again = read.iter().zip(params).filter(|(n, _)| **n > 1);
     let rows: usize = again
         .map(|(n, v)| (n - 1).saturating_mul(bytes(v) / 128))

@@ -1051,12 +1051,32 @@ test('a BigInt is read by the module as every digit of its int', { skip: wasm ? 
   await assert.rejects(db.batch([['put t {k: $1}', ['a', big]], ['put t {k: $1}', ['a', big]]]), /batch line 1: 2 parameters were given and the text does not name `\$2`/);
   await db.batch([['put t {k: $1}', ['shared', big]], ['put t {n: $2}', ['shared', big]]]);
 
-  // An app's own way of writing one, a text, is not asked.
+  // A typed array of them is a list of its ints, as the builder and a server
+  // are sent it: no `f32`s, which a list is handed over as.
+  db.run('put t {k: $1, xs: $2, v: $3}', ['list', BigInt64Array.of(7n, -big - 2n), BigUint64Array.of(3n, 4n)]);
+  assert.equal(keys(db.rows('get t select k where xs has -9007199254740995 and v = [3, 4]')), 'list');
+  assert.throws(() => db.run('put t {xs: $1}', [BigUint64Array.of(1n, past)]), { message: `value[1] is ${past}, past a 64-bit int, the widest integer fennecdb holds` });
+
+  // An app that gave the type a `toJSON`, as MDN shows, has one go as that
+  // writes it: its rows hold the text, and are found by it.
   t.after(() => delete BigInt.prototype.toJSON);
   BigInt.prototype.toJSON = function () {
     return this.toString();
   };
-  await all();
+  db.run('create collection s (sid text @hash, j json, n int)');
+  db.run('put s {sid: $1, j: $2}', [big, { a: [big] }]);
+  await db.from('s').insert({ sid: big + 2n, j: { a: big } });
+  assert.deepEqual(db.rows('get s select sid, j order sid'), [
+    { sid: '9007199254740993', j: { a: ['9007199254740993'] } },
+    { sid: '9007199254740995', j: { a: '9007199254740993' } },
+  ]);
+  assert.equal(db.rows('get s where sid = $1', [big]).length, 1);
+  assert.equal(await db.from('s').where('sid', big).count(), 1);
+  BigInt.prototype.toJSON = function () {
+    return Number(this);
+  };
+  db.run('put s {n: $1}', [7n]);
+  assert.equal(db.rows('get s where n = 7').length, 1);
   db.close();
 });
 
@@ -4195,6 +4215,10 @@ test("a write answered after its lease lapsed says its outcome is unknown, and w
       status: 500,
       headers: { 'content-type': 'application/json' },
     }),
+    // A later server's word, handed on as a code is; what is no word is none.
+    ...['partly', 7].map(
+      (outcome) => new Response(JSON.stringify({ error: 'half of it', outcome, seq: 9, history: '1-00000000000000ab' }), { status: 500 }),
+    ),
   ];
   const db = new FennecHttp('http://x', { fetch: async () => answers.shift() });
   const lapsed = await db.run('put notes {n: 1}').catch((e) => e);
@@ -4203,6 +4227,10 @@ test("a write answered after its lease lapsed says its outcome is unknown, and w
   assert.equal(db.seq, null, "the answer's position is not the client's");
   const failed = await db.run('put notes {n: 2}').catch((e) => e);
   assert.deepEqual([failed.status, failed.outcome, failed.seq], [500, undefined, undefined]);
+  const later = await db.run('put notes {n: 3}').catch((e) => e);
+  assert.deepEqual([later.status, later.outcome, later.seq, later.history], [500, 'partly', 9, '1-00000000000000ab']);
+  const none = await db.run('put notes {n: 4}').catch((e) => e);
+  assert.deepEqual([none.status, none.outcome, none.seq], [500, undefined, undefined]);
 });
 
 // ------------------------------------------------------------------ lookup

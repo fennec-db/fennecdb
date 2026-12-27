@@ -69,11 +69,15 @@ use crate::lexer::{tokenize_vectors as tokenize, Tok, Token};
 use fennec_core::collate::Collation;
 use fennec_core::engine::Database;
 use fennec_core::error::{Error, Result};
+#[cfg(feature = "statements")]
+use fennec_core::maps::Places;
 use fennec_core::query::*;
 use fennec_core::schema::{
     Composite, Field, IndexKind, Metric, Quant, Schema, TextIndexSpec, VectorIndexSpec, MAX_DIM,
     MAX_M,
 };
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+use fennec_core::value::MAX_PATH_KEYS;
 use fennec_core::value::{DataType, Value, VecPrec};
 
 /// The deepest an expression tree is, held where every tree is made: here
@@ -104,10 +108,12 @@ const NO_RULE: &str = "a field holds its type, `not null` (`required`) and `uniq
 
 /// How many fields of a document are held to be written once as each is
 /// read, one by one ([`Parser::field_once`]): past them a set is asked for
-/// all ([`Parser::fields_once`]). The browser module reads every one so: the
+/// all ([`Parser::fields_once`]). The page's module reads every one so: the
 /// set was 4.1 KB of it, 1.4 KB by brotli, and a text of 10 000 fields takes
-/// it a third of a second without.
-const FIELDS_SCANNED: usize = if cfg!(target_arch = "wasm32") {
+/// it a third of a second without. A Durable Object's asks the set: any
+/// caller's text is read before it is judged, and one of 130 992 fields, a
+/// megabyte, held it 41 s.
+const FIELDS_SCANNED: usize = if cfg!(all(target_arch = "wasm32", not(feature = "statements"))) {
     usize::MAX
 } else {
     16
@@ -626,7 +632,7 @@ pub fn parse_naming(src: &str) -> Result<(Vec<Statement>, Params)> {
 
 /// [`parse_one`], and the places it names as [`parse_naming`] counts them:
 /// what a server keeps of a text.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub fn parse_one_naming(src: &str) -> Result<(Statement, Params)> {
     let (stmts, named) = parse_naming(src)?;
     Ok((one(stmts)?, named))
@@ -1586,6 +1592,20 @@ fn scheduled_row(name: &str) -> String {
     )
 }
 
+/// The names [`Parser::fields_once`] met, hashed as an index's keys are: by a
+/// number drawn at random, a Durable Object's module's by its host, whose
+/// callers write them.
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+type Met<'a> = std::collections::HashSet<&'a str, fennec_core::maps::Keys>;
+
+/// Room for `n` names more in `met`, or the statement refused before it runs
+/// where a Durable Object's memory has none.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+fn takes(met: &mut Met, n: usize) -> Result<()> {
+    met.try_reserve(n)
+        .map_err(|_| fennec_core::engine::refused())
+}
+
 /// Why a call's argument is no value, if it is not: it reads no row, so it
 /// names no field and holds no query.
 #[cfg(feature = "statements")]
@@ -1784,6 +1804,32 @@ pub fn parse_facet_list(src: &str) -> Result<Vec<Facet>> {
     Ok(list)
 }
 
+/// The words [`Parser::err`] is given: a text, or an engine's error, whose
+/// kind they leave out, the refusal saying one of its own. With both, `get t
+/// group a` was refused `query error: position 13: query error: ...`, and a
+/// key given twice `query error: position 22: type error: ...`.
+trait Words {
+    fn words(&self) -> &str;
+}
+
+impl Words for &str {
+    fn words(&self) -> &str {
+        self
+    }
+}
+
+impl Words for String {
+    fn words(&self) -> &str {
+        self
+    }
+}
+
+impl Words for Error {
+    fn words(&self) -> &str {
+        self.message()
+    }
+}
+
 impl Parser {
     fn peek(&self) -> &Tok {
         &self.toks[self.i].tok
@@ -1830,14 +1876,14 @@ impl Parser {
         self.toks[self.i].pos
     }
 
-    fn err<T>(&self, msg: impl std::fmt::Display) -> Result<T> {
-        Err(self.error(&msg))
+    fn err<T>(&self, msg: impl Words) -> Result<T> {
+        Err(self.error(msg.words()))
     }
 
     /// What [`Self::err`] answers with, once: generic over its message and
     /// what it answers, `err` was ten copies of the formatting.
     #[inline(never)]
-    fn error(&self, msg: &dyn std::fmt::Display) -> Error {
+    fn error(&self, msg: &str) -> Error {
         Error::Query(format!("position {}: {msg}", self.pos()))
     }
 
@@ -3667,7 +3713,7 @@ impl Parser {
                     let at = named + 1 + 2 * n;
                     self.field_once(doc.get(..n).unwrap_or_default(), column, at)?;
                 }
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 self.fields_once(&doc)?;
             }
             docs.push(doc);
@@ -3740,7 +3786,7 @@ impl Parser {
             self.expect(Tok::Eq)?;
             pairs.push((key, self.expr()?));
             if !matches!(self.peek(), Tok::Comma) {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 self.fields_once(&pairs)?;
                 return Ok(pairs);
             }
@@ -3876,7 +3922,7 @@ impl Parser {
         }
         self.expect(Tok::RBrace)?;
         if written {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             self.fields_once(&pairs)?;
         }
         Ok(pairs)
@@ -3922,17 +3968,30 @@ impl Parser {
     /// each name met and the fields each path leads into. Compared each with
     /// every other, a text of a million fields held its thread for hours.
     /// Refused where the document ends, naming the field.
-    #[cfg(not(target_arch = "wasm32"))]
+    ///
+    /// Of a path the first [`MAX_PATH_KEYS`] fields it leads into: one of
+    /// more keys is refused wherever it is written (`Schema::path_of`),
+    /// whatever comes after it. Each is hashed from the path's start, and all
+    /// of one path of 50 000 keys, 100 KB, were 5 s of a module.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     fn fields_once(&mut self, pairs: &[(String, Expr)]) -> Result<()> {
         if pairs.len() <= FIELDS_SCANNED {
             return Ok(());
         }
-        let mut met = std::collections::HashSet::with_capacity(pairs.len());
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut met = Met::with_capacity_and_hasher(pairs.len(), Default::default());
+        #[cfg(target_arch = "wasm32")]
+        let mut met = Met::default();
+        #[cfg(target_arch = "wasm32")]
+        takes(&mut met, pairs.len())?;
         for (n, (key, _)) in pairs.iter().enumerate() {
             if !met.insert(key.as_str()) {
                 self.field_lost(pairs.get(..n).unwrap_or_default(), key, self.i)?;
             }
-            for (dot, _) in key.bytes().enumerate().filter(|(_, b)| *b == b'.') {
+            let dots = key.bytes().enumerate().filter(|(_, b)| *b == b'.');
+            for (dot, _) in dots.take(MAX_PATH_KEYS) {
+                #[cfg(target_arch = "wasm32")]
+                takes(&mut met, 1)?;
                 met.extend(key.get(..dot));
             }
         }
@@ -4433,7 +4492,7 @@ impl Parser {
             }
         }
         out.done()
-            .ok_or_else(|| self.error(&"`using` names the columns the tables share"))
+            .ok_or_else(|| self.error("`using` names the columns the tables share"))
     }
 
     /// A table's alias after its name in SQL's `from`: `[as] <name>`,
@@ -5303,14 +5362,14 @@ impl Parser {
         #[allow(clippy::arithmetic_side_effects)]
         let n = i + 1;
         if self.def.as_deref().is_some_and(|d| d.bound.is_some()) {
-            return self.error(&BOUND_VALUES);
+            return self.error(BOUND_VALUES);
         }
         if self.def.as_deref().is_some_and(|d| d.scheduled) {
-            return self.error(&fennec_core::named::SCHEDULED_VALUES);
+            return self.error(fennec_core::named::SCHEDULED_VALUES);
         }
         match self.def.as_deref().map(|d| d.hooked) {
             Some(Hooked::Condition) => {
-                return self.error(&fennec_core::named::HOOKED_CONDITION_VALUES)
+                return self.error(fennec_core::named::HOOKED_CONDITION_VALUES)
             }
             Some(Hooked::Body) => {
                 return self.error(&format!(
@@ -6725,14 +6784,21 @@ impl Parser {
     fn call_document(&mut self) -> Result<Vec<(String, Expr)>> {
         let at = self.i;
         let pairs = self.object()?;
+        // Those before each looked up once they are many, as a document's are
+        // ([`Self::fields_once`]): 130 982 names, a megabyte that any caller
+        // sends, were each compared with every other for a minute.
+        let mut met = Places::default();
         for (k, (name, e)) in pairs.iter().enumerate() {
             let why = if name.contains('.') {
                 format!("`{name}`: an argument is named by its parameter, and no path")
-            } else if pairs[..k].iter().any(|(n, _)| n == name) {
+            } else if met.find(&pairs[..k], name, |(n, _)| n).is_some() {
                 format!("`{name}` is given twice")
             } else if let Some(why) = not_a_value(e) {
                 why
             } else {
+                #[cfg(target_arch = "wasm32")]
+                met.room()?;
+                met.add(&pairs[..=k], |(n, _)| n);
                 continue;
             };
             self.i = at;
@@ -6749,6 +6815,7 @@ impl Parser {
         use fennec_core::named::Args;
         self.expect(Tok::LParen)?;
         let (mut placed, mut named) = (Vec::new(), Vec::<(String, Expr)>::new());
+        let mut met = Places::default();
         while !matches!(self.peek(), Tok::RParen) {
             let at = self.i;
             // A place among the tokens, one and two on.
@@ -6774,11 +6841,16 @@ impl Parser {
                 return self.err(why);
             }
             match key {
-                Some(k) if named.iter().any(|(n, _)| *n == k) => {
+                Some(k) if met.find(&named, &k, |(n, _)| n).is_some() => {
                     self.i = at;
                     return self.err(format!("`{k}` is given twice"));
                 }
-                Some(k) => named.push((k, e)),
+                Some(k) => {
+                    #[cfg(target_arch = "wasm32")]
+                    met.room()?;
+                    named.push((k, e));
+                    met.add(&named, |(n, _)| n);
+                }
                 None if !named.is_empty() => {
                     self.i = at;
                     return self.err(
@@ -6835,7 +6907,7 @@ impl Parser {
         // Levels, each a few past `MAX_EXPR_DEPTH` at most.
         #[allow(clippy::arithmetic_side_effects)]
         if self.depth + self.parens >= MAX_EXPR_DEPTH {
-            return Err(self.error(&TOO_DEEP));
+            return Err(self.error(TOO_DEEP));
         }
         // Below `MAX_EXPR_DEPTH`, the test above.
         #[allow(clippy::arithmetic_side_effects)]
@@ -6852,7 +6924,7 @@ impl Parser {
         // Levels, each a few past `MAX_EXPR_DEPTH` at most.
         #[allow(clippy::arithmetic_side_effects)]
         if self.depth + self.parens >= MAX_EXPR_DEPTH {
-            return Err(self.error(&TOO_DEEP));
+            return Err(self.error(TOO_DEEP));
         }
         // Below `MAX_EXPR_DEPTH`, the test above.
         #[allow(clippy::arithmetic_side_effects)]
@@ -6873,7 +6945,7 @@ impl Parser {
     /// A node stands here: the tree is at least as deep as its level.
     fn stand(&mut self) -> Result<()> {
         if self.depth > MAX_EXPR_DEPTH {
-            return Err(self.error(&TOO_DEEP));
+            return Err(self.error(TOO_DEEP));
         }
         self.peak = self.peak.max(self.depth);
         Ok(())
@@ -6896,7 +6968,7 @@ impl Parser {
         #[allow(clippy::arithmetic_side_effects)]
         let p = self.peak.max(self.depth.saturating_sub(1)) + k;
         if p > MAX_EXPR_DEPTH {
-            return Err(self.error(&TOO_DEEP));
+            return Err(self.error(TOO_DEEP));
         }
         self.peak = p;
         Ok(())
@@ -7765,7 +7837,7 @@ impl Parser {
         // tokens.
         #[allow(clippy::arithmetic_side_effects)]
         if minus > 0 && self.depth + minus > MAX_EXPR_DEPTH + 1 {
-            return Err(self.error(&TOO_DEEP));
+            return Err(self.error(TOO_DEEP));
         }
         // One past `MAX_EXPR_DEPTH` at most, the test above.
         #[allow(clippy::arithmetic_side_effects)]
@@ -7923,7 +7995,7 @@ impl Parser {
             #[allow(clippy::arithmetic_side_effects)]
             let under = self.peak + 1;
             if under > MAX_EXPR_DEPTH {
-                return Err(self.error(&TOO_DEEP));
+                return Err(self.error(TOO_DEEP));
             }
             // 1 or 2 levels.
             #[allow(clippy::arithmetic_side_effects)]
@@ -8324,6 +8396,39 @@ mod tests {
         let e = parse_one("explain put a {b: 1}").unwrap_err().to_string();
         assert!(e.ends_with("`explain` takes a `get` or `select`"), "{e}");
         assert!(!e.contains("position 8:"), "{e}");
+    }
+
+    /// An engine's check whose refusal the parser passes on with its place
+    /// says one kind, the refusal's own: it said the check's after the
+    /// place, a second `query error: ` or another's.
+    #[test]
+    fn a_refusal_the_parser_passes_on_says_one_kind() {
+        let chained = "get t".to_string() + &" lookup a on b".repeat(10);
+        for (text, at, why) in [
+            // `Select::check`'s.
+            (
+                "get t group a",
+                13,
+                "`group` needs an aggregate to answer with: `select <key>, count(*)`",
+            ),
+            (
+                "get t count limit 5 order a",
+                27,
+                "`count` cannot be used together with `order`",
+            ),
+            // `Select::check_subquery`'s, the chain's own.
+            (
+                "get t where b in (get t select a, b)",
+                35,
+                "`in (get t ...)` takes one column: `select` exactly one field",
+            ),
+            (&chained, 125, "`lookup` chained too deep: at most 8 levels"),
+            // `Value::object`'s, of another kind.
+            ("put t {j: {a: 1, a: 2}}", 22, "key `a` was given twice"),
+        ] {
+            let e = parse(text).unwrap_err();
+            assert_eq!(e, Error::Query(format!("position {at}: {why}")), "{text}");
+        }
     }
 
     fn refusal(r: &Reading) -> &Refusal {

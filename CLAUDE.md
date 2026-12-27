@@ -91,7 +91,7 @@ behind `std-fs`; the indexes are `vector`, `text`, `highlight`, `fuzzy`,
 `sparse`, `sorted`, `composite`, `geo`, `hll` and `maps`, and `off` stands
 in for one a build is made without.
 
-The browser client is `web/fennec.js` -- WASM glue (~780 lines),
+The browser client is `web/fennec.js` -- WASM glue (~800 lines),
 persistence and the sync layer -- re-exporting the query builder
 (`web/builder.js`) and the HTTP client (`web/http.js`), dependency-free ES
 modules; `web/fennec.d.ts`
@@ -548,6 +548,7 @@ Covers `web/`; its retry rule binds Python's clients (`integrations/python/`), G
 - One module and a client entry, by where the queries run.
 - A Durable Object keeps a database as a file would.
 - An object's alarm keeps its database.
+- An object says what became of each request.
 - A live query learns what changed from the change ring.
 - A seed in parts lands in one task.
 - A page's IndexedDB calls share one connection, and let it go when asked.

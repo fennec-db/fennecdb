@@ -19,16 +19,63 @@
 use crate::value::DocId;
 use std::borrow::Borrow;
 use std::collections::HashMap;
-#[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 use std::hash::BuildHasher;
 use std::hash::{Hash, Hasher};
 
 /// What builds an index map's hashers: `Fx` in the browser and in a
-/// simulation's build, std's random keys everywhere else.
-#[cfg(any(target_arch = "wasm32", fennec_sim))]
+/// simulation's build, std's random keys everywhere else, which a Durable
+/// Object's module has of its host ([`keyed`]).
+#[cfg(any(all(target_arch = "wasm32", not(feature = "statements")), fennec_sim))]
 pub type Keys = std::hash::BuildHasherDefault<Fx>;
 #[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
 pub type Keys = std::collections::hash_map::RandomState;
+#[cfg(all(target_arch = "wasm32", feature = "statements", not(fennec_sim)))]
+pub use keyed::Keys;
+
+/// A Durable Object's hashers: std's, begun with a number its host drew, where
+/// wasm32 has none to draw and std's own keys there are the same in every
+/// module. A page's rows are its own user's; an object's callers write its rows
+/// and its searches, and keys that share a known hash are found by the thousand
+/// a second: 50 000 rows of one `@hash` key's, 1.4 MB, held the first read after
+/// every opening 14 s, where as many others hold it 24 ms.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "statements")))]
+pub mod keyed {
+    use std::hash::{BuildHasher, DefaultHasher, Hasher};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    static DRAWN: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+
+    /// Takes the number each map made from now on hashes by. Its host says it
+    /// before it opens a database: a map keeps the one it was made with.
+    pub fn draw(number: [u32; 4]) {
+        for (held, n) in DRAWN.iter().zip(number) {
+            held.store(n, Relaxed);
+        }
+    }
+
+    /// The hasher every key begins with, the number already in it.
+    #[derive(Clone)]
+    pub struct Keys(DefaultHasher);
+
+    impl Default for Keys {
+        fn default() -> Self {
+            let mut h = DefaultHasher::new();
+            for held in &DRAWN {
+                h.write_u32(held.load(Relaxed));
+            }
+            Keys(h)
+        }
+    }
+
+    impl BuildHasher for Keys {
+        type Hasher = DefaultHasher;
+        #[inline]
+        fn build_hasher(&self) -> DefaultHasher {
+            self.0.clone()
+        }
+    }
+}
 
 /// A map a derived index is built into.
 pub type Map<K, V> = HashMap<K, V, Keys>;
@@ -566,6 +613,88 @@ impl Hasher for Fx {
 /// that lie outside their arrays (`store.rs`).
 pub type ById<V> = HashMap<DocId, V, IdKeys>;
 
+/// The names of a list each of the next is looked for among by a walk of
+/// them, a few nanoseconds; past them by its hash ([`Places`]).
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+pub const FEW: usize = 32;
+
+/// Where each name of a list that gains them one at a time stands in it: the
+/// words of a search read by `prefix` or `fuzzy`, a call's arguments. Looked
+/// through while they are [`FEW`], and past them looked up by their hashes,
+/// the names staying the list's alone: a map of them held each a second time,
+/// an allocation a word. Two of one hash -- which no caller can write, the
+/// hash being begun with a number none knows ([`Keys`]) -- are told apart by
+/// the list.
+///
+/// Not in a page's module, whose names are its own user's.
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+#[derive(Default)]
+pub struct Places {
+    many: Option<(Keys, ById<u32>)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The names of lists that others were compared with one at a time
+    /// ([`Places::find`]).
+    pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+impl Places {
+    /// Where `name` stands in `list`, each of whose names, `of` its item,
+    /// was told as it came ([`Self::add`]).
+    #[inline]
+    pub fn find<T>(&self, list: &[T], name: &str, of: impl Fn(&T) -> &str) -> Option<usize> {
+        let through = || {
+            list.iter().position(|t| {
+                #[cfg(test)]
+                COMPARED.with(|c| c.set(c.get() + 1));
+                of(t) == name
+            })
+        };
+        let Some((keys, at)) = &self.many else {
+            return through();
+        };
+        let i = *at.get(&keys.hash_one(name))? as usize;
+        match list.get(i).is_some_and(|t| of(t) == name) {
+            true => Some(i),
+            // Another of its hash, come after it.
+            false => through(),
+        }
+    }
+
+    /// `list` gained its last name, which [`Self::find`] found nowhere in it.
+    #[inline]
+    pub fn add<T>(&mut self, list: &[T], of: impl Fn(&T) -> &str) {
+        if list.len() <= FEW {
+            return;
+        }
+        let (keys, at) = self.many.get_or_insert_with(Default::default);
+        let from = match at.is_empty() {
+            true => 0,
+            false => list.len() - 1,
+        };
+        for (i, t) in list.iter().enumerate().skip(from) {
+            at.insert(keys.hash_one(of(t)), i as u32);
+        }
+    }
+
+    /// Room for one name more, asked before the list gains it: refused where a
+    /// Durable Object's memory has none for the table to double in
+    /// (`engine/room.rs`). Doubled unasked, a caller's search of 70 000 words
+    /// stopped a full module.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    #[inline]
+    pub fn room(&mut self) -> crate::error::Result<()> {
+        if let Some((_, at)) = &mut self.many {
+            at.try_reserve(1)
+                .map_err(|_| crate::engine::no_room_to_read())?;
+        }
+        Ok(())
+    }
+}
+
 /// What builds a [`ById`]'s hashers. An id is one word, which two
 /// multiplies spread over every bit: SipHash took 10 of the 17 ns a row's
 /// location took among 60 000, and a `match` looks an id up a posting. An id is
@@ -665,6 +794,61 @@ mod tests {
         }
         assert!(tags.iter().all(|&n| n > 30), "{tags:?}");
         assert!(buckets.iter().all(|&n| n > 80), "{buckets:?}");
+    }
+
+    /// Keys written to share one hash of `Fx`'s, which take a multiply each to
+    /// find, share none by a number a host drew: every map made under it
+    /// hashes alike, and one under another number apart.
+    #[test]
+    fn a_host_s_number_parts_the_keys_written_to_collide() {
+        let written = |i: u64| {
+            // A length and two words, then the one that brings the hash to 1.
+            let mut h = Fx::default();
+            h.write_usize(24);
+            h.write_u64(i);
+            h.write_u64(!i);
+            let last = h.0.rotate_left(5) ^ 1;
+            [i, !i, last].map(u64::to_le_bytes).concat()
+        };
+        fn all(keys: &impl std::hash::BuildHasher, of: impl Fn(u64) -> Vec<u8>) -> Vec<u64> {
+            (0..1000).map(|i| keys.hash_one(of(i))).collect()
+        }
+        let few = |mut hashes: Vec<u64>| {
+            hashes.sort_unstable();
+            hashes.dedup();
+            hashes.len()
+        };
+        assert_eq!(few(all(&BuildHasherDefault::<Fx>::default(), written)), 1);
+        keyed::draw([1, 2, 3, 4]);
+        let one = all(&keyed::Keys::default(), written);
+        assert_eq!(few(one.clone()), 1000);
+        assert_eq!(all(&keyed::Keys::default(), written), one);
+        keyed::draw([1, 2, 3, 5]);
+        let another = all(&keyed::Keys::default(), written);
+        assert!(one.iter().zip(&another).all(|(a, b)| a != b));
+    }
+
+    /// A name is found where its list holds it, looked through or looked up,
+    /// and one no list holds is not: one whose hash another's place is kept
+    /// under too, which no writer can bring about, but a test's table can.
+    #[test]
+    fn a_name_is_found_where_its_list_holds_it() {
+        let (mut list, mut at) = (Vec::<String>::new(), Places::default());
+        for i in 0..3 * FEW {
+            let name = format!("n{i}");
+            assert_eq!(at.find(&list, &name, |n| n), None, "{name}");
+            list.push(name);
+            at.add(&list, |n| n);
+            for (k, name) in list.iter().enumerate() {
+                assert_eq!(at.find(&list, name, |n| n), Some(k), "{name} of {i}");
+            }
+        }
+        let (keys, table) = at.many.as_mut().expect("past those looked through");
+        for name in ["n0", "none"] {
+            table.insert(keys.hash_one(name), 5);
+        }
+        assert_eq!(at.find(&list, "n0", |n| n), Some(0));
+        assert_eq!(at.find(&list, "none", |n| n), None);
     }
 
     /// Ids as writers give them -- one after another, a stride apart, a
