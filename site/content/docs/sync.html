@@ -267,6 +267,29 @@ await p;                                               // the server has it
     and a <code>require</code> beside them is all of them, or 0. In Swift,
     Kotlin and Dart a write answers at once, so the count is the device's
     (<a href="mobile.html#sync">Sync with a server</a>).</li>
+  <li id="unwritten"><b>A row the server did not write goes back.</b> A
+    <a href="/docs/http-access#scoped-access">policy</a> may show a row and
+    not let it be written: an update or a delete of it shows at once, and the
+    server, which filters the row out, refuses nothing and writes none. The
+    row is as it was once the server answers, and the promise says how many
+    the server wrote where that is fewer than the page did: 0 here, where it
+    would have been 1. A row another client deleted meanwhile is the same. A
+    count does not say which row, so of three the server wrote one of, all
+    three go back to what the stream last brought of them, and the one it
+    wrote comes with the stream. Of as many as here, or more, it says nothing:
+    a row the server passed over for one the page does not hold goes back as
+    the stream passes the write, with the next change of its collection. A tab
+    opened meanwhile shows the server's rows, not the write's. Nobody is told
+    of a refusal, there being none; a page that must be told asks for the row,
+    <code>update({ .. }, { require: 1 })</code>, which the server refuses
+    then (<code>412</code>).</li>
+  <li id="wide-ids"><b>A row whose <code>id</code> is past 2<sup>53</sup> is
+    changed by its <code>BigInt</code>.</b> It shows its id as the nearest
+    number JavaScript has, which finds the row in the replica and none on the
+    server: a write by it goes back, its promise answering 0. By
+    <code>1234567890123456789n</code> the server's row is written, and the
+    page shows it once the stream brings it: the promise is 0 there too, a
+    count of the page's rows.</li>
   <li><b>The stream brings the server's rows as they are.</b> While a write
     waits its turn in the queue, a row it changed that the stream brings from
     the server meanwhile -- another client's change to it, say -- shows the

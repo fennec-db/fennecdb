@@ -2524,7 +2524,7 @@ several documents does not say which, so each goes as a line of its own
 (`#applyAbsent`), one `/batch` under one key and one block. A document's
 undo step names its line, and a line answered 0 has its step undone as a
 refused write's is, the undos of the writes behind it told
-(`#passedOver`, `#rebase`), but where the server sent that id since. The
+(`#unwritten`, `#rebase`), but where the server sent that id since. The
 promise answers how many lines wrote, 0 or 1 for a lock, which its caller
 awaits; until then the page shows the row, as it shows any optimistic write.
 The lock's name is a `@unique` field, since that is what a server's `if
@@ -2565,6 +2565,47 @@ where a page's promise waits for the server's. Weighed: refusing the option
 on a replica, one line that a 1.x could have lifted. But the docs teach the
 option for a lock, the types give it on a replica's builder, and `insertNew`
 in its place answers a held row with an error to catch where this answers 0.
+
+## A write the server wrote fewer rows of
+
+**A write's promise answers the server's count where that is the lesser, the
+rows put back.** The rule and the form an undo keeps it in are the native
+core's ([native-and-sync.md](native-and-sync.md#unwritten)); `#unwritten` holds
+both it and the insert `if absent` above. Before, a page under a
+policy that shows every row and lets an account write its own was told 1 of a
+delete of another's, and went on without the row. The same of a row whose own
+`id` is past 2^53, written by the number it reads as: that number finds the row
+in the replica and none on the server. Its answer is 0 now and the row is as it
+was; by the id's own digits, a `BigInt`, the server's row is written, and the
+promise still answers the replica's count, 0, the change coming with the
+stream. Only the lesser of the two is ever answered: a shape holds a part of
+the server's rows, and a count past the replica's says nothing of what the page
+shows. `batch` answers its statements, as it did.
+
+The put back is a refused write's (`#undo`, `#rebase`) and is made as one is,
+not in a block of its own: `persist` stores a task's writes in one chunk, and
+under `openFile` a page that ended between two of them finds the write still
+queued, sends it again under its key and is answered the same. A tab that
+follows is relayed the answer's body and holds its own undo to it; the tab that
+leads does so for its own writes alone. Behind a leader of 1.0.0-rc.1, which
+relays none, nothing is put back at the answer, as before, and what the stream
+did not name goes back as it passes the write (`#dropPassed`).
+
+**A tab that opens is handed the rows as the leader's stream last sent them**
+(`#asSent`), not as they stand there: what the leader's writes did, waiting,
+landed and untold or of a batch still being made, is undone in a block over the
+replica, the rows read in it, and the block let go. Handed as they stood, a
+delete the server then refused or filtered away was gone from the new tab for
+good, since the write, and so what puts it back, is the leader's alone; and as
+every tab hears the answer to a hello, a third tab opening made a second one
+wrong that had been right.
+
+**A change is taken in in one task**, its marks and its rows (`#applyChange`):
+the rows' statements were awaited one by one and marked as the server's after,
+and an answer handled in between put back the rows the change was of, a row it
+deleted for good. A row that waits for its collation's data breaks the task all
+the same; the change is then taken in again from its start, a write made
+meanwhile over its rows marked too.
 
 ## Seeds in parts
 

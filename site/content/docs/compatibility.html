@@ -378,6 +378,14 @@ as a break:</p>
     by the <code>bigint</code> now, as on the server, and no more by the
     rounded number a row showed (<a
     href="javascript.html">JavaScript client</a>).</li>
+  <li><b>A replica puts back what its server did not write.</b> An update or
+    a delete of a row a policy shows and does not let be written is answered
+    <code>200</code> with a count of 0. v0.2.0's replica, in the page and on a
+    device, went on with the row changed or gone until its next whole seed,
+    and the page's promise answered 1. Now the row is as it was once the
+    server answers, and the promise says the server's count where that is the
+    lesser. Code that must be told of it asks with <code>require</code>, as
+    before (<a href="sync.html#unwritten">Sync</a>).</li>
   <li><b>The JavaScript types say what an answer holds.</b> They promised
     what none did: <code>schemas()</code> over HTTP answers
     <code>{ rows }</code>, a raw <code>run()</code> there names no

@@ -1110,7 +1110,9 @@ export declare class Query<
   insertNew(docs: InsertRow<F> | InsertRow<F>[], opts?: UpsertOptions): Promise<number>;
   /**
    * `set`: the rows it changed, or with `{ returning }` the rows as
-   * written. With `order` and `limit` before it, a job queue's claim:
+   * written. A sync replica's answers once the server has: the server's
+   * count where that is fewer, the rows then put back, as a delete's and an
+   * upsert's. With `order` and `limit` before it, a job queue's claim:
    * `.where(raw('run_at <= now()')).order('run_at').limit(10)
    * .update({ owner, run_at: expr('now() + ?', 30000), attempts: inc(1) },
    * { returning: true })`.

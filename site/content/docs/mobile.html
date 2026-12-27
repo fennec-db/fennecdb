@@ -414,6 +414,14 @@ static and instance member of one name.</p>
     (<code>quota</code> names it) -- the replica is put back as it was and
     the app is told: <code>db.replica.refusals</code>. A row the server
     sent meanwhile stays as the server sent it.</li>
+  <li><b>So is one the server wrote fewer rows of</b>, and nobody is told. A
+    <a href="/docs/http-access#scoped-access">policy</a> may show a row and
+    not let it be written: a delete of it answers 1 on the device, and the
+    server, which filters the row out, refuses nothing and deletes none. The
+    row is back once the server answers, and a live query shows it. An app
+    that must be told requires it, <code>delete(require: 1)</code>, which the
+    server refuses then (<code>412</code>, <a
+    href="sync.html#unwritten">Sync</a>).</li>
   <li><b>Offline, writes wait.</b> A write made while the server cannot be
     reached waits in the file, and goes once it can, in order, once each
     -- one whose answer was lost, for as long as the server keeps its key
@@ -623,7 +631,7 @@ when the replica opens again, and the next stream seeds from its start.</p>
 <p>The browser's <code>sync</code> (<a href="sync.html">Sync</a>) is
 written apart -- this core in the browser module was 21 KB brotli more --
 and the two are held to one script: <code>integrations/sync-scenarios.json</code>,
-179 scenarios of shapes, writes, answers and server events, each step's
+202 scenarios of shapes, writes, answers and server events, each step's
 replica, queue and requests stated once and run against both. What is left
 between them is the platforms':</p>
 <ul>

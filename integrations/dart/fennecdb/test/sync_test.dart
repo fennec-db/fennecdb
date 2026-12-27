@@ -18,19 +18,26 @@ class Server {
   /// The token a server over a file asks for (`--http-token`), null for
   /// none.
   final String? token;
+
+  /// The policy its scoped tokens are held to, signed with [secret]
+  /// (`--policy`, `--jwt-secret`), null for a server that takes none.
+  final String? policy;
   Process? _process;
   int port = 0;
 
-  Server._(this.file, this.tenantRows, this.token);
+  static const secret = 'dart-tests-jwt-secret-of-32-bytes-or-more';
+
+  Server._(this.file, this.tenantRows, this.token, this.policy);
 
   String get url => 'http://127.0.0.1:$port${tenantRows == null ? '' : '/t/acme'}';
 
   /// A server over a file of its own, holding `tasks` -- or, given
   /// [tenantRows], a tenant node (`--dir`) holding each tenant to that many
   /// rows, `tasks` in its tenant `acme`, which [url] names.
-  static Future<Server> start(String name, {int? tenantRows, String? token}) async {
+  static Future<Server> start(String name, {int? tenantRows, String? token, String? policy}) async {
     final dir = await Directory.systemTemp.createTemp('fennecdb-dart-$name');
-    final s = Server._('${dir.path}/server.fennec', tenantRows, token);
+    final s = Server._('${dir.path}/server.fennec', tenantRows, token, policy);
+    if (policy != null) await File('${s.file}.policy').writeAsString(policy);
     await s._start(0);
     if (tenantRows != null) {
       final http = HttpClient();
@@ -62,6 +69,7 @@ class Server {
       'always',
       ...rows == null ? ['--file', file] : ['--dir', file, '--admin-token', 'adm', '--tenant-max-rows', '$rows'],
       ...token == null ? <String>[] : ['--http-token', token!],
+      ...policy == null ? <String>[] : ['--jwt-secret', secret, '--policy', '$file.policy'],
     ]);
     _process = p;
     p.stdout.drain<void>();
@@ -336,6 +344,59 @@ void main() {
     expect((await db.replica!.refresh()).error?.status, 409);
     expect((await db.replica!.refresh()).pending, 0);
     await sub.cancel();
+    await db.close();
+  });
+
+  // A policy filters another's row out of a write, as it does out of a
+  // read, and the server answers a 200 counting none: no row changed, so no
+  // change named one, and the device went on without bob's note until its
+  // next whole seed. No refusal is told, the call having answered long
+  // before: the note is back, and a live query shows it.
+  test('a write a policy filters away is put back once it is answered', () async {
+    // HS256 under the server's secret, their `exp` in 2100.
+    const header = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9';
+    const ann = '$header.eyJzdWIiOiJhbm4iLCJleHAiOjQxMDI0NDQ4MDB9.poX-o8urkxu4LQEwcmuVeSr-Oq3P-9JrE6kYtmEeMm4';
+    const bob = '$header.eyJzdWIiOiJib2IiLCJleHAiOjQxMDI0NDQ4MDB9.vqWRAcZ94yoWmZQjA_Wet2RcY1edsjqunpcwQEtpnRU';
+    final s = await Server.start('policy',
+        token: 'root',
+        policy: 'notes read\nnotes update where owner = \$jwt.sub\nnotes delete where owner = \$jwt.sub\n');
+    servers.add(s);
+    await s.run('create collection notes (key text @unique, owner text, body text)');
+    await s.run('put notes [{key: "a", owner: "ann", body: "hers"}, {key: "b", owner: "bob", body: "his"}]');
+    Future<Fennec> device(String token) async => Fennec.openSynced(
+        url: s.url, token: token, shapes: [const Shape('notes', key: 'key')], path: await scratch('policy'));
+    final db = await device(ann);
+    await db.replica!.ready();
+    final refused = <Refusal>[];
+    final sub = db.replica!.refusals.listen(refused.add);
+    final seen = <String>[];
+    final live =
+        db.live(db.from('notes').order('key')).listen((rows) => seen.add([for (final r in rows) r['body']].join(',')));
+    // Offline, so each shows before the server answers it.
+    await offline(db);
+    expect(await db.from('notes').where('key', 'b').update({'body': 'ann was here'}), 1);
+    expect(await db.from('notes').where('id', '>', 0).update({'body': 'new'}), 2);
+    expect(await db.from('notes').where('key', 'b').delete(), 1);
+    await eventually('the writes shown', () => seen.isNotEmpty && seen.last == 'new');
+    db.replica!.setOnline(true);
+    await db.replica!.pushed();
+    await eventually("bob's note back beside hers, written", () => seen.last == 'new,his');
+    expect((await db.replica!.refresh()).error, isNull);
+    expect(refused, isEmpty);
+    // Who must know requires the row, which the server refuses.
+    await db.from('notes').where('key', 'b').delete(require: 1, reason: 'not yours');
+    await eventually('the refusal', () => refused.isNotEmpty);
+    expect([refused.single.status, refused.single.reason], [412, 'not yours']);
+    // Bob's own write lands, and reaches ann.
+    final his = await device(bob);
+    await his.replica!.ready();
+    await his.from('notes').where('key', 'b').update({'body': 'his own'});
+    await his.replica!.pushed();
+    await eventually("bob's own write", () => seen.last == 'new,his own');
+    expect([for (final r in (await s.run('get notes order key')).rows) r['body']], ['new', 'his own']);
+    await live.cancel();
+    await sub.cancel();
+    await his.close();
     await db.close();
   });
 

@@ -218,11 +218,16 @@ close, as `pushed()` with writes unanswered and `ready()` before the seed
 are at the close and after it (`UNPUSHED`). Where the tab stores nothing (`#unkept`) it rejects, a follower's
 too where its leader stores nothing under its key (`k`). A write never
 waits for its store: the optimistic apply stays synchronous and the
-write's promise means the server's answer -- an insert `if absent` a line a
-document, so that the answer says which the server passed over, their rows
-taken back
-([js-client.md](../docs/design/js-client.md#an-insert-if-absent-on-a-replica),
-`#passedOver`). A write goes by the row's key too only where it names a
+write's promise means the server's answer: its count where that is fewer
+than the page's, the rows put back
+([js-client.md](../docs/design/js-client.md#a-write-the-server-wrote-fewer-rows-of),
+`#unwritten`, the native core's rule), a change's rows and their marks taken
+in in one task (`#applyChange`) and a new tab handed the rows as the stream
+last sent them, never as a write waiting here left them (`#asSent`); an insert
+`if absent` a line a document, so that the answer
+says which the server passed over
+([js-client.md](../docs/design/js-client.md#an-insert-if-absent-on-a-replica)).
+A write goes by the row's key too only where it names a
 temporary id (`byTemporary`, the core's `by_temporary`): beside any other,
 an increment lands twice. `web/fennec.sync.test.js` holds each branch.
 

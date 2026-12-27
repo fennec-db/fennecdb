@@ -185,7 +185,10 @@ int32_t fennec_warm(uint64_t handle, const uint8_t *only, size_t only_len, char 
  * the sync going.
  * A binding reading only "do" asks for a token at every one.
  * Once started, a write through fennec_query to a synced collection is
- * applied at once and queued for the server in the same block.
+ * applied at once and queued for the server in the same block. It answers
+ * the rows it changed here; where the server's answer counts fewer -- a
+ * policy filters a row out of a write without a word -- they are put back
+ * as it comes, a "changed" and no "refused".
  */
 #define FENNEC_SYNC_POLL 0     /* nothing happened: what is due */
 #define FENNEC_SYNC_RESPONSE 1 /* a request's answer: status (0: none), seq, body */
