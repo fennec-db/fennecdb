@@ -945,7 +945,17 @@ read, in their order -- a filter's, `select`, `order`, `group`, `facet` and
 rule shows answered as `/query` answers it, whatever the value, the operator,
 the clause or the type, the field there or not. A request the route takes goes
 to the rules as it did and pays nothing; a refused one is read a second time,
-into a budget of values of its own. Two alternatives were weighed: asking the
+into a budget of values of its own, past which it is a 413 and no name in it
+goes unasked, a read's with the lock let go. That reading is one: whether a
+level groups, and the names a list gives its columns, are found once a request
+and each collection's rules once, for a head under 64 KiB holds 5 600 keys of
+one level or 1 500 columns with an `order` naming each. Looked for again a key,
+the first took 4.5 s of a debug build and the second spent the request's budget
+of values at its 349th; 13 ms and 47 ms now, `order` by those columns answered
+as well as refused (`a_crowded_head_is_read_once`). A body is read again only
+where a rule lists what may be set or shown, and a chain past 8 levels or with
+one collection twice is told so first, in the engine's words. Two alternatives
+were weighed: asking the
 rules inside the route's own reading, a test a name for every request it takes;
 and routing a scoped token's request over the schema it is shown, one read of
 the schema a request and 404 where 403 is told today. `/near` picks the field

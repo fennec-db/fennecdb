@@ -4441,6 +4441,14 @@ impl Scope {
             .ok_or_else(|| self.refused(collection, verb))
     }
 
+    /// Whether no rule granting this token `update` on `collection` lets it
+    /// change every field: what [`Self::assignable`] asks before it reads what
+    /// is assigned, and a REST request's refusal before its body is read again.
+    pub(crate) fn lists_sets(&self, collection: &str) -> bool {
+        let here = |r: &&Bound| r.ops & UPDATE != 0 && r.covers(collection);
+        !self.rules.iter().filter(here).any(|r| r.fields.is_none())
+    }
+
     /// Whether every field `set` assigns -- a `set`'s, an upsert's `else
     /// set` -- is one a rule granting this token `update` on `collection`
     /// names, a rule naming none naming every field; or the 403 naming the
@@ -4456,10 +4464,10 @@ impl Scope {
     /// is its field's; a field some rule names is still judged by each row
     /// it changes, a value it already holds changing nothing.
     pub(crate) fn assignable(&self, collection: &str, set: &[(String, Expr)]) -> Result<()> {
-        let here = |r: &&Bound| r.ops & UPDATE != 0 && r.covers(collection);
-        if self.rules.iter().filter(here).any(|r| r.fields.is_none()) {
+        if !self.lists_sets(collection) {
             return Ok(());
         }
+        let here = |r: &&Bound| r.ops & UPDATE != 0 && r.covers(collection);
         let named = |key: &str| {
             let field = key.split_once('.').map_or(key, |(f, _)| f);
             self.rules.iter().filter(here).any(|r| {

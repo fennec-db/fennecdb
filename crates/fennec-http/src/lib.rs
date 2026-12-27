@@ -3419,7 +3419,11 @@ fn handle_for(
         let mut routed = api::route_for(&guard, who.scope(), req);
         let routed = match &mut routed {
             Ok(r) => r,
-            Err(e) => return error_response(path_refusal(&who, req).as_ref().unwrap_or(e)),
+            Err(e) => {
+                // Its request read a second time, with no writer waiting.
+                drop(guard);
+                return error_response(path_refusal(&who, req).as_ref().unwrap_or(e));
+            }
         };
         // `GET /<name>/<id>`: the row and its tag. The path is read for its
         // name on that route alone.
@@ -3437,7 +3441,10 @@ fn handle_for(
         let stmt = (&mut routed.statement, compares);
         let bound = match rest_scoped(&who, &guard, stmt, &mut mask) {
             Ok(b) => b,
-            Err((e, _)) => return error_response(&path_refusal(&who, req).unwrap_or(e)),
+            Err((e, _)) => {
+                drop(guard);
+                return error_response(&path_refusal(&who, req).unwrap_or(e));
+            }
         };
         let shows = bound.as_ref().unwrap_or(&who);
         let running = trace::span("execute");
@@ -3530,8 +3537,8 @@ pub(crate) fn path_refusal(who: &Who, req: &Request) -> Option<Error> {
 #[cold]
 #[inline(never)]
 fn rules_refuse(scope: &access::Scope, req: &Request) -> fennec_core::error::Result<()> {
-    let mut of = rest_collections(req);
-    let Some(name) = of.next() else {
+    let of: Vec<&str> = rest_collections(req).collect();
+    let Some((name, levels)) = of.split_first() else {
         return Ok(());
     };
     // A scoped token puts no row whole, whatever the body holds.
@@ -3540,11 +3547,17 @@ fn rules_refuse(scope: &access::Scope, req: &Request) -> fennec_core::error::Res
     }
     let writes = wants_write(req);
     scope.may(name, if writes { req.method } else { Method::Get })?;
-    of.try_for_each(|c| scope.may(c, Method::Get))?;
-    if writes && req.method != Method::Post {
+    levels.iter().try_for_each(|c| scope.may(c, Method::Get))?;
+    // A body is read again only where a rule lists what may be set: an
+    // insert's is its statement's to be asked by, and a `DELETE` has none.
+    let sets = matches!(req.method, Method::Patch | Method::Put);
+    if sets && scope.lists_sets(name) {
         scope.assignable(name, &api::fields_set(req)?)?;
     }
-    (api::fields_read(req)?.iter()).try_for_each(|(c, field)| scope.shows(c, field))
+    match of.iter().any(|c| scope.withholds(c)) {
+        true => api::fields_read(req, &of, &scope.shows_in(&of)),
+        false => Ok(()),
+    }
 }
 
 /// The answer to the server's token's statement changing `name`, a

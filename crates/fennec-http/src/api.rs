@@ -34,7 +34,9 @@ use crate::http::{Method, Request, Response};
 use fennec_core::engine::Compares;
 use fennec_core::json;
 use fennec_core::prelude::*;
-use fennec_core::query::{too_deep, AndChain, Params, Pick, MAX_EXPR_DEPTH};
+use fennec_core::query::{too_deep, AndChain, Params, Pick, MAX_EXPR_DEPTH, MAX_LOOKUP_DEPTH};
+use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Query keys that are read as clauses rather than as filters. A field with
@@ -517,6 +519,7 @@ fn select_from_query(db: &Database, schema: &Schema, req: &Request) -> Result<Se
         lookup,
         ..Default::default()
     };
+    let columns = OnceCell::new();
     for (k, v) in &req.query {
         match k.as_str() {
             // `select=status,sum(total),count(*)`, `select=sym,px*qty as n`:
@@ -538,7 +541,10 @@ fn select_from_query(db: &Database, schema: &Schema, req: &Request) -> Result<Se
                 sel.group = fennec_ql::parse_group_list(v)
                     .map_err(|e| Error::Query(format!("`group`: {e}")))?
             }
-            "order" => sel.order = order(schema, v, &|n| names_groups(req, n))?,
+            "order" => {
+                let column = |n: &str| columns.get_or_init(|| columns_named(req)).contains(n);
+                sel.order = order(schema, v, &column)?
+            }
             "limit" => sel.limit = Some(Count::N(number(v, "limit")?)),
             "offset" => sel.offset = Count::N(number(v, "offset")?),
             "count" => sel.count = flag(k, v)?,
@@ -859,16 +865,21 @@ fn columns_made(raw: &str) -> Vec<String> {
     })
 }
 
-/// Whether the query answers groups, and its list calls a column of theirs
-/// `name`: a key of its `order` then, `select=s,sum(n) as total&group=s&
+/// The names a query over groups has given their columns, none where it
+/// answers rows: a key of its `order` then, `select=s,sum(n) as total&group=s&
 /// order=total.desc`, as over a level's groups and in FennecQL. Refused where
 /// no field had the name, it told a token whether one did, over a field its
-/// rules withhold too.
+/// rules withhold too. Read once a request, at the first key naming no field:
+/// a list of 1 500 columns read again for each of its keys was seconds under
+/// the read lock.
 #[cold]
 #[inline(never)]
-fn names_groups(req: &Request, name: &str) -> bool {
-    let mut lists = req.query.iter().filter(|(k, _)| k == "select");
-    folds(req, "") && lists.any(|(_, v)| columns_made(v).iter().any(|c| c == name))
+fn columns_named(req: &Request) -> HashSet<String> {
+    let lists = req.query.iter().filter(|(k, _)| k == "select");
+    match folds(req, "") {
+        true => lists.flat_map(|(_, v)| columns_made(v)).collect(),
+        false => HashSet::new(),
+    }
 }
 
 fn number(raw: &str, what: &str) -> Result<usize> {
@@ -1757,7 +1768,8 @@ fn shown_fields<'a>(
     schema: &'a Schema,
     scope: Option<&'a Scope>,
 ) -> impl Iterator<Item = &'a Field> {
-    let shown = move |f: &&Field| scope.is_none_or(|s| s.shows(&schema.name, &f.name).is_ok());
+    let shows = scope.map(|s| s.shows_in(&[&schema.name]));
+    let shown = move |f: &&Field| shows.as_ref().is_none_or(|shows| shows(0, &f.name).is_ok());
     schema.fields.iter().filter(shown)
 }
 
@@ -1879,163 +1891,190 @@ pub fn seed_select(sub: &Subscription) -> Select {
 
 // ------------------------------------------- the fields a request names
 
-/// The fields the clauses of a REST request or a subscription read, each with
-/// the collection it is of, as they are written: what a filter, `select`,
-/// `order`, `group`, `facet`, `where` and `returning` name, a `lookup` level's
-/// and its key's two sides, and `/near`'s body. A path is its field's. For a
-/// token's rules to be asked of by name, before what the route read of a
-/// field's type is told (`crate::path_refusal`): the request's text is all
-/// this reads, and no schema. What does not read as its clause's names none,
-/// its refusal its own text's; a body that does not read is refused as the
-/// route refused it.
+/// Asks `shows` of each field the clauses of a REST request or a subscription
+/// read, with the place in `of` of the collection it is of -- the path's, then
+/// each `lookup` level's (`crate::rest_collections`) -- and stops at its first
+/// refusal: what a filter, `select`, `order`, `group`, `facet`, `where` and
+/// `returning` name, a `lookup` level's and its key's two sides, and `/near`'s
+/// body. A path is its field's. For a token's rules to be asked by name before
+/// what the route read of a field's type is told (`crate::path_refusal`): the
+/// request's text is all this reads, once, and no schema. What does not read
+/// as its clause's names none, its refusal its own text's; a body that does
+/// not read is refused as the route refused it.
 #[cold]
 #[inline(never)]
-pub(crate) fn fields_read(req: &Request) -> Result<Vec<(String, String)>> {
+pub(crate) fn fields_read(
+    req: &Request,
+    of: &[&str],
+    shows: &dyn Fn(usize, &str) -> Result<()>,
+) -> Result<()> {
+    chain_held(of)?;
     // Read a second time, so into a budget of values of its own.
     let _own = fennec_core::engine::Values::budget(crate::MAX_VALUES);
-    let mut out = Names(Vec::new());
-    // The path's collection, then each `lookup` level's.
-    let of: Vec<&str> = crate::rest_collections(req).collect();
-    let Some(&name) = of.first() else {
-        return Ok(out.0);
-    };
-    let seg = req.segments();
-    let route = seg.get(1).copied();
+    let read = Names(shows);
+    let route = req.segments().get(1).copied();
     let reads = matches!(req.method, Method::Get | Method::Head);
     let near = req.method == Method::Post && route == Some("near");
     let clauses = match reads && route == Some("changes") {
         true => &RESERVED_STREAM[..],
         false => &RESERVED[..],
     };
-    // A level's key, the level's collection and a dot before it.
-    let level = |k: &str| {
-        (1..of.len()).find_map(|i| {
-            let clause = k.strip_prefix(of[i])?.strip_prefix('.')?;
-            Some((i, clause.to_string()))
-        })
-    };
-    // Whether the level `at` answers groups, whose columns its `order` names,
-    // and the next level's `parent` where its list aggregates too.
-    let grouped = |at: usize, listed: bool| {
-        req.query.iter().any(|(k, v)| {
-            let (i, clause) = level(k).unwrap_or((0, k.clone()));
-            let folds = || fennec_ql::parse_select_list(v).is_ok_and(|l| !l.aggregate.is_empty());
-            let list = listed && clause == "select" && v.contains('(');
-            i == at && (clause == "group" || (list && folds()))
-        })
-    };
+    // The levels that answer groups, whose columns their `order` names, and
+    // those whose list aggregates: over either the next `parent` names one.
+    let mut groups = [false; MAX_LOOKUP_DEPTH + 1];
+    let mut folds = groups;
     for (k, v) in &req.query {
-        if let Some((at, clause)) = level(k) {
-            match clause.as_str() {
-                "on" => out.list(of[at], v),
-                "parent" if !grouped(at - 1, true) => out.list(of[at - 1], v),
-                "select" => out.select(of[at], v),
-                "group" => out.group(of[at], v),
-                "order" if !grouped(at, false) => out.order(of[at], v, &|_| false),
-                "where" => out.condition(of[at], v),
-                "parent" | "order" | "limit" | "offset" | "required" => {}
-                field => out.one(of[at], field),
-            }
-            continue;
-        }
-        match k.as_str() {
-            "returning" if req.method == Method::Post && !near => out.list(name, v),
-            _ if req.method == Method::Post && !near => {}
-            field if !clauses.contains(&field) => out.one(name, field),
-            "where" => out.condition(name, v),
-            // A read's clause on a route that reads none, refused by its word.
-            _ if !reads => {}
-            "select" => out.select(name, v),
-            "order" => out.order(name, v, &|n| names_groups(req, n)),
-            "group" => out.group(name, v),
-            "facet" => {
-                for f in fennec_ql::parse_facet_list(v).unwrap_or_default() {
-                    out.one(name, &f.field);
-                }
+        let (at, clause) = level_of(of, k);
+        match clause {
+            "group" => groups[at] = true,
+            "select" if v.contains('(') => {
+                let list = reading(fennec_ql::parse_select_list(v))?;
+                folds[at] |= list.is_some_and(|l| !l.aggregate.is_empty());
             }
             _ => {}
         }
+    }
+    let columns = OnceCell::new();
+    for (k, v) in &req.query {
+        let (at, clause) = level_of(of, k);
+        if at > 0 {
+            match clause {
+                "on" => read.list(at, v),
+                "parent" if !groups[at - 1] && !folds[at - 1] => read.list(at - 1, v),
+                "select" => read.select(at, v),
+                "group" => read.group(at, v),
+                "order" if !groups[at] => read.order(at, v, &|_| false),
+                "where" => read.condition(at, v),
+                "parent" | "order" | "limit" | "offset" | "required" => Ok(()),
+                field => shows(at, field),
+            }?;
+            continue;
+        }
+        match clause {
+            "returning" if req.method == Method::Post && !near => read.list(0, v),
+            _ if req.method == Method::Post && !near => Ok(()),
+            field if !clauses.contains(&field) => shows(0, field),
+            "where" => read.condition(0, v),
+            // A read's clause on a route that reads none, refused by its word.
+            _ if !reads => Ok(()),
+            "select" => read.select(0, v),
+            "order" => read.order(0, v, &|n| {
+                columns.get_or_init(|| columns_named(req)).contains(n)
+            }),
+            "group" => read.group(0, v),
+            "facet" => {
+                let facets = reading(fennec_ql::parse_facet_list(v))?.unwrap_or_default();
+                facets.iter().try_for_each(|f| shows(0, &f.field))
+            }
+            _ => Ok(()),
+        }?;
     }
     if near {
         let body = json::parse_object(body_str(req)?)?;
         for member in ["field", "match_field", "select"] {
             match given(&body, member) {
-                Some(Value::Text(f)) => out.one(name, f),
-                Some(Value::List(l)) => l
-                    .iter()
-                    .filter_map(Value::as_text)
-                    .for_each(|f| out.one(name, f)),
+                Some(Value::Text(f)) => shows(0, f)?,
+                Some(Value::List(l)) => {
+                    (l.iter().filter_map(Value::as_text)).try_for_each(|f| shows(0, f))?
+                }
                 _ => {}
             }
         }
         if let Some(Value::Text(w)) = given(&body, "where") {
-            out.condition(name, w);
+            read.condition(0, w)?;
         }
     }
-    Ok(out.0)
+    Ok(())
+}
+
+/// A key's level and its clause there, `kids.on` the level of `kids`: the
+/// query's own, 0, where no level's name stands before a dot.
+fn level_of<'k>(of: &[&str], key: &'k str) -> (usize, &'k str) {
+    let mut levels = of.iter().enumerate().skip(1);
+    levels
+        .find_map(|(i, c)| Some((i, key.strip_prefix(c)?.strip_prefix('.')?)))
+        .unwrap_or((0, key))
+}
+
+/// The two refusals the engine makes of a `lookup` chain whatever its levels
+/// hold (`Select::check`), in its words and its order: past them
+/// [`fields_read`] has a few levels, each with a name of its own, where a
+/// request's head holds 11 000.
+fn chain_held(of: &[&str]) -> Result<()> {
+    for (i, c) in of.iter().enumerate().skip(1) {
+        if i > MAX_LOOKUP_DEPTH {
+            return Err(Error::Query(format!(
+                "`lookup` chained too deep: at most {MAX_LOOKUP_DEPTH} levels"
+            )));
+        }
+        if of[..i].contains(c) {
+            return Err(Error::Query(format!(
+                "`{c}` cannot look itself up: both sides would answer to the same name"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The fields the body of a `PATCH` or a `PUT` sets, their values nothing:
-/// none of a body that does not read, whose refusal is its own, unless it is
-/// past the budget of values its second reading has.
+/// none of a body that does not read, whose refusal is its own.
 #[cold]
 #[inline(never)]
 pub(crate) fn fields_set(req: &Request) -> Result<Vec<(String, Expr)>> {
     let _own = fennec_core::engine::Values::budget(crate::MAX_VALUES);
-    match body_str(req).and_then(|b| json::parse_documents_json(b, &[])) {
-        Ok(docs) => {
-            let names = docs.into_iter().flatten().map(|(k, _)| k);
-            Ok(names.map(|k| (k, Expr::Lit(Value::Null))).collect())
-        }
+    let docs = reading(body_str(req).and_then(|b| json::parse_documents_json(b, &[])))?;
+    let names = docs.into_iter().flatten().flatten().map(|(k, _)| k);
+    Ok(names.map(|k| (k, Expr::Lit(Value::Null))).collect())
+}
+
+/// A text of the request's as it reads, `None` where it does not: what is
+/// wrong in it is told by what the route read. But past the budget of values
+/// its second reading has, where the names in it would go unasked, that is
+/// the refusal.
+fn reading<T>(read: Result<T>) -> Result<Option<T>> {
+    match read {
+        Ok(t) => Ok(Some(t)),
         Err(e) if past_values(&e) => Err(e),
-        Err(_) => Ok(Vec::new()),
+        Err(_) => Ok(None),
     }
 }
 
-/// The names [`fields_read`] finds, each with its collection.
-struct Names(Vec<(String, String)>);
+/// A clause's text read for the names in it, each asked of [`fields_read`]'s
+/// `shows`, with its collection's place.
+struct Names<'a>(&'a dyn Fn(usize, &str) -> Result<()>);
 
-impl Names {
-    fn one(&mut self, of: &str, name: &str) {
-        self.0.push((of.to_string(), name.trim().to_string()));
-    }
-
+impl Names<'_> {
     /// `a,b`; `*` is every field the token is shown.
-    fn list(&mut self, of: &str, raw: &str) {
-        for n in raw.split(',').map(str::trim) {
-            if !n.is_empty() && n != "*" {
-                self.one(of, n);
-            }
-        }
+    fn list(&self, at: usize, raw: &str) -> Result<()> {
+        (raw.split(',').map(str::trim))
+            .filter(|n| !n.is_empty() && *n != "*")
+            .try_for_each(|n| (self.0)(at, n))
     }
 
     /// A list of names, or FennecQL's where the route reads it so: a call in
     /// it, or an item given a name.
-    fn select(&mut self, of: &str, raw: &str) {
+    fn select(&self, at: usize, raw: &str) -> Result<()> {
         if !raw.contains('(') && !raw.contains(" as ") {
-            return self.list(of, raw);
+            return self.list(at, raw);
         }
-        let Ok(l) = fennec_ql::parse_select_list(raw) else {
-            return;
+        let Some(l) = reading(fennec_ql::parse_select_list(raw))? else {
+            return Ok(());
         };
-        let made = |n: &str| {
-            l.computed.iter().any(|c| c.name == n) || l.marks.iter().any(|m| m.label() == n)
-        };
-        for n in l.project.iter().flatten().filter(|n| !made(n)) {
-            self.one(of, n);
-        }
-        for m in &l.marks {
-            self.one(of, &m.field);
-        }
-        for c in l.aggregate.iter().chain(&l.computed) {
-            self.each(of, &c.expr);
-        }
+        let marks: Vec<String> = l.marks.iter().map(|m| m.label()).collect();
+        let made: HashSet<&str> = (l.computed.iter().map(|c| c.name.as_str()))
+            .chain(marks.iter().map(String::as_str))
+            .collect();
+        (l.project.iter().flatten())
+            .filter(|n| !made.contains(n.as_str()))
+            .try_for_each(|n| (self.0)(at, n))?;
+        l.marks.iter().try_for_each(|m| (self.0)(at, &m.field))?;
+        (l.aggregate.iter().chain(&l.computed)).try_for_each(|c| self.each(at, &c.expr))
     }
 
     /// `year.desc,name.tr`: each key's field, or the one its path reads,
     /// before its modifiers. A call is a column of the list, and over groups
     /// a name `column` says.
-    fn order(&mut self, of: &str, raw: &str, column: &dyn Fn(&str) -> bool) {
+    fn order(&self, at: usize, raw: &str, column: &dyn Fn(&str) -> bool) -> Result<()> {
         for key in raw.split(',').map(str::trim) {
             let mut name = key;
             while let Some((n, w)) = name.rsplit_once('.') {
@@ -2045,34 +2084,31 @@ impl Names {
                 name = n;
             }
             if !name.is_empty() && !name.contains('(') && !column(name) {
-                self.one(of, name);
+                (self.0)(at, name)?;
             }
         }
+        Ok(())
     }
 
-    fn group(&mut self, of: &str, raw: &str) {
-        for e in fennec_ql::parse_group_list(raw).unwrap_or_default() {
-            self.each(of, &e);
-        }
+    fn group(&self, at: usize, raw: &str) -> Result<()> {
+        let keys = reading(fennec_ql::parse_group_list(raw))?.unwrap_or_default();
+        keys.iter().try_for_each(|e| self.each(at, e))
     }
 
     /// A `where=`, its inner `get`s' fields left to the rules, which the
     /// route asks nothing of.
-    fn condition(&mut self, of: &str, raw: &str) {
+    fn condition(&self, at: usize, raw: &str) -> Result<()> {
         // Of any collection: the text names its fields alone.
-        let read = fennec_ql::parse_one(&format!("get t where {raw}"));
-        if let Ok(Statement::Select(Select {
-            filter: Some(e), ..
-        })) = read
-        {
-            self.each(of, &e);
+        match reading(fennec_ql::parse_one(&format!("get t where {raw}")))? {
+            Some(Statement::Select(Select {
+                filter: Some(e), ..
+            })) => self.each(at, &e),
+            _ => Ok(()),
         }
     }
 
-    fn each(&mut self, of: &str, e: &Expr) {
-        for f in read_by(e, false) {
-            self.one(of, &f);
-        }
+    fn each(&self, at: usize, e: &Expr) -> Result<()> {
+        read_by(e, false).iter().try_for_each(|f| (self.0)(at, f))
     }
 }
 

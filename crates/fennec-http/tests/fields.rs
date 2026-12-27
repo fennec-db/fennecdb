@@ -466,6 +466,63 @@ fn a_rest_request_tells_nothing_of_a_field_it_may_not_read() {
     }
 }
 
+/// A head crowded with keys is read once, for its answer and for its refusal,
+/// each within this file's client's 5 s: an `order`'s 1 500 columns, each
+/// looked for in a list read again until the request's budget of values was
+/// spent and the next was "not found", and a level's 5 600 `order`s, each
+/// asking again whether the level groups, longer than that in a debug build.
+/// And a chain the engine never runs is told so before a level's fields are:
+/// `kids.parent=title`, a field of the path's collection, was read of `kids`
+/// too where the chain names it twice, and told a token whether that has one.
+#[test]
+fn a_crowded_head_is_read_once() {
+    let policy = "docs read(id, title)\nk read(id, doc)\nmore read(id, doc)\n";
+    let setup = [
+        "create collection docs (title text, n int)",
+        "create collection k (doc int @hash)",
+        "create collection more (doc int @hash, title text)",
+        "insert docs [{title: 'b'}, {title: 'a'}]",
+    ];
+    let n = start_with(policy, &setup, false);
+    let reader = n.token(r#"{"sub":"r"}"#);
+    let names: Vec<String> = (0..1500).map(|i| format!("c{i}")).collect();
+    let list: String = (names.iter())
+        .map(|n| format!(",count(*)%20as%20{n}"))
+        .collect();
+    let over = format!(
+        "/docs?group=title&select=title{list}&order={},title",
+        names.join(",")
+    );
+    for token in [ROOT, &reader] {
+        let (status, out) = n.call(token, "GET", &over, "");
+        assert_eq!(status, 200, "{}", &out[..out.len().min(200)]);
+        assert!(
+            out.starts_with(r#"[{"title":"a","c0":1,"c1":1,"#),
+            "{}",
+            &out[..200]
+        );
+    }
+    let told = |target: &str, why: &str| {
+        let (status, out) = n.call(&reader, "GET", target, "");
+        assert_eq!((status, out), (400, format!(r#"{{"error":"{why}"}}"#)));
+    };
+    told(
+        &format!("{over}&limit=x"),
+        "`limit` expects a number, got `x`",
+    );
+    let orders = "&k.order=id".repeat(5600);
+    told(
+        &format!("/docs?lookup=k&k.on=doc{orders}"),
+        "`k.order` is given twice: write `k.order=a,b`",
+    );
+    for kids in ["k", "more"] {
+        told(
+            &format!("/docs?lookup={kids},{kids}&{kids}.on=doc&{kids}.parent=title"),
+            &format!("`{kids}` cannot look itself up: both sides would answer to the same name"),
+        );
+    }
+}
+
 /// `/near` without a `field`, or a `match` without a `match_field`, takes the
 /// one the token is shown: picked among all, a withheld one was named to it,
 /// or told of as one of several.

@@ -945,9 +945,9 @@ impl Opened {
                     // naming a field they withhold was a stream, and one the
                     // collection lacks refused.
                     if quiet {
-                        for f in sub.project.iter().flatten() {
-                            scope.shows(&sub.collection, f)?;
-                        }
+                        let shows = scope.shows_in(&[&sub.collection]);
+                        let mut list = sub.project.iter().flatten();
+                        list.try_for_each(|f| shows(0, f))?;
                         sub.project = Some(vec!["id".to_string()]);
                         stored = withheld;
                     }

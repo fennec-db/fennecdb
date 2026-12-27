@@ -1256,13 +1256,18 @@ impl Scope {
                 .any(|r| r.ops & READ != 0 && r.covers(collection) && r.read_fields.is_some())
     }
 
-    /// Whether some read rule shows this token the field `name` of
-    /// `collection`, or the one a path reads into, in any row: the refusal of
-    /// a statement naming it otherwise ([`hold`]), the same where the
-    /// collection has no field of the name. Asked of a name alone, for a REST
-    /// request (`crate::path_refusal`).
-    pub(crate) fn shows(&self, collection: &str, name: &str) -> Result<()> {
-        match View::of(self, collection) {
+    /// Asked of a place in `of` and a name, whether some read rule shows this
+    /// token the field `name` of that collection, or the one a path reads
+    /// into, in any row: the refusal of a statement naming it otherwise
+    /// ([`hold`]), the same where the collection has no field of the name.
+    /// Asked of names alone, for a REST request (`crate::path_refusal`), whose
+    /// head holds thousands: each collection's rules are looked for once.
+    pub(crate) fn shows_in<'a>(
+        &'a self,
+        of: &[&str],
+    ) -> impl Fn(usize, &str) -> Result<()> + use<'a> {
+        let views: Vec<Option<View>> = of.iter().map(|c| View::of(self, c)).collect();
+        move |at, name| match &views[at] {
             Some(v) => v.named(name),
             None => Ok(()),
         }
