@@ -325,9 +325,9 @@ collections | describe &lt;name&gt; | compact [&lt;name&gt;]
     handed as a parameter needs none of it.
     <code>#</code> and <code>--</code> begin a comment, to the line's end,
     but PostgreSQL's <code>#&gt;</code>, its <code>#-</code> before a
-    path, <code>#- '{k}'</code>, and its XOR between two values, <code>flags #
-    4 = 0</code>, which are refused; a comment that reads so goes on a line
-    of its own.</li>
+    path, <code>#- '{k}'</code>, and its XOR by a number, <code>flags # 4 =
+    0</code>, which are refused; a comment that reads so goes on a line of
+    its own. One that begins with a word is a comment whatever it says.</li>
   <li><b>Each thing is written once</b>: a clause, an option of one
     (<code>ef</code>, <code>fuzzy</code>), a word of a field
     (<code>collate</code>), an index's parameter (<code>m</code>) and a

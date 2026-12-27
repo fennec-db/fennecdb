@@ -16,7 +16,7 @@ workspace = true
 [dependencies]
 fennec-core = { workspace = true, features = ["std-fs", "full"] }
 fennec-ql = { workspace = true, features = ["statements"] }
-fennec-abi.workspace = true
+fennec-abi = { workspace = true, features = ["statements"] }
 # HTTPS served by the listeners (`--tls-cert`, `--tls-key`; `src/conn.rs`),
 # behind `tls`: the binaries name it, the shell (`fennec backup`) does not.
 fennec-tls = { workspace = true, optional = true }

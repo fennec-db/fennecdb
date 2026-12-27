@@ -207,24 +207,30 @@ as a break:</p>
     there and text here: <code>update users set name = "first" ||
     "last"</code> wrote those two words into every row, and <code>del users
     where lower("email") &lt;&gt; 'x'</code> took them all. <code>flags #
-    4</code> began a comment, <code>select distinct *</code> dropped no row,
+    4 = 0</code> was <code>flags</code> and a comment, <code>select distinct
+    *</code> dropped no row,
     <code>select from t</code> answered every column, <code>0x1F</code> was a
     0 named <code>x1F</code>, <code>a isnull</code> a column of that name, a
     <code>using</code> after a <code>LEFT JOIN</code> paired another table's
     column, a join's key written <code>is not distinct from</code> paired no
     nulls, and <code>group by city</code> beside <code>upper(city) as
-    city</code> grouped by the item. Each is refused now, saying what to write; a named statement
-    defined so before reads as it did until it is defined again, and an index
+    city</code> grouped by the item. Each is refused now, saying what to
+    write; a named statement defined so before reads as it did until it is
+    defined again, and stays in the schema its server describes and takes back
+    (<code>/_schema</code>), and an index
     made with such a <code>prefix</code> or <code>b</code> stays, as no
-    prefix and a <code>b</code> of 1. Three are
+    prefix and a <code>b</code> of 1. Four are
     read rightly instead: <code>order by 1</code> in a <code>get</code> is
     its list's first item, as in a <code>select … from</code>; a key of
     <code>order</code> that names a column of the list is that column, as in
     SQL, where <code>select price * qty as total from lines order by
-    total</code> read a field <code>total</code>; and
+    total</code> read a field <code>total</code>;
     <code>distinct</code> beside a <code>limit</code> in a subquery that
     ranks nothing makes its values one each before they are counted, and is
-    ordered by them alone.</li>
+    ordered by them alone; and a JOIN's column worked out under the name of a
+    field listed beside it leaves the field its value, <code>select t.n + 1 as
+    n, t.n as was, u.v from t join u on u.t_id = t.id</code>, where both were
+    the sum.</li>
   <li><b>A <code>nocase</code> field folds wherever it is compared</b>, and a
     collated one compares in its collation. v0.2.0 did so in a
     <code>where</code> and went by the bytes in a select list, an aggregate

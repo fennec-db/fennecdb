@@ -11,6 +11,9 @@
 
 use fennec_core::error::{Error, Result};
 
+mod xor;
+pub use xor::xor_operator;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Ident(String),
@@ -385,77 +388,26 @@ pub fn json_operator(rest: &str) -> bool {
     }
 }
 
-/// Whether the `#` that `rest` starts with, `before` the text before it, is
-/// PostgreSQL's XOR and no comment: after a value on its line, and before a
-/// number, a `$n` or a name that an operator follows, a bracket or a word a
-/// clause goes on with. The comment it begins here left `where flags # 4 = 0`
-/// a `where flags`, and `set flags = flags # 4 where id = 1` every row's. A
-/// number or a `$n` is one as well where its line ends or a list goes on, as
-/// no comment does after its first word.
-///
-/// What a comment says as often stays one: `# page (the first)`,
-/// `# read/write`, `# topic - the news`, `# 50% of them`.
-pub fn xor_operator(src: &str, i: usize) -> bool {
-    fn blank(c: u8) -> bool {
-        matches!(c, b' ' | b'\t')
-    }
-    fn word(c: u8) -> bool {
-        c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii()
-    }
-    fn operand(c: u8) -> bool {
-        word(c) || matches!(c, b'$' | b'.')
-    }
-    /// The first byte from `i` on that is not `of` it.
-    #[inline(never)]
-    fn past(b: &[u8], mut i: usize, of: fn(u8) -> bool) -> usize {
-        while b.get(i).is_some_and(|c| of(*c)) {
-            i = i.wrapping_add(1);
-        }
-        i
-    }
-    let b = src.as_bytes();
-    // Past either end of the text as past its line's.
-    let at = |i: usize| b.get(i).copied().unwrap_or(b'\n');
-    let number = |i: usize| matches!(at(i), b'$' | b'0'..=b'9');
-    let mut left = i.wrapping_sub(1);
-    while blank(at(left)) {
-        left = left.wrapping_sub(1);
-    }
-    let value = word(at(left)) || matches!(at(left), b'"' | b'\'' | b')' | b']');
-    let from = past(b, i.wrapping_add(1), blank);
-    let to = past(b, from, operand);
-    let next = past(b, to, blank);
-    let then = next.wrapping_add(1);
-    value
-        && from < to
-        && match at(next) {
-            b'\n' | b'\r' | b',' | b';' => number(from),
-            b'=' | b'<' | b'>' | b'+' | b'*' | b'&' | b'|' | b'^' | b'#' | b')' | b']' => true,
-            c @ (b'!' | b':') => at(then) == if c == b'!' { b'=' } else { b':' },
-            b'(' | b'[' => next == to,
-            b'/' | b'%' => next > to,
-            b'-' => number(past(b, then, blank)),
-            _ => {
-                let w = b.get(next..past(b, next, word)).unwrap_or_default();
-                let words: [&[u8]; 6] = [b"where", b"and", b"or", b"order", b"limit", b"returning"];
-                words.iter().any(|k| w.eq_ignore_ascii_case(k))
-            }
-        }
-}
-
 /// Where the comment that begins at byte `i`, a `--`'s or a `#`'s, ends: at
 /// its line's end. A `#` that begins none ([`json_operator`],
 /// [`xor_operator`]) is refused, but in a stored definition's text, which
-/// reads as it did (`crate::stored`). Out of the lexer's loop: asked in it,
-/// the loop had a register less for each token of every text, and a parse
-/// took 1% more instructions.
+/// reads as it did (`crate::stored`), and an XOR where the tokens `out` before
+/// it declare fields (`xor::declares`, whose `seen` it is). Out of the lexer's
+/// loop: asked in it, the loop had a register less for each token of every
+/// text, and a parse took 1% more instructions.
 #[inline(never)]
-fn comment(src: &str, (chars, counted): (usize, usize), i: usize) -> Result<usize> {
+fn comment(
+    src: &str,
+    (chars, counted): (usize, usize),
+    i: usize,
+    out: &[Token],
+    seen: &mut (usize, bool),
+) -> Result<usize> {
     let rest = src.get(i..).unwrap_or_default();
     if rest.as_bytes().first() == Some(&b'#') && !crate::stored() {
         let why = match json_operator(rest) {
             true => Some(crate::parser::JSON_PATH),
-            false => xor_operator(src, i).then_some(XOR),
+            false => (xor_operator(src, i) && !xor::declares(out, seen)).then_some(XOR),
         };
         if let Some(why) = why {
             return Err(refused(src, chars, counted, i, why));
@@ -880,20 +832,30 @@ pub(crate) const UNTERMINATED: &str = "unterminated string";
 /// last line, where reading it at each was the text lexed and parsed
 /// 10 000 times.
 ///
-/// It is the lexer's reading but for two texts the lexer refuses anyway: a
+/// It is the lexer's reading but for texts the lexer refuses anyway: a
 /// number whose exponent's sign is followed by a `-` (`1e--2`), where it
-/// sees a comment the lexer does not reach, and one holding PostgreSQL's
-/// `#>` or `#-`, read on past where the lexer stops (`#- array[..]` as the
-/// comment it is but for its word). `the_gate_reads_as_the_lexer` holds it to
-/// the lexer over generated texts.
+/// sees a comment the lexer does not reach; one holding PostgreSQL's
+/// `#>`, `#-` or `#`, read on past where the lexer stops (`#- array[..]` and
+/// `# 4 = 0` as the comments they are but for its word); and a `\'` in single
+/// quotes, read both ways it is written for ([`Self::other`]).
+/// `the_gate_reads_as_the_lexer` holds it to the lexer over generated texts.
 #[derive(Clone, Debug, Default)]
 pub struct Unclosed {
     /// Brackets opened and not closed: `(`, `[` and `{`.
     depth: i64,
     /// The quote of the string the text is inside, 0 outside one.
     quote: u8,
-    /// Inside a string, just after a backslash: the next byte is escaped.
+    /// Inside a string, just after a backslash: the next byte is escaped, in
+    /// single quotes another backslash alone.
     escape: bool,
+    /// The text read with a `\'` in single quotes a quote, as MySQL and
+    /// JavaScript write one, from the first on. The lexer refuses it, and
+    /// `'C:\'` ends there where `'it\'s'` does not: read one way, the other's
+    /// statement took a script's lines after it for its text, none of them run
+    /// and none told. It ends where it does in either.
+    other: Option<Box<Unclosed>>,
+    /// Whether this is that other reading.
+    escapes: bool,
     /// Inside a comment, which the line's end closes.
     comment: bool,
     /// Outside a string and a comment, the byte before was a `-`: one more
@@ -922,7 +884,10 @@ const KEY: u8 = b'.';
 impl Unclosed {
     /// The next piece of the text.
     pub fn feed(&mut self, piece: &str) {
-        for &b in piece.as_bytes() {
+        if let Some(other) = &mut self.other {
+            other.feed(piece);
+        }
+        for (i, b) in piece.bytes().enumerate() {
             if self.comment {
                 self.comment = b != b'\n';
                 continue;
@@ -935,10 +900,19 @@ impl Unclosed {
                 continue;
             }
             if self.quote != 0 {
-                match (self.escape, b) {
-                    (true, _) => self.escape = false,
-                    (false, b'\\') => self.escape = true,
-                    (false, q) if q == self.quote => self.quote = 0,
+                match (std::mem::take(&mut self.escape), b) {
+                    (true, b'\\') => {}
+                    (true, _) if self.quote == b'"' || self.escapes => {}
+                    (_, b'\\') => self.escape = true,
+                    (escaped, q) if q == self.quote => {
+                        if escaped && self.other.is_none() {
+                            let mut other = Box::new(self.clone());
+                            other.escapes = true;
+                            other.feed(piece.get(i.saturating_add(1)..).unwrap_or_default());
+                            self.other = Some(other);
+                        }
+                        self.quote = 0;
+                    }
                     _ => {}
                 }
                 continue;
@@ -985,14 +959,19 @@ impl Unclosed {
     /// Whether the text so far ends inside a string or with a bracket
     /// open.
     pub fn is_open(&self) -> bool {
-        self.quote != 0 || self.depth > 0
+        !self.either(|g| g.quote == 0 && g.depth <= 0)
+    }
+
+    /// Whether `is` so of the text, or of its [`other`](Self::other) reading.
+    fn either(&self, is: fn(&Unclosed) -> bool) -> bool {
+        is(self) || self.other.as_deref().is_some_and(is)
     }
 
     /// Whether a word fed next stands outside every string, bracket and
     /// comment: past a `#` none does, a comment's or an operator's.
     #[cfg(feature = "statements")]
     pub(crate) fn is_outside(&self) -> bool {
-        !self.is_open() && !self.comment && self.hash == 0
+        self.either(|g| g.quote == 0 && g.depth <= 0 && !g.comment && g.hash == 0)
     }
 }
 
@@ -1391,6 +1370,8 @@ fn lex_with(
     };
     // Braces open: a document's are the first, an object literal's inside.
     let mut braces = 0usize;
+    // How far the tokens were asked whether they declare fields ([`comment`]).
+    let mut declared = (0usize, false);
     let next_is = |i: usize, want: u8| b.get(i) == Some(&want);
     let digit_at = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
 
@@ -1411,7 +1392,7 @@ fn lex_with(
         // `j #> '{k}'`, `#>>`, `#-` and `flags # 4`, which as a comment left
         // `del docs where j`, every row.
         if c == '#' || (c == '-' && after_is(b, i, b'-')) {
-            i = comment(src, (chars, counted), i)?;
+            i = comment(src, (chars, counted), i, &out, &mut declared)?;
             continue;
         }
         // The characters before `i`, which the text holds.
@@ -2225,35 +2206,176 @@ mod tests {
         assert_eq!(t[7].tok, Tok::Param(1));
     }
 
-    /// Whether a `#` between `before` and `line` is an XOR, by the words of
-    /// its line: what [`xor_operator`] reads off its bytes.
-    fn xors(before: &[char], line: &str) -> bool {
-        let blank = [' ', '\t'];
-        let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii();
-        let left = before.iter().rev().find(|c| !blank.contains(c));
-        if !left.is_some_and(|&c| word(c) || "\"')]".contains(c)) {
-            return false;
+    /// A line's words, texts and marks in turn, each where it begins and with
+    /// whether a blank stands before it.
+    fn pieces(line: &str) -> Vec<(&str, usize, bool)> {
+        let named = |c: char| c.is_ascii_alphanumeric() || !c.is_ascii() || "_.$".contains(c);
+        let (mut out, mut at, mut apart) = (Vec::new(), 0, false);
+        while let Some(c) = line[at..].chars().next() {
+            let rest = &line[at..];
+            if c == ' ' || c == '\t' {
+                (at, apart) = (at + 1, true);
+                continue;
+            }
+            let len = match c {
+                '\'' | '"' => match rest[1..].find(['\'', '"']) {
+                    Some(end) if rest.as_bytes()[end + 1] == c as u8 => end + 2,
+                    _ => 1,
+                },
+                c if named(c) => rest.find(|c| !named(c)).unwrap_or(rest.len()),
+                c => c.len_utf8(),
+            };
+            out.push((&rest[..len], at, std::mem::take(&mut apart)));
+            at += len;
         }
-        let line = line.trim_start_matches(blank);
-        let of = |c: char| !(word(c) || c == '$' || c == '.');
-        let (operand, after) = line.split_at(line.find(of).unwrap_or(line.len()));
-        let next = after.trim_start_matches(blank);
-        let number = operand.starts_with(|c: char| c == '$' || c.is_ascii_digit());
-        let begins = |marks: &[&str]| marks.iter().any(|m| next.starts_with(m));
-        let first = next.split(|c: char| !word(c)).next().unwrap();
-        !operand.is_empty()
-            && (number && (next.is_empty() || begins(&["\r", ",", ";"]))
-                || begins(&[
-                    "=", "<", ">", "+", "*", "&", "|", "^", "#", ")", "]", "!=", "::",
-                ])
-                || begins(&["(", "["]) && next == after
-                || begins(&["/", "%"]) && next != after
-                || next.strip_prefix('-').is_some_and(|n| {
-                    let n = n.trim_start_matches(blank);
-                    n.starts_with(|c: char| c == '$' || c.is_ascii_digit())
-                })
-                || ["where", "and", "or", "order", "limit", "returning"]
-                    .contains(&&*first.to_ascii_lowercase()))
+        out
+    }
+
+    /// Whether a `#` between `before` and `line` is an XOR by the pieces of its
+    /// line: what [`xor_operator`] reads off its bytes.
+    fn xors(before: &[char], line: &str) -> bool {
+        type Pieces<'a> = [(&'a str, usize, bool)];
+        fn mark<'a>(p: &Pieces<'a>, i: usize) -> &'a str {
+            p.get(i).map_or("", |p| p.0)
+        }
+        fn is(p: &str, words: &str) -> bool {
+            words.split_whitespace().any(|w| p.eq_ignore_ascii_case(w))
+        }
+        fn word(p: &str) -> bool {
+            p.starts_with(|c: char| c.is_ascii_alphanumeric() || !c.is_ascii() || "_.$".contains(c))
+        }
+        // One operand from the piece `i` on, and no second word.
+        fn one(p: &Pieces, mut i: usize) -> bool {
+            while matches!(mark(p, i), "-" | "+" | "~") {
+                i += 1;
+            }
+            let (this, next) = (mark(p, i), mark(p, i + 1));
+            let text = this.len() > 1 && this.starts_with(['\'', '"']);
+            match this {
+                "(" | "" | "\r" => true,
+                _ if !text && !word(this) => false,
+                _ if next == "(" => !p[i + 1].2,
+                _ if next.starts_with(['\'', '"']) => false,
+                _ if word(next) => is(
+                    next,
+                    "where order limit offset group having returning asc desc and or as from then \
+                     else end for",
+                ),
+                _ => true,
+            }
+        }
+        // `=`, `==`, `!=`, `<=`, `>=`, `<>`, `<` or `>` at the piece `i`, and one.
+        fn compares(p: &Pieces, i: usize) -> bool {
+            let beside = p.get(i + 1).filter(|p| !p.2).map_or("", |p| p.0);
+            match (mark(p, i), beside) {
+                ("=", ">") => false,
+                ("!", "=") | ("=" | "<" | ">", "=" | ">") => one(p, i + 2),
+                ("=" | "<" | ">", _) => one(p, i + 1),
+                _ => false,
+            }
+        }
+        fn goes_on(line: &str, p: &Pieces, mut i: usize, row: bool) -> bool {
+            let closed = mark(p, i) == ")";
+            while mark(p, i) == ")" {
+                i += 1;
+            }
+            i += usize::from(is(mark(p, i), "not"));
+            match mark(p, i).to_ascii_lowercase().as_str() {
+                w if !row && !word(w) => false,
+                "," => true,
+                "" | "\r" | ";" => closed,
+                "=" | "!" | "<" | ">" => compares(p, i),
+                "in" => mark(p, i + 1) == "(",
+                "between" | "like" | "ilike" => one(p, i + 1),
+                "is" => {
+                    let not = usize::from(is(mark(p, i + 1), "not"));
+                    is(mark(p, i + 1 + not), "null true false distinct")
+                }
+                // Before the first comparison's mark on the line.
+                word @ ("and" | "or") => {
+                    let rest = &line[p[i].1 + word.len()..];
+                    let at = rest.find(['=', '<', '>']);
+                    at.is_some_and(|at| compares(&pieces(&rest[at..]), 0))
+                }
+                word => is(
+                    word,
+                    "where order limit offset group having returning asc desc",
+                ),
+            }
+        }
+        // The value before it: a name or brackets that hold no list, a row's,
+        // or a number or a parameter no `limit` counts by.
+        let text: String = before.iter().collect();
+        let text = text.rsplit('\n').next().unwrap().trim_ascii_end();
+        let row = if text.ends_with(')') {
+            let mut open = 0;
+            let first = text.char_indices().rev().find(|(_, c)| {
+                open += i32::from(*c == ')') - i32::from(*c == '(');
+                open == 0
+            });
+            let Some((first, _)) = first else {
+                return false;
+            };
+            let head = pieces(text[..first].trim_ascii_end());
+            let list = head.last().is_some_and(|p| is(p.0, "in values any all"));
+            (!list).then_some(true)
+        } else {
+            let words = "select facet group having where near match fuse rerank order count limit \
+                         offset require lookup join inner left right full cross natural on using \
+                         union returning from asc desc and or as then else end for not in by is \
+                         like set true false null";
+            let ahead = pieces(text);
+            let back = |n: usize| ahead.len().checked_sub(n).map_or("", |i| ahead[i].0);
+            let (this, counts) = (back(1), is(back(2), "limit offset"));
+            let constant = this.starts_with(|c: char| c.is_ascii_digit() || c == '$');
+            let none = !word(this) || is(this, words) || constant && counts;
+            (!none).then_some(!constant)
+        };
+        let Some(row) = row else {
+            return false;
+        };
+        // The operand: numbers, with an operator between each two.
+        let after = pieces(line);
+        let (mut i, mut open, mut read) = (0, 0, false);
+        loop {
+            let digits = |p: &str| p.chars().all(|c| c.is_ascii_digit() || "_.".contains(c));
+            let number = |p: &str| {
+                p.starts_with(|c: char| c.is_ascii_digit()) && digits(p)
+                    || p.starts_with('$') && p.len() > 1
+                    || p.starts_with('\'') && p.len() > 2 && digits(&p[1..p.len() - 1])
+            };
+            let this = mark(&after, i);
+            match this {
+                "(" if !read => open += 1,
+                ")" if read && open > 0 => open -= 1,
+                "-" | "+" | "~" if !read => {}
+                "&" | "|" if read => read = false,
+                "<" | ">" if read && after.get(i + 1).is_some_and(|p| p.0 == this && !p.2) => {
+                    (read, i) = (false, i + 1)
+                }
+                p if !read && number(p) => read = true,
+                _ => break,
+            }
+            i += 1;
+        }
+        read && open == 0 && goes_on(line, &after, i, row)
+    }
+
+    /// Whether the tokens so far declare fields: from the `create` or the
+    /// `alter` of a collection, a table or an index to its `;`.
+    fn fields_declared(out: &[Token]) -> bool {
+        let from = out
+            .iter()
+            .rposition(|t| t.tok == Tok::Semi)
+            .map_or(0, |at| at + 1);
+        let words: Vec<String> = out[from..]
+            .iter()
+            .map(|t| t.tok.describe().to_lowercase())
+            .collect();
+        words.windows(2).any(|w| {
+            ["`create`", "`alter`"].contains(&w[0].as_str())
+                && ["`collection`", "`table`", "`index`", "`unique`"].contains(&w[1].as_str())
+        })
     }
 
     /// The tokenizer as it was, over a `Vec<char>`: what the byte walk is
@@ -2286,7 +2408,7 @@ mod tests {
                     return Err(Error::Query(format!("position {i}: {why}")));
                 }
                 // Its XOR, refused since a comment lost what followed that.
-                if c == '#' && xors(&b[..i], &line[1..]) {
+                if c == '#' && xors(&b[..i], &line[1..]) && !fields_declared(&out) {
                     return Err(Error::Query(format!("position {i}: {XOR}")));
                 }
                 while i < b.len() && b[i] != '\n' {
@@ -2787,10 +2909,33 @@ mod tests {
             "#4,",
             "# $1\n",
             "# x and",
-            "# x\tOR ",
-            "# x - 1",
-            "# x (",
-            "# x(",
+            "# (4)",
+            "# -4 <",
+            "# ~4 ",
+            "# '4' ",
+            "# 4 << 2 ",
+            "# 4) ",
+            "f # 4 ",
+            "in (1) # 4 ",
+            "g(f) # $1 ",
+            "= 1 # 4 ",
+            "= $1 # $2 ",
+            "limit 5 # 4 ",
+            "offset $1 ",
+            " and ",
+            " or b = ",
+            " is ",
+            " not ",
+            " null",
+            " in (",
+            " like ",
+            " between ",
+            " desc ",
+            " where ",
+            " limit ",
+            "create collection ",
+            "alter table ",
+            "create index ",
             "#>",
             "#>>",
             "#-",
@@ -2951,6 +3096,17 @@ mod tests {
                 }
                 Err(_) => {}
             }
+        }
+    }
+
+    /// What follows an operand is read by no call for each of its words: a line
+    /// of `not`s after `flags # 4` took a frame each, and 390 KB of them, in a
+    /// statement whoever may ask a server anything sends, ended its process.
+    #[test]
+    fn a_line_of_nots_after_an_operand_takes_no_frame_each() {
+        for (nots, xor) in [(0, true), (1, true), (2, false), (400_000, false)] {
+            let line = format!("flags # 4 {}in (1, 2)", "not ".repeat(nots));
+            assert_eq!(xor_operator(&line, 6), xor, "{nots}");
         }
     }
 

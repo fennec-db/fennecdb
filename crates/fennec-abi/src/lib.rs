@@ -635,6 +635,36 @@ pub fn read(request: &str) -> Result<declared::Declared> {
     Ok(d)
 }
 
+/// [`read`], for the database that `held` answers for: a definition refused
+/// now is taken where it holds that very one ([`holds`]), so that what it says
+/// of itself reads, and is planned as nothing to do.
+#[cfg(feature = "statements")]
+pub fn read_held(request: &str, held: fennec_ql::Held) -> Result<declared::Declared> {
+    let mut d = declared::parse(request)?;
+    if let Some(text) = d.text.take() {
+        fennec_ql::schema_held(&mut d, &text, held)?;
+    }
+    fennec_ql::bound_held(&mut d, held)?;
+    Ok(d)
+}
+
+/// Whether `db` holds the named statement `name` under `digest`.
+#[cfg(feature = "statements")]
+pub fn holds(db: &Database, name: &str, digest: u64) -> bool {
+    (db.statements().get(name)).is_some_and(|s| s.digest == digest)
+}
+
+/// [`read`], for `db`.
+pub fn read_for(db: &Database, request: &str) -> Result<declared::Declared> {
+    #[cfg(feature = "statements")]
+    return read_held(request, &|name, digest| holds(db, name, digest));
+    #[cfg(not(feature = "statements"))]
+    {
+        let _ = db;
+        read(request)
+    }
+}
+
 /// Every collection the database holds, its own among them: borrowed,
 /// where cloned they were drop glue and a clone of the browser module's own.
 fn schemas(db: &Database) -> Vec<&Schema> {
@@ -702,7 +732,7 @@ fn in_migration(n: usize, e: Error) -> Error {
 /// A database another owns -- a server a replica follows -- is compared by
 /// [`follow`], apart: the browser module, which applies, carries none of it.
 pub fn schema(db: &mut Database, request: &str, apply: bool, now: Option<i64>) -> Result<Outcome> {
-    let d = read(request)?;
+    let d = read_for(db, request)?;
     let texts = declared::migration_texts(&d)?;
     let done = declared::applied(&recorded(db)?, &texts)?;
     let pending = done..texts.len();
@@ -787,7 +817,7 @@ pub fn describe(db: &Database, fennecql: bool) -> String {
 /// owner's, nothing runs -- and the migrations are not read, since only the
 /// owner runs them. Through `&Database`: a reader beside the others.
 pub fn follow(db: &Database, request: &str) -> Result<Outcome> {
-    let d = read(request)?;
+    let d = read_for(db, request)?;
     let mut plan = declared::plan(&schemas(db), &d.collections, declared::Mode::Follow);
     declared::plan_statements(&mut plan, db.statements(), &d, declared::Mode::Follow);
     Ok(Outcome {

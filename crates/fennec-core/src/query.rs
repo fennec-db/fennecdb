@@ -2791,7 +2791,7 @@ impl Lookup {
     /// columns of that level's rows, which have no `id`.
     fn check_level(&self, above: Option<&[Column]>) -> Result<()> {
         if self.folds() {
-            check_folds(&self.aggregate, &self.group, self.having.as_ref())?;
+            check_folds(&self.aggregate, &self.group, self.having.as_ref(), false)?;
             if self.group.is_empty() {
                 picks_by_rows(&self.aggregate, &self.order)?;
             }
@@ -4717,7 +4717,7 @@ impl Select {
     /// the rows are the groups, and those they order and page. A `lookup`
     /// hangs off the rows either way, keyed by their columns.
     fn check_aggregate(&self) -> Result<()> {
-        check_folds(&self.aggregate, &self.group, self.having.as_ref())?;
+        check_folds(&self.aggregate, &self.group, self.having.as_ref(), true)?;
         if self.group.is_empty() {
             picks_by_rows(&self.aggregate, &self.order)?;
             // Beside an aggregate `match` is a filter, ranking nothing: a
@@ -4969,7 +4969,14 @@ impl<'a> Met<'a> {
 /// aggregate to answer with where it groups, keys that are the rows'
 /// values, items each a group key or folded ([`grouped`]) and named once,
 /// and a `having` that reads what an item may and the items by name.
-fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result<()> {
+/// `numbered`: whether a key may name an item by its place, a `get`'s
+/// `group by 1`.
+fn check_folds(
+    list: &[Column],
+    group: &[Expr],
+    having: Option<&Expr>,
+    numbered: bool,
+) -> Result<()> {
     if !group.is_empty() && list.is_empty() {
         return Err(Error::Query(
             "`group` needs an aggregate to answer with: `select <key>, count(*)`".into(),
@@ -4991,7 +4998,7 @@ fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result
     let keys = &keyed(&known);
     let mut met = Met::default();
     for (i, c) in list.iter().enumerate() {
-        grouped(&c.expr, keys, false)?;
+        grouped(&c.expr, keys, if numbered { i + 1 } else { 0 })?;
         if met.again(list, i, |d| &d.name) {
             return Err(Error::Query(format!(
                 "`{}` names two columns of the list: name one with `as`",
@@ -5004,7 +5011,7 @@ fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result
         let names: Vec<Expr> = list.iter().map(|c| Expr::Field(c.name.clone())).collect();
         known.extend(&names);
         let keys = &keyed(&known);
-        grouped(h, keys, false)?;
+        grouped(h, keys, 0)?;
     }
     Ok(())
 }
@@ -5012,23 +5019,31 @@ fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result
 /// Refuses what an item of an aggregating list cannot answer: a field read
 /// outside an aggregate that is no group key -- which value of the group's
 /// rows would it be? -- an aggregate inside another, `distinct` anywhere
-/// but in `count`, and an aggregate given the wrong arguments. `inside`:
-/// within an aggregate's arguments, where the rows' fields are what it reads.
-fn grouped(e: &Expr, keys: &Keys, inside: bool) -> Result<()> {
+/// but in `count`, and an aggregate given the wrong arguments. `item`: the
+/// item's place in the list from 1, 0 where no key names it so, or [`INSIDE`]
+/// an aggregate's arguments, where the rows' fields are what it reads.
+fn grouped(e: &Expr, keys: &Keys, item: usize) -> Result<()> {
+    let inside = item == INSIDE;
     if !inside && key_of(keys, e).is_some() {
         return Ok(());
     }
     let Expr::Call(name, args) = e else {
         if let (Expr::Field(f), false) = (e, inside) {
+            // The item by its place where it has one: by its name, `group by
+            // upper(status)` was told to write the `group by status` that is
+            // refused as the field (`fennec_ql`'s `join::misread`).
+            let by = match item {
+                0 => "the name an item reading it is given with `as`".to_string(),
+                n => format!("the item reading it, `group by {n}`"),
+            };
             return Err(Error::Query(format!(
-                "`{f}` is neither aggregated nor grouped by: group by it, or by the name \
-                 an item reading it is given with `as`"
+                "`{f}` is neither aggregated nor grouped by: group by it, or by {by}"
             )));
         }
         let mut r = Ok(());
         e.each_child(&mut |c| {
             if r.is_ok() {
-                r = grouped(c, keys, inside);
+                r = grouped(c, keys, item);
             }
         });
         return r;
@@ -5039,7 +5054,7 @@ fn grouped(e: &Expr, keys: &Keys, inside: bool) -> Result<()> {
             "an aggregate inside another has no rows to fold: they are the outer one's"
         }
         ("count", [Expr::Call(d, x)]) if d == "distinct" && x.len() == 1 => {
-            return grouped(&x[0], keys, true);
+            return grouped(&x[0], keys, INSIDE);
         }
         ("count", []) => return Ok(()),
         ("count", [_, _, ..]) => {
@@ -5082,12 +5097,18 @@ fn grouped(e: &Expr, keys: &Keys, inside: bool) -> Result<()> {
     if !shape.is_empty() {
         return Err(Error::Query(shape.into()));
     }
-    let inside = inside || e.aggregate_name().is_some();
+    let item = match e.aggregate_name() {
+        Some(_) => INSIDE,
+        None => item,
+    };
     for a in args {
-        grouped(a, keys, inside)?;
+        grouped(a, keys, item)?;
     }
     Ok(())
 }
+
+/// [`grouped`]'s place of what an aggregate reads.
+const INSIDE: usize = usize::MAX;
 
 /// Whether `e` is the group key `k`: the same field, or the very item a
 /// key names by the name `as` gives it. Not the same expression written

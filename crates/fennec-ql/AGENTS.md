@@ -29,7 +29,8 @@ field of a document, before any path into it -- a second refused, never the
 last taken: a new clause is a `Clause` with its word in `CLAUSES` and a
 place in the masks of the loops taking it, read by `Parser::clause`, never
 an `eat_kw` in a loop; a stored definition's text reads as it did
-(`crate::stored`).
+(`crate::stored`), and in a description planned against the database that
+holds it (`schema_held`, `bound_held`).
 [A text is read as it says](../../docs/design/fennecql.md#read-as-it-says),
 or refused saying what to write, never as the nearest thing it holds: where
 a test stands a value alone is none (`Parser::condition`, never `expr` there),
@@ -40,8 +41,10 @@ quotes, single ones holding none but `\\`, and a pattern's `\%` none. [What
 SQL reads another way](../../docs/design/fennecql.md#sqls-other-readings) is
 answered as SQL answers it, refused, or told on sql.html, never read apart in
 silence: a double-quoted word for a column (`Parser::side`, `Parser::columns`),
-a key that is a field to SQL and an item here (`join::misread`), a `#` between
-two values (`lexer::xor_operator`). New syntax
+a key that is a field to SQL and an item here (`join::misread`), PostgreSQL's
+`#` (`lexer::xor_operator`), an ordinary comment first: no policy, schema file
+or script that read stops reading for one. What each item of a text asks of the
+rest is found in a few steps, counted (`crate::walked`). New syntax
 taking a value where a test, a name or a unit may be meant owes its refusal
 and the nearest text that stays, in `tests/meant.rs`, and `crate::stored`'s
 reading of one stored before.

@@ -1916,11 +1916,10 @@ fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
         // Its lists of numbers as written, as a statement over a point, a
         // list or a json field has them (`fennec_ql::parse_for`): read into
         // a vector's `f32`s, `distance(loc, [13, 38]) <= 1000` started, and
-        // every request held to it was refused.
+        // every request held to it was refused. Its parameters are claims,
+        // `$jwt.role = "admin"` a text's in an inner `select` too.
         let text = format!("get _ where {out}");
-        let stmt = fennec_ql::parse_one(&text)
-            .and_then(|_| fennec_ql::parse_exact(&text))
-            .map_err(refused)?;
+        let stmt = fennec_ql::parse_claims(&text).map_err(refused)?;
         let Some(Statement::Select(mut sel)) = stmt.into_iter().next() else {
             unreachable!("a get parses as a select")
         };
@@ -2261,12 +2260,15 @@ fn claim_name(rest: &str) -> std::result::Result<(String, usize), String> {
 /// there, `notes read where meta #>> '{owner}' = $jwt.sub` granted every row
 /// with a `meta`. So is a `#` that is its XOR in a filter
 /// (`lexer::xor_operator`), where `where flags # 4 = 0` granted every row with
-/// a flag.
+/// a flag; past the rule's `for <role>` nothing is the filter's.
 fn uncommented(line: &str) -> &str {
     use fennec_ql::lexer::{json_operator, xor_operator};
     let begins = |at: usize| {
         let (before, rest) = line.split_at(at);
-        let filter = || before.split_whitespace().any(|w| w == "where");
+        let filter = || {
+            before.split_whitespace().any(|w| w == "where")
+                && matches!(role_of(before), Ok((_, None)))
+        };
         let operator = json_operator(rest) || xor_operator(line, at) && filter();
         !operator || before.trim().is_empty()
     };
@@ -7771,6 +7773,19 @@ mod tests {
             ("notes read where meta#>'{owner}' = $jwt.sub", path.clone()),
             ("notes read where meta #- '{owner}' = $jwt.sub", path),
             ("notes read where flags # 4 = 0", xor.clone()),
+            ("notes read where (flags # 4) = 0", xor.clone()),
+            ("notes read where flags # (4) = 0", xor.clone()),
+            ("notes read where flags # (1 << 2) = 0", xor.clone()),
+            ("notes read where flags # -1 = 0", xor.clone()),
+            ("notes read where flags # ~4 = 0", xor.clone()),
+            ("notes read where flags # '4' = 0", xor.clone()),
+            ("notes read where flags # 4 in (1, 2)", xor.clone()),
+            ("notes read where flags # 4 is null for ops", xor.clone()),
+            ("notes read where flags # 4 between 1 and 2", xor.clone()),
+            (
+                "notes read where flags = $jwt.mask # 4 and owner = $jwt.sub",
+                xor.clone(),
+            ),
             (
                 "notes read where owner = $jwt.sub and flags#$jwt.mask <> 0 for ops",
                 xor,
@@ -7796,6 +7811,8 @@ mod tests {
             r#"notes read where "owner" = $jwt.sub"#,
             r#"notes read where ("owner") = lower($jwt.sub)"#,
             r#"notes read where owner = $jwt.sub or coalesce("owner", false)"#,
+            r#"notes read where id in (select note from shares where "owner" = $jwt.sub)"#,
+            r#"notes read where id in (select note from shares where $jwt.role = lower("owner"))"#,
         ] {
             let e = Access::new(SECRET, bad).err().unwrap_or_default();
             assert!(
@@ -7811,9 +7828,72 @@ mod tests {
             "notes read where public #- a note\nnotes insert #------",
             "notes read where owner = $jwt.sub # 4 of them\n# flags # 4 = 0",
             "notes read # owner = the user",
+            // A text worked out beside a field is the text it says, and so is one
+            // beside a claim, in SQL's order too.
+            r#"notes read where at >= timestamp("2026-01-01")"#,
+            r#"notes read where owner = lower("ADA") or tags has lower("Rust")"#,
+            r#"notes read where $jwt.role in ("admin", "staff")"#,
+            r#"notes read where id in (select note from shares where $jwt.role = "admin")"#,
+            r#"notes read where id in (get shares where $jwt.role = "admin" select note)"#,
         ] {
             let e = Access::new(SECRET, good).err();
             assert_eq!(e, None, "{good}");
+        }
+    }
+
+    /// An ordinary comment after a rule is one, whatever stands before it and
+    /// whatever it says: read as PostgreSQL's XOR, it kept a server from starting
+    /// on the policy it had started on.
+    #[test]
+    fn a_comment_after_a_rule_stays_one() {
+        for rule in [
+            "notes read,write",
+            "notes read where public",
+            "notes read where owner = $jwt.sub",
+            "notes read where team = 'a'",
+            "notes read where level = 3",
+            "notes read where lower(owner) = $jwt.sub",
+            "notes read where state in (1, 2)",
+            "notes read where owner = $jwt.sub for admin",
+            "notes read where public for \"Account Admin\"",
+            "notes read(id, title) where public",
+        ] {
+            for note in [
+                "# their own",
+                "# customers and staff",
+                "# EUR and more",
+                "# owner = the user",
+                "# sub = the user's id",
+                "# mask = 0",
+                "# TODO(ada): staff too",
+                "# team a, b and c",
+                "# 1234",
+                "# 100 = the minimum",
+                "# 4 of them",
+                "# 2026-12-27: was all of them",
+                "# 1) first",
+                "# 24/7",
+                "# \"a\" = b",
+                "# > 1",
+            ] {
+                let line = format!("{rule}  {note}");
+                assert_eq!(uncommented(&line).trim_end(), rule, "{line}");
+                assert_eq!(Access::new(SECRET, &line).err(), None, "{line}");
+            }
+        }
+        // What a constant or a claim means, and past a rule's role.
+        for (rule, note) in [
+            ("notes read where owner = $jwt.sub", "# 1, 2 and 3"),
+            ("notes read where owner = $jwt.sub", "# 1 = staff"),
+            ("notes read where state = 1", "# 1 = open, 2 = closed"),
+            ("notes read where state in (1, 2)", "# 1 = open, 2 = closed"),
+            ("notes read where public for ops", "# 1, 2 and 3"),
+            ("notes read where public for ops", "# 4 = 0"),
+            ("notes read", "# 4 = 0"),
+        ] {
+            let line = format!("{rule} {note}");
+            assert_eq!(uncommented(&line).trim_end(), rule, "{line}");
+            assert_eq!(Access::new(SECRET, &line).err(), None, "{line}");
         }
     }
 

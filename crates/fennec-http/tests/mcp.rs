@@ -751,6 +751,47 @@ fn error_code(a: &Answer) -> i64 {
     int(at(&a.json(), &["error", "code"]))
 }
 
+/// An agent is told how a text and a name are written before it writes one, in
+/// the instructions and by both tools that take a statement: SQL's order, which
+/// models write, reads a double-quoted word as a column, and told that double
+/// quotes are text two of ours wrote `SET status = "paid"`, which is refused.
+#[test]
+fn an_agent_is_told_how_a_text_and_a_name_are_written() {
+    let n = start(Options {
+        write: true,
+        ..opts()
+    });
+    let v = n.modern(Some(ROOT), 1, "server/discover", "{}").json();
+    let mut said = vec![text(at(&v, &["result", "instructions"])).to_string()];
+    for (name, tool) in listed(&n, ROOT) {
+        if ["query", "write"].contains(&name.as_str()) {
+            said.push(text(at(&tool, &["description"])).to_string());
+        }
+    }
+    assert_eq!(said.len(), 3);
+    for told in &said {
+        assert!(told.contains("in single quotes"), "{told}");
+        assert!(told.contains("a name without quotes"), "{told}");
+    }
+    // Written so it runs, and as they wrote it the refusal says how.
+    let read = r#"{"query":"SELECT title FROM docs WHERE title = 'fox'"}"#;
+    let (err, s) = n.call(Some(ROOT), "query", read);
+    assert!(!err, "{s:?}");
+    assert_eq!(int(at(&s, &["count"])), 1);
+    let set = |value: &str| {
+        let text = format!("UPDATE docs SET title = {value} WHERE title = 'fox'");
+        let mut args = String::from("{\"statement\":");
+        fennec_core::json::escape_into(&mut args, &text);
+        args.push('}');
+        n.call(Some(ROOT), "write", &args)
+    };
+    let (err, s) = set("\"paid\"");
+    assert!(err, "{s:?}");
+    assert!(format!("{s:?}").contains("'paid' for the text"), "{s:?}");
+    let (err, s) = set("'paid'");
+    assert!(!err, "{s:?}");
+}
+
 #[test]
 fn a_2026_client_discovers_lists_and_calls_every_reading_tool() {
     let n = start(opts());
@@ -977,7 +1018,15 @@ fn what_a_tool_refuses_comes_back_for_the_model_to_correct() {
         r#"{"collection":"docs","text":"fox","params":["a"]}"#,
         "`params` holds 1 value, and there is no filter to name $1",
     );
+    // SQL's quoted column is no text of a filter, and a text worked out beside a
+    // field is one.
+    refused(
+        "search",
+        r#"{"collection":"docs","text":"fox","filter":"lower(\"title\") = $1","params":["a"]}"#,
+        "`title`, not \"title\": double quotes make text here",
+    );
     for args in [
+        r#"{"collection":"docs","text":"fox","filter":"title != lower(\"A\")"}"#,
         r#"{"collection":"docs","text":"fox","filter":"year > $2","params":[[],0]}"#,
         r#"{"collection":"docs","text":"fox","params":[[]]}"#,
     ] {

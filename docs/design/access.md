@@ -1618,10 +1618,14 @@ claim in double quotes (`$jwt."cognito:groups"`,
 `$jwt."https://example.com/roles"`, `claim_name`), a `.`, `:`, `/` or `#`
 inside part of the name: comments are cut at the first `#` outside quotes
 (`uncommented`), where the first `#` anywhere cut `$jwt."https://example.com/#user"`
-and a filter's `'#general'` -- but not at PostgreSQL's `#>`, nor past the
-line's `where` at its XOR, `flags # 4 = 0`, left for the
+and a filter's `'#general'` -- but not at PostgreSQL's `#>`, nor between the
+line's `where` and its `for <role>` at its XOR, `flags # 4 = 0`, left for the
 filter's parser to [refuse](fennecql.md#read-as-it-says): cut there, `where
-meta #>> '{owner}' = $jwt.sub` was `where meta`. `$jwt.<name>` takes letters, digits and `_` as
+meta #>> '{owner}' = $jwt.sub` was `where meta`. What a rule's comment says is
+cut as ever, `# customers and staff` and `# 1, 2 and 3`, by [the one
+test](fennecql.md#sqls-other-readings) FennecQL's comments meet: a first
+draft of it refused a word before an `and`, and a server whose policy held
+such a line did not start. `$jwt.<name>` takes letters, digits and `_` as
 it did, and one running into `-` or `:` (`$jwt.x-hasura-user-id`) is
 refused saying to quote it: it parsed as the claim `x` minus fields, a
 filter no one wrote. A path into a nested object (`$jwt.app_metadata.role`)
