@@ -197,6 +197,19 @@ impl Server {
 
     /// A request: the status and the body.
     fn ask(&self, method: &str, path: &str, body: &str, token: Option<&str>) -> (u16, String) {
+        let (head, body) = self.answer(method, path, body, token);
+        let status = head.split_whitespace().nth(1);
+        (status.and_then(|c| c.parse().ok()).unwrap_or(0), body)
+    }
+
+    /// A request: the answer's head and its body.
+    fn answer(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        token: Option<&str>,
+    ) -> (String, String) {
         let mut s = TcpStream::connect(&self.addr).unwrap();
         let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
         write!(
@@ -209,15 +222,10 @@ impl Server {
         .unwrap();
         let mut answer = String::new();
         s.read_to_string(&mut answer).unwrap();
-        let status = answer
-            .split_whitespace()
-            .nth(1)
-            .and_then(|c| c.parse().ok())
-            .unwrap_or(0);
-        let body = answer
-            .split_once("\r\n\r\n")
-            .map_or(answer.clone(), |(_, b)| b.to_string());
-        (status, body)
+        match answer.split_once("\r\n\r\n") {
+            Some((head, body)) => (head.to_string(), body.to_string()),
+            None => (answer.clone(), answer),
+        }
     }
 
     /// Its stdin ended, the exit code once it is down.
@@ -406,7 +414,11 @@ fn a_file_served_through_a_link_stays_one_file_across_a_compact() {
 /// database: the shell is refused while the node has the tenant open --
 /// through a link to the file too -- and the node is refused the tenant, an
 /// open and a delete, while a shell has it; each goes on once the other let
-/// go, the file whole.
+/// go, the file whole. The node's refusal is a 503 naming its wait, in its
+/// head and its body, since nothing ran and the holder ends without the
+/// caller -- as a node started over one still syncing on its way out meets
+/// the tenants that one had open, each answered 500 until it was gone -- and
+/// its log says so once, whoever asks.
 #[test]
 fn a_tenant_s_file_is_held_by_its_node_and_refused_to_it() {
     let Some(bin) = server_bin() else {
@@ -455,17 +467,23 @@ fn a_tenant_s_file_is_held_by_its_node_and_refused_to_it() {
     stdout.read_line(&mut line).unwrap();
     assert_eq!(line.trim(), "notes");
     let node = Server::node(&bin, &tenants);
-    let held = format!("(fennec, pid {})", shell.id());
-    let (status, body) = node.run("/t/acme/query", "get notes");
-    assert_eq!(status, 500, "{body}");
-    assert!(
-        body.contains("open in another process") && body.contains(&held),
-        "{body}"
-    );
-    let (status, body) = node.ask("DELETE", "/_admin/tenants/acme", "", Some("adm"));
-    assert_eq!(status, 500, "{body}");
-    assert!(body.contains(&held), "{body}");
+    let held = format!("open in another process (fennec, pid {})", shell.id());
+    let query = r#"{"query":"get notes"}"#;
+    for (method, path, body, token) in [
+        ("POST", "/t/acme/query", query, None),
+        ("GET", "/t/acme/notes", "", None),
+        ("GET", "/t/acme/notes/changes", "", None),
+        ("DELETE", "/_admin/tenants/acme", "", Some("adm")),
+    ] {
+        let (head, body) = node.answer(method, path, body, token);
+        assert!(head.starts_with("HTTP/1.1 503 "), "{method} {path}: {head}");
+        assert!(head.contains("\r\nRetry-After: 1\r\n"), "{path}: {head}");
+        assert!(body.contains(&held), "{path}: {body}");
+        assert!(body.ends_with(r#","retry_after":1}"#), "{path}: {body}");
+    }
     assert!(Path::new(&p).exists(), "deleted from under the shell");
+    let log = node.log.lock().unwrap().clone();
+    assert_eq!(log.matches(&held).count(), 1, "{log}");
     let (status, body) = node.ask("PUT", "/_admin/tenants/beta", "", Some("adm"));
     assert_eq!(status, 201, "{body}");
 

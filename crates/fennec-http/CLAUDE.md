@@ -70,7 +70,8 @@ takes more memory than an answer may, never for one that takes less
 
 **[Every 503 says when to come back, in its body
 too.](../../docs/design/quotas.md#retry-after-in-bodies)** Write one with
-`Response::retry_after`; a 429 says its wait to the millisecond too
+`Response::retry_after`, a tenant's file held elsewhere one too
+(`hold_tenant`); a 429 says its wait to the millisecond too
 (`retry_after_ms`, `Response::retry_after_ms`), and a router passes a
 node's wait on (`fennec_shard`'s `relayed`). Nothing that landed is told to come back: a
 `/batch` stopped after a statement was applied is never a 503 nor a 429

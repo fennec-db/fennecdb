@@ -129,8 +129,24 @@ would have written a file the lock no longer kept. `Holding` passes every
 own body rather than the file's (`a_sink_holding_its_lock_passes_every_call_on`).
 A tenant's install (`import`) holds it across the rename, and a delete
 across the removal, so neither lands under a shell or an app that has the
-name open; both are refused (500, the holder named) while one does, and so
-is the open. The lock file of a deleted tenant stays: removed, a process
+name open; both are refused while one does, and so is the open, the holder
+named. The refusal is a 503 with its wait, in its body too: nothing ran, and
+the holder lets go without the caller, most often the node this one was
+started after, which gives its port up and then syncs what it holds. It was
+a 500, a server's fault, so that each request a restart met while the old
+process went down failed for good, where every client waits a 503 out, and
+so did a router's move onto a name held at its target, whose install's 503 it
+waits out within `--upstream-timeout`, the source frozen meanwhile. The router
+needed no word of its own for it: it passes a tenant's 503 on with its wait,
+reads a marked read's as the replica not serving, home then, and counts no
+node gone for one -- its lease and its looks ask no tenant's file -- and a
+query across tenants says the wait where every tenant that failed says one
+(`a_tenant_to_come_back_for_is_the_query_s_wait`). An open that met its file
+held is said in the log once until the tenant opens (`Tenants::said_held`),
+since the node's own opens, for a schedule and for its stream to an archive,
+pass over a 503 without a word. `fennec-server --file` refuses its start, exit
+1, as before: it has nothing else to serve. The lock file of a deleted tenant
+stays: removed, a process
 that opened it before the removal and locked it after would hold a lock no
 later opener sees. A create's and a promotion's look beside a name gone
 hold it too ([durability.md](durability.md#a-swap-half-done)), a

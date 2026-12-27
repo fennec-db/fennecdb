@@ -2205,8 +2205,11 @@ fn serve_dir(
     if let Some(url) = &follows {
         fennec_http::log!("following the tenants of: {url}");
     }
+    // One whose file another process holds (503) is said as it is met.
     for (name, Refused(status, msg)) in tenants.resume_following() {
-        fennec_http::log!("tenant `{name}` did not open ({status}): {msg}");
+        if status != 503 {
+            fennec_http::log!("tenant `{name}` did not open ({status}): {msg}");
+        }
     }
     // After the tenants open, not before: a SIGTERM while they open stops
     // the node at once, as the default action does -- nothing is written
