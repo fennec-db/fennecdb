@@ -2249,7 +2249,8 @@ not there, and every `Fennec-*` and conditional header. Passed over, a
 `Fennec-Wait` came back at once as if there were nothing to take, and a write
 sent as conditional was made as one that is not. An object gives no `ETag` and
 no `Fennec-History`, so a poll always runs, and a client has nothing to hand
-back as another's position.
+back as another's position. The serverless page lists what is refused, and what
+to do in its place.
 
 *Over its binding* a Worker asks an object with no `front` between, by the
 official client whose `fetch` is a stub's, a new one each time

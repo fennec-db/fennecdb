@@ -211,12 +211,31 @@ memory, as at a server past its <code>--max-memory</code>.</p>
     it.</li>
 </ul>
 
-<p>What only a server does is refused in words (501), never passed over: the
-paths of the REST API, change streams and with them a <a
-href="/docs/sync">replica that syncs</a>, read replicas, a write held until it
-can be made. A live query over an object asks again, <code>live(query, cb, {
-poll: 30000 })</code>, and each asking is a request: 2 880 a day of a page
-left open.</p>
+<h3 id="http-not">What it does not take</h3>
+
+<p>What only a server does is refused in words, never passed over: with a 501,
+or a 400 where it says so here. So is any other path, and any other header
+whose name begins <code>Fennec-</code> or <code>If-</code>, but a poll's
+<code>If-None-Match</code>.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Refused</th><th>What to do instead</th></tr></thead>
+<tbody>
+<tr><td>the REST API: <code>/</code>, <code>/collections</code>, <code>/&lt;name&gt;</code> and what is under it (<code>/&lt;id&gt;</code>, <code>/all</code>, <code>/near</code>)</td><td>the same in FennecQL at <code>/query</code> or <code>/batch</code>, as the official clients send it</td></tr>
+<tr><td><code>If-Match</code> (400 at <code>/query</code> and <code>/batch</code>)</td><td>the condition in the statement, <code>set notes {n: 2} where id = 1 and n = 1 require 1</code>: a 412 where it does not hold</td></tr>
+<tr><td><code>/_call/&lt;name&gt;</code></td><td><code>call &lt;name&gt; $1</code> at <code>/query</code>, as <code>db.call</code> sends it</td></tr>
+<tr><td>change streams, <code>/&lt;name&gt;/changes</code>: <code>subscribe</code>, and <code>live</code> without <code>poll</code></td><td><code>live(query, cb, { poll: 30000 })</code>. Each asking is a request that runs the query again, 2 880 a day of a page left open</td></tr>
+<tr><td>a <a href="/docs/sync">replica that syncs</a>, in a page, an app or a server; <code>/_changes</code> and its consumers, <code>/_replication</code>, <code>/_digest</code></td><td>a <code>fennec-server</code>, started on <a href="#copies">a copy</a> of the database</td></tr>
+<tr><td>a read replica's marks, <code>Fennec-After</code>, <code>Fennec-History</code> and <code>Fennec-Read</code>: <code>{ after }</code>, <code>reads: 'nearest'</code></td><td>leave them out: an object is its database's one copy, and reads what it wrote</td></tr>
+<tr><td>a write held until it can be made, <code>Fennec-Wait</code>: <code>{ wait }</code></td><td>the write without it, sent again later</td></tr>
+<tr><td>webhook consumers, <code>/_hooks/&lt;name&gt;</code> and a statement <code>on hook</code> (400)</td><td>a route of the Worker that checks the signature and writes under the event's id as the <code>idempotencyKey</code>, which is kept a day</td></tr>
+<tr><td>a statement run by the clock, <code>every 1d</code> (400)</td><td>a Cron Trigger of the Worker that sends it</td></tr>
+<tr><td>a statement bound to writes, <code>after insert</code> (400)</td><td>its writes beside the one that would wake it, in one <code>/batch</code> or one named statement, <code>as begin … end</code></td></tr>
+<tr><td><code>/_mcp</code>, <code>/_studio/</code>, <code>/_whoami</code>, <code>/_metrics</code>, <code>/_stats/statements</code>, <code>/_ready</code>, <code>/_openapi.json</code></td><td><code>/_health</code> says that it answers</td></tr>
+</tbody>
+</table>
+</div>
 
 <details class="deep"><summary>When Cloudflare resets an object under a request</summary>
 <p>A deploy, a machine that goes, a memory or a CPU limit passed: each resets

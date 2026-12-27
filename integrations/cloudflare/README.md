@@ -165,7 +165,10 @@ paths of the REST API and `/_call` (a `call` is a statement, sent to
 instead, and each asking is a request: 2 880 a day of a page left open) and
 with them a replica in a page or an app that syncs, a write held until it can
 be made (`Fennec-Wait`), and the headers of a server with read replicas
-(`Fennec-After`, `Fennec-Read`), of which an object has none.
+(`Fennec-After`, `Fennec-Read`), of which an object has none. A statement run by
+the clock, by another's writes or by a webhook is refused as it is defined
+(400). [The whole list](https://fennecdb.com/docs/serverless#http-not) says
+what to do instead of each.
 
 ### Who may ask
 
