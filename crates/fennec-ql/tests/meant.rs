@@ -1247,6 +1247,10 @@ fn a_double_quoted_word_beside_no_field_is_refused() {
         ("get t where a has lower(\"b\")", "b"),
         ("get t where a between lower(\"b\") and 'x'", "b"),
         ("get t where a between 'x' and lower(\"b\")", "b"),
+        (
+            "get t where bucket(\"at\", 1d, \"Europe/Berlin\") = 0",
+            "at",
+        ),
         // A call that is the whole test.
         ("get t where coalesce(\"isActive\", false)", "isActive"),
         ("del t where a = \"x\" and coalesce(\"b\", false)", "b"),
@@ -1283,7 +1287,8 @@ fn a_double_quoted_word_beside_no_field_is_refused() {
         "get t where lower(a) = \"b\" and a = b + \"c\" and within(loc, $1)",
         "get t where a = \"x\" and coalesce(b, false) and coalesce($1, \"y\")",
         // Worked out of a field, whatever stands in it.
-        "get t select first + \" \" + last as full, case when total >= 100 then \"large\"          else \"small\" end as size",
+        "get t select first + \" \" + last as full, case when total >= 100 then \"large\" \
+         else \"small\" end as size",
         "get t select coalesce(a, \"none\") as b, count(*) as n group b",
         "get t order coalesce(b, \"z\"), a desc",
         // What a document says it holds.
@@ -1292,6 +1297,9 @@ fn a_double_quoted_word_beside_no_field_is_refused() {
         "insert t [{a: lower(\"X\")}] if absent else set {a: \"y\" + \"z\"}",
         "get t where tags = [\"a\"] and j = {a: \"b\"}",
         "get t match b \"rust\" + \" wasm\" select snippet(b, 9, \"..\")",
+        // Where a text alone may stand.
+        "get t where at >= bucket(now(), 1d, \"Europe/Berlin\") and b = 1",
+        "select a from t where at >= bucket(now(), \"1d\", \"Europe/Berlin\") and b = 1",
         // Nothing a double-quoted word stands in.
         "get t where lower('a') = $1 and now() > 5",
     ]);

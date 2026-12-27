@@ -8325,10 +8325,10 @@ impl<'s> Parser<'s> {
                     args.push(Expr::Lit(Value::Text(d)));
                 }
                 None => {
-                    let ti = self.i;
+                    let (ti, quote) = (self.i, self.quote);
                     let e = self.expr()?;
                     if self.quote > ti {
-                        self.argument(&name, args.len(), ti, &e)?;
+                        self.argument(&name, args.len(), (ti, quote), &e)?;
                     }
                     args.push(e);
                 }
@@ -8415,18 +8415,29 @@ impl<'s> Parser<'s> {
     }
 
     /// `e`, the argument `n` of `name`'s call, read from the token `from` and
-    /// holding a double-quoted text. An aggregate's is every row's, folded:
-    /// `max("at")` is SQL's column, text here, the same whatever the rows
-    /// hold. Alone, another call's is a column to SQL's order but where only a
-    /// text may stand: `bucket`'s width and its zone.
+    /// holding a double-quoted text, the last before it at `quote`. An
+    /// aggregate's is every row's, folded: `max("at")` is SQL's column, text
+    /// here, the same whatever the rows hold. Alone, another call's is a column
+    /// to SQL's order, but for `bucket`'s width and its zone: only a text may
+    /// stand there, and none is noted -- `at >= bucket(now(), 1d,
+    /// "Europe/Berlin")`, the rows of today, reads no field on its right.
     #[cold]
     #[inline(never)]
-    fn argument(&mut self, name: &str, n: usize, from: usize, e: &Expr) -> Result<()> {
+    fn argument(
+        &mut self,
+        name: &str,
+        n: usize,
+        (from, quote): (usize, usize),
+        e: &Expr,
+    ) -> Result<()> {
         if AGGREGATES.contains(&name) {
             return self.side((from, self.i), e, true, true);
         }
-        if self.alone(from) && !(name == "bucket" && n > 0) {
-            self.column();
+        if self.alone(from) {
+            match name == "bucket" && n > 0 {
+                true => self.quote = quote,
+                false => self.column(),
+            }
         }
         Ok(())
     }

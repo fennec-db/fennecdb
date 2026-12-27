@@ -398,7 +398,9 @@ PostgreSQL. Two rules, both of `Parser::side`:
   the right by a left that reads nothing -- so `title = "Rust"` and a policy's
   `$jwt.role = "admin"` stay, and `lower("email") = $1`, `("status") <> 'paid'`
   and `"qty" = (select max(qty) ..)` do not. A call that is a whole condition,
-  `coalesce("isActive", false)`, is asked too (`no_call`).
+  `coalesce("isActive", false)`, is asked too (`no_call`). `bucket`'s zone and
+  its width are no column to anyone and pass (`argument`): `at >= bucket(now(),
+  1d, "Europe/Berlin")`, the rows of today, reads no field on its right.
 - *In SQL's order* the text is taken where SQL's own reader could take it for
   one -- on the right of a test of a field, where MySQL's and SQLite's habit
   writes it -- and where a column cannot stand: an INSERT's values, a `{..}`
