@@ -33,6 +33,13 @@ pub const KEYS: &str = fennec_core::declared::IDEMPOTENCY;
 /// a write's answer is a count, and a batch's reads can be long.
 const KEPT_BODY: usize = 64 << 10;
 
+/// The refusal of a key kept for another request: what a request is, and
+/// what makes a retry another one in practice, a body built again with the
+/// clock read again.
+const OF_ANOTHER: &str =
+    "this Idempotency-Key came with another request: a key is for one method, \
+     path and body, to the byte, and a retry with a new time in its body is another request";
+
 /// The refusal of a key sent with a scoped token that has no subject.
 const NO_SUBJECT: &str = "an Idempotency-Key needs a token with a subject (`sub`)";
 
@@ -369,10 +376,7 @@ fn answered(db: &Database, key: &Key, ttl_ms: i64) -> Option<Response> {
         return None;
     }
     if *request != key.request {
-        return Some(Response::error(
-            422,
-            "this Idempotency-Key came with another request: a key is for one",
-        ));
+        return Some(Response::error(422, OF_ANOTHER));
     }
     let mut sent =
         Response::json(*status as u16, body.clone()).header("Idempotent-Replayed", "true");

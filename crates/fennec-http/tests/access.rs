@@ -2723,7 +2723,7 @@ fn a_write_under_a_rule_naming_no_field_is_refused_as_a_read_is() {
     let bob = n.token(r#"{"sub":"bob"}"#);
     let said = |sql: &str| n.query(&bob, sql);
     let missing = |field: &str, c: &str| {
-        let error = format!(r#"{{"error":"field `{field}` in collection `{c}`"}}"#);
+        let error = format!(r#"{{"error":"not found: field `{field}` in collection `{c}`"}}"#);
         (404, error)
     };
     assert_eq!(

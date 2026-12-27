@@ -171,7 +171,7 @@ fn a_token_no_request_can_send_is_refused() {
         ("--token", "FENNEC_SHARD_TOKEN"),
         ("--replication-token", "FENNEC_SHARD_REPLICATION_TOKEN"),
     ] {
-        let why = "ends in white space, which no request can send";
+        let why = "begins or ends in white space, which no request can send";
         refused(command().env(var, "root\n"), &format!("{var} {why}"));
         refused(command().args([flag, "root "]), &format!("{flag} {why}"));
     }

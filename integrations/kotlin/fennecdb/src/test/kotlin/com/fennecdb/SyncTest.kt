@@ -526,6 +526,46 @@ class SyncTest {
         assertEquals(FennecException.Code.DUPLICATE, e.code)
     }
 
+    /**
+     * The server keeps 64 KB of an answer with its key, and past them a note in its place: it was a write of no
+     * rows and a batch of no results, nothing saying so.
+     */
+    @Test
+    fun aWriteSentAgainWhoseAnswerWasNotKeptSaysThatItLanded() = runBlocking {
+        val note = Regex("the first answer was \\d{6} bytes, more than is kept")
+        val db = Fennec.connect(server("kept").url)
+        db.run("create collection docs (n int, body text)")
+        val docs = List(200) { mapOf("n" to it, "body" to "x".repeat(500)) }
+        val stmts = listOf(Statement("put docs {n: -1}", emptyList()), Statement("put docs \$1 returning *", listOf(docs)))
+        val first = db.batch(stmts, idempotencyKey = "load")
+        assertEquals(listOf<Any?>(2, 200, false, null), listOf(first.results.size, first.results[1].rows.size, first.replayed, first.note))
+        // A bulk load that never reads its answer goes on, told all the same.
+        val again = db.batch(stmts, idempotencyKey = "load")
+        assertEquals(listOf<Any?>(0, true, first.seq), listOf(again.results.size, again.replayed, again.seq))
+        assertTrue(note.matches(again.note ?: ""), "$again")
+        assertEquals(201L, db.from("docs").count())
+
+        // Asked for rows, a statement has none to give: an error whose words and status say that the write landed.
+        val words = "the write landed the first time, and its rows are not kept: "
+        for ((what, write) in listOf<Pair<String, suspend (FennecRemote) -> Int>>(
+            "run" to { it.run("set docs {n: 7} where true returning *").rows.size },
+            "runBlocking" to { it.runBlocking("set docs {n: 8} where true returning *").rows.size },
+            "the builder" to { it.from("docs").where("n", ">=", -1).updateReturning(mapOf("n" to 9)).size },
+        )) {
+            val keyed = db.withIdempotencyKey(what)
+            assertEquals(201, write(keyed), what)
+            val e = assertFailsWith<FennecException>(what) { write(keyed) }
+            assertEquals(200, e.status, what)
+            assertTrue(e.message!!.startsWith(words) && note.matches(e.message!!.removePrefix(words)), "$what: ${e.message}")
+        }
+        assertEquals(201L, db.from("docs").where("n", 9).count())
+        // One whose answer was kept is answered as it was.
+        repeat(2) {
+            val r = db.runList("set docs {n: 1} where id = 1 returning n", emptyList(), idempotencyKey = "small")
+            assertEquals(listOf<Long?>(1L), r.rows.map { it.long("n") })
+        }
+    }
+
     /** A batch lands whole or not at all, says which statement stopped it, and under an idempotency key lands once. */
     @Test
     fun connectBatchesAndKeysWrites() = runBlocking {

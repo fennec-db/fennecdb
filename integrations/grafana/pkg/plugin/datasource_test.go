@@ -184,6 +184,7 @@ func TestRefusalsKeepTheServersStatusAndMessage(t *testing.T) {
 		{401, `{"error":"invalid token"}`, "fennec-server refused the data source's token (401): invalid token"},
 		{403, `{"error":"the token may not read secrets"}`, "outside what the data source's token may read (403): the token may not read secrets"},
 		{404, `{"error":"no collection ` + "`nope`" + `"}`, "not on the server (404): no collection `nope`"},
+		{404, `{"error":"not found: collection ` + "`nope`" + `"}`, "not on the server (404): collection `nope`"},
 	}
 	for _, c := range cases {
 		_, srv := newFake(t, func(seenRequest) (int, map[string]string, string) { return c.status, nil, c.body })

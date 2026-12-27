@@ -460,7 +460,9 @@ class Fennec {
   /// for another, and keeps the account of the first token it is handed -- a
   /// JWT's `iss` and `sub`, any other token the server's own -- so a start
   /// with another account's token fails, the file kept as it stands with its
-  /// unsent writes.
+  /// unsent writes. Each token is read as [connect]'s is, the white space
+  /// around it none of it; one no request carries fails here, and from the
+  /// provider is an ask that failed.
   /// A function of no argument is no longer taken (before 1.0 it was):
   /// `(_) => refresh()` for it.
   static Future<Fennec> openSynced({
@@ -479,7 +481,11 @@ class Fennec {
   /// the app, where a fennec-shard router has one, after the app's own writes
   /// ([Reads]). [timeout] bounds the wait for an answer's head and between
   /// the pieces of its body; [retry] is how a request goes again where it
-  /// cannot have run or may run twice, null for never ([RetryPolicy]).
+  /// cannot have run or may run twice, null for never ([RetryPolicy]). The
+  /// white space around [token] is none of it, as a file read whole ends in a
+  /// line break, and an empty one is none. One no request carries, with a
+  /// control character inside it or a letter outside ASCII, throws
+  /// [FennecCode.misuse], the error naming the token and never showing it.
   static FennecRemote connect(String url,
           {String? token,
           Reads reads = Reads.home,

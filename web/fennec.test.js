@@ -993,6 +993,93 @@ test('a number from 2^53 on is read by the module as the double it is, and finds
   db.close();
 });
 
+// The page's `run` hands its parameters over by `JSON.stringify`, which
+// throws at a BigInt; and the module reads an int no double holds as the
+// double it rounds to, as a number's shortest digits are one, so the digits
+// alone would have found 2^53's row by 2^53 + 1.
+test('a BigInt is read by the module as every digit of its int', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async (t) => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  const big = 2n ** 53n + 1n;
+  db.run('create collection t (k text, n int @hash, x float, j json, xs [int], v vector<2>)');
+  const keys = (rows) => rows.map((r) => r.k).join();
+  const all = async () => {
+    db.run('del t where true');
+    db.run('put t {k: $1, n: $2}', ['small', 5n]);
+    db.run('put t {k: $1, n: $2}', ['even', 2 ** 53]);
+    db.run('put t {k: $1, n: $2}', ['odd', big]);
+    db.run('put t {k: $1, n: $2}', ['max', 2n ** 63n - 1n]);
+    // Each number beside one is the int it is, never its shortest digits.
+    db.run('put t {k: $1, j: $2, xs: $3}', ['deep', { a: [big, 2 ** 60, 0.5] }, [1n, big, 2 ** 60]]);
+    db.run('put t {k: $1, v: $2, x: $3}', ['vector', [1n, 2.5], 3n]);
+    await db.from('t').insert([{ k: 'built', n: big - 2n }, { k: 'typed', xs: new BigInt64Array([7n, -big]) }]);
+    // Asked with the digits in the text, which no JavaScript number wrote.
+    for (const [cond, want] of [
+      ['n = 5', 'small'],
+      ['n = 9007199254740992', 'even'],
+      ['n = 9007199254740993', 'odd'],
+      ['n = 9223372036854775807', 'max'],
+      ['n = 9007199254740991', 'built'],
+      ['xs has 9007199254740993', 'deep'],
+      ['xs has 1152921504606846976', 'deep'],
+      ['j.a has 9007199254740993', 'deep'],
+      ['j.a has 1152921504606846976', 'deep'],
+      ['xs has -9007199254740993', 'typed'],
+      ['x = 3', 'vector'],
+    ]) {
+      assert.equal(keys(db.rows(`get t select k where ${cond}`)), want, cond);
+    }
+    assert.equal(keys(db.rows('get t select k where n = $1', [big])), 'odd');
+    assert.equal(keys(db.rows('get t select k where n = $1', [2 ** 53])), 'even');
+    assert.equal(keys(await db.from('t').select('k').where('n', big).rows()), 'odd');
+    assert.equal(keys(await db.from('t').select('k').where('n', 'in', [5n, big]).order('n').rows()), 'small,odd');
+    await db.from('t').where('k', 'small').update({ n: inc(big) });
+    assert.equal(keys(db.rows('get t select k where n = 9007199254740998')), 'small');
+    const { results } = await db.batch([['set t {n: $1} where k = "small"', [big + 2n]], ['get t select k where n = $1', [big + 2n]]]);
+    assert.equal(keys(results[1].rows), 'small');
+  };
+  await all();
+
+  const past = 2n ** 63n;
+  assert.throws(() => db.run('put t {n: $1}', [past]), { message: `value is ${past}, past a 64-bit int, the widest integer fennecdb holds` });
+  // What a run refuses beside it is refused as before.
+  assert.throws(() => db.run('put t {n: $1, x: $2}', [5n, NaN]), { message: "value is NaN, a number JSON cannot carry -- did you mean 'null'?" });
+  const loop = [5n];
+  loop.push(loop);
+  assert.throws(() => db.run('put t {j: $1}', [loop]), { name: 'TypeError', message: /circular/ });
+  // A batch's lists told apart, one of them holding a value its text does not name.
+  await assert.rejects(db.batch([['put t {k: $1}', ['a', big]], ['put t {k: $1}', ['a', big]]]), /batch line 1: 2 parameters were given and the text does not name `\$2`/);
+  await db.batch([['put t {k: $1}', ['shared', big]], ['put t {n: $2}', ['shared', big]]]);
+
+  // A typed array of them is a list of its ints, as the builder and a server
+  // are sent it: no `f32`s, which a list is handed over as.
+  db.run('put t {k: $1, xs: $2, v: $3}', ['list', BigInt64Array.of(7n, -big - 2n), BigUint64Array.of(3n, 4n)]);
+  assert.equal(keys(db.rows('get t select k where xs has -9007199254740995 and v = [3, 4]')), 'list');
+  assert.throws(() => db.run('put t {xs: $1}', [BigUint64Array.of(1n, past)]), { message: `value[1] is ${past}, past a 64-bit int, the widest integer fennecdb holds` });
+
+  // An app that gave the type a `toJSON`, as MDN shows, has one go as that
+  // writes it: its rows hold the text, and are found by it.
+  t.after(() => delete BigInt.prototype.toJSON);
+  BigInt.prototype.toJSON = function () {
+    return this.toString();
+  };
+  db.run('create collection s (sid text @hash, j json, n int)');
+  db.run('put s {sid: $1, j: $2}', [big, { a: [big] }]);
+  await db.from('s').insert({ sid: big + 2n, j: { a: big } });
+  assert.deepEqual(db.rows('get s select sid, j order sid'), [
+    { sid: '9007199254740993', j: { a: ['9007199254740993'] } },
+    { sid: '9007199254740995', j: { a: '9007199254740993' } },
+  ]);
+  assert.equal(db.rows('get s where sid = $1', [big]).length, 1);
+  assert.equal(await db.from('s').where('sid', big).count(), 1);
+  BigInt.prototype.toJSON = function () {
+    return Number(this);
+  };
+  db.run('put s {n: $1}', [7n]);
+  assert.equal(db.rows('get s where n = 7').length, 1);
+  db.close();
+});
+
 test('an insert if absent says whether it wrote, in the module', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const db = await Fennec.open(wasm);
@@ -4795,8 +4882,11 @@ test('a run that cannot hand over its parameters frees the text it wrote', { ski
   }));
   db.run('create collection c (n int)');
   assert.equal(live.size, 0);
-  assert.throws(() => db.run('get c where n = $1', [1n]), TypeError);
+  const loop = [];
+  loop.push(loop);
+  assert.throws(() => db.run('get c where n = $1', [loop]), TypeError);
   assert.deepEqual([...live], [], 'nothing left allocated');
+  assert.deepEqual(db.rows('get c where n = $1', [1n]), []);
   assert.deepEqual(db.rows('get c where n = $1', [1]), []);
   assert.equal(live.size, 0);
 });

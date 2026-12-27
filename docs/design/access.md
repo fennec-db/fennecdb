@@ -1289,9 +1289,9 @@ the tests to walk and the docs to name; no check reads it. So:
   so no rule grants anything there and a token's scope never names one: it
   is a collection the token is granted nothing on, which does not exist
   for it -- 404 with the text a collection no database holds is answered
-  with, `collection \`_idempotency\``, on `/query`, `/batch`, REST, a
-  subscription, a `lookup` level, a join's table, an inner `get` and MCP's
-  tools, and left out of `collections`, `GET /`, `/collections`, `/_schema`
+  with, `not found: collection \`_idempotency\``, on `/query`, `/batch`,
+  REST, a subscription, a `lookup` level, a join's table, an inner `get` and
+  MCP's tools, and left out of `collections`, `GET /`, `/collections`, `/_schema`
   (and `?as=fennecql`), a follow plan, which finds it missing, and MCP's
   `schema`.
 - *A REST request's refusal* is its collections' (`path_refusal`, in
@@ -1912,7 +1912,11 @@ Kubernetes secret made with `echo`, the line's end in it -- is one no request
 carries, an `Authorization` line's value ending before it: the start said
 `[token]`, and the right token was 401 with every other. Both are refused at
 the start (2), the second as a flag too (`given::carried`), as is one holding
-a control character, whose request is 400. The shell is held to the same for
+a control character, whose request is 400, and one that begins in white
+space: a request can carry it, and `curl` does, but every SDK sends a token
+without the white space around it
+([integrations.md](integrations.md#what-an-sdk-is-given)), so the server that
+held it answered each of them 401. The shell is held to the same for
 the token it sends, though a server holding `T` took `--token 'T '`, its space
 passed over: `FENNEC_REPLICATION_TOKEN` names one token to a node and to its
 archiver, and is read one way by both. A JWT secret and the entry's token are

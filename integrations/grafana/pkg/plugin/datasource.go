@@ -277,7 +277,8 @@ func errorResponse(err error) backend.DataResponse {
 		case 403:
 			msg = "outside what the data source's token may read (403): " + fe.Message
 		case 404:
-			msg = "not on the server (404): " + fe.Message
+			// A server's words begin so themselves, but 1.0.0-rc.1's and older.
+			msg = "not on the server (404): " + strings.TrimPrefix(fe.Message, "not found: ")
 		}
 		return backend.ErrDataResponseWithSource(backend.Status(fe.Status), backend.ErrorSourceDownstream, msg)
 	}

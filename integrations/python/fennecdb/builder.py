@@ -33,7 +33,7 @@ import json
 import math
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Iterable, Mapping, NamedTuple, Sequence, TypeVar
 
 __all__ = [
@@ -275,8 +275,9 @@ def _js_date(d: datetime) -> str:
 
 def _normalize(v: Any, what: str = "value") -> Any:
     """A value as it goes into the parameters' JSON: a datetime as its ISO
-    text, an `array.array` or anything with `tolist()` (a NumPy array) as
-    a list, a mapping as a json field's object."""
+    text, a date as its day's, which a timestamp reads as its midnight UTC,
+    an `array.array` or anything with `tolist()` (a NumPy array) as a list,
+    a mapping as a json field's object."""
     if v is None or isinstance(v, (bool, int, float, str)):
         return v
     if isinstance(v, datetime):
@@ -294,10 +295,38 @@ def _normalize(v: Any, what: str = "value") -> Any:
     if isinstance(v, (Computed, Cond)):
         what = f"an {v.kind}()" if isinstance(v, Computed) else "a condition"
         raise _err(f"this object cannot be used as a fennecdb value ({what} where a plain value goes)")
+    if isinstance(v, date):
+        return v.isoformat()
     tolist = getattr(v, "tolist", None)
     if callable(tolist):
+        # NumPy lists its times of nanoseconds as integers, which a timestamp
+        # reads as milliseconds.
+        if getattr(getattr(v, "dtype", None), "kind", None) == "M":
+            tolist = v.astype("datetime64[ms]").tolist
         return _normalize(tolist(), what)
     raise _err(f"this object cannot be used as a fennecdb value ({what})")
+
+
+def _plain(v: Any) -> Any:
+    """A parameter `json` does not write, as the builder writes it
+    (`_normalize`). `json` asks for those alone, so a statement of texts,
+    numbers, lists and dicts pays nothing. One the program taught `json` to
+    write (`json.JSONEncoder.default`) goes as it taught it: a UUID, and a
+    datetime too, whose rows in a text or a json field are found by the
+    text it wrote them as. What no one writes is `json`'s own error, which
+    names its type."""
+    if isinstance(v, (Mapping, Param, Computed, Cond)) or callable(getattr(v, "tolist", None)):
+        return _normalize(v)
+    try:
+        return _JSON.default(v)
+    except TypeError as e:
+        if isinstance(v, date):
+            return _normalize(v)
+        e.args = (f"{e}: hand over what it has, `str(v)`, `float(v)` or `list(v)`",)
+        raise
+
+
+_JSON = json.JSONEncoder()
 
 
 # ---------------------------------------------------- one value in two places

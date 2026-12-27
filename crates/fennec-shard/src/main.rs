@@ -198,13 +198,13 @@ usage: fennec-shard [options]
 The token is also read from the FENNEC_SHARD_TOKEN environment variable, the
 entry's from FENNEC_SHARD_ENTRY_TOKEN and the replication token from
 FENNEC_SHARD_REPLICATION_TOKEN: argv shows up in `ps`. Each one set and empty
-is unset; one that is not text is refused, as is a token ending in white
-space, which no request can send. Where --listen is past loopback each is 32
-bytes at least, refused at the start otherwise, since guesses there may come
-from any number of addresses: `openssl rand -hex 32` makes one. On loopback
-any length is taken; behind a TLS proxy, which reaches the router from past
-this machine, give each 32 bytes too: a shorter one is warned of at the first
-request it sends.
+is unset; one that is not text is refused, as is a token that begins or ends
+in white space, which no request can send. Where --listen is past loopback
+each is 32 bytes at least, refused at the start otherwise, since guesses there
+may come from any number of addresses: `openssl rand -hex 32` makes one. On
+loopback any length is taken; behind a TLS proxy, which reaches the router
+from past this machine, give each 32 bytes too: a shorter one is warned of at
+the first request it sends.
 
 A flag given twice takes its last value, unless it is repeatable -- or
 --audit, --http-cors or --tls-ca, each holding one thing and refused a second

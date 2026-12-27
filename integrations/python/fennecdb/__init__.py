@@ -528,7 +528,39 @@ def _near(headers: dict, at: tuple | None, explicit: int | None) -> None:
             headers["Fennec-History"] = at[2]
 
 
-class Client:
+# What no request carries in a token: a control character but a tab, since a
+# line break would end the header's line, and half a surrogate pair, as which
+# an environment variable's bytes that are no UTF-8 are read.
+_UNSENDABLE = re.compile("[\x00-\x08\x0a-\x1f\x7f\ud800-\udfff]")
+
+
+class _Keyholder:
+    """What `Client` and `AsyncClient` share: the token their requests carry."""
+
+    _token: str | None = None
+
+    @property
+    def token(self) -> str | None:
+        """The token each request carries, None for none, without the white
+        space around it: a file read whole ends in a line break, and
+        `http.client` said such a token, all of it, in its `ValueError`.
+        Another may be assigned, for the requests from there on. One no
+        request carries, a control character inside it, is a `ValueError`
+        where it is given, which names the token and never shows it."""
+        return self._token
+
+    @token.setter
+    def token(self, token: str | None) -> None:
+        if token and not isinstance(token, str):
+            raise TypeError(f"a token is a text, not {_kind(token)}")
+        token = (token or "").strip(" \t\n\f\r")
+        if odd := _UNSENDABLE.search(token):
+            what = "a line break or another control character" if odd[0] < "\x80" else "a letter that is not Unicode"
+            raise ValueError(f"the token holds {what}, which no request can send")
+        self._token = token or None
+
+
+class Client(_Keyholder):
     """fennec-server's HTTP endpoint, one statement a request.
 
     A statement goes over a connection kept alive, one a thread: through
@@ -541,7 +573,8 @@ class Client:
     long before it answers -- a `compact`, a `create index` -- is given a
     client with a longer `timeout`: past it, it may still run, and is never
     sent again. `retry` sends a request again where nothing ran or running
-    it twice is harmless (`Retry`); `False`, never.
+    it twice is harmless (`Retry`); `False`, never. `token` goes with every
+    request, as the attribute says it (`Client.token`).
     """
 
     def __init__(
@@ -651,9 +684,15 @@ class Client:
         read: bool = False,
     ) -> Any:
         """Runs one FennecQL statement. Values go in as `$1`, `$2`, ... and
-        never into the text. With `after` -- a primary's `seq` -- a replica
+        never into the text: what JSON carries, a `datetime` or a `date` as
+        its ISO text, an `array.array` or a NumPy array as its numbers, a
+        mapping as an object, here as in `batch`, `call` and the builder.
+        With `after` -- a primary's `seq` -- a replica
         answers once it holds that write. With `idempotency_key` a write
-        runs once however often it is sent (`replayed`). With `wait` a
+        runs once however often it is sent (`replayed`), and is answered as
+        the first time; one whose answer was more than the 64 KB the server
+        keeps is a `FennecError` of `status` 200 then: it landed, and its
+        rows are to be read again. With `wait` a
         `set` or `del` that writes nothing is held at the server until it
         can, or that many seconds -- a claim waiting for a job. `read=True`
         says the statement only reads: on a client with `reads="nearest"`,
@@ -664,7 +703,7 @@ class Client:
         return _faceted(
             self._post(
                 "/query",
-                json.dumps(body).encode(),
+                _json(body).encode(),
                 "application/json",
                 after,
                 key=idempotency_key,
@@ -689,11 +728,13 @@ class Client:
         error stays (`completed`). Answers `{"ok": n, "results": [...]}`,
         a statement's `{"affected": n}` or `{"rows": [...]}` each, and
         leaves the change it wrote at in `seq`. With `idempotency_key` it
-        lands once however often it is sent (`replayed`); a batch of reads
+        lands once however often it is sent (`replayed`), its `results`
+        those of the first time, or none and a `note` saying so where they
+        were more than the 64 KB the server keeps; a batch of reads
         alone takes no key. With `wait` one whose `set`s and `del`s write
         nothing is held until they can, as `query`'s; `read=True`, a batch
         of reads alone, goes near as `query`'s does."""
-        lines = [json.dumps({"query": q, "params": _params(p)}) for q, p in statements]
+        lines = [_json({"query": q, "params": _params(p)}) for q, p in statements]
         return self._post(
             "/batch",
             "\n".join(lines).encode(),
@@ -797,7 +838,9 @@ class Client:
                 self.move_consumer(consumer, got.next)
 
     def _auth(self) -> dict:
-        return {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        # The bytes of it: `http.client` writes a text as Latin-1, and the
+        # server reads a request as UTF-8.
+        return {"Authorization": b"Bearer " + self._token.encode()} if self._token else {}
 
     def _post(
         self,
@@ -810,9 +853,8 @@ class Client:
         wait: float | None = None,
         read: bool = False,
     ) -> Any:
-        headers = {"Content-Type": content_type}
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
+        headers = self._auth()
+        headers["Content-Type"] = content_type
         near = read and self.reads == "nearest"
         if near:
             sent = self._shared.at
@@ -848,13 +890,13 @@ class Client:
             near = False
             status, got, raw = self._send("POST", self._base + path, body, headers, timeout, twice)
         if 200 <= status < 300:
-            # A replayed batch's answer carries no `Fennec-Seq`: `seq` stays
-            # where the last write that sent one left it. A read near's
-            # answer may be a replica's: it moves nothing.
+            # A read near's answer may be a replica's: it moves nothing.
             seq = got.get("Fennec-Seq")
             if seq is not None and not near:
                 self._shared.answered(int(seq), got.get("Fennec-History"))
-            self._shared.replayed = got.get("Idempotent-Replayed") == "true"
+            self._shared.replayed = replayed = got.get("Idempotent-Replayed") == "true"
+            if replayed:
+                return _kept(path, body, _answer(status, raw))
         # An answer that is no error: a schema's plan, refused (409).
         if status == accept and (plan := _refused_plan(raw)):
             return plan
@@ -1099,6 +1141,19 @@ def _faceted(answer: Any) -> Any:
     return answer
 
 
+def _kept(path: str, body: bytes, answer: Any) -> Any:
+    """A replayed answer, or what stands for one of more than the 64 KB the
+    server keeps with a key, which it says in a note (`idempotent`). A batch
+    is handed the note beside no results, all it was sent having run: a bulk
+    load reads none. A statement was asked for rows, and there are none to
+    give: an error that says the write landed, of the status it had."""
+    if not isinstance(answer, dict) or not isinstance(note := answer.get("idempotent"), str):
+        return answer
+    if path == "/batch":
+        return {"ok": body.count(b"\n") + 1, "results": [], "note": note}
+    raise FennecError(f"the write landed the first time, and its rows are not kept: {note}", 200)
+
+
 def _refused_plan(raw: bytes) -> dict | None:
     """The plan a 409 of `/_schema/apply` holds, naming each difference
     (`refusals`), whatever stands beside them; None for a refusal as any
@@ -1193,7 +1248,7 @@ def _header_value(name: str, value: Any) -> Any:
     return value
 
 
-class AsyncClient:
+class AsyncClient(_Keyholder):
     """fennec-server's HTTP endpoint over asyncio: `Client`'s calls, awaited.
 
     One connection, kept alive and opened again when the server closed it;
@@ -1201,8 +1256,8 @@ class AsyncClient:
     would over one `Client` -- a client each for requests side by side.
     `https://` for a server behind a TLS terminator. The standard library
     alone: asyncio's streams and a request written out by hand, the
-    endpoint's answers being a status, a length and JSON. `timeout` and
-    `retry` are `Client`'s.
+    endpoint's answers being a status, a length and JSON. `token`, `timeout`
+    and `retry` are `Client`'s.
     """
 
     def __init__(
@@ -1286,7 +1341,7 @@ class AsyncClient:
         body = {"query": fennecql, "params": _params(params)}
         return _faceted(
             await self._post(
-                "/query", json.dumps(body).encode(), "application/json", idempotency_key, wait, read
+                "/query", _json(body).encode(), "application/json", idempotency_key, wait, read
             )
         )
 
@@ -1299,7 +1354,7 @@ class AsyncClient:
         read: bool = False,
     ) -> Any:
         """Statements under one write lock, as one block, as `Client.batch`."""
-        lines = [json.dumps({"query": q, "params": _params(p)}) for q, p in statements]
+        lines = [_json({"query": q, "params": _params(p)}) for q, p in statements]
         return await self._post(
             "/batch", "\n".join(lines).encode(), "application/x-ndjson", idempotency_key, wait, read
         )
@@ -1362,7 +1417,9 @@ class AsyncClient:
                         if 200 <= status < 300:
                             if "fennec-seq" in headers and not near:
                                 self._s.answered(int(headers["fennec-seq"]), headers.get("fennec-history"))
-                            self._s.replayed = headers.get("idempotent-replayed") == "true"
+                            self._s.replayed = replayed = headers.get("idempotent-replayed") == "true"
+                            if replayed:
+                                return _kept(path, body, _answer(status, raw))
                         return _answer(status, raw)
                 except (TimeoutError, asyncio.TimeoutError):
                     # The client's own, as `Client._send`'s: never again.
@@ -1496,8 +1553,8 @@ class AsyncClient:
     ) -> tuple[int, dict]:
         """The request sent, over a connection opened where none is kept,
         and the answer's status and headers."""
-        # Before a connection is opened or a byte written.
-        _header_value("Authorization", self.token)
+        # Before a connection is opened or a byte written; the token was
+        # looked at where it was given.
         _header_value("Idempotency-Key", key)
         _header_value("Fennec-Wait", held)
         for name, value in extra.items():
@@ -1514,8 +1571,8 @@ class AsyncClient:
             f"Content-Length: {len(body)}",
             "Connection: keep-alive",
         ]
-        if self.token:
-            head.append(f"Authorization: Bearer {self.token}")
+        if self._token:
+            head.append(f"Authorization: Bearer {self._token}")
         if key is not None:
             head.append(f"Idempotency-Key: {key}")
         if held:
@@ -1613,6 +1670,7 @@ from .builder import (  # noqa: E402
     Rows,
     _BUILT,
     _flag,
+    _plain,
     _rows,
     and_,
     bucket,
@@ -1629,3 +1687,21 @@ from .builder import (  # noqa: E402
     param,
     raw,
 )
+
+# One encoder kept: a `default` given to `json.dumps` makes one a call.
+_encode = json.JSONEncoder(default=_plain).encode
+
+
+def _json(body: dict) -> str:
+    """A statement and its parameters as JSON. One JSON has no form for is
+    `json`'s error, which names its type, with the place of it before."""
+    try:
+        return _encode(body)
+    except TypeError as e:
+        for i, v in enumerate(body["params"], 1):
+            try:
+                _encode(v)
+            except TypeError:
+                e.args = (f"${i}: {e}",)
+                break
+        raise

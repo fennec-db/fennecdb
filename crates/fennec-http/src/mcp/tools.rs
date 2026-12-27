@@ -417,23 +417,9 @@ fn name<'a>(n: &'a str, what: &str) -> Checked<&'a str> {
 /// An engine's refusal as a tool's, with the status `/query` answers it
 /// with.
 fn refusal(e: &Error) -> Outcome {
-    let why = match e {
-        Error::NotFound(m)
-        | Error::Exists(m)
-        | Error::Duplicate(m)
-        | Error::Type(m)
-        | Error::Query(m)
-        | Error::Corrupt(m)
-        | Error::Io(m)
-        | Error::Plugin(m)
-        | Error::ReadOnly(m)
-        | Error::Denied(m)
-        | Error::Unmet(m)
-        | Error::Quota(m) => m.clone(),
-    };
     Outcome::Refused {
         status: api::status_of(e),
-        why,
+        why: api::words(e).into_owned(),
         retry_after: None,
         retry_after_ms: None,
         reason: e.reason().map(String::from),

@@ -294,7 +294,7 @@ fn an_ungranted_name_and_a_missing_one_are_the_same_404() {
         assert_eq!(status, 404, "{name}: {body}");
         assert_eq!(
             body,
-            format!("{{\"error\":\"statement `{name}`\"}}"),
+            format!("{{\"error\":\"not found: statement `{name}`\"}}"),
             "{name}"
         );
     }

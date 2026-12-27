@@ -463,12 +463,42 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
       ['get docs select highlight(title)'],
       ['describe nope'],
       [`get docs where ${'('.repeat(600)}n = 1${')'.repeat(600)}`],
+      // A text that is no time, written, compared, and in a list beside one that is.
+      ['put docs {title: "x", at: "yesterday"}'],
+      ['put docs $1', '[{"title": "x", "at": "2026-13-01"}]'],
+      ['get docs where at > "yesterday" count'],
+      ['get docs where at = $1 count', '["2026-02-30T00:00:00Z"]'],
+      ['get docs where at in ("2026-01-01T00:00:00Z", "soon") count'],
+      ['get docs where at in $1 count', '[["2026-01-01T00:00:00Z", "soon"]]'],
     ]) {
       const a = await p.q(query, params);
       met.add(a.status);
       assert.equal(a.wrote, false, query);
     }
     assert.deepEqual([...met].sort(), [200, 400, 403, 404, 409, 412], 'the statuses this list is for');
+    // A 404 says that it is not there and a 409 that it is there already, each kind once.
+    const said = async (query, opts) => {
+      const a = await p.q(query, undefined, opts);
+      return [a.status, a.json().error];
+    };
+    assert.deepEqual(await said('get nope limit 1'), [404, 'not found: collection `nope`']);
+    assert.deepEqual(await said('create collection docs (a int)'), [409, 'already exists: collection `docs`']);
+    assert.deepEqual(await said('create collection x (a int, a text)'), [400, 'query error: duplicate field `a`']);
+    assert.deepEqual(await said('put docs {title: "x", at: "yesterday"}'), [400, 'field `at`: invalid timestamp: `yesterday`, not like `2026-12-25T07:00:00Z`']);
+  });
+
+  // The file a server left, a statement of its broken: its call is refused in
+  // a sentence, which says what it is without a kind.
+  test('a statement that is broken, in the words of both', async () => {
+    const left = await pair({ file: new Uint8Array(readFileSync(here('../../crates/fennec-core/tests/statements.fennec'))) });
+    try {
+      const a = await left.q('call stale');
+      assert.equal(a.status, 409);
+      assert.match(a.json().error, /^statement `stale` is broken: its text reads as another statement /);
+      for (const query of ['call nope', 'call stale {}', 'describe statement stale', 'drop statement nope']) await left.q(query);
+    } finally {
+      left.stop();
+    }
   });
 
   // A text's own list holds a value for each place it names and none besides
@@ -1059,7 +1089,9 @@ describe('a request answered in the module, and by fennec-server', { skip }, () 
     const again = await p.q('insert k {a: 1} returning *', undefined, { key: 'one' });
     assert.deepEqual([again.replayed, again.wrote, again.text], [true, false, first.text]);
     // Of another request: other bytes, another place, a batch of the same.
-    assert.equal((await p.q('insert k {a: 2}', undefined, { key: 'one' })).status, 422);
+    const other = await p.q('insert k {a: 2}', undefined, { key: 'one' });
+    assert.equal(other.status, 422);
+    assert.match(other.json().error, /^this Idempotency-Key came with another request: a key is for one method, path and body, to the byte, and a retry with a new time in its body is another request$/);
     assert.equal((await p.ask('query', `${line('insert k {a: 1} returning *')} `, { key: 'one' })).status, 422);
     assert.equal((await p.batch(['insert k {a: 1} returning *'], { key: 'one' })).status, 422);
     // A refused write keeps nothing: the key runs again.
@@ -2025,7 +2057,7 @@ test('statements that nothing here would run', { skip }, async () => {
   assert.equal(q('insert accounts {owner: "ann", balance: 1}')[0], 200);
   // A caller with claims hears of none of them; one it may call runs.
   for (const name of ['credit', 'lapse', 'stripe_paid', 'none']) {
-    assert.deepEqual(q(`call ${name}`, undefined, { claims: { sub: 'ann' } }), [404, `{"error":"statement \`${name}\`"}`]);
+    assert.deepEqual(q(`call ${name}`, undefined, { claims: { sub: 'ann' } }), [404, `{"error":"not found: statement \`${name}\`"}`]);
   }
   assert.deepEqual(q('call stale', undefined, { claims: { sub: 'ann' } }), [409, '{"error":"statement `stale` is broken: it runs again once it is defined again"}']);
   assert.equal(q('call transfer $1', '[{"from": 1, "to": 1, "amount": 5}]', { claims: { sub: 'bo' } })[0], 400);

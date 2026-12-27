@@ -177,8 +177,8 @@ The three binaries read every variable but a host's name, a label, through
 `fennec_abi::given`, never `std::env::var(..).ok()`: set empty it is unset,
 set to what is not text it is refused, never taken for one not set. A token
 flag, a JWT secret's file or a key file given empty is refused at the start,
-as are a token no request can carry (`given::carried`: white space at its
-end, a control character) and a secret's file behind a byte order mark
+as are a token no request can carry (`given::carried`: white space at
+either end, a control character) and a secret's file behind a byte order mark
 (`given::unmarked`), none of them saying the value; a library constructor
 takes an empty token as none (`Config::settled`).
 

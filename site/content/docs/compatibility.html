@@ -316,6 +316,13 @@ as a break:</p>
     total, where it counted one row. <code>run</code> and
     <code>batch</code> take <code>RunOptions</code>, and no more a builder's
     <code>require</code>, in TypeScript too.</li>
+  <li><b>A JavaScript replica holds its server's ints whole.</b> Of an int
+    past 2<sup>53</sup> it held the nearest number JavaScript has: a filter by
+    the int found its row on the server and not on the replica, and one within
+    512 of an int64's end stopped the replica's stream. A row there is found
+    by the <code>bigint</code> now, as on the server, and no more by the
+    rounded number a row showed (<a
+    href="javascript.html">JavaScript client</a>).</li>
   <li><b>The JavaScript types say what an answer holds.</b> They promised
     what none did: <code>schemas()</code> over HTTP answers
     <code>{ rows }</code>, a raw <code>run()</code> there names no
@@ -372,6 +379,27 @@ as a break:</p>
     field held the base64's letters. They go as their numbers now, and read
     back. A row written so before the upgrade holds the letters: write it
     again from its source.</li>
+  <li><b>A 404 and a 409 of a name say which of the two they are.</b>
+    <code>not found: collection `note`</code> and <code>already exists:
+    collection `notes`</code>, over HTTP as in the shell, where the words were
+    the name alone; the status is what it was. The LangChain and LlamaIndex
+    stores of <code>fennecdb</code> 0.2.0 and 1.0.0-rc.1 told an empty store
+    by those words, so over this server a search, a get or a delete in a store
+    nothing was written to raises: <code>pip install -U fennecdb</code> with
+    the server.</li>
+  <li><b>A token and a retry are told as what they are.</b> Every SDK reads
+    its token without the white space around it, and one that no request can
+    carry is an error before anything is sent, in words that never show it
+    (<a href="languages.html#token">Languages</a>). So is a token that is a
+    number in Python, which was written out: quote it. A write sent again under
+    its idempotency key, its first answer past the 64 KB a server keeps, came
+    back with no rows, or with the server's note read as one. A batch has that
+    note in <code>note</code> beside its empty results now, and a statement
+    that asked for rows is an error whose status is 200, since the write
+    landed (<a href="languages.html#kept-answer">A kept answer</a>).
+    JavaScript's <code>live</code> and <code>subscribe</code> stop at a server
+    without streams (501) and tell <code>onError</code> once, where they asked
+    it again for good.</li>
   <li><b>A change to a router or a node is read whole.</b> v0.2.0 passed
     over what a route did not know and did the rest: <code>{"dry_run":
     true}</code> failed over a node that was up, a misspelt

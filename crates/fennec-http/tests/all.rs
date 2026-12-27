@@ -49,5 +49,6 @@ mod tls;
 mod token_first;
 mod values;
 mod waits;
+mod words;
 mod worn_graphs;
 mod wycheproof;

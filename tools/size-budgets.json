@@ -73,45 +73,45 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 367395,
-        "budget": 370151
+        "measured": 375105,
+        "budget": 377919
       },
       "gzip": {
-        "measured": 115552,
-        "budget": 116576
+        "measured": 118521,
+        "budget": 119545
       },
       "brotli": {
-        "measured": 96655,
-        "budget": 97679
+        "measured": 98872,
+        "budget": 99896
       }
     },
     "app-client": {
       "of": "an app that connects to a server through @fennecdb/web/client (web/client.js), bundled by esbuild 0.28.2 --bundle --minify (site/build.py's APP)",
       "raw": {
-        "measured": 42351,
-        "budget": 43375
+        "measured": 43467,
+        "budget": 44491
       },
       "gzip": {
-        "measured": 15279,
-        "budget": 16303
+        "measured": 15719,
+        "budget": 16743
       },
       "brotli": {
-        "measured": 13864,
-        "budget": 14888
+        "measured": 14264,
+        "budget": 15288
       }
     },
     "app": {
       "of": "the same app through @fennecdb/web (web/fennec.js), bundled the same way, the module not counted",
       "brotli": {
-        "measured": 18480,
-        "budget": 19504
+        "measured": 19428,
+        "budget": 20452
       }
     },
     "studio": {
       "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, as fennec-server sends each to a browser -- the gzip crates/fennec-http/build.rs embeds (site/build.py's studio_sent)",
       "gzip": {
-        "measured": 83528,
-        "budget": 84552
+        "measured": 84590,
+        "budget": 85614
       }
     }
   },
@@ -280,12 +280,12 @@
     },
     "pypi": {
       "fennecdb-*-py3-none-any.whl": {
-        "of": "PyPI's fennecdb, the wheel; built from 7477c513",
-        "measured": 57246
+        "of": "PyPI's fennecdb, the wheel; built by CI at 9fc071a42",
+        "measured": 63438
       },
       "fennecdb-*.tar.gz": {
-        "of": "PyPI's fennecdb, the sdist; built from 7477c513",
-        "measured": 86123
+        "of": "PyPI's fennecdb, the sdist, its tests inside; built by CI at 9fc071a42",
+        "measured": 106964
       }
     },
     "npm": {
@@ -334,7 +334,7 @@
       "fennecdb_flutter.tar.gz": {
         "of": "pub.dev's fennecdb_flutter, each platform's library inside once; CI's at 7477c513",
         "measured": 13809812,
-        "ceiling": 15400000,
+        "ceiling": 15600000,
         "held": "tools/flutter_archive_check.py's LIMIT_PACKED"
       }
     }

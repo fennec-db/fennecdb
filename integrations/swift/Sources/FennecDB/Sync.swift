@@ -226,11 +226,15 @@ extension Fennec {
     /// is never opened for another, and keeps the account of the first
     /// token it is handed -- a JWT's `iss` and `sub`, any other token the
     /// server's own -- so a start with another account's token throws, the
-    /// file kept as it stands with its unsent writes.
+    /// file kept as it stands with its unsent writes. Each token is read as
+    /// `Fennec.connect`'s is, the white space around it none of it; one no
+    /// request carries throws here, and from the provider is an ask that
+    /// failed.
     public static func sync(
         url: String, token: String? = nil, shapes: [Shape], path: String, options: Options = [],
         tokenProvider: (@Sendable (TokenRefusal) async throws -> String)? = nil
     ) async throws -> Fennec {
+        let token = try FennecRemote.carried(token)
         let db = try await open(path: path, options: options)
         do {
             let replica = Replica(db: db, url: url, token: token, provider: tokenProvider)
@@ -289,6 +293,9 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     /// The provider's call, on the queue's word: cancelled as the replica
     /// stops, where one waiting on a sign-in went on after the close.
     private var asking: Task<Void, Never>?
+    /// Why the token the app last handed over was not taken, on the queue's
+    /// word: the status's error until one is.
+    private var untaken: String?
 
     init(db: Fennec, url: String, token: String?, provider: (@Sendable (TokenRefusal) async throws -> String)?) {
         self.db = db
@@ -391,12 +398,40 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     /// second time meanwhile. Another account's is not taken: nothing is
     /// sent under it and the status's error says so, its `token` `.failed`
     /// where one was wanted. Another account closes this replica and opens
-    /// its own file.
+    /// its own file. One no request carries (`Fennec.connect`) is not taken
+    /// either, and the status's error says it, never showing the token.
     public func setToken(_ token: String) {
-        lock.lock()
-        self.token = token
-        lock.unlock()
-        signal(["token": .string(token)])
+        do {
+            tell(token: try FennecRemote.carried(token) ?? "") { self.untaken = nil }
+        } catch {
+            let why = Replica.words(error)
+            tell(failed: why) {
+                self.untaken = why
+                self.reload()
+            }
+        }
+    }
+
+    /// Tells the engine of a token, the requests' and streams' from here on,
+    /// or why none came of an ask (`{"token_failed":..}`), after `first`,
+    /// both on the queue.
+    private func tell(token: String? = nil, failed: String = "", _ first: @escaping () -> Void) {
+        if let token {
+            lock.lock()
+            self.token = token
+            lock.unlock()
+        }
+        let fields: Row = token.map { ["token": .string($0)] } ?? ["token_failed": .string(failed)]
+        let bytes = Array(Value.object(fields).json.utf8)
+        queue.async {
+            first()
+            self.feed(UInt32(FENNEC_SYNC_SIGNAL), 0, bytes: bytes)
+        }
+    }
+
+    /// What an error says of itself: Foundation has no words for the SDK's.
+    private static func words(_ error: Error) -> String {
+        (error as? FennecError)?.message ?? error.localizedDescription
     }
 
     /// The network as the platform sees it (`NWPathMonitor`): offline closes
@@ -519,10 +554,10 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
                         attempt: a["attempt"]?.int ?? 1)
                     asking = Task {
                         do {
-                            let t = try await provider(refusal)
-                            self.provided(t.isEmpty ? nil : t, why: "it handed over no token")
+                            let t = try FennecRemote.carried(try await provider(refusal))
+                            self.provided(t, why: "it handed over no token")
                         } catch {
-                            self.provided(nil, why: error.localizedDescription)
+                            self.provided(nil, why: Replica.words(error))
                         }
                     }
                 }
@@ -543,24 +578,14 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     }
 
     /// The provider's answer: its token handed over, or the engine told
-    /// none came and why (`{"token_failed":..}`), which the status's error
-    /// says -- `resume()` asks again. On the queue with the call's end, so
-    /// an ask the engine makes before the answer reaches it is this call's.
+    /// none came and why, which the status's error says, for `resume()` to
+    /// ask again. On the queue with the call's end, so an ask the engine
+    /// makes before the answer reaches it is this call's.
     private func provided(_ token: String?, why: String) {
-        let fields: Row
-        if let token {
-            fields = ["token": .string(token)]
-            lock.lock()
-            self.token = token
-            lock.unlock()
-        } else {
-            fields = ["token_failed": .string(why)]
-        }
-        let bytes = Array(Value.object(fields).json.utf8)
-        queue.async {
+        tell(token: token, failed: why) {
             self.providing = false
             self.asking = nil
-            self.feed(UInt32(FENNEC_SYNC_SIGNAL), 0, bytes: bytes)
+            self.untaken = nil
         }
     }
 
@@ -569,7 +594,12 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         guard !stopped, let out = try? Fennec.call({ out, len in fennec_sync_status(handle, out, len) }),
             let v = try? Value.parse(bytes: out)
         else { return }
-        let s = SyncStatus(v)
+        var s = SyncStatus(v)
+        if let untaken {
+            let failure = SyncStatus.Failure(
+                message: untaken, status: s.token == nil ? 0 : 401, quota: nil, errorCode: s.token?.refusal.errorCode)
+            s = SyncStatus(state: s.state, pending: s.pending, error: failure, token: s.token, shapes: s.shapes)
+        }
         lock.lock()
         current = s
         let ws = Array(watchers.values)

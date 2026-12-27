@@ -27,6 +27,7 @@ const { clockText } = await import('../schema.js');
 const E = await import('../statements-event.js');
 const { readInput, vectorSummary } = await import('../values.js');
 const { parseMetrics, claimsOf } = await import('../connect.js');
+const { explain } = await import('../edit.js');
 
 const NASTY = [
   '"); del orders where (true',
@@ -538,6 +539,18 @@ test('each view past the rows loads apart from the first load, and small', () =>
   assert.match(read('schema.js').toString(), /import\('\.\/statements-event\.js'\)/);
   assert.ok(gz('statements-event.js') < 2_500, `statements-event.js: ${gz('statements-event.js')} bytes gzipped`);
   assert.ok(read('../crates/fennec-http/build.rs').includes('"studio/statements-event.js"'), 'fennec-http embeds statements-event.js');
+});
+
+// A 404's and a 409's words say themselves that a thing is not there, that it
+// is there already or whose value is taken: "Not found" is said once, whether
+// a server says it or, 1.0.0-rc.1's, not, and "A value is taken" no more of a
+// collection that exists.
+test('what is not there and what is there already are told once, in the words of the refusal', () => {
+  const told = (status, message) => explain(Object.assign(new Error(message), { status }));
+  assert.equal(told(404, 'not found: collection `x`'), 'Not found: collection `x`.');
+  assert.equal(told(404, 'collection `x`'), 'Not found: collection `x`.');
+  assert.equal(told(409, 'already exists: an index on field `n`'), 'Already exists: an index on field `n`.');
+  assert.equal(told(409, '`notes.n` is unique, and document 1 holds 1 already'), '`notes.n` is unique, and document 1 holds 1 already.');
 });
 
 // The first load: every script and style the page fetches, gzipped, under

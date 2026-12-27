@@ -1020,6 +1020,40 @@ four alternated pairs, a JVM to a CPU); the getters add a comparison. The
 Kotlin jar grew 1 599 bytes (336 250 -> 337 849), the Swift module's
 release objects 2 128 (`Encoder.swift.o`, 171 760 -> 173 888).
 
+**A BigInt is every digit of its int, in JavaScript too.** `JSON.stringify`
+throws at one, `Do not know how to serialize a BigInt`, so no query took it,
+over HTTP or in the page, and an app whose ids pass 2^53 had no way to name
+one. A BigInt a number holds is that number, made one where a value is
+normalized (`sent`), so all that reads a parameter after goes on as it was;
+one from 2^53 on stays a BigInt, whose digits `jsonOf` writes, and one past
+an `i64` is refused naming its field, in Kotlin's words. An app that gave
+the type a `toJSON`, as MDN's page shows for a text, has said how its
+BigInts are written, and is heard as any value's `toJSON` is (`unsent`):
+its rows hold what that wrote, in a text or a json field, and are found by
+it. Read past it, as the first form of this did, a filter sent the digits to
+those rows and found none, and a write beside them made a second row. An
+`int` field refuses the text in words. A `run` in the page pays for none:
+its `JSON.stringify` is the one it made, tried, and only where that throws
+is the text written again, every wide number as its digits, a space ahead of it: the
+module, whose `as_double` would have read 2^53 + 1 as 2^53, looks through no
+text that begins with one (`fennec-wasm`'s `run`; 17 bytes). A flag beside
+the parameters would have been an argument more of an export whose length
+says which module it is, and a mark inside them a value of the page's. A
+replica finds its rows by the ids and keys the module and the server answer,
+which `JSON.parse` reads as numbers, so a write's `id` and its shape's key
+are made numbers first (`numbered`), and one no number holds is refused
+before anything is applied: left a BigInt, the row stood in the replica when
+the undo's `JSON.stringify` threw. What an answer holds is JavaScript's
+number still, an int past 2^53 rounded, though the replica it is read from
+holds every digit ([js-client.md](js-client.md#every-digit)): a row is asked
+for by the BigInt, not by the number a row showed. Counted (a call less a run doing
+nothing, `node --predictable`, the median of seven): a request's body of 100
+documents of nine fields -0.9%, a small one -1.9%, `sent` asking for a text
+before what JSON lacks, the builder's insert of the documents +0.3%, inside
+its runs' spread, a `put` of them in the page -1.6% and a `get` by id +0.03%.
+`web/fennec.client.test.js`, `web/fennec.test.js` and
+`web/fennec.sync.test.js` hold it, each with such a `toJSON` and without.
+
 **A sync line is told by the replica's run of its write.** `FennecSync`
 runs a page's write on its replica before it queues the lines, and the
 module's reader counts every int past 2^53 it reads (`json::wide`, which

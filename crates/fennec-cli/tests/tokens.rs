@@ -48,14 +48,15 @@ fn an_empty_replication_token_is_none_or_refused() {
     assert!(said(&out).contains("--token is empty"), "{}", said(&out));
 }
 
-/// A token ending in white space is refused (2), as the server that would
-/// hold it refuses it, in the variable and as the flag: its line's end cut
-/// the request's head in two (400), and a space there went unseen.
+/// A token that begins or ends in white space is refused (2), as the server
+/// that would hold it refuses it, in the variable and as the flag: its
+/// line's end cut the request's head in two (400), and a space there went
+/// unseen.
 #[test]
-fn a_token_ending_in_white_space_is_refused() {
+fn a_token_beside_white_space_is_refused() {
     let dir = std::env::temp_dir().join(format!("fennec-cli-ends-{}", std::process::id()));
     let out_file = dir.join("out.fennec");
-    for token in ["repl ", "repl\n"] {
+    for token in ["repl ", "repl\n", " repl"] {
         for (flag, env, name) in [
             (&["--token", token][..], &[][..], "--token"),
             (
@@ -68,7 +69,7 @@ fn a_token_ending_in_white_space_is_refused() {
             let out = fennec(&args, env);
             assert_eq!(out.status.code(), Some(2), "{token:?}: {}", said(&out));
             assert!(
-                said(&out).contains(&format!("{name} ends in white space, which no request")),
+                said(&out).contains(&format!("{name} begins or ends in white space, which no")),
                 "{token:?}: {}",
                 said(&out)
             );

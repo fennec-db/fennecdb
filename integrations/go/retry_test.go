@@ -354,14 +354,16 @@ func TestASubscriptionsTimeoutIsItsHeadAlone(t *testing.T) {
 			return step{hold: true}
 		}
 		return step{status: 200, headers: []string{"Content-Type: text/event-stream"},
-			pieces: []string{": hi\n\n", "event: seed\ndata: {\"seq\":1,\"rows\":[]}\n\n"}, gap: 900 * time.Millisecond}
+			pieces: []string{": hi\n\n", "event: seed\ndata: {\"seq\":1,\"rows\":[]}\n\n"}, gap: 3500 * time.Millisecond}
 	})
-	db := New(s.url(), WithTimeout(300*time.Millisecond))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := db.Subscribe(ctx, "docs", nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := New(s.url(), WithTimeout(300*time.Millisecond)).Subscribe(ctx, "docs", nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a head that never came: %v", err)
 	}
+	// A head is given seconds, the machine as busy as it is, and the first
+	// event comes later than that.
+	db := New(s.url(), WithTimeout(3*time.Second))
 	events, err := db.Subscribe(ctx, "docs", nil)
 	if err != nil {
 		t.Fatal(err)

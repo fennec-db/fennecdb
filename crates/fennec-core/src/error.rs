@@ -68,6 +68,26 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
+    /// The message, its kind left out: for what says a kind of its own beside
+    /// it -- an HTTP status, or the parser, whose refusal says one before
+    /// where in the text it stands.
+    pub fn message(&self) -> &str {
+        match self {
+            Error::Type(m)
+            | Error::NotFound(m)
+            | Error::Exists(m)
+            | Error::Duplicate(m)
+            | Error::Corrupt(m)
+            | Error::Query(m)
+            | Error::Io(m)
+            | Error::Plugin(m)
+            | Error::ReadOnly(m)
+            | Error::Denied(m)
+            | Error::Unmet(m)
+            | Error::Quota(m) => m,
+        }
+    }
+
     /// The reason a statement's `require <n> else '<reason>'` gave, where
     /// that refused it: the statement's own words, which a caller tells one
     /// refusal from another by. The engine writes the count's words after
