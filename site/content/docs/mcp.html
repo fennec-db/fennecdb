@@ -193,7 +193,11 @@ it, no second statement, no parenthesis closing on the statement around it —
 and it goes into the statement the tool builds as the condition parsed, never
 as text. <code>params</code> holds one value for each <code>$n</code> the
 filter or the statement names, and none besides but an empty list: a
-<code>'$1'</code> in quotes is a text. Names are checked against FennecQL's rule for one.</p>
+<code>'$1'</code> in quotes is a text. A text the statement does hold goes in
+single quotes and a name without quotes, <code>SET status = 'paid'</code>: SQL's
+order, which models write, reads a double-quoted word as a column, so
+<code>SET status = "paid"</code> is <a href="sql.html#quotes">refused</a>. The
+tools say so too. Names are checked against FennecQL's rule for one.</p>
 
 <p><b>What a tool refuses comes back for the model to correct</b>, as its
 result with <code>isError</code>: an argument it does not take, a vector of

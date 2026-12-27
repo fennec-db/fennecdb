@@ -677,9 +677,9 @@ fn instructions(opts: Option<&Options>) -> String {
          embedding, @hash and @sorted fields filter fast. `search` ranks rows by words, by an \
          embedding (yours to compute, with the model the collection was filled with) or both; \
          `query` runs a FennecQL read (get <collection> where <condition> order <field> limit <n>, \
-         aggregates, count; SQL's SELECT ... FROM ... JOIN ... WHERE is read too, double quotes being text \
-         and a field written bare); `get` reads rows by id. Values always go in `params` as $1, \
-         $2, never into the text. A `call_<name>` tool, where there are any, runs a statement the \
+         aggregates, count; SQL's SELECT ... FROM ... JOIN ... WHERE is read too; a text goes in single \
+         quotes and a name without quotes: status = 'paid'); `get` reads rows by id. Values always go \
+         in `params` as $1, $2, never into the text. A `call_<name>` tool, where there are any, runs a statement the \
          database keeps under that name, its arguments typed values. An answer too large is \
          refused rather than cut: narrow the filter, ask for fewer fields or rows.",
     );

@@ -2649,8 +2649,10 @@ Writing FennecQL -- the reference below spells it out in full:
   VALUES (1, 'x')`, `UPDATE t SET a = 1 WHERE ...`, `IN (1, 2)`,
   `BETWEEN`, `LIKE` and `ILIKE`, `ON CONFLICT DO NOTHING` and `DO UPDATE
   SET`, `DISTINCT`, `EXISTS`, single quotes and `||`
-  (https://fennecdb.com/docs/sql). A double-quoted word is text, never a
-  column: a field is written bare, `where name = 'Ada'`. Every row has an
+  (https://fennecdb.com/docs/sql). A text goes in single quotes and a name
+  without quotes, `UPDATE t SET status = 'paid' WHERE name = 'Ada'`: a
+  double-quoted word is text here, never a column, and is refused where SQL
+  reads a column, `SET status = "paid"`. Every row has an
   `id` (an int the database makes; no `rowid`, no `_id`). A JOIN on a
   key is read as `lookup`, which FennecQL writes `get orders lookup users on
   id = user_id` -- each order with its user nested; the clauses after
@@ -2667,14 +2669,16 @@ Writing FennecQL -- the reference below spells it out in full:
   `group <key>`, and `having` keeps groups. Distinct values are a group:
   `select city group city`.
 - Text: `like 'a%'` and `ilike` take SQL's `%` and `_`; `~` is a
-  case-insensitive *contains* (`email ~ "@example.org"`), never a regular
+  case-insensitive *contains* (`email ~ '@example.org'`), never a regular
   expression, and `match` ranks words over an `@text` field.
 - Square brackets are list literals and nothing else: `tags: ["a", "b"]`,
   `tags [text]`. Nothing here marks an optional part with them; a clause you
   do not need is simply left out.
-- Strings take double or single quotes. Parameters are `$1`, `$2`, ...; a vector
+- A string in single quotes writes a quote as `''` and a backslash as `\\\\`, and
+  has no other escape; one in double quotes, in FennecQL's own order and in a
+  document, is written as in JSON. Parameters are `$1`, `$2`, ...; a vector
   parameter is a list of numbers. A timestamp is written as text,
-  `"2026-09-01T10:00:00Z"`, or `"2026-01-01"` in a comparison.
+  `'2026-09-01T10:00:00Z'`, or `'2026-01-01'` in a comparison.
 - Types: `bool int float text bytes timestamp`, lists such as `[text]`,
   `json` (any JSON value; a path such as `meta.source` reads into it),
   `geo` (a point, `[lon, lat]`), `vector<N>`, `vector<N, f16>` and
