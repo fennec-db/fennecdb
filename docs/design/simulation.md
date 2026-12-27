@@ -440,8 +440,8 @@ app's rows: its title, its status in or out of the shape, or its delete,
 while the app's own writes over that row may wait in its queue -- the race
 of two clients over one row the scenario file pins a step at a time
 (*two clients set one row, one of them offline* and the two after it), here
-under every fault. And in half the seeds a fifth or a half of the app's sets
-and deletes name one of the other client's rows beside its own
+under every fault. And in half the seeds a tenth, a fifth or a half of the
+app's sets and deletes name one of the other client's rows beside its own
 (`Faults::others`): where the server asks for a token its policy shows every
 row and lets the app write its own alone (`POLICY_OWN`), so the answer counts
 fewer rows than the replica changed and no change ever says which. S-end-2

@@ -184,7 +184,9 @@ impl Faults {
             request_rate: r.pick(&[fennec_http::rate::REQUEST_RATE, 20]),
             // Drawn last, so every field above is as it was drawn before.
             shared: r.pick(&[0, 200, 500]),
-            others: r.pick(&[0, 0, 200, 500]),
+            // In half the seeds, none of `seeds/sync.txt`'s among them: each
+            // is the run it was pinned for.
+            others: r.pick(&[100, 200, 500, 0, 0, 0]),
         }
     }
 
