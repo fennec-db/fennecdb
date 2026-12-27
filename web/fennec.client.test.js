@@ -7,7 +7,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { inspect } from 'node:util';
 import * as client from './client.js';
 import * as fennec from './fennec.js';
 
@@ -191,6 +195,79 @@ test("a stream ended at its token's exp is an auth error, and is not opened agai
   assert.match(errors[0].message, /expired/);
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(server.streams.length, 1, 'opened again with the token refused');
+});
+
+// A database in a Durable Object has no streams, and says so (501): each
+// loop asked it again every 15 s for good, `onError` told every time. A
+// refusal that names a wait, or none, is still asked again (a 503, a 500).
+test('a server without streams is told to onError once, and not asked again', async (t) => {
+  const clock = backoffs(t);
+  let status = 501;
+  const asked = [];
+  const fetch = async (url) => {
+    asked.push(new URL(url).pathname);
+    return new Response('{"error":"change streams are a fennec-server\'s"}', { status, headers: { 'content-type': 'application/json' } });
+  };
+  const db = client.connect('http://db.test', { fetch, retry: false });
+  const never = () => assert.fail('called back');
+  const loops = {
+    live: (onError) => db.live(db.from('docs').lookup('notes', { on: 'doc' }), never, { onError }),
+    subscribe: (onError) => db.subscribe('docs', {}, never, { onError, onState: never }),
+    poll: (onError) => db.live('get docs', never, { poll: 250, onError }),
+  };
+  for (const [name, start] of Object.entries(loops)) {
+    asked.length = clock.waits.length = 0;
+    const errors = [];
+    t.after(start((e) => errors.push(e)));
+    await until(() => errors.length > 0);
+    for (let i = 0; i < 20; i++) await tick();
+    assert.equal(errors.length, 1, `${name} told ${errors.length} times`);
+    assert.ok(errors[0] instanceof client.FennecError);
+    assert.equal(errors[0].status, 501);
+    assert.match(errors[0].message, /change streams are a fennec-server's$/);
+    // live's two streams were asked at once, each once.
+    assert.deepEqual(asked, { live: ['/docs/changes', '/notes/changes'], subscribe: ['/docs/changes'], poll: ['/query'] }[name]);
+    // The poll's own round, which finds it stopped.
+    assert.deepEqual(clock.waits, name === 'poll' ? [250] : []);
+  }
+  for (status of [500, 503]) {
+    const errors = [];
+    const stop = db.subscribe('docs', {}, never, { onError: (e) => errors.push(e) });
+    t.after(stop);
+    await until(() => errors.length > 2);
+    stop();
+  }
+});
+
+// Between two tries each loop waited its whole wait out, stopped or not: a
+// program that was done with its live query ran on for up to 15 s more, or as
+// long as the server's `Retry-After` or its own `poll` said. Here an hour.
+test('a program ends once its live queries are stopped, whatever they were waiting for', async () => {
+  const program = `
+    const { connect } = await import(${JSON.stringify(new URL('./client.js', import.meta.url).href)});
+    const fetch = async (url, init) =>
+      init?.method === 'POST' ? new Response('[]') : new Response('{"error":"busy"}', { status: 503, headers: { 'retry-after': '3600' } });
+    const db = connect('http://db.test', { fetch, retry: false });
+    for (const start of [
+      (told) => db.live('get docs', () => {}, { collections: ['docs'], onError: told }),
+      (told) => db.subscribe('docs', {}, () => {}, { onError: told }),
+      (told) => db.live('get docs', told, { poll: 3600000 }),
+    ]) {
+      let stop;
+      await new Promise((told) => (stop = start(told)));
+      // The loop goes on to its wait before a timer fires.
+      await new Promise((r) => setTimeout(r));
+      stop();
+    }
+    console.log('stopped');`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', program], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let said = '';
+  child.stdout.on('data', (d) => (said += d));
+  const late = setTimeout(() => child.kill('SIGKILL'), 30000);
+  const [code, signal] = await once(child, 'close');
+  clearTimeout(late);
+  assert.equal(said, 'stopped\n');
+  assert.deepEqual([code, signal], [0, null], 'it ran on once all three were stopped');
 });
 
 // A shape's subscription through the client: Trellis and its tests each
@@ -500,6 +577,83 @@ test('a whole number from 2^53 to 2^63 goes out as every digit of it, anything e
   }
 });
 
+// `JSON.stringify` throws at a BigInt, "Do not know how to serialize a
+// BigInt", wherever it stood.
+test('a BigInt goes out as its digits, and one past 64 bits is refused before anything is sent', async () => {
+  const { from, inc, raw, param, call } = await import('./builder.js');
+  const { db, sent } = noted();
+  const big = 2n ** 53n + 1n;
+  const t0 = db.from('t');
+  const min = -(2n ** 63n);
+  for (const [name, run, want] of [
+    ['a text', () => db.run('put t {a: $1, b: $2, c: $3}', [5n, big, min]), '[5,9007199254740993,-9223372036854775808]'],
+    ['a document', () => db.run('put t $1', [[{ a: -5n, j: { deep: [big, 0.1, 'x', null] } }]]), '[[{"a":-5,"j":{"deep":[9007199254740993,0.1,"x",null]}}]]'],
+    // A number beside it is written as it always is.
+    ['a number beside', () => db.run('put t {a: $1}', [[big, 2 ** 60]]), '[[9007199254740993,1152921504606846976]]'],
+    ['a typed array', () => db.run('put t {a: $1}', [new BigInt64Array([1n, big])]), '[[1,9007199254740993]]'],
+    ['an insert', () => t0.insert({ a: 5n, b: big, c: new BigInt64Array([big]) }), '[5,9007199254740993,[9007199254740993]]'],
+    ['an update', () => t0.where('a', 'in', [1n, big]).update({ b: inc(big), a: inc(1n) }), '[9007199254740993,1,1,9007199254740993]'],
+    ['a condition', () => t0.where({ a: { gte: big } }).where(raw('b > ?', 7n)).where('c', param(big)).delete(), '[9007199254740993,7,9007199254740993]'],
+    ['a call', () => db.call('f', { a: 5n, b: big }), '[{"a":5,"b":9007199254740993}]'],
+    ['a batch', () => db.batch([['put t {a: $1}', [big]]]), '[9007199254740993]'],
+  ]) {
+    await run();
+    assert.equal(sentParams(sent.pop()), want, name);
+  }
+  // Numbers where one holds it, so what a caller does with a statement's
+  // parameters goes on.
+  assert.deepEqual(from('t').where('a', 5n).toFennecQL()[1], [5]);
+  assert.deepEqual(call('f', { a: 5n }).toCall()[1], [{ a: 5 }]);
+
+  const past = 2n ** 63n;
+  const words = (what, v) => ({ name: 'Error', message: `${what} is ${v}, past a 64-bit int, the widest integer fennecdb holds` });
+  await assert.rejects(db.run('put t {a: $1}', [past]), words('value', past));
+  await assert.rejects(db.run('put t $1', [{ a: { b: [0, -past - 1n] } }]), words('b[1]', -past - 1n));
+  assert.throws(() => db.from('t').toInsert({ a: past }), words('a', past));
+  assert.throws(() => db.from('t').toInsert({ a: new BigUint64Array([1n, past]) }), words('a[1]', past));
+  assert.throws(() => db.from('t').where('a', past).toFennecQL(), words('a', past));
+  assert.throws(() => inc('5'), { message: 'inc() takes a number: "5"' });
+  assert.equal(sent.length, 0);
+});
+
+// Up to 1.0's first candidate the one way to send a BigInt was to give the
+// type a `toJSON`, as MDN shows, so an app whose ids pass 2^53 holds what that
+// wrote: digits for it, no filter found a row of theirs, and no text field
+// took another.
+test('a BigInt goes out as the app has the type write itself', async (t) => {
+  const { inc } = await import('./builder.js');
+  const { db, sent } = noted();
+  const big = 2n ** 53n + 1n;
+  const past = 2n ** 64n;
+  t.after(() => delete BigInt.prototype.toJSON);
+  const all = async (toJSON, [five, odd, far]) => {
+    BigInt.prototype.toJSON = toJSON;
+    const t0 = db.from('t');
+    for (const [name, run, want] of [
+      ['a text', () => db.run('put t {a: $1, b: $2}', [5n, past]), `[${five},${far}]`],
+      // A number beside one goes as every digit of its int, as it always does.
+      ['a document', () => db.run('put t $1', [[{ a: 5n, j: { deep: [big, 2 ** 60] } }]]), `[[{"a":${five},"j":{"deep":[${odd},1152921504606846976]}}]]`],
+      ['a typed array', () => db.run('put t {a: $1}', [new BigInt64Array([5n, big])]), `[[${five},${odd}]]`],
+      ['an insert', () => t0.insert({ a: 5n, c: new BigInt64Array([big]) }), `[${five},[${odd}]]`],
+      ['an update', () => t0.where('a', 'in', [5n, big]).update({ b: past }), `[${far},${five},${odd}]`],
+      ['a batch', () => db.batch([['put t {a: $1}', [big]]]), `[${odd}]`],
+      // What `inc` adds is a number, whatever writes it.
+      ['an inc', () => t0.where('a', 5n).update({ b: inc(1) }), `[1,${five}]`],
+    ]) {
+      await run();
+      assert.equal(sentParams(sent.pop()), want, name);
+    }
+  };
+  await all(function () { return this.toString(); }, ['"5"', '"9007199254740993"', '"18446744073709551616"']);
+  // MDN's own, read back by a reviver.
+  await all(function () { return { $bigint: this.toString() }; }, ['{"$bigint":"5"}', '{"$bigint":"9007199254740993"}', '{"$bigint":"18446744073709551616"}']);
+  // By a number: rounded where none holds it, the app's own choice.
+  await all(function () { return Number(this); }, ['5', '9007199254740992', '18446744073709552000']);
+});
+
+/** The parameters of a request `noted` kept, as their JSON was written. */
+const sentParams = ({ body }) => /"params":(.*)\}$/.exec(body)[1];
+
 /** A client whose requests are noted and answered as a write's are. */
 function noted(opts = {}) {
   const sent = [];
@@ -778,6 +932,58 @@ test('a 401 for a token past its exp names its code, token_expired; any other no
     assert.equal(err.status, 401);
     assert.equal(err.errorCode, code);
     assert.equal(server.calls.length, 1, 'a refused token is sent again');
+  }
+});
+
+// A token read whole from a file ends in a line break, and one of two lines
+// holds one: Node's `fetch` threw `Headers.append: "Bearer <all of it>" is an
+// invalid header value`, a good token in the log. Its own `fetch` here, over
+// a socket, and the header as it came.
+test('the white space around a token is none of it, and one no request carries is refused where it is given, never shown', async () => {
+  const came = [];
+  const server = createServer((req, res) => {
+    came.push(req.headers.authorization);
+    res.setHeader('content-type', 'application/json');
+    res.end('[]');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    for (const token of ['s3cr3t', 's3cr3t\n', 's3cr3t\r\n', ' \t\f s3cr3t \n\n', Buffer.from('s3cr3t\n')]) {
+      const db = client.connect(url, { token });
+      await db.run('get t');
+      await db.withIdempotencyKey('k').run('put t {n: 1}');
+      assert.deepEqual(came.splice(0), ['Bearer s3cr3t', 'Bearer s3cr3t'], JSON.stringify(token));
+    }
+    // White space inside is the token's own, as the server reads it.
+    await client.connect(url, { token: 'two\twords here' }).run('get t');
+    assert.deepEqual(came.splice(0), ['Bearer two\twords here']);
+    // None, as an empty one is none.
+    for (const token of ['', '\n', ' \r\n', null, undefined, false]) {
+      await client.connect(url, { token }).run('get t');
+      assert.deepEqual(came.splice(0), [undefined], JSON.stringify(token));
+    }
+    const control = 'the token holds a line break or another control character, which no request can send';
+    const letter = 'the token holds a letter outside ASCII, which `fetch` cannot send';
+    for (const [token, words] of [
+      ['s3cr3t\nof two lines', control], ['s3c\rr3t', control], ['s3c\0r3t', control], ['s3c\x1br3t', control], ['s3cr3t\x7f', control],
+      ['s3cr3t-é', letter], ['s3cr3t-ş', letter], ['s3cr3t\u00a0', letter], ['\ufeffs3cr3t', letter],
+    ]) {
+      const e = (() => {
+        try {
+          return client.connect(url, { token });
+        } catch (err) {
+          return err;
+        }
+      })();
+      assert.ok(e instanceof client.FennecError, JSON.stringify(token));
+      assert.equal(e.message, words);
+      assert.doesNotMatch(inspect(e, { depth: null, showHidden: true }), /s3c|r3t/, 'the token shown');
+    }
+    assert.deepEqual(came, [], 'nothing was sent');
+  } finally {
+    server.close();
+    server.closeAllConnections();
   }
 });
 

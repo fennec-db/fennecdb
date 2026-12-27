@@ -15,10 +15,14 @@
 // No DOM and no worker here, so `studio/test/transport.test.mjs` holds
 // every answer to a real fennec-server's for the same statements.
 
-/** An engine error's kind, by the words its message starts with, as `api::status_of` maps it. */
+/**
+ * An engine error's kind, by the words its message starts with, as
+ * `api::status_of` maps it, and whether a server's answer keeps those words
+ * (`api::words`): after the first two stands a bare name.
+ */
 const STATUS = [
-  ['not found: ', 404],
-  ['already exists: ', 409],
+  ['not found: ', 404, true],
+  ['already exists: ', 409, true],
   ['duplicate: ', 409],
   ['unmet: ', 412],
   ['type error: ', 400],
@@ -29,15 +33,16 @@ const STATUS = [
 
 /**
  * `[status, message]` of an engine error, as `/query` writes it: the
- * message without its kind -- but for a statement that does not parse,
- * which a server refuses whole, kind and all, before it runs anything.
- * The module answers both alike; what a parse refuses names the position
- * it stopped at.
+ * message without its kind -- but for a name that is not there or is there
+ * already, which the kind alone tells apart, and for a statement that does
+ * not parse, which a server refuses whole, kind and all, before it runs
+ * anything. The module answers both alike; what a parse refuses names the
+ * position it stopped at.
  */
 export function statusOf(message) {
   if (PARSE.test(message)) return [400, message];
-  for (const [prefix, status] of STATUS) {
-    if (message.startsWith(prefix)) return [status, message.slice(prefix.length)];
+  for (const [prefix, status, kept] of STATUS) {
+    if (message.startsWith(prefix)) return [status, kept ? message : message.slice(prefix.length)];
   }
   const i = message.indexOf(': ');
   return [500, i > 0 ? message.slice(i + 2) : message];

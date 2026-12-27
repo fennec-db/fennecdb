@@ -343,28 +343,27 @@ fn status_of(e: &Error) -> u16 {
     }
 }
 
-/// `e`'s words without their kind, which an answer's status says.
-fn words(e: &Error) -> &str {
+/// `e`'s words as a server says them, `fennec_http::api::words`'s: without
+/// their kind, which an answer's status says, but for a name that is not
+/// there, or is there already, told after it. A statement that is broken and
+/// a write that would wake one are told in a sentence, and those are as they
+/// are; a server's third, of a write a statement bound to it refused, is a
+/// scoped token's, and a caller with claims is told of its call alone
+/// ([`told`]).
+fn words(e: &Error) -> std::borrow::Cow<'_, str> {
+    // Looked for in the bytes: `str::contains` of a text brings the panic of a
+    // `str` sliced off a boundary into the module (tools/module_bytes.py).
+    let broken = |m: &str| m.as_bytes().windows(12).any(|w| w == b" is broken: ");
     match e {
-        Error::NotFound(m)
-        | Error::Exists(m)
-        | Error::Duplicate(m)
-        | Error::Type(m)
-        | Error::Query(m)
-        | Error::Corrupt(m)
-        | Error::Io(m)
-        | Error::Plugin(m)
-        | Error::ReadOnly(m)
-        | Error::Denied(m)
-        | Error::Unmet(m)
-        | Error::Quota(m) => m,
+        Error::NotFound(m) | Error::Exists(m) if !broken(m) => e.to_string().into(),
+        _ => e.message().into(),
     }
 }
 
 /// `e` as a server answers it: its words, a `require`'s reason and a quota's
 /// name beside them.
 fn refusal(e: &Error) -> Answer {
-    let words = words(e);
+    let words = &*words(e);
     let quota = words
         .strip_prefix(BYTES)
         .filter(|_| matches!(e, Error::Quota(_)));
@@ -1519,7 +1518,9 @@ impl Key {
             return None;
         }
         if *request != self.request {
-            let why = "this Idempotency-Key came with another request: a key is for one";
+            let why = "this Idempotency-Key came with another request: a key is for one method, \
+                       path and body, to the byte, and a retry with a new time in its body is \
+                       another request";
             return Some(Answer::refused(422, why));
         }
         let mut out = begun();
@@ -1798,7 +1799,7 @@ pub(crate) fn followed(db: &Database, request: &str) -> String {
         .json(),
         Err(e) => {
             let mut out = String::from("{\"kind\":\"error\",\"message\":");
-            json::escape_into(&mut out, words(&e));
+            json::escape_into(&mut out, &words(&e));
             out.push('}');
             out
         }

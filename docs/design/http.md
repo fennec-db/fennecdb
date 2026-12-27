@@ -866,6 +866,9 @@ write keeps none, and a `compact`, which cannot be put back, takes none.
 Kept for `--idempotency-ttl` (a day): `at` is `@ttl`, so a key past its
 time is out of every read and the sweeper deletes it; the change stream
 leaves them out.
+The 422 says what a request is, its method, path and body to the byte, and
+that a retry with a new time in its body is another, which is what differs
+in practice: "a key is for one" left that to be found out.
 A write without a key is rendered after the lock as before; with one, 16
 200 single puts a second over HTTP against 18 300 -- with its statements
 parsed each time and the collection made if missing every time, 14 600.
@@ -2090,6 +2093,72 @@ and within two standard errors a page of 20 rows asked with five clauses
 8 004 160 bytes on aarch64 macOS: 17 152 of code, 8 192 of the document's
 and the refusals' text, for refusals the API could not add once it is
 frozen.
+
+## A refusal's words
+
+**A body's `error` is the engine's message, its kind left to the status, but
+a name that is not there, or is there already, is told after its kind**
+(`api::words`). A 404 said ``collection `note` `` and a 409 ``collection
+`notes` ``: the status told the two apart, and whoever prints an error's
+words alone could not. Every SDK's error prints those, and an agent is
+handed a tool's text; someone writing a program against a running server,
+with nothing but its pages and its clients, lost time to it. The two kinds
+whose message is a bare name, `NotFound` and `Exists`, go out as a batch and
+the shell have always said them, ``not found: collection `note` `` and
+``already exists: collection `notes` ``, at every way in: `/query`,
+`/_call`, the REST routes, a stream's head, `/_schema/apply`, a path no
+route takes, MCP's tools and what a router says of an engine's error. The
+other kinds' messages are sentences and stay as they were: `type error: `
+before one says nothing its status does not. The words of a refusal may
+change in any 1.x, as the reference says; a program reads the status, or an
+SDK's code.
+
+*A sentence takes no kind before it* (`is_sentence`). Three refusals of
+these two kinds are sentences, of which the kind says what is not so: a
+statement that is broken and a write that would wake one (409, "already
+exists: statement `pay` is broken"), and a write a statement bound to it
+refused, as a scoped token is told it (404 or 409, by what the binding met).
+They go out as they are. A batch and the shell, which say every error's
+kind, say it before these too.
+
+*A kind is said once, and is one of what happened.* The parser asks an
+engine's checks and passes their refusals on with the place in the text, and
+it wrote them whole: `get t group a` was `query error: position 13: query
+error: ...` in the shell and over HTTP, and a key given twice in an object
+`query error: position 22: type error: ...`. Its words are the check's alone
+now (`parser::Words`, `Error::message`). And a field named twice in one
+`create collection` was `already exists: duplicate field`, a 409 where the
+schema came whole (`/_schema/apply`), though nothing is there: it is a query
+error, a 400, as the parser's own of `create table t (id int, id int)`. An
+`alter collection ... add` of a field the collection holds stays a 409.
+
+*Who reads the words.* Two readers of ours tell an answer by them. A global
+router told a tenant its region holds already by `already exists` anywhere
+in a 409 (`region::EXISTS`), which an engine's refusal may begin with now,
+so it reads the tenant's name before them
+([regions.md](regions.md#region-directories)). And a replica knows 0.2.0 by
+its 404 for `/_replication/digest`, whose words stay as that release writes
+them (`compare::OLDER`). The database in a page answers the studio in a
+server's words (`studio/engine.js`), and the studio, which began every 409
+with "A value is taken", leaves it to the words to say what is there.
+
+Two more were published and cannot be mended: the LangChain and LlamaIndex
+stores of `fennecdb` 0.2.0 and 1.0.0-rc.1 take a 404 for an empty store by
+words that begin ``collection ` ``, so over this server a search, a `get` or
+a `delete` in a store nothing was written to raises. No form of the words
+suits every published store -- LangChain.js's takes nothing after the name,
+Python's nothing before it -- and whoever prints an error is served by its
+kind for all of 1.x, so the kind stays; the stores of this tree read the
+first name the words quote, and the pages say to upgrade the package with
+the server.
+
+*What it costs.* Nothing where nothing is refused: an answer that is one
+formats a kind and its message, a few dozen bytes, once.
+
+Held by fennec-http's `tests/words.rs`, each way in beside the batch's words
+and the sentences beside them, fennec-shard's
+`a_tenant_is_its_regions_by_its_own_name`, and the studio's
+`transport.test.mjs`, which holds the page's answers to a server's.
 
 ## JSON from stored rows
 

@@ -536,6 +536,55 @@ void main() {
     db.close();
   });
 
+  // The server keeps 64 KB of an answer with its key, and past them a note in
+  // its place: it was a write of no rows and a batch of no results, nothing
+  // saying so.
+  test('a write sent again whose answer was not kept says that it landed', () async {
+    final note = RegExp(r'^the first answer was \d{6} bytes, more than is kept$');
+    final s = await server('kept');
+    final db = Fennec.connect(s.url);
+    await db.run('create collection docs (n int, body text)');
+    final docs = [
+      for (var i = 0; i < 200; i++) {'n': i, 'body': 'x' * 500}
+    ];
+    final stmts = [
+      (text: 'put docs {n: -1}', params: <Object?>[]),
+      (text: r'put docs $1 returning *', params: <Object?>[docs])
+    ];
+    final first = await db.batch(stmts, idempotencyKey: 'load');
+    expect([first.results.length, first.results[1].rows.length, first.replayed, first.note], [2, 200, false, null]);
+    // A bulk load that never reads its answer goes on, told all the same.
+    final again = await db.batch(stmts, idempotencyKey: 'load');
+    expect([again.results.length, again.replayed, again.seq], [0, true, first.seq]);
+    expect(again.note, matches(note));
+    expect(await db.from('docs').count(), 201);
+
+    // Asked for rows, a statement has none to give: an error whose words and
+    // status say that the write landed.
+    const words = 'the write landed the first time, and its rows are not kept: ';
+    final writes = <String, Future<int> Function(FennecRemote)>{
+      'run': (c) async => (await c.run('set docs {n: 7} where true returning *')).rows.length,
+      'the builder': (c) async => (await c.from('docs').where('n', '>=', -1).updateReturning({'n': 8})).length,
+    };
+    for (final MapEntry(key: what, value: write) in writes.entries) {
+      final keyed = db.withIdempotencyKey(what);
+      expect(await write(keyed), 201, reason: what);
+      await expectLater(
+          write(keyed),
+          throwsA(isA<FennecException>().having((e) => e.status, 'status', 200).having((e) => e.message, 'message',
+              predicate<String>((m) => m.startsWith(words) && note.hasMatch(m.substring(words.length))))),
+          reason: what);
+    }
+    expect(await db.from('docs').where('n', 8).count(), 201);
+    // One whose answer was kept is answered as it was.
+    final small = db.withIdempotencyKey('small');
+    for (var i = 0; i < 2; i++) {
+      final r = await small.run('set docs {n: 1} where id = 1 returning n');
+      expect([for (final row in r.rows) row['n']], [1]);
+    }
+    db.close();
+  });
+
   test('a batch lands whole, says where it stopped, and lands once under a key', () async {
     final s = await server('batch');
     final db = Fennec.connect(s.url);

@@ -314,10 +314,21 @@ type LookupItem<C extends Fields> = ChildKey<C> | Aggregate<C> | Named<string> |
 
 type ChildKey<C extends Fields> = keyof Row<C> & string;
 
-/** The widened type accepted in write position, or a `param()` holding one. */
+/**
+ * The widened type accepted in write position, or a `param()` holding one. A
+ * number's place takes a `bigint`, sent as every digit of its int, to a
+ * server and to the module alike, and refused past 64 bits, or as the
+ * `toJSON` an app gave the type writes it; an answer's ints are JavaScript's
+ * numbers either way.
+ */
 export type Writable<T> = Plain<T> | Param<Plain<T>>;
 
-type Plain<T> = T extends Timestamp
+type Plain<T> = Sent<T> | ([Json] extends [T] ? JsonSent : never);
+
+/** A `json` field's value as it is written: `Json`, a `bigint` where a number goes. */
+type JsonSent = null | boolean | number | bigint | string | JsonSent[] | { [key: string]: JsonSent };
+
+type Sent<T> = T extends Timestamp
   ? Timestamp | string | number | Date
   : T extends Vector
     ? number[] | Float32Array
@@ -325,9 +336,13 @@ type Plain<T> = T extends Timestamp
       ? string
     : T extends Bytes
       ? number[] | Uint8Array | string
+    : T extends number
+      ? T | bigint
+    : T extends number[]
+      ? (number | bigint)[]
       : T;
 
-type Elem<T> = T extends readonly (infer U)[] ? U : never;
+type Elem<T> = T extends readonly (infer U)[] ? Sent<U> : never;
 
 /**
  * Fields of type `vector<N>`, `sparse<N>` or `geo` -- the only ones `near` accepts.
@@ -460,6 +475,7 @@ export interface Computed {
  * increments from many clients all land.
  */
 export function inc(by?: number): Computed;
+export function inc(by: bigint): Computed;
 
 /**
  * A value as a FennecQL expression over the row, `?` placeholders bound to
@@ -671,6 +687,12 @@ export interface BatchResult {
   history: string | null;
   /** Whether the answer is the one kept for its `idempotencyKey`. */
   replayed: boolean;
+  /**
+   * The server's words where a batch sent again under its key landed the
+   * first time, and its answer was more than the 64 KB kept: `results` is
+   * empty then, however many statements ran. Absent otherwise.
+   */
+  note?: string;
 }
 
 /**
@@ -1376,6 +1398,12 @@ export interface HeldSlot {
 
 /** Remote endpoint options. Without `fetch`, `globalThis.fetch` is used. */
 export interface HttpOptions {
+  /**
+   * Sent with every request, the white space around it left off, as a file
+   * read whole ends in a line break; an empty one is none. One no request
+   * carries, with a control character inside it or a letter outside ASCII,
+   * throws where it is given, the error naming the token and never showing it.
+   */
   token?: string;
   fetch?: typeof globalThis.fetch;
   /**
@@ -1463,7 +1491,10 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * its `idempotencyKey`. A read sent near (`{ read: true }` on a client
    * reading near) answers `seq` too: where the copy that answered stood as
    * it read -- maybe a read replica behind home -- which moves nothing of
-   * the client's.
+   * the client's. A write sent again under its key whose first answer was
+   * more than the 64 KB the server keeps throws, its `status` 200: it
+   * landed, and the rows it answered are to be read again. A `bigint` among
+   * `params` goes as every digit of its int, one past 64 bits refused.
    */
   run(sql: string, params?: unknown[], opts?: RunOptions): Promise<any>;
   rows(sql: string, params?: unknown[]): Promise<any[]>;
@@ -1498,7 +1529,8 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * `POST /batch`: the statements in order as one block -- every write
    * lands or none does -- and each one's answer. A statement that stops
    * it throws a `FennecError` with its place (`at`) and the refusal's
-   * `status`: 412 for a `require` not met.
+   * `status`: 412 for a `require` not met. One sent again under its key whose
+   * first answer the server did not keep has none, and says so (`note`).
    */
   batch(statements: readonly BatchStatement[], opts?: RunOptions): Promise<BatchResult>;
   /**
@@ -1527,8 +1559,10 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * after every write to one of them, the query run on the server each
    * time. A text names what it reads with `{collections}`, or is refused.
    * On a client reading near the streams stay home and each run is a read
-   * near, sent after the change that ran it. Returns the function that
-   * stops it.
+   * near, sent after the change that ran it. A refusal that stands is told
+   * to `onError` once and ends it: 401 the token's, 501 a server without
+   * streams, as a database in a Durable Object is, which `{ poll }` asks
+   * instead. Returns the function that stops it.
    */
   live<F extends Fields, P, L extends readonly string[], R2 extends Relations, A extends string, Fa extends Facets>(
     query: Query<F, P, L, R2, A, Fa>,
@@ -1546,8 +1580,9 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
    * a `seed` first, the whole shape, then each `change` as it lands. A
    * stream that ends is opened again and seeds again; one refused or ended
    * for its token (a `FennecError` of status 401 to `onError`, as the server
-   * ends one at its token's `exp`) is not. An event of a kind this release
-   * does not know is passed over. Returns the function that stops it.
+   * ends one at its token's `exp`) is not, nor one a server without streams
+   * refuses (501). An event of a kind this release does not know is passed
+   * over. Returns the function that stops it.
    */
   subscribe<K extends keyof S & string>(
     collection: K,
@@ -1749,6 +1784,8 @@ export declare class Fennec<S extends AnySchema<S> = Schema, Rel extends Relatio
    * Raw FennecQL -- synchronous. A statement that compares text in a
    * collation whose data for its script the module has not been handed is
    * refused (`FennecError.collation`); `query` fetches it and runs it again.
+   * A `bigint` among `params` is every digit of its int, one past 64 bits
+   * refused.
    */
   run(sql: string, params?: unknown[]): any;
   rows(sql: string, params?: unknown[]): any[];
@@ -1995,7 +2032,9 @@ export interface SyncOptions<S extends AnySchema<S> = Schema> {
    * Sent from the first request on; none, and the first 401 asks
    * `tokenProvider` with `hadToken` false. Its account -- a JWT's `iss` and
    * `sub`, read unverified, any other token the server's own -- is the
-   * replica's: a replica kept for another account refuses the start.
+   * replica's: a replica kept for another account refuses the start. Read as
+   * `HttpOptions`' is: without the white space around it, and one no request
+   * carries refuses the start too.
    */
   token?: string;
   /**
@@ -2009,16 +2048,16 @@ export interface SyncOptions<S extends AnySchema<S> = Schema> {
    * refuses to issue one. Where the token handed over was refused too
    * (`attempt` past 1: a key the server has not fetched yet, an `nbf` its
    * clock has not reached, a misconfiguration) the sync asks again after
-   * 1 s doubling to 60 s. A provider that throws (told to `onError`) or
-   * hands over no token leaves the sync waiting, `status()`'s `token`
-   * reading `failed` and its `error` `the token provider failed: …`, and
-   * is asked again at `setOnline(true)` -- the page's `online` event. It
-   * is called once at a time: while it is at work nothing asks it again,
-   * and what it hands over answers every ask meanwhile. Nothing bounds its
-   * time, since it may wait on a sign-in, so it must return: time out its
-   * own requests to the issuer and throw. One that never returns holds the
-   * sync, `token` reading `asked`, until the app hands a token over itself
-   * with `setToken`.
+   * 1 s doubling to 60 s. A provider that throws or hands over a token no
+   * request carries (told to `onError`), or hands over none, leaves the sync
+   * waiting, `status()`'s `token` reading `failed` and its `error` `the token
+   * provider failed: …`, and is asked again at `setOnline(true)`, the
+   * page's `online` event. It is called once at a time: while it is at work
+   * nothing asks it again, and what it hands over answers every ask
+   * meanwhile. Nothing bounds its time, since it may wait on a sign-in, so it
+   * must return: time out its own requests to the issuer and throw. One that
+   * never returns holds the sync, `token` reading `asked`, until the app
+   * hands a token over itself with `setToken`.
    */
   tokenProvider?: (refusal: TokenRefusal) => string | Promise<string>;
   fetch?: typeof globalThis.fetch;
@@ -2217,6 +2256,7 @@ export declare class FennecSync<S extends AnySchema<S> = Schema, Rel extends Rel
    * `failed` where one was wanted. Another account closes this replica and
    * opens its own, under another `persist` key or file. The first token of
    * a tab started with none binds the tabs it shares a leader with too.
+   * One no request carries throws too, the token held kept.
    */
   setToken(token: string): void;
   /**

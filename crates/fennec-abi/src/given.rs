@@ -187,13 +187,15 @@ fn named(name: &str, instead: &str) -> Result<Option<String>, String> {
 
 /// Refuses a token, `name`'s, that no request can carry to the process
 /// holding it: the white space after an `Authorization` line's value is
-/// none of it, and a control character in one is answered 400
+/// none of it, our clients leave off what a token begins with too, and a
+/// control character in one is answered 400
 /// (`fennec_http::http::read_head`). A secret made with `echo`, its line's
 /// end taken with it, had a server answer every request 401, the right
 /// token's too.
 pub fn carried(name: &str, token: &str) -> Result<(), String> {
-    let why = if token.ends_with(|c: char| c.is_ascii_whitespace()) {
-        "ends in white space, which no request can send: take it off, or"
+    let space = |c: char| c.is_ascii_whitespace();
+    let why = if token.starts_with(space) || token.ends_with(space) {
+        "begins or ends in white space, which no request can send: take it off, or"
     } else if token.bytes().any(|b| b.is_ascii_control() && b != b'\t') {
         "holds a control character, which no request can send:"
     } else {
@@ -398,15 +400,20 @@ A flag given twice takes its last value
 
     #[test]
     fn a_token_no_request_can_send_is_refused() {
-        for taken in ["secret", "a secret", "\tsecret", "gizli-ş", "é"] {
+        for taken in ["secret", "a secret", "a\tsecret", "gizli-ş", "é"] {
             assert_eq!(carried("T", taken), Ok(()), "{taken:?}");
         }
+        // At its beginning too: a client sends it without, and the server
+        // that held it answered the right token 401.
         for (refused, why) in [
-            ("secret\n", "ends in white space"),
-            ("secret\r\n", "ends in white space"),
-            ("secret ", "ends in white space"),
-            ("secret\t", "ends in white space"),
-            (" ", "ends in white space"),
+            ("secret\n", "begins or ends in white space"),
+            ("secret\r\n", "begins or ends in white space"),
+            ("secret ", "begins or ends in white space"),
+            ("secret\t", "begins or ends in white space"),
+            (" ", "begins or ends in white space"),
+            (" secret", "begins or ends in white space"),
+            ("\tsecret", "begins or ends in white space"),
+            ("\n\u{c}secret", "begins or ends in white space"),
             ("two\nlines", "holds a control character"),
             ("\u{7f}", "holds a control character"),
         ] {

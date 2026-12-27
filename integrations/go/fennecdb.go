@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -30,6 +31,7 @@ type Client struct {
 	root    string // the server's URL
 	base    string // the URL, with /t/<tenant> when one is given
 	token   string
+	unsent  error // why no request goes: the token given is one none carries
 	http    *http.Client
 	timeout time.Duration
 	after   uint64
@@ -129,8 +131,21 @@ func another(a, b string) bool {
 type Option func(*Client)
 
 // WithToken sends `Authorization: Bearer <token>` with every request: the
-// server's --http-token, or a JSON Web Token held to its policy.
-func WithToken(token string) Option { return func(c *Client) { c.token = token } }
+// server's --http-token, or a JSON Web Token held to its policy. The white
+// space around it is none of it, as a file read whole ends in a line break,
+// and an empty one is none. One no request carries, a control character
+// inside it, is every request's error, nothing sent: New has none to hand
+// back. The error names the token and never shows it.
+func WithToken(token string) Option {
+	return func(c *Client) {
+		c.token, c.unsent = strings.Trim(token, " \t\n\f\r"), nil
+		if strings.ContainsFunc(c.token, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+			c.token, c.unsent = "", errToken
+		}
+	}
+}
+
+var errToken = errors.New("fennecdb: the token holds a line break or another control character, which no request can send")
 
 // WithHTTPClient sends the requests through hc rather than a client of its
 // own. Its Timeout, if it has one, also cuts a subscription short: the
@@ -436,7 +451,9 @@ func (c *Client) QueryRaw(ctx context.Context, text string, params ...any) (RawA
 // BatchRaw runs the statements as Batch does and hands back the answer as
 // the server wrote it: {"ok": n, "results": [...]}, each result a
 // statement's rows in their columns' order. Statements that only read are
-// one snapshot, every read at the one change Seq names.
+// one snapshot, every read at the one change Seq names. A batch sent again
+// under its key whose first answer the server did not keep is answered with
+// its note, {"idempotent": "..."}, as BatchResult's Note says.
 func (c *Client) BatchRaw(ctx context.Context, stmts ...Statement) (RawAnswer, error) {
 	var body bytes.Buffer
 	for i, s := range stmts {
@@ -467,9 +484,13 @@ type Result struct {
 	// nil for any other answer.
 	Facets Facets `json:"-"`
 	// Seq is the change the write left the database at (Fennec-Seq): what
-	// After takes on a replica. 0 for an answer replayed for its key.
+	// After takes on a replica. For an answer Replayed it is where the
+	// database stood then, which holds the write.
 	Seq uint64 `json:"-"`
-	// Replayed says the answer is the one kept for the IdempotencyKey.
+	// Replayed says the answer is the one kept for the IdempotencyKey. Where
+	// the rows of a returning, or a Call's, were more than the 64 KB the
+	// server keeps, an *Error of Status 200 is answered instead: the write
+	// landed, and its rows are to be read again.
 	Replayed bool `json:"-"`
 }
 
@@ -644,6 +665,10 @@ type BatchResult struct {
 	Results  []BatchItem `json:"results"`
 	Seq      uint64      `json:"-"`
 	Replayed bool        `json:"-"`
+	// Note is the server's words where a batch sent again under its key
+	// landed the first time, and its answer was more than the 64 KB kept:
+	// Results is empty then, however many statements ran. "" otherwise.
+	Note string `json:"idempotent,omitempty"`
 }
 
 // Batch runs the statements in order under one write lock, as one block:
@@ -668,6 +693,9 @@ func (c *Client) Batch(ctx context.Context, stmts ...Statement) (BatchResult, er
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return BatchResult{}, fmt.Errorf("fennecdb: a batch answered %q", raw)
 	}
+	if r.Note != "" {
+		r.OK = len(stmts)
+	}
 	r.Seq = h.seq
 	r.Replayed = h.replayed
 	return r, nil
@@ -687,7 +715,26 @@ func (c *Client) query(ctx context.Context, text string, params []any) ([]byte, 
 	if err := writeBody(&body, text, params); err != nil {
 		return nil, head{}, err
 	}
-	return c.do(ctx, http.MethodPost, "/query", "application/json", body.Bytes(), 0)
+	raw, h, err := c.do(ctx, http.MethodPost, "/query", "application/json", body.Bytes(), 0)
+	if err == nil && h.replayed {
+		err = unkept(raw)
+	}
+	return raw, h, err
+}
+
+// unkept is the error of a statement sent again under its key whose first
+// answer was more than the 64 KB the server keeps: a note stands in its
+// place, which was the one row of a Query and an Exec of nothing affected.
+func unkept(raw []byte) error {
+	var b struct {
+		Note string `json:"idempotent"`
+	}
+	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &b) != nil || b.Note == "" {
+		return nil
+	}
+	e := errorOf(http.StatusOK, nil)
+	e.Message = "the write landed the first time, and its rows are not kept: " + b.Note
+	return e
 }
 
 // What a response's head says besides its status.

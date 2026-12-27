@@ -66,7 +66,7 @@ hits = db.query("get docs select title match title $1 fuzzy", ["oasys"])
 try:
     db.query("get nowhere")
 except FennecError as e:
-    print(e.status, e)   # 404 collection `nowhere`</pre>
+    print(e.status, e)   # 404 not found: collection `nowhere`</pre>
 <p>Or let the <a href="#builder">query builder</a> write the statement,
 every value a parameter, every name checked: the read's text to the byte,
 and the search as <code>match title $1 fuzzy 2</code>, two edits at most,
@@ -87,6 +87,15 @@ all or none -- a <code>FennecError</code> that stops it says which
 <code>with_idempotency_key(key)</code> for every write of a copy, makes a
 write once however often it is sent (<code>db.replayed</code>), and
 <code>db.seq</code> is the change the last write left the database at.
+<code>query</code>, <code>batch</code>, <code>call</code> and the builder
+take the same values: a <code>datetime</code> as its ISO text, UTC where it
+names no zone, a <code>date</code> as its day, which a timestamp reads as
+that midnight UTC, an <code>array.array</code> or a NumPy array as its
+numbers, and any mapping as an object. A type your program taught
+<code>json</code> to write (<code>json.JSONEncoder.default</code>), a
+<code>UUID</code> or a <code>Decimal</code>, goes through <code>query</code>
+and <code>batch</code> as it taught it; any other is a <code>TypeError</code>
+that names the parameter.
 A request goes again only where that is safe: one the server says ran
 nothing -- a 503, or a 429 naming its wait -- after that wait, and one whose
 connection was refused; a read the builder made or sent near, or a write
@@ -158,7 +167,7 @@ hits, err := db.Query(ctx, "get docs select title match title $1 fuzzy", "oasys"
 
 var e *fennecdb.Error
 if _, err := db.Query(ctx, "get nowhere"); errors.As(err, &amp;e) {
-	fmt.Println(e.Status, e.Code, e.Message) // 404 not_found collection `nowhere`
+	fmt.Println(e.Status, e.Code, e.Message) // 404 not_found not found: collection `nowhere`
 }</pre>
 <p>Or let the <a href="#builder">query builder</a> write the statement,
 immutable, each step a copy:</p>
@@ -276,7 +285,7 @@ var rows = await db.QueryAsync&lt;Doc&gt;("get docs select title, year where yea
 var hits = await db.QueryAsync&lt;Hit&gt;("get docs select title match title $1 fuzzy", ["oasys"]);
 
 try { await db.QueryAsync("get nowhere"); }
-catch (FennecException e) { Console.WriteLine($"{e.Status} {e.Code} {e.Message}"); } // 404 not_found collection `nowhere`
+catch (FennecException e) { Console.WriteLine($"{e.Status} {e.Code} {e.Message}"); } // 404 not_found not found: collection `nowhere`
 
 record Doc(string Title, int Year);
 record Hit(string Title, [property: JsonPropertyName("_score")] float Score);</pre>
@@ -438,7 +447,7 @@ let hits = try await db.query("get docs select title match title $1 fuzzy", "oas
 do {
     _ = try await db.query("get nowhere")
 } catch let e as FennecError {
-    print(e.code, e)   // notFound: collection `nowhere` ...
+    print(e.code, e)   // notFound not found: collection `nowhere`
 }</pre>
 <pre data-lang="swift" data-label="builder">let docs = try db.from("docs")
 try await docs.insert(["title": "Night at the oasis", "year": 2024] as Value)
@@ -487,7 +496,7 @@ val hits = db.query("get docs select title match title \$1 fuzzy", "oasys")
 try {
     db.query("get nowhere")
 } catch (e: FennecException) {
-    println("${e.code} ${e.message}")   // NOT_FOUND collection `nowhere` ...
+    println("${e.code} ${e.message}")   // NOT_FOUND not found: collection `nowhere`
 }</pre>
 <pre data-lang="kotlin" data-label="builder">val docs = db.from("docs")
 docs.insert(mapOf("title" to "Night at the oasis", "year" to 2024))
@@ -542,7 +551,7 @@ final hits = await db.query(r'get docs select title match title $1 fuzzy', ['oas
 try {
   await db.query('get nowhere');
 } on FennecException catch (e) {
-  print('${e.code.name} ${e.message}');   // notFound collection `nowhere` ...
+  print('${e.code.name} ${e.message}');   // notFound not found: collection `nowhere`
 }</pre>
 <pre data-lang="dart" data-label="builder">final docs = db.from('docs');
 await docs.insert({'title': 'Night at the oasis', 'year': 2024});
@@ -566,6 +575,28 @@ again only where that is safe, within its <code>timeout</code>
 </div>
 
 </div>
+
+<p id="token">Every SDK reads its token alike, a replica's too: the white
+space around it is none of it, as a file read whole ends in a line break,
+and an empty one is no token. One that still holds a line break or another
+control character is refused where it is given, in words that name the token
+and never show it: a <code>ValueError</code> in Python, an
+<code>ArgumentException</code> of .NET's constructor, a
+<code>FennecError</code> in JavaScript, a <code>FennecException</code> in
+Kotlin and Dart. Go's <code>New</code> and Swift's <code>connect</code> hand
+back no error, so there it is every request's, with nothing sent. A letter
+outside ASCII goes from Python and Go in UTF-8, as the server reads it; the
+HTTP clients of the other five cannot send one, so they refuse it.</p>
+
+<p id="kept-answer">A write sent again under its idempotency key is answered
+as it was the first time, up to the 64 KB of an answer a server keeps
+(<a href="http.html#idempotency">Retrying a write</a>). Past them every SDK
+says that the write landed and that its answer is gone. A batch has no
+results and a note in the server's words, <code>out["note"]</code> in
+Python, <code>Note</code> in Go and .NET and <code>note</code> in the other
+four, so a bulk load that reads no answer goes on. A statement that asked
+for rows, with <code>returning</code> or as a call, is an error whose status
+is 200: read the rows again.</p>
 
 <h2 id="builder">The builder</h2>
 

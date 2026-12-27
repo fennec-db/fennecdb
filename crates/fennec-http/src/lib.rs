@@ -6421,25 +6421,14 @@ fn wants_write(req: &Request) -> bool {
     }
 }
 
-/// `Error`'s `Display` also prints the type prefix ("query error: ..."); over
-/// HTTP the class is already in the status code, so only the message goes
-/// into the body.
+/// An engine error as an answer: its status ([`api::status_of`]) and its
+/// words ([`api::words`]).
 fn error_response(e: &Error) -> Response {
-    let msg = match e {
-        Error::NotFound(m)
-        | Error::Exists(m)
-        | Error::Duplicate(m)
-        | Error::Type(m)
-        | Error::Query(m)
-        | Error::Corrupt(m)
-        | Error::Io(m)
-        | Error::Plugin(m)
-        | Error::ReadOnly(m)
-        | Error::Denied(m)
-        | Error::Unmet(m) => m.as_str(),
-        // A quota's refusal names the quota (`quota::limit`).
-        Error::Quota(m) => return quota::engine_refusal(m),
-    };
+    // A quota's refusal names the quota (`quota::limit`).
+    if let Error::Quota(m) = e {
+        return quota::engine_refusal(m);
+    }
+    let msg = &*api::words(e);
     let status = api::status_of(e);
     if status == 429 {
         return Response::retry_after_ms(429, msg, calls::wait_ms_of(msg));
@@ -6482,37 +6471,17 @@ fn bound_by(who: &Who, db: &Database, e: &Error) -> Option<Box<(String, String)>
 #[cold]
 #[inline(never)]
 fn told_response(e: &Error, bound: Option<&(String, String)>) -> Response {
-    let Some((name, words)) = bound else {
-        return error_response(e);
-    };
-    let Some(msg) = message_of(e) else {
+    // A quota's is its own answer, whoever wrote.
+    let Some((name, words)) = bound.filter(|_| !matches!(e, Error::Quota(_))) else {
         return error_response(e);
     };
     let mut body = String::from("{\"error\":");
-    fennec_core::json::escape_into(&mut body, &format!("{words}{msg}"));
+    fennec_core::json::escape_into(&mut body, &format!("{words}{}", api::words(e)));
     body.push_str(",\"binding\":");
     fennec_core::json::escape_into(&mut body, name);
     api::reason_into(&mut body, e.reason());
     body.push('}');
     Response::json(api::status_of(e), body)
-}
-
-/// An error's own words, but a quota's, which its own answer tells.
-fn message_of(e: &Error) -> Option<&str> {
-    match e {
-        Error::Quota(_) => None,
-        Error::NotFound(m)
-        | Error::Exists(m)
-        | Error::Duplicate(m)
-        | Error::Type(m)
-        | Error::Query(m)
-        | Error::Corrupt(m)
-        | Error::Io(m)
-        | Error::Plugin(m)
-        | Error::ReadOnly(m)
-        | Error::Denied(m)
-        | Error::Unmet(m) => Some(m),
-    }
 }
 
 /// Whether `--http-cors` lets `req`'s origin in ([`cors::allows`]).

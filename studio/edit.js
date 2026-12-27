@@ -22,9 +22,11 @@ export function explain(err) {
     case 403:
       return `Your token's policy refused this: ${msg}.`;
     case 404:
-      return `Not found: ${msg}.`;
+      // A server's words begin so themselves, 1.0.0-rc.1's and older aside.
+      return `Not found: ${msg.replace(/^not found: /, '')}.`;
     case 409:
-      return `A value is taken: ${msg}.`;
+      // Whose value is taken, or what exists already: the words say which.
+      return `${msg.charAt(0).toUpperCase()}${msg.slice(1)}.`;
     case 412:
       return 'The row changed: it is no longer there as you saw it, so nothing was written. Reload to see it as it is now.';
     case 413:

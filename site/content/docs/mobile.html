@@ -490,6 +490,15 @@ fails while it waits: streams end where the network goes, which is where
 providers fail. An app that hands its tokens over with
 <code>setToken</code> rather than a provider does so at asked.</p>
 
+<p id="token">Each token is read without the white space around it, as a file
+read whole ends in a line break. One that no request can carry, with a
+control character inside it or a letter outside ASCII, is refused in words
+that name the token and never show it: opening the replica throws, a
+provider's is an ask that failed, and <code>setToken</code> throws in Kotlin
+and Dart and in Swift leaves the status's error to say it, the token held
+kept. <a href="#connect">Without a file</a> it throws at
+<code>connect</code>, Swift's at the first request.</p>
+
 <p>A replica belongs to one account: its file's path names the account,
 and the replica holds it to the account of the first token it was handed
 -- a JWT's <code>iss</code> and <code>sub</code>, read without verifying
@@ -779,7 +788,10 @@ from the app's own database alike. A
 retry after a timeout cannot tell whether the write ran, so a write that
 must not run twice goes under an idempotency key: the second answer is the
 first one kept (<code>replayed</code>), and the key sent with another
-request is refused (422).</p>
+request is refused (422). A server keeps 64 KB of an answer: past them the
+second batch has no results and a <code>note</code> saying so, and a
+statement that asked for rows is an error whose <code>status</code> is 200,
+since the write landed; read the rows again.</p>
 
 <pre data-lang="swift">let accounts = try db.from("accounts")
 let done = try await db.batch([

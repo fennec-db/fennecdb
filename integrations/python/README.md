@@ -14,6 +14,11 @@ db = Client("http://127.0.0.1:8080", token="...")
 db.query("get articles select title near embed $1 limit 5", [[0.1, 0.2, 0.3]])
 ```
 
+A parameter is what JSON carries, a `datetime` (UTC where it names no zone)
+or a `date` as its ISO text, an `array.array` or a NumPy array as its
+numbers, and any mapping as an object: the same in `query`, `batch`, `call`
+and the builder.
+
 Or the query builder writes the statement -- every value a parameter,
 every name checked -- the same text the JavaScript, Go and .NET builders
 make of the same chain:
@@ -176,7 +181,7 @@ db.batch([(text, params), debit])                         # a call inside a batc
 read=False)` answers as `query` does -- rows, or the affected count for a
 body that answers none -- and `AsyncClient.call` is the same awaited. The
 arguments and the claims are parameters, normalised as a document's values
-are (a `datetime` its ISO text, an `array.array` its numbers); only the
+are (a `datetime` or a `date` its ISO text, an `array.array` its numbers); only the
 name is written into the text, so it is checked: ASCII letters, digits and
 `_`, a letter first, 59 bytes at most, else a `FennecError` of status 0
 (`invalid statement name: ...`), as is arguments or claims that are not a

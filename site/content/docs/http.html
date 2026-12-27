@@ -51,7 +51,7 @@ curl -s http://127.0.0.1:8080/query \
 
 curl -s -w ' %{http_code}\n' http://127.0.0.1:8080/query \
   -d '{"query": "get nowhere"}'
-# {"error":"collection `nowhere`"} 404</pre>
+# {"error":"not found: collection `nowhere`"} 404</pre>
 </div>
 
 {{language_tabs}}
@@ -190,7 +190,7 @@ and events</a>.</p>
 all-or-nothing write. If one fails, the ones before it are undone and the
 answer says so.</p>
 
-<pre data-lang="json">{"error":"collection `tasks` has no field `nofield`","completed":0,"at":1}
+<pre data-lang="json">{"error":"not found: field `nofield` in collection `tasks`","completed":0,"at":1}
 </pre>
 
 <p>Each line brings its own <code>params</code>, and <code>$1</code> is its
@@ -293,7 +293,9 @@ after a timeout cannot write it twice: a repeat gets the first answer back.</p>
 <ul>
   <li><b>One key per write.</b> The same key with a different request is
     refused (422), and so are two <code>Idempotency-Key</code> fields on one
-    request (400).</li>
+    request (400). Keep the body you sent and send it again: a request is its
+    method, its path and its body, to the byte, so a body made anew with the
+    time of the retry in it is a different request.</li>
   <li><b>A failed write keeps no key</b>, so a retry runs it again.</li>
   <li><b>The JavaScript, Python, Go, .NET, Swift, Kotlin and Dart clients
     retry for you, by one rule:</b>

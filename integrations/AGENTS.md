@@ -20,7 +20,12 @@ are given or refuse it, never pass it over
 a `raw` beside another condition stands in parentheses; an `or` of nothing,
 an option a step does not read, an expression or a condition where a plain
 value goes, and a NaN or an infinity are refused, nothing written; bytes go
-as the list of their numbers, never base64. An SDK's public type grows in
+as the list of their numbers, never base64; Python's statements take what its
+builder's insert takes and what the program taught `json` (`_plain`). A
+token, one given or a provider's, goes without the white space around it, and
+one no request carries is refused where it is given, in words that never show
+it: every client's test searches its errors for the token. An SDK's public
+type grows in
 1.x so that what was built on 1.0 goes on, its own tests blind to a break
 ([how an SDK's types grow](../docs/design/integrations.md#how-an-sdks-types-grow)):
 in .NET a record by an `init` property, never a positional member
@@ -201,7 +206,7 @@ XCFramework holds a framework and a library both; the XCFramework keeps
 that framework for apps that embed it themselves. CI's `flutter-plugin`
 job packs the plugin as `packages.yml` publishes it (`flutter pub publish
 --to-archive`), and `tools/flutter_archive_check.py` holds the archive to
-15.4 MB packed and 28.7 MB unpacked, no Mach-O or slice twice, each under its
+15.6 MB packed and 29.0 MB unpacked, no Mach-O or slice twice, each under its
 platform's directory and built for no newer a system than its pod
 declares; the example is built from that archive for macOS, where its
 integration test opens a file through the dylib the app embeds, and for

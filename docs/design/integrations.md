@@ -313,6 +313,45 @@ these, one rule each in every language it touches.
   the parameters alone, and `{}` there, a wrapper's default, is none. The
   LangChain store's `filter` is a dict or None: one that came as `""` or `[]`
   was no filter, every document.
+- **A value goes alike by every call.** Python's `insert` took a `datetime`,
+  an `array.array`, a NumPy array and a mapping that is no dict, and `query`
+  and `batch` threw `json`'s `Object of type datetime is not JSON
+  serializable` at each; a `date` nothing took. `json` asks `_plain` for what
+  it cannot write alone, and it answers by the builder's own `_normalize`, so
+  a row is the same row by each. A `date` is its day's text, which a timestamp
+  reads as that midnight UTC and a text or a json field keeps as the day.
+  NumPy lists a `datetime64` of nanoseconds as integers, which a timestamp
+  reads as milliseconds: it is asked in milliseconds first, the builder's
+  too.
+- **What a program taught `json` it goes on writing.** `query` and `batch`
+  wrote with `json.dumps`, so a program that gave `json.JSONEncoder.default` a
+  function of its own, as the recipe for a `UUID` and a `Decimal` has it, sent
+  those; an encoder with a `default` of ours hid it, and each was refused.
+  `_plain` asks it (`_JSON.default`), and asks it first for a `datetime`,
+  whose rows in a text or a json field are found by the text it wrote them as;
+  the builder's insert never asked it. What no one writes is `json`'s own
+  error, which names the type, with the parameter's place before it and what
+  to hand over after (`$2: Object of type Decimal is not JSON serializable:
+  hand over what it has, ...`), the place looked for once it was refused. One
+  encoder is kept (`_encode`), since `json.dumps` given a `default` makes one a
+  call: a statement of five values costs 8.6% fewer instructions to write
+  than by `json.dumps`, one of 20 documents 2.3%.
+- **A token is read without the white space around it.** One read whole from a
+  file ends in a line break, and each client had its own word for it. Python's
+  `http.client`, Node's `fetch`, the JVM's `HttpURLConnection` and Dart's
+  `HttpClient` threw all of the token (`Invalid header value b'Bearer ...'`),
+  so a good one was in the traceback and the log, and Kotlin's replica threw
+  it on a thread of its own, which ends an Android app; URLSession sent the
+  request without its token, a 401 told as "none"; Go's and .NET's refused it
+  at each request in a header's words. ASCII white space around it is left off
+  now, as a server's own token has none (`fennec_abi::given::carried`), and
+  white space alone is no token. A control character inside it is refused
+  where it is given, and so is a letter outside ASCII by JavaScript, .NET,
+  Swift, Kotlin and Dart, whose HTTP clients sent another byte, dropped it or
+  threw; Python and Go write it as UTF-8, which a server reads. The words name
+  the token and never show it. Go's `New` and Swift's `connect` hand back no
+  error, so there it is every request's; a provider's such token is an ask
+  that failed, told as one.
 - **An empty idempotency key goes to the server,** which refuses it (400).
   Python and Go took it for none, so a write asked to run once was one that
   may run twice. A bool is no key either, `retried and key` where nothing was
@@ -3588,7 +3627,9 @@ What 1.0 refuses of a statement, a parameter and an option (#1019, #1021,
 #1023) grew each library by some 3.5%: 15 232 557 and 28 342 413 on
 26 December. The job that measures it needs a Mac runner and is not among the
 required ones, so the archive stood past its ceilings through three pull
-requests. They are 15.4 MB and 28.7 MB now.
+requests, and they rose to 15.4 MB and 28.7 MB. A replica beside a later
+server (#1024) grew each library by about 1% more, 15 422 204 and 28 661 805
+on 27 December: 15.6 MB and 29.0 MB now.
 
 macOS takes a dylib, the owner's choice over a framework: a framework
 without versions is iOS's layout, which code signing on macOS refuses.

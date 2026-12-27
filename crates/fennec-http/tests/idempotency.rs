@@ -146,6 +146,31 @@ fn a_write_sent_again_is_answered_as_before_and_not_made_again() {
     assert_eq!(n.count("logs"), "[{\"count\":5}]");
 }
 
+/// What makes a retry another request in practice is its body, built again
+/// with the clock read again. The refusal says so, and that a key is for its
+/// request to the byte: "a key is for one" left that to be found out.
+#[test]
+fn a_retry_with_a_new_time_is_told_that_it_is_another_request() {
+    let n = start(Duration::from_secs(3600));
+    let put = |body: &str| n.call(ROOT, Some("k"), "POST", "/query", body);
+    let first = r#"{"query":"put logs {t: $1}","params":["2026-12-25T07:00:00.000Z"]}"#;
+    assert_eq!(put(first).status, 200);
+    let words = "{\"error\":\"this Idempotency-Key came with another request: a key is for one \
+                 method, path and body, to the byte, and a retry with a new time in its body is \
+                 another request\"}";
+    let later = first.replace("07:00:00.000Z", "07:00:00.250Z");
+    // The same values, a space between two of its members.
+    let spaced = first.replace("\",\"params", "\", \"params");
+    for body in [&later, &spaced] {
+        assert_ne!(body, first);
+        let again = put(body);
+        assert_eq!((again.status, again.body.as_str()), (422, words), "{body}");
+    }
+    let again = put(first);
+    assert_eq!((again.status, again.replayed), (200, true));
+    assert_eq!(n.count("logs"), "[{\"count\":1}]");
+}
+
 #[test]
 fn a_key_is_for_one_request_one_user_and_a_write_that_landed() {
     let n = start(Duration::from_secs(3600));

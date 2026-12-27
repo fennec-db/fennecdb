@@ -239,7 +239,16 @@ which it reads as JavaScript's doubles (`as_double`). `normalize` itself
 notes nothing: the module's builder runs through it. A NaN, an infinity, a
 function and a symbol, which JSON writes `null` or leaves out, are refused
 wherever a value goes (`sent`: `normalize`, `counted`, `restValue`, the
-page's `written`). Kotlin's `Json.write`
+page's `written`), and so is a BigInt past an `i64`. Any other goes as its
+digits, by `jsonOf`, or as a `toJSON` the app gave the type writes it, whose
+rows are found by that; to the module with a space ahead, which says that
+every int in the text is written so (`#run`, fennec-wasm's `run`). A
+replica's id or key given as one is the number its rows are read back with
+(`numbered`). [A replica holds every digit of its server's
+ints](../docs/design/js-client.md#every-digit), an int64's ends among them:
+rows holding a number from 2^53 on (`longIn`) go into the module by the text
+they came in (`exactly`), a stream's, an undo's and a new tab's, never by
+what `JSON.parse` made of it, nor by that `toJSON`. Kotlin's `Json.write`
 and Swift's `ValueEncoder` write an integer as every digit too, or refuse
 one past an `i64` before anything is sent, never rounding it -- Kotlin a
 `Number` of a kind it does not name by its text (`Json.other`), never by

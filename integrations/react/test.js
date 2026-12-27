@@ -102,6 +102,20 @@ test('a query built again on every render does not subscribe again; another one 
   await view.unmount();
 });
 
+// `JSON.stringify` throws at one, and the component rendered its TypeError.
+test('a query is told apart by a BigInt among its parameters', async () => {
+  const db = standIn();
+  const over = 2n ** 53n + 1n;
+  const by = (n) => ({ context: db, toFennecQL: () => ['get tasks where owner = $1', [n]] });
+  const view = await render(h(Titles, { q: by(over) }));
+  await view.rerender(h(Titles, { q: by(over) }));
+  assert.equal(db.subs.length, 1);
+  await view.rerender(h(Titles, { q: by(over - 1n) }));
+  assert.equal(db.subs.length, 2);
+  assert.equal(db.subs[0].stopped, true);
+  await view.unmount();
+});
+
 test('unmounting lets go, and an answer still on its way goes nowhere', async () => {
   const db = standIn();
   const view = await render(h(Titles, { q: query('get tasks', db) }));

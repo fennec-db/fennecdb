@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -693,6 +694,68 @@ func TestAnIdempotencyKeyIsReplayed(t *testing.T) {
 	}
 	if rows := must(db.Query(ctx, "get "+name+" count")).of(t); rows[0]["count"] != 3.0 {
 		t.Fatalf("a replayed batch made %v", rows)
+	}
+}
+
+// The server keeps 64 KB of an answer with its key, and past them a note in
+// its place: it was a Query's one row, an Exec of nothing affected and a
+// Batch of no results, nothing saying so.
+func TestAWriteSentAgainWhoseAnswerWasNotKeptSaysThatItLanded(t *testing.T) {
+	ctx := context.Background()
+	db := root()
+	name := fresh("kept")
+	must(db.Exec(ctx, "create collection "+name+" (n int, body text)")).of(t)
+	note := regexp.MustCompile(`^the first answer was \d{6} bytes, more than is kept$`)
+	docs := make([]any, 200)
+	for i := range docs {
+		docs[i] = map[string]any{"n": i, "body": strings.Repeat("x", 500)}
+	}
+	load := db.IdempotencyKey(name + "-load")
+	stmts := []fennecdb.Statement{fennecdb.Stmt("put " + name + " {n: -1}"), fennecdb.Stmt("put "+name+" $1 returning *", docs)}
+	first := must(load.Batch(ctx, stmts...)).of(t)
+	if first.OK != 2 || len(first.Results) != 2 || len(first.Results[1].Rows) != 200 || first.Note != "" {
+		t.Fatalf("the first batch: OK %d, %d results, note %q", first.OK, len(first.Results), first.Note)
+	}
+	// A bulk load that never reads its answer goes on, told all the same.
+	again := must(load.Batch(ctx, stmts...)).of(t)
+	if again.OK != 2 || len(again.Results) != 0 || !again.Replayed || again.Seq != first.Seq || !note.MatchString(again.Note) {
+		t.Fatalf("again: %+v", again)
+	}
+	raw := must(load.BatchRaw(ctx, stmts...)).of(t)
+	if want := `{"idempotent":"` + again.Note + `"}`; string(raw.JSON) != want {
+		t.Fatalf("raw: %s, not %s", raw.JSON, want)
+	}
+	if rows := must(db.Query(ctx, "get "+name+" count")).of(t); rows[0]["count"] != 201.0 {
+		t.Fatalf("a load sent three times made %v", rows)
+	}
+	// Asked for rows, a statement has none to give: an error whose words and
+	// status say that the write landed.
+	const words = "the write landed the first time, and its rows are not kept: "
+	text := "set " + name + " {n: 7} where true returning *"
+	for what, write := range map[string]func(c *fennecdb.Client) (int, error){
+		"Exec":        func(c *fennecdb.Client) (int, error) { r, err := c.Exec(ctx, text); return len(r.Rows), err },
+		"Query":       func(c *fennecdb.Client) (int, error) { r, err := c.Query(ctx, text); return len(r), err },
+		"QueryAnswer": func(c *fennecdb.Client) (int, error) { r, err := c.QueryAnswer(ctx, text); return len(r.Rows), err },
+		"the builder": func(c *fennecdb.Client) (int, error) {
+			r, err := c.From(name).Where("n", ">=", -1).Update(ctx, fennecdb.D("n", 7), fennecdb.Returning("*"))
+			return len(r.Rows), err
+		},
+	} {
+		c := db.IdempotencyKey(name + "-" + what)
+		if n, err := write(c); n != 201 || err != nil {
+			t.Fatalf("%s: %d rows, %v", what, n, err)
+		}
+		n, err := write(c)
+		if e := statusOf(t, err); n != 0 || e.Status != 200 || e.At != -1 || !strings.HasPrefix(e.Message, words) || !note.MatchString(e.Message[len(words):]) {
+			t.Errorf("%s again: %d rows, %+v", what, n, e)
+		}
+	}
+	// One whose answer was kept is answered as it was.
+	small := db.IdempotencyKey(name + "-small")
+	for range 2 {
+		if r := must(small.Exec(ctx, "set "+name+" {n: 1} where id = 1 returning n")).of(t); len(r.Rows) != 1 || r.Rows[0]["n"] != 1.0 {
+			t.Fatalf("a small answer: %+v", r)
+		}
 	}
 }
 
