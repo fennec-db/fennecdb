@@ -907,6 +907,11 @@ messages   read,insert  where room in (get members select room where user = $jwt
   <li><b>Refusals</b> tell a scoped token only what it may read: a
     <code>@unique</code> clash (409) names the field, not the document
     holding the value nor the value, since that row is another user's.</li>
+  <li id="near-ties"><b>A tie of <code>near</code></b> goes by whose vector was
+    written first, by anyone: a token that may write rows can learn from the
+    order of its own, at exactly one distance, that a row it may not read holds
+    the very vector it guessed. <code>match</code> and an <code>order</code> put
+    a tie by the <code>id</code>, and tell nothing.</li>
   <li><b>Tenants.</b> On a <code>--dir</code> node a token reaches
     <code>/t/&lt;t&gt;/</code> only when its <code>tenant</code> claim names
     <code>&lt;t&gt;</code> (a text, or a list holding it), and is refused

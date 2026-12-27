@@ -725,6 +725,24 @@ hide. A test needing a scoped statement's plan explains the statement as
 `tests/access.rs`). The studio's plan tab and Grafana's Explain show the
 refusal's message.
 
+### What a tie of `near` tells
+
+Rows of one vector are one node of the graph, numbered when the first of them
+was written, by whomever, and a search leaves nodes at one distance in the order
+of their numbers (`vector::nearest`, `search_layer`). So a token held to its own
+rows that writes `[-1, 0]` and then `[1, 0]` and asks `near emb [0, 1]` is
+answered the second first where a row it may not read held `[1, 0]` before
+either: it learns one vector it guessed whole, which for an embedding is a text
+guessed whole. A drawn search for what a withheld value tells found it (#1029,
+two files alike but for that vector); `match`, `rerank`, `near` over
+`@inverted` and an order by a distance put a tie by `id` and tell nothing. Left
+for after 1.0: a tie by the lowest id among the rows the search may answer,
+before its `limit`. A walk's heaps do not know those, a node's rows being asked
+of `accept` past the walk, so it is no line's change; the order of a tie is
+therefore no promise of 1.0's
+([compatibility](../../site/content/docs/compatibility.html)), and
+[the page](../../site/content/docs/http-access.html#near-ties) says what it tells.
+
 ### ES256, and the algorithms still refused
 
 An `EC` key on P-256 verifies ES256 (`crypto::P256Key`,
