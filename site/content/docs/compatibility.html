@@ -184,9 +184,11 @@ as a break:</p>
     request and an import too. A letter after a <code>\</code> lost it,
     <code>'C:\Users'</code>, and so did a pattern's <code>%</code>:
     <code>like '50\%'</code> took <code>500 euros</code>.
-    <code>\u00e9</code> is JSON's now, and <code>\b</code> and
-    <code>\f</code> in double quotes; in single quotes the two are refused,
-    <code>'C:\backup'</code> as <code>'C:\Users'</code> is
+    <code>"\u00e9"</code> is JSON's now, and so are <code>\b</code> and
+    <code>\f</code>. In single quotes no escape is read but
+    <code>\\</code>, a backslash: <code>\'</code> was a quote there, so a
+    value ending in a backslash, quoted by SQL's rule, <code>'\'</code>, ran
+    on into the next one's text, and <code>'C:\new'</code> held a line's end
     (<a href="fennecql.html#escapes">Statements</a>). <code>1M</code> was a
     minute in <code>@ttl</code>, <code>bucket</code> and <code>every</code>.
     A text, a parameter, a number with no <code>by</code> or an expression
@@ -200,7 +202,18 @@ as a break:</p>
     <code>@text</code>'s <code>prefix</code> under its
     <code>prefix_min</code>, a <code>b</code> past 1, a third decimal of
     <code>k1</code> or <code>b</code> and a collection with an empty name
-    were taken. Each is refused now, saying what to write; a named statement
+    were taken. So was what SQL reads another way (<a
+    href="sql.html#refused">From SQL</a>). A double-quoted word is a column
+    there and text here: <code>update users set name = "first" ||
+    "last"</code> wrote those two words into every row, and <code>del users
+    where lower("email") &lt;&gt; 'x'</code> took them all. <code>flags #
+    4</code> began a comment, <code>select distinct *</code> dropped no row,
+    <code>select from t</code> answered every column, <code>0x1F</code> was a
+    0 named <code>x1F</code>, <code>a isnull</code> a column of that name, a
+    <code>using</code> after a <code>LEFT JOIN</code> paired another table's
+    column, a join's key written <code>is not distinct from</code> paired no
+    nulls, and <code>group by city</code> beside <code>upper(city) as
+    city</code> grouped by the item. Each is refused now, saying what to write; a named statement
     defined so before reads as it did until it is defined again, and an index
     made with such a <code>prefix</code> or <code>b</code> stays, as no
     prefix and a <code>b</code> of 1. Three are

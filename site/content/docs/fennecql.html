@@ -310,20 +310,24 @@ collections | describe &lt;name&gt; | compact [&lt;name&gt;]
     shell</a>.</li>
   <li id="escapes"><b>A text is in single or double quotes</b>, a single
     one inside single quotes doubled as SQL doubles it, <code>'it''s'</code>.
-    A <code>\</code> escapes as in JSON — <code>\"</code>, <code>\\</code>,
-    <code>\/</code>, <code>\n</code>, <code>\t</code>, <code>\r</code>,
-    <code>\u00e9</code>, and in double quotes, as JSON writes a text,
-    <code>\b</code> and <code>\f</code> — and <code>\0</code> and
+    In double quotes, as JSON writes a text, a <code>\</code> escapes as in
+    JSON — <code>\"</code>, <code>\\</code>, <code>\/</code>,
+    <code>\n</code>, <code>\t</code>, <code>\r</code>, <code>\b</code>,
+    <code>\f</code>, <code>\u00e9</code> — and <code>\0</code> and
     <code>\'</code> are read too. Any other mark after one is the mark;
-    any other letter or digit is refused, where <code>'C:\Users'</code> would
-    lose its <code>\</code> and <code>'C:\backup'</code> hold a backspace,
-    and so are <code>\%</code> and
-    <code>\_</code>: a pattern of <code>like</code> has no escape but the one
-    it names (<a href="sql.html#like">LIKE</a>). A backslash is written
-    <code>\\</code>, or the text handed as a parameter.
+    any other letter or digit is refused, where <code>"C:\Users"</code> would
+    lose its <code>\</code>. In single quotes, where SQL has no escape,
+    <code>\\</code> alone is one, a backslash, and any other is refused
+    (<a href="sql.html#single-quotes">why</a>): <code>'C:\backup'</code> would
+    hold a backspace, and <code>'\'</code> not end. In either <code>\%</code>
+    and <code>\_</code> are refused: a pattern of <code>like</code> has no
+    escape but the one it names (<a href="sql.html#like">LIKE</a>). A text
+    handed as a parameter needs none of it.
     <code>#</code> and <code>--</code> begin a comment, to the line's end,
-    but PostgreSQL's <code>#&gt;</code>, and its <code>#-</code> before a
-    path, <code>#- '{k}'</code>, which are refused.</li>
+    but PostgreSQL's <code>#&gt;</code>, its <code>#-</code> before a
+    path, <code>#- '{k}'</code>, and its XOR between two values, <code>flags #
+    4 = 0</code>, which are refused; a comment that reads so goes on a line
+    of its own.</li>
   <li><b>Each thing is written once</b>: a clause, an option of one
     (<code>ef</code>, <code>fuzzy</code>), a word of a field
     (<code>collate</code>), an index's parameter (<code>m</code>) and a

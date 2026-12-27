@@ -643,8 +643,12 @@ posts  write  where author = $jwt."https://example.com/user_id"
     user write their own grant; have the provider put the claim a rule
     reads at the top of the token, where it was told to sign it. A
     <code>#</code> outside quotes starts a comment, but PostgreSQL's
-    <code>#&gt;</code> and <code>#&gt;&gt;</code>, which a filter refuses: a
-    json field's member is <code>meta.owner</code>.</li>
+    <code>#&gt;</code> and <code>#&gt;&gt;</code>, which a filter refuses — a
+    json field's member is <code>meta.owner</code> — and its XOR in a filter,
+    <code>where flags # 4 = 0</code>. A field in double quotes is text, as <a
+    href="sql.html#quotes">everywhere</a>: <code>where "owner" =
+    $jwt.sub</code> stops the server at startup, naming the field to write
+    bare.</li>
   <li><b>Rules that read another collection.</b> A rule's filter takes
     <code>in (get …)</code>, its claims bound inside as anywhere else:
 <pre data-lang="text"># a customer follows the courier carrying their order

@@ -183,7 +183,14 @@ FennecQL text asks for.</p>
     <code>LEFT JOIN … IS NULL</code> over a larger joined table is refused,
     never cut. Its other conditions read one table's columns. A comma between tables is a join
     whose key is in the <code>WHERE</code>, and <code>USING (k)</code> pairs
-    <code>k</code> of each.</li>
+    <code>k</code> of each. After another join, SQL pairs the column the
+    joins before it merged, the first table's. That is the column of the table
+    just before it where each of them is an inner join by <code>USING</code>
+    of the same one; after a <code>LEFT JOIN</code>, or a join <code>ON</code>
+    another key, it is not, and is refused: name the tables in the order their
+    keys lead. A key pairs no null with a null, so one written <code>IS
+    NOT DISTINCT FROM</code> is refused too: write <code>=</code>, and ask for
+    the rows whose key is null apart.</li>
   <li><b>The names.</b> A column is named by its table's name or alias,
     <code>o.total</code>; a name with no table is the first table's — the
     parser reads no schema, and SQL would have refused one two tables
@@ -252,7 +259,7 @@ FennecQL text asks for.</p>
 <tr data-refused><td><code>SELECT * FROM t ORDER BY $1</code></td><td><code>get t order a</code></td><td>a parameter is one value, the same in every row, and orders nothing: a page's sort is a field written in</td></tr>
 <tr data-refused><td><code>SELECT id, emb &lt;-&gt; $1 AS d FROM docs ORDER BY emb &lt;-&gt; $1 LIMIT 5</code></td><td><code>get docs select id near emb $1 limit 5</code></td><td>each row's <code>_score</code> holds what the distance is turned into: the L2 distance, the cosine similarity, the inner product (<a href="#pgvector">below</a>)</td></tr>
 <tr data-refused><td><code>SELECT * FROM docs WHERE to_tsvector(body) @@ to_tsquery('rust')</code></td><td><code>get docs match body "rust"</code></td><td>full text is <a href="/docs/fennecql-search#the-text-clause"><code>match</code></a> over an <code>@text</code> field; MySQL's <code>MATCH … AGAINST</code> too</td></tr>
-<tr data-refused><td><code>SELECT * FROM users WHERE email ~ '@example\.org$'</code></td><td><code>get users where email like '%@example.org'</code></td><td><code>~</code> is <i>contains</i>, not a regular expression (<a href="#tilde">below</a>)</td></tr>
+<tr data-refused><td><code>SELECT * FROM users WHERE email ~ '@example.org$'</code></td><td><code>get users where email like '%@example.org'</code></td><td><code>~</code> is <i>contains</i>, not a regular expression (<a href="#tilde">below</a>)</td></tr>
 <tr data-refused><td><code>SELECT * FROM t ORDER BY x NULLS LAST</code></td><td><code>get t order x is null, x</code></td><td>a null comes first ascending</td></tr>
 <tr data-refused><td><code>INSERT INTO t VALUES (1, 'x')</code></td><td><code>insert into t (a, b) values (1, 'x')</code></td><td>the fields are named (<a href="#insert">below</a>)</td></tr>
 <tr data-refused><td><code>INSERT INTO t (a) VALUES (1), (2, 3)</code></td><td><code>insert into t (a) values (1), (2)</code></td><td>a row of as many values as fields</td></tr>
@@ -261,6 +268,18 @@ FennecQL text asks for.</p>
 <tr data-refused><td><code>INSERT INTO t (k, n) VALUES ('a', 1) ON CONFLICT DO UPDATE SET n = 1 WHERE t.n &lt; 3</code></td><td><code>insert t {k: "a", n: 1} if absent else set {n: case when n &lt; 3 then 1 else n end}</code></td><td>the upsert sets the row it finds, with no <code>WHERE</code></td></tr>
 <tr data-refused><td><code>CREATE FUNCTION transfer(a int) RETURNS void LANGUAGE sql AS '…'</code></td><td><code>create statement transfer($a int) claims (sub text) as set accounts {balance: balance - $a} where owner = $jwt.sub</code></td><td>SQL's routine runs as its caller unless told, a named statement with its own text's authority; <code>SELECT transfer(…)</code> and <code>SELECT * FROM transfer(…)</code> are refused naming <code>call</code> (<a href="/docs/fennecql#named-statements">named statements</a>)</td></tr>
 <tr data-refused><td><code>SELECT * FROM t WHERE "name" = 'Ada'</code></td><td><code>get t where name = 'Ada'</code></td><td><code>"name"</code> is text here (<a href="#quotes">below</a>)</td></tr>
+<tr data-refused><td><code>DELETE FROM t WHERE lower("email") = $1</code></td><td><code>del t where lower(email) = $1</code></td><td>a side that reads no field is the same for every row</td></tr>
+<tr data-refused><td><code>UPDATE t SET name = "first" || ' ' || "last"</code></td><td><code>set t {name: first + ' ' + last}</code></td><td>an operand, a call's argument, a <code>CASE</code>'s value and what <code>SET</code> gives a field are columns in SQL's order; <code>'first'</code> is the text</td></tr>
+<tr data-refused><td><code>UPDATE t SET path = 'C:\temp', note = 'it\'s'</code></td><td><code>set t {path: 'C:\\temp', note: 'it''s'}</code></td><td>single quotes hold no escape but <code>\\</code>, one backslash where SQL reads two (<a href="#quotes">below</a>)</td></tr>
+<tr data-refused><td><code>SELECT * FROM t WHERE flags # 4 = 0</code></td><td><code>get t where not archived</code></td><td><code>#</code> begins a comment and there are no bit operators: a flag is a <code>bool</code> of its own</td></tr>
+<tr data-refused><td><code>SELECT upper(city) AS city, count(*) AS n FROM users GROUP BY city</code></td><td><code>get users select upper(city) as city, count(*) as n group city</code></td><td>SQL groups by the field, and the list's <code>city</code> stands first here: <code>GROUP BY 1</code> for the item, or another name for it to group by the field (<a href="#distinct">below</a>)</td></tr>
+<tr data-refused><td><code>SELECT o.city, sum(o.total) AS total FROM orders o GROUP BY o.city HAVING o.total &gt; 100</code></td><td><code>get orders select city, sum(total) as total group city having total &gt; 100</code></td><td>a name its table qualifies is the field, and the list calls something else so; <code>HAVING total &gt; 100</code> is the sum</td></tr>
+<tr data-refused><td><code>SELECT DISTINCT * FROM users</code></td><td><code>get users select name, city group name, city</code></td><td>every row has an <code>id</code>, so none is another's double: name the fields</td></tr>
+<tr data-refused><td><code>SELECT FROM users</code></td><td><code>get users</code></td><td>a list with nothing in it; inside an <code>EXISTS</code>, which reads none, it stays</td></tr>
+<tr data-refused><td><code>SELECT id, issued + 30d, 0x1F FROM t</code></td><td><code>get t select id, issued + 30 * 86400000 as due, 31 as n</code></td><td>a number ends before a letter: a span of time is in <a href="#text">milliseconds</a></td></tr>
+<tr data-refused><td><code>SELECT id, note ISNULL FROM t</code></td><td><code>get t select id, note is null as missing</code></td><td>a test, never the item's name; <code>AS isnull</code> is one</td></tr>
+<tr data-refused><td><code>SELECT s.n, v.n AS seen FROM sales s JOIN shops p ON p.id = s.shop_id JOIN visits v USING (day)</code></td><td><code>select s.n, v.n as seen from shops p join sales s on s.shop_id = p.id join visits v on v.day = s.day</code></td><td>after another join <code>USING</code> pairs the first table's column, and a join hangs off the table just before it (<a href="#joins">above</a>)</td></tr>
+<tr data-refused><td><code>SELECT a.n, b.m FROM a JOIN b ON b.k IS NOT DISTINCT FROM a.k</code></td><td><code>select a.n, b.m from a join b on b.k = a.k</code></td><td>a key pairs no null with a null</td></tr>
 </tbody>
 </table>
 </div>
@@ -339,24 +358,55 @@ href="/docs/fennecql-schema#compared">refused</a>, under <code>=</code>,
 fields of an <code>INSERT</code>, a field <code>SET</code> assigns,
 <code>RETURNING</code>, an index's fields, a facet — <code>"name"</code> is
 the name, as in SQL. Where a value can stand it is text, as it always was:
-<code>where title = "Rust"</code>. Where SQL would read a column and text
-would make the answer the same for every row, it is refused rather than
-answer all the rows or none:</p>
+<code>where title = "Rust"</code>. Where SQL would read a column, and the
+text would be one value for every row, it is refused naming both — the
+column with no quotes, the text in single ones — rather than answer all the
+rows or none.</p>
+
+<p>In either order, and so in REST's <code>where=</code>, an agent's filter
+and a <code>--policy</code> rule:</p>
 
 <ul>
-  <li>alone on the left of a test against values: <code>"name" = 'Ada'</code>,
-    <code>"age" &gt; $1</code>, <code>"x" IS NULL</code>, <code>"x" IN (1,
-    2)</code>, <code>"x" LIKE 'a%'</code>, <code>"x" BETWEEN 1 AND 2</code>;</li>
-  <li>on the right of a test against a literal: <code>'Ada' = "name"</code>;</li>
+  <li>a side of a test that reads neither a field nor a parameter:
+    <code>lower("email") = $1</code>, <code>city = "a" || "b"</code>;</li>
+  <li>alone, in brackets or none, beside such a side: <code>"name" =
+    'Ada'</code>, <code>"age" &gt; $1</code>, <code>"email" =
+    lower($1)</code>, <code>"x" IS NULL</code>, <code>"x" IN (1, 2)</code>,
+    <code>"x" LIKE 'a%'</code>, <code>"x" = (SELECT max(x) FROM u)</code>,
+    <code>'Ada' = "name"</code>;</li>
   <li>an item of a select list, a key of <code>ORDER BY</code> or
-    <code>GROUP BY</code>, an aggregate's argument: <code>SELECT
-    "name"</code>, <code>max("at")</code>.</li>
+    <code>GROUP BY</code> and an aggregate's argument that read neither:
+    <code>SELECT "name"</code>, <code>max(lower("at"))</code>; and a call that
+    is a whole condition, <code>coalesce("isActive", false)</code>.</li>
 </ul>
 
-<p>A parameter tested against double-quoted text stays a test: a
-policy's <code>$jwt.role = "admin"</code>. Text on the right of a field
-stays text: <code>UPDATE t SET a = "b"</code> sets <code>a</code> to the
-text <code>b</code>, where SQL would copy the column <code>b</code>.</p>
+<p>In SQL's order — <code>SELECT … FROM</code>, <code>UPDATE … SET</code>,
+<code>DELETE FROM</code>, <code>INSERT … ON CONFLICT</code> — a text in
+double quotes is taken where it stands alone on the right of a field's test,
+<code>title = "Rust"</code>, <code>IN ("a", "b")</code>, <code>LIKE
+"R%"</code>, and where nothing else could stand: a row of <code>VALUES</code>, a
+<code>{…}</code> document, <code>highlight</code>'s marks, a zone, a
+<code>require</code>'s reason. As an operand, a call's argument, a
+<code>CASE</code>'s value, in brackets of its own, on the left of a test,
+beside a parameter, or as what <code>SET</code> gives a field it is refused,
+a field beside it or none: <code>UPDATE users SET nickname = "firstName"</code> would write the text
+<code>firstName</code> into every row, where SQL copies the column. In
+FennecQL's own order a text joined to a field stays one, <code>get t select
+first + " " + last as full</code>, and so does a policy's <code>$jwt.role =
+"admin"</code>.</p>
+
+<p id="single-quotes"><b>A backslash in single quotes is written
+<code>\\</code></b>, and is refused anywhere else in them. SQL's single
+quotes have no escape: <code>'\'</code> is a text of one backslash, and a
+program that writes its values into a statement by SQL's rule, each
+<code>'</code> doubled, relies on it. Read as an escape, that
+<code>\'</code> would end no text, and the next value would be read as the
+statement. So <code>\'</code>, <code>\n</code>, <code>\t</code>,
+<code>\"</code> and every other are refused there: a quote is
+<code>''</code>, a line's end <code>"a\nb"</code> in <a
+href="/docs/fennecql#escapes">double quotes</a>, which read JSON's escapes, or
+the character itself. <code>'\\'</code> is one backslash here and two in SQL.
+A value sent as a parameter needs none of this.</p>
 
 <h3 id="tilde"><code>~</code> is <i>contains</i></h3>
 
@@ -376,10 +426,9 @@ taken as the text it is.</p>
 <p><code>%</code> stands for any run of characters and <code>_</code> for
 one character — of however many bytes. There is no escape character
 unless <code>ESCAPE</code> names one, as in standard SQL and SQLite;
-PostgreSQL's default is <code>\</code>, and a FennecQL string reads
-<code>\</code> as an <a href="/docs/fennecql#escapes">escape of its
-own</a>, so <code>'50\%'</code>, which would take <code>500 euros</code>, is
-refused: write <code>LIKE '50!%' ESCAPE '!'</code>, or
+PostgreSQL's default is <code>\</code>, which a text here holds only <a
+href="#single-quotes">doubled</a>, so <code>'50\%'</code>, which would take
+<code>500 euros</code>, is refused: write <code>LIKE '50!%' ESCAPE '!'</code>, or
 <code>~ '50%'</code>, which finds the text as it is. A pattern that ends in
 its escape is refused.</p>
 
@@ -412,11 +461,13 @@ names the row's id; one that is taken is refused, as a key is, unless
 
 <p>FennecQL's upsert is held by any unique key — the <code>id</code>, or a
 <code>@unique</code> value, a field's or several fields' — and
-<code>ON CONFLICT</code> is read with no target, as SQLite reads it:
-<code>DO NOTHING</code> passes a row over where any of them is held, and
-<code>DO UPDATE SET</code> sets the row holding its <code>id</code>, or
+<code>ON CONFLICT</code> is read with no target:
+<code>DO NOTHING</code> passes a row over where any of them is held, as in
+SQLite and PostgreSQL, and <code>DO UPDATE SET</code>, which PostgreSQL
+refuses without one, sets the row holding its <code>id</code>, or
 else the first <code>@unique</code> value it holds, in the order the
-fields are declared. A target, <code>ON CONFLICT (email)</code>, is
+fields are declared — where two rows hold a value of the one offered, SQLite
+may set the other. A target, <code>ON CONFLICT (email)</code>, is
 taken where it names the one unique key the collection's rows are found by
 — its <code>@unique</code> field, the fields of a unique index over several,
 or <code>id</code> where there is no other — and refused, naming the keys,
@@ -438,14 +489,43 @@ refused.</p>
     A field declared <code>collate tr</code> or <code>und</code> orders by
     that collation, and its <code>=</code> and <code>LIKE</code> compare
     bytes — see <a href="/docs/fennecql-schema#collation">Collation</a>.</li>
+  <li><b><code>lower</code> and <code>upper</code> are Unicode's</b>, as
+    PostgreSQL's are under ICU: <code>upper('Straße')</code> is
+    <code>STRASSE</code>, and <code>lower('İ')</code> two characters,
+    <code>i</code> and a dot, where PostgreSQL's libc makes it one. So
+    <code>lower(city) = 'izmir'</code> finds no <code>İzmir</code>: for
+    Turkish declare the field <code>collate tr nocase</code> and compare it
+    bare, <code>city = 'izmir'</code>.</li>
+  <li><b>A text field alone as a condition</b>, <code>WHERE note</code>,
+    holds where it is not empty; PostgreSQL refuses it, and SQLite reads a
+    number from it.</li>
   <li><b>Division between integers is whole</b>, toward zero:
     <code>7 / 2</code> is <code>3</code>, as in PostgreSQL and SQLite
     (MySQL's is <code>3.5</code>); an integer and a float make a
-    float.</li>
+    float. What is divided is the row's value, not a type worked out for the
+    column: <code>coalesce(n, 0.0) / 2</code> divides an integer where
+    <code>n</code> holds one, as in SQLite, and <code>coalesce(sum(n), 0.0) /
+    count(*)</code> with it. Write <code>/ 2.0</code>, or <code>* 1.0</code>
+    before it.</li>
+  <li><b>A sum of integers is an integer</b>, where PostgreSQL's of a
+    <code>bigint</code> is <code>numeric</code>, so <code>sum(b) /
+    count(*)</code> keeps no fraction: <code>avg(b)</code> does.</li>
+  <li><b>A constant with a point is a float</b>, as in SQLite, and
+    <code>1.1</code> no float holds: <code>cents * 1.1 &lt;= 110</code> leaves
+    out the row of <code>100</code>, which PostgreSQL's <code>numeric</code>
+    keeps. Write <code>cents * 11 &lt;= 1100</code>.</li>
+  <li><b>A number added to a date is milliseconds</b>, not days:
+    <code>issued + 30</code> is thirty milliseconds on. Thirty days are
+    <code>issued + 30 * 86400000</code>, and the days between two dates
+    <code>(due - issued) / 86400000</code>.</li>
   <li><b>Every row has an <code>id</code></b>, an int the database makes
     and no field declares; <code>/_schema?as=fennecql</code> and the MCP
     <code>schema</code> tool say so in a comment. <code>rowid</code> and
-    <code>_id</code> are refused naming it.</li>
+    <code>_id</code> are refused naming it. In a subquery <code>id</code> is
+    its own table's, though the table was made without one, where SQL would
+    reach for the row around it: name that one, <code>t.id</code>. And a
+    join's <code>SELECT DISTINCT t.*</code> answers each row of
+    <code>t</code> once and drops none for another alike.</li>
   <li><b>Errors name what to write.</b> <code>contains(…)</code>,
     <code>starts_with(…)</code> and <code>ends_with(…)</code> are answered
     with <code>LIKE</code>; <code>users.email</code> — a column named with
@@ -471,6 +551,16 @@ Over <code>*</code>, whose places the parser
 reading no schema cannot count, a number is refused, saying to name the
 columns; one naming an aggregate as a group's key is refused as SQL
 refuses it.</p>
+
+<p><b><code>GROUP BY</code> a name of the list is that item</b>, whatever
+field has the name, as <a
+href="/docs/fennecql-aggregates#group-keys"><code>group</code></a> reads it: SQL
+takes the field first, and the parser reads no schema to know of one. Where
+the item reads the field of its own name, <code>upper(city) AS city …
+GROUP BY city</code>, the two part on every table, and it is refused; an item
+named as another field is, <code>lower(name) AS city … GROUP BY
+city</code>, is grouped by <code>lower(name)</code> where SQL groups by
+<code>city</code>: give the item a name no field has.</p>
 
 <p><code>EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id AND …)</code>
 takes the one equality between a column of its query's table and one of
@@ -540,7 +630,11 @@ answer said the table was made:</p>
     <code>varchar(80)</code> takes a longer text, and <code>char(n)</code>
     is not padded with spaces; a <code>uuid</code> is text as written, its
     case kept, where PostgreSQL writes it lowercase; a <code>date</code> is
-    a timestamp, which keeps a time written with it; <code>smallint</code>
+    a timestamp, which keeps a time written with it, and a
+    <code>timestamp</code> is PostgreSQL's <code>timestamptz</code>: an
+    offset, <code>12:00:00+03:00</code>, is applied, where its
+    <code>timestamp</code> passes over one, so a date written with a time and
+    an offset may fall on the next day; <code>smallint</code>
     and <code>integer</code> take any 64-bit int, past their 16 and 32 bits;
     <code>real</code> is a 64-bit float, more precise than its 32 bits.</li>
   <li><b>A <code>jsonb</code> value is written as itself</b>, <code>SET meta =
