@@ -292,6 +292,37 @@ no answer came. A write may have been stored by then. So:
 A write that has to be made goes under a key, `db.run(text, params, {
 idempotencyKey })`, and is made once however often it is sent.
 
+### Asking it over its binding
+
+A Worker that holds the binding, whose class may be another script's, asks a
+database with the client an app has, and no `front` between:
+
+```js
+import { connect } from '@fennecdb/web/client';
+
+/** The database `name`: an object reads a URL's path alone, and asks for no token. */
+export const database = (env, name) =>
+  connect('https://fennec', {
+    // A stub each time, since one that threw is broken for good.
+    fetch: (url, init) => env.TENANT.getByName(name).fetch(url, init),
+  });
+
+/** A note, made once however often it is sent with its `id`, and the latest of them. */
+export async function note(env, name, id, title) {
+  const db = database(env, name);
+  await db.run('insert notes {title: $1}', [title], { idempotencyKey: id });
+  return db.from('notes').order('id', 'desc').limit(20).rows();
+}
+```
+
+Where the object is reset under a request, the client then does what `front`
+does otherwise, and knows less. It sends again, three times in all, what may
+run twice: a read of its builder, and a write under an `Idempotency-Key`.
+Anything else it sends once, a text under `{ read: true }` as well, a word
+nothing checks. What it throws is the runtime's own error (`Network connection
+lost.`), with no `status` and no `outcome`: the request may have run. Send a
+read again, and read a write back, or give it a key before.
+
 ### A method of its own
 
 `use(fn)` hands a method of the class the database as a request holds it, and

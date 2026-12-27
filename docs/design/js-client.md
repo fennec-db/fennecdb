@@ -2251,6 +2251,16 @@ sent as conditional was made as one that is not. An object gives no `ETag` and
 no `Fennec-History`, so a poll always runs, and a client has nothing to hand
 back as another's position.
 
+*Over its binding* a Worker asks an object with no `front` between, by the
+official client whose `fetch` is a stub's, a new one each time
+(`example-object/binding.js`). What goes again is then the client's rule alone
+([below](#retries)), and it knows a read by its builder where `front` knows one by
+its text's first word: `run('get ..')` is sent once, whatever its caller says of
+it. What it throws is what the stub threw, with no status and no outcome, for
+`unknown` is `front`'s word: so the README tells whoever catches one that the
+request may have run. `object.worker.test.js` resets the object under each first
+try of the README's own example.
+
 *A memory its database outgrew.* A write is held to what opens again in the
 memory it was written in (`opens_again`), the bytes stored among it. While only
 what is held was counted, 3 000 vectors of 768 dimensions, written over by

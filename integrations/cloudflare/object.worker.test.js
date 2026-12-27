@@ -246,6 +246,24 @@ test('an object reset under a request: a write is made once or said unknown, a k
   }
 });
 
+test('over its binding the official client sends a read of its builder and a keyed write again, and nothing else', { skip, timeout: 120_000 }, async () => {
+  const ask = async (call, n, reset) => {
+    const res = await fetch(`${w.url}/over-binding`, { method: 'POST', body: JSON.stringify({ name: 'bound', call, n, reset }) });
+    return res.json();
+  };
+  assert.deepEqual(await ask('begin'), { sent: 1, answer: { message: 'collection `notes` created' } });
+  assert.deepEqual(await ask('note', 1), { sent: 2, answer: [{ id: 1, title: 'note 1' }] });
+  // The object reset once each first try had run, its answer lost: the write
+  // under a key and the builder's read go again, and one note is made.
+  assert.deepEqual(await ask('note', 2, 'answered'), { sent: 4, answer: [{ id: 2, title: 'note 2' }, { id: 1, title: 'note 1' }] });
+  // Anything else goes once, and what is thrown is the runtime's own: no
+  // status, and no word of whether the request ran, which the write did.
+  for (const call of ['text', 'write']) assert.deepEqual(await ask(call, 3, 'answered'), { sent: 1, thrown: { message: 'reset by the test' } }, call);
+  assert.deepEqual(await db('bound').rows('get notes where title = "note 3" count'), [{ count: 1 }]);
+  const [code, readme] = await Promise.all(['example-object/binding.js', 'README.md'].map((f) => readFile(new URL(f, import.meta.url), 'utf8')));
+  assert.ok(readme.includes(code.slice(code.indexOf('import '))), 'README.md does not hold example-object/binding.js');
+});
+
 test('writers through resets lose nothing they were answered for, and make nothing twice', { skip, timeout: 180_000 }, async () => {
   const c = db('storm');
   await c.run('create collection d (n int @hash)');

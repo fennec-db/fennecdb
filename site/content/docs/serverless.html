@@ -287,6 +287,40 @@ for a jurisdiction or a list of the names there are: <code>null</code> is a
 JavaScript, and its test runs it under <code>wrangler dev</code>.</p>
 </details>
 
+<details class="deep"><summary>Asking an object over its binding, with the official client</summary>
+<p>A Worker that holds the binding, whose class may be another script's, asks a
+database with the client an app has, and no <code>front</code> between:</p>
+
+<pre data-lang="ts">import { connect } from '@fennecdb/web/client';
+
+interface Env {
+  TENANT: DurableObjectNamespace;
+}
+
+/** The database `name`: an object reads a URL's path alone, and asks for no token. */
+const database = (env: Env, name: string) =&gt;
+  connect('https://fennec', {
+    // A stub each time, since one that threw is broken for good.
+    fetch: (url, init) =&gt; env.TENANT.getByName(name).fetch(url, init),
+  });
+
+/** A note, made once however often it is sent with its `id`, and the latest of them. */
+export async function note(env: Env, name: string, id: string, title: string) {
+  const db = database(env, name);
+  await db.run('insert notes {title: $1}', [title], { idempotencyKey: id });
+  return db.from('notes').order('id', 'desc').limit(20).rows();
+}</pre>
+
+<p>Where the object is reset under a request, the client then does what
+<code>front</code> does otherwise, and knows less. It sends again, three times
+in all, what may run twice: a read of its builder, and a write under an
+<code>Idempotency-Key</code>. Anything else it sends once, a text under
+<code>{ read: true }</code> as well, a word nothing checks. What it throws is the
+runtime's own error (<code>Network connection lost.</code>), with no
+<code>status</code> and no <code>outcome</code>: the request may have run. Send a
+read again, and read a write back, or give it a key before.</p>
+</details>
+
 <h2 id="worker">A database a Durable Object</h2>
 
 <p>An object with an interface of its own keeps its database with the library
