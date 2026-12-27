@@ -488,19 +488,17 @@ impl Expr {
     /// after one of `beside`, a row's beside another: `new.` for an upsert's
     /// document, `new.` and `old.` for a write's pair; none where a row
     /// stands alone, whose `new.status` is a path into a json field of that
-    /// name. `None` where its rows say it themselves, each field with an
-    /// order of its own alone on its side of a comparison, as nearly every
-    /// filter's is: it is then evaluated as it is, and nothing is copied. A
-    /// collection no field of which has an order of its own is asked that
-    /// alone, and the expression not read.
+    /// name. `None` where its rows say it themselves, as each does of a
+    /// field on its own side of a comparison, nearly every filter's: it is
+    /// then evaluated as it is, and nothing is copied. A collection no field
+    /// of which has an order of its own is asked that alone, and the
+    /// expression not read.
     pub fn ordered(&self, schema: &Schema, beside: &[&str]) -> Option<Expr> {
         if !schema.orders_texts() {
             return None;
         }
         let of = |e: &Expr| named_order(schema, beside, e);
-        let mut asks = false;
-        self.asks_orders(&of, &mut asks);
-        asks.then(|| {
+        self.may_say(&of, false).then(|| {
             let mut e = self.clone();
             e.bind_orders(&of);
             e
@@ -538,51 +536,23 @@ impl Expr {
         self.say_order(e.bind_orders(&|e| named_order(schema, &[], e)));
     }
 
-    /// Whether its own texts have an order of a field's, and in `asks`
-    /// whether something in it compares by one no row says: a side worked
-    /// out of a field, a `greatest`, an item of an `in` list whose left has
-    /// none.
-    fn asks_orders(&self, of: &dyn Fn(&Expr) -> TextOrder, asks: &mut bool) -> bool {
+    /// Whether there may be an order to say in it: a field that has one is
+    /// among the values a call picks from (`coalesce(status, '')`), or an
+    /// item of a list. Any other stands on its own side of a comparison, or
+    /// a text is made of it, and neither is said anything.
+    fn may_say(&self, of: &dyn Fn(&Expr) -> TextOrder, among: bool) -> bool {
         match self {
-            Expr::Field(_) => !of(self).is_bytes(),
-            Expr::By(_, by) => !by.is_bytes(),
+            Expr::Field(_) => among && !of(self).is_bytes(),
             Expr::Call(name, args) => {
                 let n = args.len();
-                let like = matches!(name.as_str(), "like" | "ilike");
-                let mut own = false;
-                for (i, a) in args.iter().enumerate() {
-                    let has = a.asks_orders(of, asks);
-                    *asks |= like && has && !a.says_order();
-                    own |= has && answers(name, i, n);
-                }
-                *asks |= own && matches!(name.as_str(), "greatest" | "least");
-                own
+                let mut args = args.iter().enumerate();
+                args.any(|(i, a)| a.may_say(of, answers(name, i, n)))
             }
-            Expr::In(a, items) => {
-                let own = a.asks_orders(of, asks);
-                *asks |= own && !a.says_order();
-                // The left's own decides for the list, or each item's.
-                let told = own || matches!(**a, Expr::By(..));
-                for i in items {
-                    let has = i.asks_orders(of, asks);
-                    *asks |= has && !told;
-                }
-                false
-            }
+            Expr::In(a, items) => a.may_say(of, false) || items.iter().any(|i| i.may_say(of, true)),
             _ => {
-                let compares = matches!(
-                    self,
-                    Expr::Cmp(..)
-                        | Expr::Like(..)
-                        | Expr::Has(..)
-                        | Expr::InParam(..)
-                        | Expr::InSelect(..)
-                );
-                self.each_child(&mut |c| {
-                    let has = c.asks_orders(of, asks);
-                    *asks |= compares && has && !c.says_order();
-                });
-                false
+                let mut may = false;
+                self.each_child(&mut |c| may |= c.may_say(of, false));
+                may
             }
         }
     }
@@ -2343,7 +2313,8 @@ fn in_same(fold: Option<crate::case::CaseFold>, v: &Value, l: &Value) -> bool {
 /// How the texts of `e`, a side of a comparison, compare: a field's as its
 /// row says, which reads it by its name, and any other's by what was said of
 /// it as it was bound ([`Expr::By`]).
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn order_of(row: &dyn RowAccess, e: &Expr) -> TextOrder {
     match e {
         Expr::Field(name) => row.text_order(name),

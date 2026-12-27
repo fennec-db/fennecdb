@@ -815,8 +815,7 @@ pub(super) struct Folding<'q> {
     /// shown as the first row to hold it wrote it.
     key_folds: Vec<Option<CaseFold>>,
     folded: bool,
-    /// How each column's texts compare, for `order`: none, where no key and
-    /// no aggregate of the list has a text order of its own.
+    /// How each column's texts compare, for `order`.
     texts: Vec<TextOrder>,
     items: Vec<Item>,
     /// Each item's slot, `count(*)`'s one holding a value that is no null:
@@ -881,6 +880,23 @@ fn of_a_distinct(given: usize, len: usize) -> usize {
     given.min(len.saturating_sub(MADE_FREE))
 }
 
+/// How the texts of an expression's slots compare ([`Expr::bind_orders`]):
+/// `texts` holds each's but those of the query's `given` parameters, which
+/// stand after the first `at` and have no order.
+fn of_slots(texts: &[TextOrder], at: usize, given: usize) -> impl Fn(&Expr) -> TextOrder + '_ {
+    move |x| {
+        let Expr::Param(i) = x else {
+            return TextOrder::BYTES;
+        };
+        let slot = match *i < at {
+            true => Some(*i),
+            false => i.checked_sub(given).filter(|i| *i >= at),
+        };
+        let text = slot.and_then(|i| texts.get(i));
+        text.copied().unwrap_or_default()
+    }
+}
+
 impl<'q> Folding<'q> {
     /// `list` folded over rows of `c`, grouped by `group`, its groups held
     /// to `having`.
@@ -908,7 +924,8 @@ impl<'q> Folding<'q> {
         for k in &keys {
             terms.push(rd.bind(k)?);
         }
-        // How the texts of each key and then of each aggregate compare.
+        // How the texts of each compare: the keys', then the aggregates' and
+        // the columns', as `having` names them ([`of_slots`]).
         let mut texts: Vec<TextOrder> = terms.iter().map(|&t| rd.text_order(t)).collect();
         let key_folds: Vec<Option<CaseFold>> = texts.iter().map(|t| t.fold).collect();
         let folded = key_folds.iter().any(Option::is_some);
@@ -941,23 +958,19 @@ impl<'q> Folding<'q> {
         // Said in a column's expression and in `having`, whose keys and
         // aggregates are parameters, where one has an order of its own.
         let ordered = texts.iter().any(|t| !t.is_bytes());
-        let mut columns_by = Vec::new();
         let mut outs = Vec::with_capacity(list.len());
         // The aggregates are numbered as `collect` met them, column by
         // column, so a copy's are told apart by their turn.
         let mut turn = 0;
         for col in list {
             let e = &col.expr;
+            let mut by = TextOrder::BYTES;
             outs.push(if let Some(j) = key_of(known, e) {
-                if ordered {
-                    columns_by.push(texts[j]);
-                }
+                by = texts[j];
                 Out::Key(j)
             } else if e.aggregate_name().is_some() {
                 turn += 1;
-                if ordered {
-                    columns_by.push(texts[nk + turn - 1]);
-                }
+                by = texts[nk + turn - 1];
                 Out::Fold(turn - 1)
             } else {
                 let given = params.len();
@@ -978,15 +991,12 @@ impl<'q> Folding<'q> {
                     Ok(true)
                 })?;
                 if ordered {
-                    let by = e.bind_orders(&|x| match x {
-                        Expr::Param(i) => texts.get(*i).copied().unwrap_or_default(),
-                        _ => TextOrder::BYTES,
-                    });
+                    by = e.bind_orders(&of_slots(&texts, nk + ni, given));
                     e.say_order(by);
-                    columns_by.push(by);
                 }
                 Out::Expr(e)
             });
+            texts.push(by);
         }
         // `having` as a column is worked out, over the keys, the folds and
         // the parameters -- and the list's columns after them, by name.
@@ -1017,14 +1027,7 @@ impl<'q> Folding<'q> {
                     Ok(true)
                 })?;
                 if ordered {
-                    let of = |i: usize| match i.checked_sub(nk + ni + given) {
-                        Some(c) => columns_by.get(c),
-                        None => texts.get(i),
-                    };
-                    h.bind_orders(&|x| match x {
-                        Expr::Param(i) => of(*i).copied().unwrap_or_default(),
-                        _ => TextOrder::BYTES,
-                    });
+                    h.bind_orders(&of_slots(&texts, nk + ni, given));
                 }
                 Some(h)
             }
@@ -1043,7 +1046,7 @@ impl<'q> Folding<'q> {
             terms,
             key_folds,
             folded,
-            texts: columns_by,
+            texts: texts.split_off(nk + ni),
             items,
             args,
             outs,
