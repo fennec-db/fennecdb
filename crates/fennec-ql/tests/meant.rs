@@ -607,41 +607,68 @@ fn a_hash_arrow_is_no_comment() {
 
 /// PostgreSQL's `#` between two values is its XOR, and began a comment here:
 /// `where flags # 4 = 0` was `where flags`, and an update by it every row's.
+/// Refused is an operand of numbers and `$n` alone, after a value of the row,
+/// that an expression or a statement goes on after.
 #[test]
-fn a_hash_between_two_values_is_no_comment() {
+fn a_hash_before_a_number_an_expression_goes_on_after_is_no_comment() {
     for text in [
         "del docs where flags # 4 = 0",
         "update t set flags = flags # 4 where id = 1",
         "update t set flags = flags # 4, name = 'x' where id = 1",
-        "update t set flags = flags # 4\nwhere id = 1",
-        "update t set flags = flags # $1\r\nwhere id = 1",
-        "update t set flags = flags # 4",
-        "update t set flags = flags # 4; get t",
-        "select id, flags # 4\nfrom t",
+        "select id, flags # 4, a from t",
         "get t where flags#4=0",
         "get t where flags\t#\t$1 <> 0",
-        "get t where t.flags # t.mask != 0",
-        "get t where şifre # ğ = 0",
+        "get t where şifre # 4 == 0",
+        "get t where t.flags # 4 >= 0",
         "get t where (flags # 4) = 0",
+        "update t set flags = ((flags # 4))\nwhere id = 1",
         "get t where (flags + 1) # 4 > 0",
-        "get t where j has 'x' # 4 < 0",
-        "get t where flags # mask and id = 1",
-        "get t where flags # mask OR id = 1",
-        "del t where flags # mask order id limit 1",
+        "get t where abs(flags) # 4 != 0",
+        "get t where flags # 4 and id = 1",
+        "get t where flags # 4 OR id > 1",
+        "del t where flags # 4 order id limit 1",
         "del t where flags # 4 LIMIT 1",
-        "del t where flags # mask Returning *",
-        "get t where flags # 4 + 1 = 0",
-        "get t where flags # 4 - 1 = 0",
-        "get t where flags # mask - $1 = 0",
-        "get t where flags # 4 * 2 = 0",
-        "get t where flags # 4 / 2 = 0",
-        "get t where flags # 4 % 2 = 0",
+        "del t where flags # 4 Returning *",
+        "select a from t where flags # 4 offset 5",
+        "select id from t order by flags # 4 desc limit 10",
+        "select id from t order by flags # 4 asc, a limit 10",
+        "select id from t group by flags # 4 having count(*) > 1",
+        "delete from t where a and flags # 4 group by b",
+        "delete from t where flags # (1 << 2) = 0",
+        "update t set flags = flags # (1 << 2) where id = 1",
+        "update t set flags = flags # (4) where id = 1",
+        "get t where flags # ((4)) = 0",
+        "get t where flags # -1 = 0",
+        "get t where flags # - 1 = 0",
+        "get t where flags # ~4 = 0",
+        "get t where flags # +4 = 0",
+        "get t where flags # '4' = 0",
+        "get t where flags # 1.5 = 0",
         "get t where flags # 4 & 1 = 0",
-        "get t where flags # 4 | 1 = 0",
-        "get t where flags # 4 # 1 = 0",
-        "get t where flags # 4::int = 0",
-        "get t where flags # abs(mask) = 0",
-        "get t where flags # masks[1] = 0",
+        "get t where flags # 4 | $2 = 0",
+        "get t where flags # 4 >> 1 = 0",
+        "get t where flags # 4 in (1, 2)",
+        "get t where flags # 4 not in (1, 2)",
+        "get t where flags # 4 is null",
+        "get t where flags # 4 is not null",
+        "get t where flags # 4 is distinct from 3",
+        "get t where flags # 4 between 1 and 2",
+        "get t where flags # 4 like 'x y'",
+        "get t where flags # 4 not like 'x'",
+        "get t where flags # 4 = a",
+        "get t where flags # 4 = -a and b = 1",
+        "get t where flags # 4 = power(2, 3)",
+        "get t where flags # 4 = (select max(a) from u)",
+        "get t where flags # 4 <> \"x\"",
+        "get t where flags # 4 =\n 0",
+        // After a number or a parameter, before a word no comment says there.
+        "update t set flags = $1 # 4 where id = 1",
+        "update t set flags = 8 # (4) where id = 1",
+        "update t set flags = ($1 # 4) where id = 1",
+        "del t where flags = $1 # 4 and id = 2",
+        "del t where flags = $1 # 4 or id = 2",
+        "del t where flags = $1 # 4 limit 1",
+        "get t where flags = $1 # 4 order by id",
     ] {
         let (at, words) = refused(text);
         assert_eq!(Some(at), text.chars().position(|c| c == '#'), "{text}");
@@ -653,38 +680,165 @@ fn a_hash_between_two_values_is_no_comment() {
         );
     }
     assert_eq!(rows_after("del docs where a # 4 = 0"), 3);
-    // Words after a value, and a value after none, are the comment they
-    // look like.
-    for note in [
-        "# the first",
-        "# 4 of them",
-        "# 50% of them",
-        "# 1.5 MB",
-        "# and it is the last",
-        "# and b = 1",
-        "# order by b",
-        "# yes, all of them",
-        "# yes",
-        "# important!",
-        "# note: b = 1",
-        "# page (the first)",
-        "# read/write",
-        "# b - the other",
-        "# b -> c",
-        "# (b = 1)",
-        "# > 1",
-        "# -1",
-        "# 'x' = b",
+    assert_eq!(rows_after("delete from docs where a # (1 << 2) = 0"), 3);
+}
+
+/// What a comment holds past its `#`, as people write them after a line's
+/// value: a word first, whatever it says, or a number with nothing an
+/// expression says after it.
+const NOTES: [&str; 62] = [
+    "# the first",
+    "# and it is the last",
+    "# and b = 1",
+    "# order by b",
+    "# yes, all of them",
+    "# important!",
+    "# note: b = 1",
+    "# TODO(ada): page this",
+    "# TODO(ada): staff too",
+    "# customers and staff",
+    "# EUR and more",
+    "# owner = the user",
+    "# draft | sent | paid",
+    "# price * qty",
+    "# created_at + 30 days",
+    "# lower(name)",
+    "# now() when made",
+    "# page (the first)",
+    "# read/write",
+    "# b - the other",
+    "# b -> c",
+    "# user::id",
+    "# orders[0]",
+    "# newest, then oldest",
+    "# in (1, 2)",
+    "# b is null",
+    "# or a = 1",
+    "# \"a\" = b",
+    "# `a` = b",
+    "# 'x' = b",
+    "# (b = 1)",
+    // Two columns, told on the page on SQL.
+    "# mask = 0",
+    "# t.mask != 0",
+    "# mask",
+    // A number, and no expression.
+    "# 1234",
+    "# $1",
+    "# -1",
+    "# (4)",
+    "# 4 of them",
+    "# 4th = last",
+    "# 50kg = 1",
+    "# 50% of them",
+    "# 5 % off",
+    "# 1.5 MB",
+    "# 24/7",
+    "# 1-5",
+    "# 1 - 5",
+    "# 1..5",
+    "# 1 to 5",
+    "# 1) first",
+    "# 1: first",
+    "# 1. first",
+    "# 1; first",
+    "# 2026-12-27: was 50",
+    "# 4 + 1 = 5",
+    "# 1 => paid",
+    "# 100 = the minimum",
+    "# 1 is paid",
+    "# 4 in all",
+    "# 4 and more",
+    "# 4 or 5",
+    "# 1 and 2 = both of them",
+];
+
+/// An ordinary comment is one after a value too, and what follows a constant
+/// is about it, `status = 1 # 1 = paid`: refused where an XOR could stand, a
+/// policy and a schema file that opened did not.
+#[test]
+fn an_ordinary_comment_stays_one() {
+    let others = [
         "#",
+        "##",
         "## 4 = 0",
-    ] {
+        "# > 1",
+        "# >= 0",
+        "# #123",
+        "# ----- the rest",
+        "# 1 =! 2",
+    ];
+    for note in NOTES.iter().chain(&others) {
         for text in [
-            format!("get docs where a = 1 {note}\n limit 2"),
-            format!("get docs where a = 1 {note}\r\n limit 2"),
-            format!("get docs where {note}\n a = 1 limit 2"),
+            // After a value of the row, a constant's end and a word's.
+            format!("get docs where paid {note}\n and a = 1 limit 2"),
+            format!("get docs where paid {note}\r\n and a = 1 limit 2"),
+            format!("get docs where paid and a = 1 {note}\n limit 2"),
+            format!("get docs where {note}\n paid and a = 1 limit 2"),
+            format!("get docs where paid and {note}\n a = 1 limit 2"),
+            format!("get docs where paid and a = 1 limit 2 {note}"),
         ] {
-            alike(&text, "get docs where a = 1 limit 2");
+            alike(&text, "get docs where paid and a = 1 limit 2");
         }
+    }
+    // Beside a constant or a list of them, what it means.
+    for note in [
+        "# 1 = paid",
+        "# 1 = paid, 2 = shipped",
+        "# 1, 2 and 3",
+        "# 1, 2, 3",
+        "# 4 = 0",
+    ] {
+        for (text, same) in [
+            ("get t where s = 1 ?\n limit 2", "get t where s = 1 limit 2"),
+            (
+                "get t where s = 'x' ?\n limit 2",
+                "get t where s = 'x' limit 2",
+            ),
+            (
+                "get t where s = true ?\n limit 2",
+                "get t where s = true limit 2",
+            ),
+            (
+                "get t where s = $1 ?\n limit 2",
+                "get t where s = $1 limit 2",
+            ),
+            (
+                "get t where s in (1, 2) ?\n limit 2",
+                "get t where s in (1, 2) limit 2",
+            ),
+            (
+                "get t where s in [1, 2] ?\n limit 2",
+                "get t where s in [1, 2] limit 2",
+            ),
+            (
+                "get t where s in (\n1,\n2) ?\n limit 2",
+                "get t where s in (1, 2) limit 2",
+            ),
+            (
+                "insert into t (s) values (1) ?\n, (2)",
+                "insert into t (s) values (1), (2)",
+            ),
+            (
+                "get t order a desc ?\n limit 2",
+                "get t order a desc limit 2",
+            ),
+            ("get t limit 100 ?", "get t limit 100"),
+            ("get t limit $1 offset 100 ?", "get t limit $1 offset 100"),
+        ] {
+            alike(&text.replace('?', note), same);
+        }
+    }
+    for note in [
+        "# 100, as the page shows",
+        "# 100 order lines",
+        "# 1 and b = 2",
+    ] {
+        alike(&format!("get t limit 100 {note}"), "get t limit 100");
+        alike(
+            &format!("get t limit $1 {note}\n offset 10 {note}"),
+            "get t limit $1 offset 10",
+        );
     }
     for text in [
         "get docs where a = 1\n# 4 = 0\n limit 2",
@@ -703,6 +857,56 @@ fn a_hash_between_two_values_is_no_comment() {
         "get docs where b = 'a # 4 = 0'",
         "get docs where b = \"a # 4 = 0\"",
     );
+}
+
+/// A schema's lines say what each field holds, `status int # 0 = new, 1 =
+/// paid`: no comment there is an XOR, in a file `fennec types` reads, a
+/// description's FennecQL and a statement alike.
+#[test]
+fn a_comment_in_a_schema_stays_one() {
+    let numbers = [
+        "# 0 = new, 1 = paid, 2 = shipped",
+        "# 1, 2 or 3",
+        "# 4 = 0",
+        "# 1 = yes",
+        "# (4) = 0",
+    ];
+    for note in NOTES.iter().chain(&numbers) {
+        for (file, same) in [
+            (
+                "create collection orders (\n  s int ?\n, t text @hash ?\n) ?\n",
+                "create collection orders (s int, t text @hash)",
+            ),
+            (
+                "create collection a (n int);\ncreate collection b (\n  v vector<3> ?\n);",
+                "create collection a (n int); create collection b (v vector<3>)",
+            ),
+        ] {
+            let file = file.replace('?', note);
+            let read = fennec_ql::schema_text(&file).unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert_eq!(read, fennec_ql::schema_text(same).unwrap(), "{file}");
+        }
+        for (text, same) in [
+            (
+                "CREATE TABLE t (\n  id serial primary key,\n  s int ?\n)",
+                "create table t (id serial primary key, s int)",
+            ),
+            (
+                "alter collection t add field s int ?\n",
+                "alter collection t add field s int",
+            ),
+            ("create index on t (s) ? \n", "create index on t (s)"),
+            (
+                "CREATE UNIQUE INDEX t_s ON t (s) ?",
+                "create unique index t_s on t (s)",
+            ),
+        ] {
+            alike(&text.replace('?', note), same);
+        }
+    }
+    // Past its `;`, a statement of its own.
+    let text = "create collection a (s int # 4 = 0\n); del a where s # 4 = 0";
+    assert_eq!(Some(refused(text).0), text.rfind('#'));
 }
 
 /// A column's type is the words before its rules, and only a type's: read

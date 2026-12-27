@@ -135,7 +135,7 @@ const REASON_TICK: &str = "a `require`'s reason holds no backtick: `require 1 el
 
 /// The words a clause of a `get` or a join begins with, which no alias SQL
 /// writes without `as` is.
-const TAKEN: [&str; 27] = [
+pub(crate) const TAKEN: [&str; 27] = [
     "select",
     "facet",
     "group",
@@ -1511,7 +1511,7 @@ fn is_command(w: &str) -> bool {
 /// a word is looked for in, where each list's `iter().any(..)` was a copy
 /// of its own.
 #[inline(never)]
-fn among(w: &str, words: &[&str]) -> bool {
+pub(crate) fn among(w: &str, words: &[&str]) -> bool {
     words.iter().any(|k| w.eq_ignore_ascii_case(k))
 }
 
