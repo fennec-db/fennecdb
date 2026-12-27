@@ -621,11 +621,12 @@ get users select name order name asc limit 20   -- in Turkish order, case aside
   <li><b>Beside another field</b>, the first of the two that is
     <code>nocase</code> decides, so it folds a plain one it is compared
     with; in a bound statement's body, <code>new.email</code> beside a field
-    of the rows a statement reads is compared as that field is. The list an
-    inner <code>get</code> answers is compared as what stands on its left:
-    <code>email in (get bans select email)</code> folds by the row's
-    <code>email</code>, and <code>$1 in (get bans select email)</code> goes by
-    the bytes.</li>
+    of the rows a statement reads is compared as that field is.</li>
+  <li><b>Beside the list an inner <code>get</code> answers</b>, a constant or
+    a parameter is compared as the list's field is:
+    <code>$1 in (get bans select email)</code> folds where
+    <code>bans.email</code> is <code>nocase</code>. A field there goes by its
+    own, a plain one by the bytes, as its index finds it.</li>
   <li><b>It is kept as written.</b> A row reads back as it was put. A group
     or a facet value is one fold, shown as the first row holding it — in id
     order — wrote it.</li>

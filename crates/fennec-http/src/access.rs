@@ -3367,13 +3367,17 @@ fn hold(pos: &[Bound], neg: &[Bound], e: &mut Expr, pass: bool) {
 /// filter `e` is, which a refusal names.
 fn answer(db: &Database, e: &mut Expr, rule: &Bound) -> Result<()> {
     e.each_subquery_mut(&mut |x| {
-        let Expr::InSelect(lhs, sel) = std::mem::replace(x, Expr::Lit(Value::Null)) else {
+        let Expr::InSelect(mut lhs, sel) = std::mem::replace(x, Expr::Lit(Value::Null)) else {
             unreachable!("each_subquery_mut hands an `in (get ...)`")
         };
         let mut sel = *sel;
         if let Some(f) = &mut sel.filter {
             answer(db, f, rule)?;
         }
+        // A claim's text beside the list compares as the list's field does,
+        // as in a statement: `not ($jwt.email in (get bans select email))`
+        // let in who was banned in other letters.
+        lhs.beside_list(&sel, &db.collection(&sel.collection)?.schema);
         *x = Expr::In(lhs, listed(db, sel, rule)?);
         Ok(())
     })

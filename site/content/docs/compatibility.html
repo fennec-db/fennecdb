@@ -218,7 +218,8 @@ as a break:</p>
     and its <code>filter</code>, <code>having</code> and the body of a
     statement bound to its writes, so <code>count(*) filter (where status =
     'paid')</code> counted fewer rows than the same <code>where</code> found;
-    and <code>coalesce(status, '') = 'paid'</code> went by the bytes
+    and <code>coalesce(status, '') = 'paid'</code> and <code>$1 in (get bans
+    select email)</code>, or a rule's claim there, went by the bytes
     everywhere. A named statement answers so too, whenever it was defined. To
     compare the text as it was written, <code>status || '' = 'Paid'</code>
     (<a href="fennecql-schema.html#nocase">Case-insensitive text</a>).</li>

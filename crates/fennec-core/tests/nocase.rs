@@ -1112,6 +1112,58 @@ fn a_levels_and_a_called_statements_lists_fold() {
     }
 }
 
+/// A constant beside the list an inner `get` answers compares as the list's
+/// field does, whatever the inner `get` makes of it without changing it; a
+/// field there by its own order alone.
+#[test]
+fn a_constant_beside_a_subquerys_list_folds_as_its_field_does() {
+    let mut db = Database::new();
+    for sql in [
+        "create collection o (status text nocase, word text)",
+        "insert into o (id, status, word) values (1, 'Paid', 'Paid'), (2, 'open', 'OPEN')",
+    ] {
+        exec(&mut db, sql, &[]).unwrap();
+    }
+    let ids = |sql: &str| ids(&answer(&db, sql, &[Value::Text("pAID".into())]));
+    for list in [
+        "select status from o",
+        "select distinct status from o",
+        "select status as s from o",
+        "select max(status) from o",
+        "select max(coalesce(status, 'a')) as m from o",
+        "select status from o group by status",
+        "select status from o order by id limit 1",
+        "select coalesce(status, '') as s from o",
+        "select first(status by id) as s from o",
+    ] {
+        for (test, want) in [
+            (format!("'PAID' in ({list})"), &[1, 2][..]),
+            (format!("$1 in ({list})"), &[1, 2]),
+            (format!("not $1 in ({list})"), &[]),
+            (format!("$1 not in ({list})"), &[]),
+            (format!("coalesce($1, '') in ({list})"), &[1, 2]),
+        ] {
+            let sql = format!("select id from o where {test} order by id");
+            assert_eq!(ids(&sql), want, "{sql}");
+        }
+    }
+    for (test, want) in [
+        ("$1 = (select max(status) from o)", &[1, 2][..]),
+        ("status in (select word from o)", &[1, 2]),
+        // A list that is a text of its own, or a plain field's.
+        ("$1 in (select lower(status) as s from o)", &[]),
+        ("'paid' in (select lower(status) as s from o)", &[1, 2]),
+        ("$1 in (select word from o)", &[]),
+        // A plain field on the left goes by its bytes, as its index does.
+        ("word in (select status from o)", &[1]),
+    ] {
+        let sql = format!("select id from o where {test} order by id");
+        assert_eq!(ids(&sql), want, "{sql}");
+    }
+    let gone = "delete from o where 'OPEN' not in (select status from o where id = 1)";
+    assert_eq!(exec(&mut db, gone, &[]).unwrap(), Response::Affected(2));
+}
+
 /// A side worked out of a `nocase` field without changing it folds as the
 /// field does, `||` and `lower` make plain texts, and an `in` list whose left
 /// is a constant is an `=` with each of its items.

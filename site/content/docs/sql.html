@@ -389,11 +389,7 @@ compared — a <code>WHERE</code>, a select list, an aggregate's
 <code>LIKE</code> too, as PostgreSQL's <code>citext</code> does, and so does
 <code>COALESCE(email, '')</code>. <code>lower(email)</code> and
 <code>email || ''</code> are plain texts, as there: <code>WHERE email || ''
-= 'Ada@example.com'</code> compares the text as it was written. What a
-subquery lists is compared as what stands on the left of its
-<code>IN</code>: <code>email IN (SELECT email FROM bans)</code> folds, and
-<code>$1 IN (SELECT email FROM bans)</code> goes by the bytes, where
-<code>citext</code> folds it too.
+= 'Ada@example.com'</code> compares the text as it was written.
 <code>ILIKE</code> compares the case folds — Unicode's full fold, the one
 <a href="/docs/fennecql-schema#nocase"><code>nocase</code></a> uses — so
 <code>'Straße' ILIKE 'STRASSE'</code>, and <code>_</code> stands for one

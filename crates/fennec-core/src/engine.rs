@@ -12837,7 +12837,7 @@ impl Database {
     /// find the rows whose field is null. Past [`MAX_SUBQUERY_VALUES`] it
     /// is refused, never cut short.
     fn answer_subquery(&self, e: &mut Expr, params: &[Value], depth: usize) -> Result<()> {
-        let Expr::InSelect(lhs, inner) = std::mem::replace(e, Expr::Lit(Value::Null)) else {
+        let Expr::InSelect(mut lhs, inner) = std::mem::replace(e, Expr::Lit(Value::Null)) else {
             unreachable!("each_subquery_mut hands an `in (get ...)`")
         };
         if depth >= MAX_SUBQUERY_DEPTH {
@@ -12899,6 +12899,7 @@ impl Database {
                 inner.collection
             )
         });
+        lhs.beside_list(&inner, &self.collection(&inner.collection)?.schema);
         *e = Expr::In(lhs, items);
         Ok(())
     }

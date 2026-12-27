@@ -579,6 +579,41 @@ fn a_rule_over_what_a_nocase_field_comes_to_compares_its_fold() {
     );
 }
 
+/// A claim beside the list a rule reads out of a `nocase` field compares as
+/// that field does: a deny list let in who it names in other letters.
+#[test]
+fn a_claim_beside_a_list_of_a_nocase_field_compares_its_fold() {
+    let n = start_with(
+        "bans   read\n\
+         staff  read\n\
+         posts  read  where not ($jwt.sub in (get bans select email))\n\
+         notes  read  where $jwt.sub in (get staff select email where level > 1)\n",
+        &[
+            "create collection bans (email text nocase)",
+            "create collection staff (email text nocase, level int)",
+            "create collection posts (n int)",
+            "create collection notes (n int)",
+            r#"put bans {email: "Eve@x.com"}"#,
+            r#"put staff [{email: "Ann@x.com", level: 2}, {email: "Bo@x.com", level: 1}]"#,
+            "put posts {n: 1}",
+            "put notes {n: 1}",
+        ],
+    );
+    for (sub, posts, notes) in [
+        ("eve@x.com", 0, 0),
+        ("ann@X.com", 1, 1),
+        ("bo@x.com", 1, 0),
+        ("cy@x.com", 1, 0),
+    ] {
+        let t = n.token(&format!(r#"{{"sub":"{sub}"}}"#));
+        for (of, want) in [("posts", posts), ("notes", notes)] {
+            let (status, body) = n.query(&t, &format!("get {of} select n"));
+            let found = body.matches("\"n\":").count();
+            assert_eq!((status, found), (200, want), "{sub} {of}: {body}");
+        }
+    }
+}
+
 /// An inner `get` reads its collection as any `get` does: held to the
 /// token's rules, so the list it makes holds only rows the token may read,
 /// and a token learns nothing of the others through what the outer query

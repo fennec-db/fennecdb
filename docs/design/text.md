@@ -151,9 +151,13 @@ name). A field a row reads by its name is left as it is, and so is a
 parameter beside one: `where owner = new.owner` in a body goes by the row's
 `owner`, plain or `nocase`, as beside any parameter, and through its index.
 
-The list an inner `get` answers holds values and not the field they are of, so
-it is compared as what stands on its left, a constant's by the bytes, as a
-policy's lists are ([access.md](access.md)); the page says so.
+The list an inner `get` answers holds values and not the field they are of. A
+constant or a parameter beside it is told that field's order as the list is
+made (`Expr::beside_list`), a rule's claim alike: `$1 in (get bans select
+email)` is an `=` with each `email`, as `$1 in (email, alt)` is with each
+item, and `not ($jwt.email in (get bans select email))` let in who was banned
+in other letters. A field there compares by its own order alone, a plain one
+by its bytes, which is what its index finds it by.
 
 A collection no field of which is `nocase` or collated is asked that once a
 query and nothing more: `Reader::ordered` and `Schema::orders_texts` stand

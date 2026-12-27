@@ -490,14 +490,7 @@ impl Expr {
         if !schema.orders_texts() {
             return None;
         }
-        let of = |e: &Expr| match e {
-            Expr::Field(name) => {
-                let of = beside.iter().find_map(|row| name.strip_prefix(row));
-                let field = schema.field(of.unwrap_or(name));
-                field.map_or(TextOrder::BYTES, |f| f.text_order())
-            }
-            _ => TextOrder::BYTES,
-        };
+        let of = |e: &Expr| named_order(schema, beside, e);
         let mut asks = false;
         self.asks_orders(&of, &mut asks);
         asks.then(|| {
@@ -505,6 +498,37 @@ impl Expr {
             e.bind_orders(&of);
             e
         })
+    }
+
+    /// Told, as it stands on the left of the list `sel` answers over rows of
+    /// `schema`, how that list's texts compare: `$1 in (get bans select
+    /// email)` is an `=` with each `email`, as `$1 in (email, alt)` is with
+    /// each item, and the list holds their values and no field to ask. One
+    /// that reads a field is left as it is, compared by that field's own
+    /// order alone -- the bytes of a plain one, as its index finds it.
+    pub fn beside_list(&mut self, sel: &Select, schema: &Schema) {
+        if !schema.orders_texts() {
+            return;
+        }
+        let mut reads = Vec::new();
+        self.referenced_fields(&mut reads);
+        if !reads.is_empty() {
+            return;
+        }
+        // The one column: a field's own name, or what the list works out,
+        // an aggregate that answers a row's value compared as it is.
+        let column = sel.aggregate.first().or(sel.computed.first());
+        let mut e = match (column.map(|c| &c.expr), &sel.project) {
+            (Some(Expr::Call(name, args)), _) if picks_a_value(name) && !args.is_empty() => {
+                args[0].clone()
+            }
+            (Some(e), _) => e.clone(),
+            (None, project) => match projection_columns(schema, project).into_iter().next() {
+                Some(name) => Expr::Field(name),
+                None => return,
+            },
+        };
+        self.say_order(e.bind_orders(&|e| named_order(schema, &[], e)));
     }
 
     /// Whether its own texts have an order of a field's, and in `asks`
@@ -2269,6 +2293,17 @@ pub(crate) fn read_time(w: &mut Value) {
     }
 }
 
+/// How the texts of `e` compare where it is a field of `schema` read by its
+/// name, after one of `beside` ([`Expr::ordered`]).
+fn named_order(schema: &Schema, beside: &[&str], e: &Expr) -> TextOrder {
+    let Expr::Field(name) = e else {
+        return TextOrder::BYTES;
+    };
+    let of = beside.iter().find_map(|row| name.strip_prefix(row));
+    let field = schema.field(of.unwrap_or(name));
+    field.map_or(TextOrder::BYTES, |f| f.text_order())
+}
+
 /// Whether the `i`th of the `n` arguments of a call of `name` is one of the
 /// values it answers as they are, whose texts' order its answer then has
 /// ([`Expr::bind_orders`]): each of `coalesce`'s, `greatest`'s and
@@ -2944,14 +2979,18 @@ fn sorts_max_param(order: &[Sort]) -> usize {
 pub fn carried_field(e: &Expr) -> Option<&str> {
     match e {
         Expr::Field(f) => Some(f),
-        Expr::Call(name, args) if matches!(name.as_str(), "min" | "max" | "first" | "last") => {
-            match args.first() {
-                Some(Expr::Field(f)) => Some(f),
-                _ => None,
-            }
-        }
+        Expr::Call(name, args) if picks_a_value(name) => match args.first() {
+            Some(Expr::Field(f)) => Some(f),
+            _ => None,
+        },
         _ => None,
     }
+}
+
+/// Whether the aggregate `name` answers its first argument as one of its
+/// rows held it.
+fn picks_a_value(name: &str) -> bool {
+    matches!(name, "min" | "max" | "first" | "last")
 }
 
 /// `bucket(at, 15m)`'s interval: a whole number of milliseconds from the
