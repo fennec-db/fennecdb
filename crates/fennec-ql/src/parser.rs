@@ -401,6 +401,11 @@ const QUOTED: &str = "double quotes make text here, the same in every row";
 /// What follows those words, after the text as single quotes hold it.
 const AS_TEXT: &str = " for the text";
 
+/// What a word right after a number's last digit is refused with, where the
+/// two were meant as one ([`Parser::runs_on`]).
+const UNIT: &str = "a number ends before a letter: write it whole, and a span of time in \
+                    milliseconds, 30 days as `30 * 86400000`";
+
 /// What pgvector's distance outside an `order by` is refused with:
 /// `near`, and what a row's `_score` is of the distance. One text, so that
 /// `cmp_expr`'s frame holds no `format!` -- with one, 511 parentheses took
@@ -474,10 +479,13 @@ pub struct Parser<'s> {
     /// ([`Parser::settled`]), since a way out of each of some twenty places was
     /// 1.5 KB of the browser module.
     apart: usize,
-    /// The two fields of each `a is not distinct from b` the statement has
-    /// read: the tree holds the `=` they are to a row here, a null and a null
-    /// among them, which no join's key pairs.
+    /// The two fields of each `a is not distinct from b` the query being read
+    /// has written: the tree holds the `=` they are to a row here, a null and a
+    /// null among them, which no join's key pairs. A query's own: one inside
+    /// another begins with none, and hands the other's back.
     null_safe: Vec<(String, String)>,
+    /// The last character [`Self::byte`] walked to, and its byte.
+    walked: std::cell::Cell<(usize, usize)>,
     /// Inside a named statement's definition, its `check` and its body:
     /// the names its `$from` and `$jwt.sub` are numbered by. None
     /// anywhere else, where a name after `$` is refused.
@@ -867,7 +875,8 @@ fn statements(
         p.settled()?;
         #[cfg(feature = "statements")]
         if let Some(Statement::CreateStatement(d)) = out.last_mut() {
-            d.text = definition_text(src, p.toks[first].pos, p.toks[p.i].pos);
+            let (from, to) = (p.byte(p.toks[first].pos), p.byte(p.toks[p.i].pos));
+            d.text = definition_text(src.get(from..to).unwrap_or_default());
         }
     }
     if out.is_empty() {
@@ -876,15 +885,13 @@ fn statements(
     Ok((out, p.noting))
 }
 
-/// A definition's own text: the characters from its first token to the
-/// token after it, less the white space and `;` before that token. Out of
-/// line, and only for a definition: a text holding none slices nothing.
+/// A definition's own text of `text`, from its first token to the token
+/// after it: less the white space and `;` before that token. Out of line, and
+/// only for a definition: a text holding none slices nothing.
 #[cfg(feature = "statements")]
 #[cold]
 #[inline(never)]
-fn definition_text(src: &str, from: usize, to: usize) -> String {
-    let byte = |chars: usize| src.char_indices().nth(chars).map_or(src.len(), |(b, _)| b);
-    let text = src.get(byte(from)..byte(to)).unwrap_or_default();
+fn definition_text(text: &str) -> String {
     text.trim_end_matches(|c: char| c == ';' || c.is_whitespace())
         .to_string()
 }
@@ -1809,6 +1816,7 @@ impl<'s> Parser<'s> {
             column: 0,
             apart: 0,
             null_safe: Vec::new(),
+            walked: Default::default(),
             def: None,
             noting,
         }
@@ -1865,13 +1873,18 @@ impl<'s> Parser<'s> {
 
     /// What [`Self::err`] answers with, once: generic over its message and
     /// what it answers, `err` was ten copies of the formatting. A text noted
-    /// before what is refused here ([`Self::side`]) is what is said.
+    /// before what is refused here ([`Self::side`]) is what is said, and at a
+    /// word a number runs on to, `now() - 7d`, the unit it was meant for.
     #[inline(never)]
     fn error(&self, msg: &str) -> Error {
         let apart = self.apart.checked_sub(1);
         let quoted = apart.map(|at| self.quoted(at));
         let at = self.toks[apart.unwrap_or(self.i)].pos;
-        let msg = quoted.as_deref().unwrap_or(msg);
+        let msg = match &quoted {
+            Some(quoted) => quoted,
+            None if self.runs_on(self.i) => UNIT,
+            None => msg,
+        };
         Error::Query(format!("position {at}: {msg}"))
     }
 
@@ -2130,9 +2143,6 @@ impl<'s> Parser<'s> {
     fn statement(&mut self) -> Result<Statement> {
         // What was noted of the statement before is its own.
         self.column = 0;
-        if !self.null_safe.is_empty() {
-            self.null_safe = Vec::new();
-        }
         let kw = match self.peek() {
             Tok::Ident(s) => s.to_ascii_lowercase(),
             other => return self.err(format!("expected a command, found {}", other.describe())),
@@ -3140,7 +3150,12 @@ impl<'s> Parser<'s> {
             "m" => 60_000,
             "h" => 3_600_000,
             "d" => 86_400_000,
-            other => return self.err(format!("unknown unit `{other}` in @ttl: ms, s, m, h or d")),
+            other => {
+                // At the number: at its unit, the words are any number's that
+                // runs on to a word ([`Self::error`]).
+                self.i = self.i.saturating_sub(1);
+                return self.err(format!("unknown unit `{other}` in @ttl: ms, s, m, h or d"));
+            }
         };
         self.skip();
         self.expect(Tok::RParen)?;
@@ -4052,6 +4067,7 @@ impl<'s> Parser<'s> {
         // SQL's list, before its `from`, is the statement's `select`.
         let mut seen = 0;
         self.column = 0;
+        let null_safe = std::mem::take(&mut self.null_safe);
         if self.peek_kw("from") {
             self.unlisted()?;
         } else {
@@ -4088,6 +4104,7 @@ impl<'s> Parser<'s> {
         let outer = std::mem::replace(&mut self.outer, around);
         let sel = self.get_clauses(collection, list, from, distinct, sql, seen);
         self.outer = outer;
+        self.null_safe = null_safe;
         sel
     }
 
@@ -4419,7 +4436,7 @@ impl<'s> Parser<'s> {
             // tree of 1 005 levels the parser took.
             let joins = from.tables.len() > 1;
             let room = MAX_EXPR_DEPTH.saturating_sub(self.depth);
-            sel = match crate::join::relate(sel, from, distinct, room, &self.null_safe) {
+            sel = match crate::join::relate(sel, from, distinct, room, &mut self.null_safe) {
                 Ok(s) => s,
                 Err(e) => return self.err(e),
             };
@@ -4617,38 +4634,57 @@ impl<'s> Parser<'s> {
         if crate::stored() {
             return Ok(());
         }
-        // The token's place, and past it the one before.
-        #[allow(clippy::arithmetic_side_effects)]
-        let why = match (&self.toks[at].tok, &self.toks[at - 1].tok) {
-            (Tok::Ident(w), _) if among(w, &["isnull", "notnull"]) => {
+        let why = match &self.toks[at].tok {
+            Tok::Ident(w) if among(w, &["isnull", "notnull"]) => {
                 "a test is `a is null` or `a is not null`, and a column of this name `a as isnull`"
             }
-            (_, Tok::Int(_) | Tok::Float(_) | Tok::Param(_) | Tok::Least) if self.runs_on(at) => {
-                "a number ends before a letter: write it whole, and a span of time in \
-                 milliseconds, 30 days as `30 * 86400000`"
-            }
+            // Its own words ([`Self::error`]).
+            _ if self.runs_on(at) => "",
             _ => return Ok(()),
         };
         self.i = at;
         self.err(why)
     }
 
-    /// Whether the token `at` begins right after a number's last digit, or a
-    /// parameter's: the byte before its character, found by a walk of the
-    /// text's, `Chars::nth` being 457 bytes of the browser module.
+    /// Whether the token `at` is a word that begins right after a number's last
+    /// digit, or a parameter's.
     fn runs_on(&self, at: usize) -> bool {
-        let (mut chars, mut last) = (self.toks[at].pos, b' ');
-        for &b in self.src.as_bytes() {
-            // Each but a continuation byte begins one.
-            if b & 0xC0 != 0x80 {
-                let Some(before) = chars.checked_sub(1) else {
-                    break;
-                };
-                chars = before;
-            }
-            last = b;
+        let before = at.checked_sub(1).and_then(|k| self.toks.get(k));
+        let number = |t: &Token| {
+            matches!(
+                t.tok,
+                Tok::Int(_) | Tok::Float(_) | Tok::Param(_) | Tok::Least
+            )
+        };
+        if !matches!(self.toks[at].tok, Tok::Ident(_)) || !before.is_some_and(number) {
+            return false;
         }
-        matches!(last, b'0'..=b'9' | b'_')
+        let last = self.byte(self.toks[at].pos).checked_sub(1);
+        let last = last.and_then(|k| self.src.as_bytes().get(k));
+        matches!(last, Some(b'0'..=b'9' | b'_'))
+    }
+
+    /// The byte the character `to` of the text begins at, found by a walk from
+    /// the last one asked for: a token's place is its character's, and each of a
+    /// list's items asks, each of a text's definitions twice. From the text's
+    /// start, 512 KB of `1 a, 1 b` was 15 s. `Chars::nth` was 457 bytes of the
+    /// browser module.
+    fn byte(&self, to: usize) -> usize {
+        let b = self.src.as_bytes();
+        let (mut chars, mut byte) = self.walked.get();
+        while chars != to {
+            crate::walked(1);
+            // A character on or back, each byte but a continuation one's
+            // beginning one: both stay in the text, where `to` is.
+            let step = if chars < to { 1 } else { usize::MAX };
+            chars = chars.wrapping_add(step);
+            byte = byte.wrapping_add(step);
+            while b.get(byte).is_some_and(|b| b & 0xC0 == 0x80) {
+                byte = byte.wrapping_add(step);
+            }
+        }
+        self.walked.set((chars, byte));
+        byte
     }
 
     /// Whether what is here stands where a select list writes an item's name
@@ -5363,7 +5399,12 @@ impl<'s> Parser<'s> {
                 None => {
                     // At the text's end, an `as` on the next line names it.
                     self.cut |= self.at_eof();
-                    self.i = self.toks.iter().position(|t| t.pos >= at).unwrap_or(self.i);
+                    // `at + 7d as due` ends its list at the `d`, which the
+                    // refusal is of.
+                    if !self.runs_on(self.i) {
+                        let first = self.toks.iter().position(|t| t.pos >= at);
+                        self.i = first.unwrap_or(self.i);
+                    }
                     return self.err(
                         "an item that is not a field or an aggregate of one answers under a \
                          name: `<expr> as <name>`",
@@ -7616,6 +7657,7 @@ impl<'s> Parser<'s> {
             alias: self.table_alias()?,
         };
         let outer = std::mem::replace(&mut self.outer, Around::Tables(vec![inner]));
+        let around = std::mem::take(&mut self.null_safe);
         let column = std::mem::take(&mut self.column);
         // Below `MAX_SUBQUERY_DEPTH`, `deeper`'s test.
         #[allow(clippy::arithmetic_side_effects)]
@@ -7634,6 +7676,7 @@ impl<'s> Parser<'s> {
         let Around::Tables(here) = std::mem::replace(&mut self.outer, outer) else {
             unreachable!("set just before")
         };
+        let mut null_safe = std::mem::replace(&mut self.null_safe, around);
         let filter = filter?;
         self.columns();
         self.column = column;
@@ -7674,7 +7717,7 @@ impl<'s> Parser<'s> {
         // Its `where` laid out again as the list's query: as deep as it
         // reads, held to the levels left under where it stands.
         let room = (MAX_EXPR_DEPTH + 1).saturating_sub(self.depth);
-        match crate::join::correlate(&inner, &around, filter, room, &self.null_safe) {
+        match crate::join::correlate(&inner, &around, filter, room, &mut null_safe) {
             Ok(e) => {
                 // A level and a tree `room` levels deep at most, `correlate`'s.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -8855,6 +8898,111 @@ mod tests {
                 read_every_way(&t[..k]);
                 read_every_way(&t[k..]);
             }
+        }
+    }
+
+    /// What a text's items each ask of the rest of it is walked a few steps
+    /// an item, however many they are: a text twice as long takes some twice
+    /// the steps. Each of these was asked from the start by every item -- the
+    /// byte a name begins at, what a list's left side reads, the item a key
+    /// names, the pairs no key joins -- and 512 KB of one, from whoever may ask
+    /// a server anything, held a thread of it for 43 s.
+    #[test]
+    fn what_a_text_s_items_ask_is_walked_once() {
+        fn list(n: usize, item: impl Fn(usize) -> String, by: &str) -> String {
+            (0..n).map(item).collect::<Vec<_>>().join(by)
+        }
+        // `n` terms joined two by two, a tree as deep as their count's bits.
+        fn joined(n: usize, term: &str, by: &str) -> String {
+            match n {
+                1 => term.to_string(),
+                _ => {
+                    let (a, b) = (joined(n / 2, term, by), joined(n - n / 2, term, by));
+                    format!("({a} {by} {b})")
+                }
+            }
+        }
+        type Text = fn(usize) -> String;
+        let texts: [(&str, Text); 11] = [
+            ("a number and a name", |n| {
+                format!("select {} from t", list(n, |i| format!("1 a{i}"), ","))
+            }),
+            ("a parameter and a name, past a letter outside ASCII", |n| {
+                let items = list(n, |i| format!("$1 ş{i}"), ",");
+                format!("select 'ğ' as ğ, {items} from t")
+            }),
+            ("the left side of a list of texts", |n| {
+                let left = list(n, |_| "a".into(), ",");
+                format!(
+                    "get t where coalesce({left}) in [{}]",
+                    list(n, |_| "\"x\"".into(), ",")
+                )
+            }),
+            ("the left side of a list of worked out texts", |n| {
+                let items = list(n, |_| "lower(\"x\")".into(), ",");
+                format!(
+                    "get t where coalesce({}, a) in ({items})",
+                    list(n, |_| "1".into(), ",")
+                )
+            }),
+            ("the item a key names", |n| {
+                let items = list(n, |i| format!("z.a{i}"), ",");
+                format!("select {items}, count(*) as c from t z group by {items}")
+            }),
+            ("the item an order names, and a `having`", |n| {
+                let named = list(n, |i| format!("max(z.a{i}) as m{i}"), ",");
+                let read = list(n, |i| format!("m{i}"), ",");
+                format!(
+                    "select z.k, {named} from t z group by z.k having coalesce({read}) > 1 \
+                     order by {read}"
+                )
+            }),
+            // A query inside asks for its own pairs alone: no step here.
+            ("a pair of names beside queries inside", |n| {
+                let pairs = list(
+                    n,
+                    |_| "when a.x is not distinct from a.y then true".into(),
+                    " ",
+                );
+                let inner = "when exists (select 1 from b where b.k = a.k) then true";
+                let inner = list(n, |_| inner.into(), " ");
+                format!("select a.v from a where case {pairs} {inner} end")
+            }),
+            ("a pair of names beside a join's keys", |n| {
+                let keys = joined(n, "b.k = a.k", "and");
+                let pairs = joined(n, "b.x is not distinct from b.y", "or");
+                format!("select a.v, b.v from a join b on {keys} and {pairs}")
+            }),
+            ("a join's columns worked out beside its fields", |n| {
+                let fields = list(n, |i| format!("a.x{i}"), ",");
+                let worked = list(n, |i| format!("a.n + 1 as c{i}"), ",");
+                format!("select {fields}, {worked}, b.v from a join b on b.k = a.k")
+            }),
+            ("a definition's text", |n| {
+                #[cfg(feature = "statements")]
+                let text = |i| format!("create statement s{i}() as select a, 1 b from t limit 5");
+                #[cfg(not(feature = "statements"))]
+                let text = |i| format!("select a, 1 b from t{i}");
+                list(n, text, ";\n")
+            }),
+            ("a field's comment", |n| {
+                let fields = list(n, |i| format!("a{i} int # 0 = new, 1 = paid\n"), ",");
+                format!("create collection t ({fields})")
+            }),
+        ];
+        for (what, text) in texts {
+            let steps = |n: usize| {
+                let text = text(n);
+                crate::WALKED.with(|w| w.set(0));
+                parse(&text).unwrap_or_else(|e| panic!("{what}: {e}"));
+                (crate::WALKED.with(std::cell::Cell::get), text.len())
+            };
+            let ((one, _), (two, len)) = (steps(2_000), steps(4_000));
+            assert!(
+                two <= one * 5 / 2,
+                "{what}: {one} steps, and {two} for twice the text"
+            );
+            assert!(two < len * 4, "{what}: {two} steps for {len} bytes");
         }
     }
 

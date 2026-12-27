@@ -61,9 +61,31 @@ const KEY: &str = "a join pairs a column of each table in `on` by `=`: `join cus
 const NULLS: &str = "`is not distinct from` pairs a null with a null, which no key does: write \
                      `=`, and ask for the rows whose key is null apart";
 
+/// Whether names met one after another are looked up among those of a text,
+/// not compared with each: a statement may be anyone's, but in a page's module,
+/// whose statements are its page's.
+const LOOKED_UP: bool = cfg!(any(not(target_arch = "wasm32"), feature = "statements"));
+
+/// Puts `null_safe`, a query's equalities written `a is not distinct from b`,
+/// in the order [`pairs_nulls`] looks for one in.
+fn in_order(null_safe: &mut [(String, String)]) {
+    if LOOKED_UP {
+        crate::walked(null_safe.len());
+        null_safe.sort_unstable();
+    }
+}
+
 /// Whether the equality `a = b` was written `a is not distinct from b`, one of
-/// `null_safe`.
+/// `null_safe`, which are [`in_order`]: a key was compared with each, as many
+/// as the keys.
 fn pairs_nulls(a: &str, b: &str, null_safe: &[(String, String)]) -> bool {
+    if LOOKED_UP {
+        let at = null_safe.binary_search_by(|(x, y)| {
+            crate::walked(1);
+            (x.as_str(), y.as_str()).cmp(&(a, b))
+        });
+        return at.is_ok();
+    }
     null_safe.iter().any(|(x, y)| x == a && y == b)
 }
 
@@ -280,13 +302,14 @@ pub(crate) fn relate(
     mut from: From,
     distinct: bool,
     room: usize,
-    null_safe: &[(String, String)],
+    null_safe: &mut [(String, String)],
 ) -> Result<Select, &'static str> {
     let n = from.tables.len();
     if n == 1 {
         bare(&mut sel, &from, None);
         return Ok(sel);
     }
+    in_order(null_safe);
     if sel.near.is_some()
         || sel.matcher.is_some()
         || sel.rerank.is_some()
@@ -574,6 +597,54 @@ fn named<'a>(from: &From, items: &'a [Item], f: &str) -> Option<&'a Item> {
         .find(|i| i.star.is_none() && (i.name == f || from.label(&i.name) == f))
 }
 
+/// A list's items by the names they answer under, the first of each, for the
+/// keys to ask one after another: looked through for the first few, and looked
+/// up for the rest ([`LOOKED_UP`]), as the engine's own
+/// (`fennec_core::query::Named`). Each of 37 000 keys looked for among as many
+/// items, 512 KB of text, was two seconds of a server's thread.
+struct Called<'a> {
+    list: &'a [Column],
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    asked: usize,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    many: fennec_core::maps::Map<&'a str, usize>,
+}
+
+impl<'a> Called<'a> {
+    fn new(list: &'a [Column]) -> Called<'a> {
+        Called {
+            list,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            asked: 0,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            many: Default::default(),
+        }
+    }
+
+    /// The first item named `name`, and its place from 0.
+    fn first(&mut self, name: &str) -> Option<(usize, &'a Column)> {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        {
+            self.asked = self.asked.saturating_add(1);
+            if self.asked > 32 {
+                if self.many.is_empty() {
+                    crate::walked(self.list.len());
+                    for (i, c) in self.list.iter().enumerate() {
+                        self.many.entry(&c.name).or_insert(i);
+                    }
+                }
+                crate::walked(1);
+                let at = *self.many.get(name)?;
+                return self.list.get(at).map(|c| (at, c));
+            }
+        }
+        self.list.iter().enumerate().find(|(_, c)| {
+            crate::walked(1);
+            c.name == name
+        })
+    }
+}
+
 /// The key of `sel`, as written, that is a field to SQL and an item of the
 /// list here, and what to write: one its table qualifies, `z.s`, of a group,
 /// `having` or an order over groups, where the list gives `s` to something
@@ -612,6 +683,7 @@ pub(crate) fn misread<'a>(
         from.map_or(f, |from| from.owner(f).1)
     }
     let mut told = None;
+    let mut called = Called::new(list);
     // Whether the keys asked are those after `by`, else `having`'s names and
     // an order's.
     let after = std::cell::Cell::new(by);
@@ -622,8 +694,7 @@ pub(crate) fn misread<'a>(
             return;
         }
         // The item it names, where that is not the field itself.
-        let named = list.iter().zip(1usize..).find(|(c, _)| c.name == name);
-        let Some((Column { expr: e, .. }, i)) = named else {
+        let Some((at, Column { expr: e, .. })) = called.first(name) else {
             return;
         };
         if matches!(e, Expr::Field(g) if bare(from, g) == name) {
@@ -647,7 +718,8 @@ pub(crate) fn misread<'a>(
             }
             format!(
                 "`group by {f}` is the field to SQL, and here the list's `{f}`: write `group by \
-                 {i}` for the item, or give it another name to group by the field"
+                 {}` for the item, or give it another name to group by the field",
+                at.saturating_add(1)
             )
         };
         told = Some((f, why));
@@ -1063,10 +1135,11 @@ pub(crate) fn correlate(
     around: &From,
     filter: Option<Expr>,
     room: usize,
-    null_safe: &[(String, String)],
+    null_safe: &mut [(String, String)],
 ) -> Result<Expr, &'static str> {
     const ONE: &str = "an `exists` reads the row around it by one equality, `where \
                        o.customer_id = c.id`";
+    in_order(null_safe);
     let outside = |f: &str| inner.owner(f).0.is_none() && around.owner(f).0.is_some();
     let mut own = Vec::new();
     let mut key: Option<(String, String)> = None;

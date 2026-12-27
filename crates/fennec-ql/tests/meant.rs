@@ -2296,6 +2296,17 @@ fn a_join_pairs_no_null_with_a_null() {
             "get t where a.k is not distinct from b.k; select a.n, b.n from a join b on a.k = b.k",
             "get t where a.k = b.k; select a.n, b.n from a join b on a.k = b.k",
         ),
+        // The same two names in a query inside or around it are that one's.
+        (
+            "select a.n from a join b on a.k = b.k where a.n in (select n from c where a.k is not \
+             distinct from b.k)",
+            "select a.n from a join b on a.k = b.k where a.n in (select n from c where a.k = b.k)",
+        ),
+        (
+            "select a.n from a where a.k is not distinct from b.k and exists (select 1 from b \
+             where b.k = a.k)",
+            "select a.n from a where a.k = b.k and exists (select 1 from b where b.k = a.k)",
+        ),
     ] {
         alike(text, same);
     }
@@ -2358,6 +2369,23 @@ fn an_items_name_is_no_part_of_a_number_and_no_test() {
     const TEST: &str = "a test is `a is null` or `a is not null`, and a column of this name `a as \
                         isnull`";
     for (text, name, why) in [
+        // Named with an `as` past it, or where no name stands.
+        ("select id, at + 7d as due from t", "d as", RUNS),
+        (
+            "select lower(a), at + 7d from t where a = 1",
+            "d from",
+            RUNS,
+        ),
+        ("get t where at > now() - 7d", "d", RUNS),
+        ("get t where at > now() - 7d and b = 1", "d and", RUNS),
+        ("select id from t where (at > now() - 7d)", "d)", RUNS),
+        ("del t where at < now() - $1d limit 1", "d limit", RUNS),
+        (
+            "update t set at = now() + 30m where id = 1",
+            "m where",
+            RUNS,
+        ),
+        ("get t limit 5x", "x", RUNS),
         ("select id, 0x1F from t", "x1F", RUNS),
         ("select a + 0x10 from t", "x10", RUNS),
         ("select at + 30d from t", "d from", RUNS),
@@ -2374,7 +2402,7 @@ fn an_items_name_is_no_part_of_a_number_and_no_test() {
     ] {
         // `'ş'` answers under no name of its own.
         let text = text.replace("'ş'", "'ş' as s");
-        let at = text.find(name).map(|b| text[..b].chars().count());
+        let at = text.rfind(name).map(|b| text[..b].chars().count());
         assert_eq!(refused(&text), (at.unwrap(), why.to_string()), "{text}");
     }
     for (text, same) in [
