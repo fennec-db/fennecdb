@@ -393,9 +393,10 @@ fn stopped_as(
     completed: usize,
     at: usize,
 ) -> Answer {
-    let quota = words
-        .strip_prefix("quota: ")
-        .and_then(|w| w.strip_prefix(BYTES));
+    // Without a 507's kind, a quota's as a server has it and the memory's too:
+    // `quota: the module's memory ..` named a quota where there is none.
+    let words = words.strip_prefix("quota: ").unwrap_or(words);
+    let quota = words.strip_prefix(BYTES);
     let mut a = Answer::refused(status, quota.unwrap_or(words));
     a.body.pop();
     if quota.is_some() {

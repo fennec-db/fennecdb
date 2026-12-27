@@ -111,6 +111,19 @@ function same(got, want, said) {
   assert.equal(got.replace(SCORE, '"_score":'), want.replace(SCORE, '"_score":'), said);
 }
 
+/**
+ * What a limit is called in its refusal, by a server and by an object: a flag,
+ * of which an object has none, and its class's limit, or that none sets it.
+ * Let differ by these words and under their status alone: where the server
+ * says its own there, the module has to say the object's.
+ */
+const CALLED = {
+  413: [["this server's ceiling (--http-max-answer-bytes)", "this object's ceiling (limits.answer)"]],
+  400: [['rows (--request-max-rows)', 'rows (limits.rows)'], ['rows (--call-max-rows)', 'rows (whatever limits.rows says)']],
+};
+/** The server's answer `want`, a limit in it called as an object calls it. */
+const ours = (want) => (CALLED[want.status] ?? []).reduce((said, names) => said.replace(...names), text(want.body));
+
 /** A database in each, over the image `file` where one is given, and `ask`, which sends both the same and holds the module's answer to the server's. */
 async function pair(opts = {}) {
   const server = await serve(opts);
@@ -121,7 +134,7 @@ async function pair(opts = {}) {
     const want = await asked(server, kind, body, { key, token });
     const before = db.changeSeq;
     const { wrote, ...got } = db.request(kind, body, claims ? { key, claims } : { key });
-    same(text(got.body), text(want.body), said);
+    same(text(got.body), ours(want), said);
     assert.deepEqual([got.status, got.seq, got.replayed], [want.status, want.seq, want.replayed], said);
     if (db.changeSeq !== before) assert.ok(wrote, said);
     return { ...got, wrote, text: text(got.body), json: () => JSON.parse(text(got.body)) };
@@ -1739,6 +1752,7 @@ describe('what a database is held to', { skip }, () => {
       await p.batch([['insert t $1 returning s', long], small]);
       const past = await p.batch(['insert t {g: 2000}', some, some, 'insert t {g: 2000}', small]);
       assert.deepEqual([past.status, past.wrote, past.json().completed], [413, true, 5]);
+      assert.ok(past.json().error.startsWith(`query error: the answer passed ${most} bytes, this object's ceiling (limits.answer): refused`), past.text);
       assert.equal((await p.q('get t where g = 2000 count')).text, '[{"count":2}]');
       // Under a key, the refusal is what is kept: its writes are made once.
       const lines = ['insert t {g: 3000}', some, some];
@@ -1796,7 +1810,7 @@ describe('what a database is held to', { skip }, () => {
       p.db.request('query', line('create statement seek($a int) scans as get t select a where a = $a'));
       const call = p.db.request('query', line('call seek $1', '[{"a": 3}]'));
       assert.equal(call.status, 400, text(call.body));
-      assert.match(text(call.body), /examines at most 10 rows/);
+      assert.match(text(call.body), /^\{"error":"a request examines at most 10 rows \(limits\.rows\), /);
       const two = p.db.request('batch', [line('get t where h = 0'), line('call seek $1', '[{"a": 3}]')].join('\n'));
       assert.deepEqual([two.status, JSON.parse(text(two.body)).at], [400, 1]);
       p.db.hold({ rows: 11 });
@@ -1804,6 +1818,26 @@ describe('what a database is held to', { skip }, () => {
       // Held by none, as the server's own token.
       p.db.hold();
       assert.equal(p.db.request('query', line('get t where a = 99')).status, 200);
+    } finally {
+      p.stop();
+    }
+  });
+
+  test('the rows of one call: as --call-max-rows unless set, which here nothing sets', async () => {
+    const p = await pair();
+    try {
+      await p.q('create collection t (a int)');
+      await p.q('create statement all($a int) scans as get t where a = $a count');
+      await p.q('insert t $1', `[[${Array(100_000).fill('{"a":5}')}]]`);
+      const all = ['call all $1', '[{"a": 5}]'];
+      assert.equal((await p.q(...all)).text, '[{"count":100000}]');
+      await p.q('insert t {a: 5}');
+      for (const rows of [undefined, 1_000_000]) {
+        p.db.hold({ rows });
+        assert.equal((await p.q('get t where a = 5 count')).text, '[{"count":100001}]');
+        assert.equal((await p.q(...all)).json().error, 'a call examines at most 100000 rows (whatever limits.rows says), and this one reached for more: nothing it wrote landed');
+        await p.batch(['get t limit 1', all]);
+      }
     } finally {
       p.stop();
     }

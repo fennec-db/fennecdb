@@ -18,7 +18,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { FennecError } from '@fennecdb/web';
 import wasm from './fennec.wasm';
-import { BEFORE, READS, Refused, answer, bodyOf, idOf, later, pathOf, refusal, said, textsOf, unknown } from './answers.js';
+import { BEFORE, BODY, READS, Refused, answer, bodyOf, idOf, later, pathOf, refusal, said, textsOf, unknown } from './answers.js';
 import { CLAIMS } from './front.js';
 import { alarmBy, compacted, imageNow, loose, maintain, persist, rang, release, restore, schedule, setShort, shortOf } from './index.js';
 import { Checked, open, stopped } from './module.js';
@@ -34,10 +34,10 @@ const LIMITS = {
   memory: 64 << 20,
   /** The bytes of its live records, past which a write that adds is refused (507). */
   data: 10_000_000,
-  /** The bytes of a read's answer (413). */
+  /** The bytes of a read's answer, or of all a batch's reads together (413). */
   answer: 1_000_000,
   /** The bytes of a request's body (413). */
-  body: 1_000_000,
+  body: BODY,
   /** The rows the statements of one request may examine (400). */
   rows: 1_000_000,
 };
@@ -512,7 +512,11 @@ function routed(method, path) {
   if (methods?.includes(method)) return;
   if (path.startsWith('/_schema')) throw new Refused(refusal(404, 'the schema is GET /_schema, POST /_schema/plan or /_schema/apply'));
   if (methods) throw new Refused(refusal(405, `${path} takes ${methods.join(' and ')}`, {}, { allow: methods.join(', ') }));
-  const instead = /^\/[^/]+\/changes$/.test(path) ? ' A live query over an object asks again: live(query, cb, { poll: 1000 }).' : '';
+  // Half a minute, not a second: whoever copies the number pays for each
+  // asking, and a page left open made 86 400 a day of it at a second's.
+  const instead = /^\/[^/]+\/changes$/.test(path)
+    ? ' A live query over an object asks again, and each asking is a request: live(query, cb, { poll: 30000 }).'
+    : '';
   // Not 404, which a client of the REST paths reads as a row that is not there.
   throw new Refused(refusal(501, `${method} ${path} is a fennec-server's: an object answers ${Object.keys(ROUTES).join(', ')}.${instead}`));
 }
