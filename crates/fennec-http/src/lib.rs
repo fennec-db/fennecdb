@@ -3974,7 +3974,7 @@ fn rest_run<A: Asks>(
     let running = trace::span("execute");
     let shows = bound.as_ref().unwrap_or(who);
     // An insert of a few documents runs as it always did.
-    let result = access::within(shows, || match ready.built() {
+    let result = access::within(shows, stmt, || match ready.built() {
         0 => guard.execute_with(stmt, &[]),
         _ => guard.execute_ready(stmt, &[], ready, 0),
     })

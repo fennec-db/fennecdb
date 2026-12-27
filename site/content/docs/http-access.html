@@ -292,7 +292,9 @@ fennec-server --jwt-secret-file jwt.secret --mint-token '{"sub":"alice","exp":18
     granting <code>update</code> names is refused before any row is read,
     whatever the rows and whatever the value, as PostgreSQL's column grants
     refuse it; a field a rule names, written with the value a row holds, is
-    not changed there. A row no rule granting <code>update</code> admits is
+    not changed there, unless the row withholds it from the token (<a
+    href="#field-grants">below</a>): that is judged as a change whatever the
+    row holds, so a guess tells nothing. A row no rule granting <code>update</code> admits is
     one the write never finds: answered 200 with <code>affected</code> 0, as
     PostgreSQL's <code>UPDATE</code> passes over it, and <code>require
     1</code> makes that a 412. A replica, which shows a write at once, puts
@@ -350,9 +352,12 @@ get orders where courier = $1 order dropoff   -- $1 their sub: every order reach
     naming it otherwise: when every read rule of the collection grants it,
     or when one rule granting it has no filter or one whose
     <code>and</code> terms are each a term of the statement's own
-    <code>where</code>, parameters bound — as the last line above. A
+    <code>where</code>, parameters bound — as the last line above. A rule
+    that reads another collection is held by no <code>where</code>: what its
+    list holds is not told. A
     <code>disjunctive</code> facet reaches the rows it counts, the
-    <code>where</code>'s without its conditions on the facet's field. A
+    <code>where</code>'s without its conditions on the facet's field, and so
+    does a <code>match</code> beside it. A
     computed column over such a field is <code>null</code> where the row
     does not show it and never worked out there, and an inner
     <code>get</code>'s column of one is listed from the rows showing it. A

@@ -310,7 +310,10 @@ set` reads the row (`Hook::before_upsert`, which `set_row` calls for an
 upsert's row before `updated`): asked after, an expression failing over
 the row -- `1 / (case when body >= "m" then 0 else 1 end)` -- answered 400
 where it failed and 403 where it did not, by a row the token may not read
-(access.md, *The rules are asked before the caller's terms*). `put <c> $n` (`docs_param`)
+(access.md, *The rules are asked before the caller's terms*). A `set` that
+writes a path into a field reads the field to write it, and its row is handed
+over before it does, for the same reason (`Hook::before_path`; access.md, *Field
+lists*). `put <c> $n` (`docs_param`)
 writes the parameter's object, or each of its list of objects, a member a
 field (`documents_in`, `Database::document_of`): an object is read exact
 from the start, as a body's json field is, and a list of numbers in it

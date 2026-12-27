@@ -4850,7 +4850,7 @@ pub fn group_keys<'a>(list: &'a [Column], group: &'a [Expr]) -> Vec<&'a Expr> {
 /// they always were, and looked up where both they and the names asked are
 /// many, but in a page's module. A `having` naming each of 100 000 sums was a
 /// minute for one row.
-pub(crate) struct Named<'a> {
+pub struct Named<'a> {
     list: &'a [Column],
     #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     many: Option<crate::maps::Map<&'a str, usize>>,
@@ -4991,6 +4991,32 @@ impl Again {
         e.write_out(&mut bytes);
         self.0.get(&bytes)?.first().map(|i| i as usize)
     }
+}
+
+/// The aggregates `e` calls, an item's of a list that folds its rows or its
+/// `having`'s, outside what is a group key. A name in one is a field's, of the
+/// rows it folds, whatever the list calls a column; outside them a name is a
+/// key's value, or in a `having` a column's.
+pub(crate) fn collect<'q>(e: &'q Expr, keys: &Keys, out: &mut Vec<&'q Expr>) {
+    if key_of(keys, e).is_some() {
+        return;
+    }
+    if e.aggregate_name().is_some() {
+        out.push(e);
+        return;
+    }
+    e.each_child(&mut |c| collect(c, keys, out));
+}
+
+/// What a `having` over groups of `keys` ([`group_keys`]) reads of the rows, the
+/// aggregates it calls: the rest of it is read of the group, by a key's value and
+/// the list's columns. For who holds a statement to the fields it may read
+/// (fennec-http's `access::fields`), told by the function the run reads it by.
+pub fn having_folds<'q>(having: &'q Expr, keys: &[&'q Expr]) -> Vec<&'q Expr> {
+    let known = &keyed(keys);
+    let mut out = Vec::new();
+    collect(having, known, &mut out);
+    out
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]

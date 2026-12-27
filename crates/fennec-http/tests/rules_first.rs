@@ -455,6 +455,59 @@ fn what_any_row_refuses_is_refused_over_none_on_every_route() {
     }
 }
 
+/// An inner `get` that stands where none is answered -- an item of a list, a
+/// group's key, a `having`, what a `set` writes -- is held to the token's rules
+/// as one in a `where` is: a collection it is granted nothing on is missing
+/// there too, and a field withheld is refused as one nobody has. The engine
+/// asks its kinds before a row comes to it, and refused `msg in (get pay select
+/// n)` naming an int where `(get nowhere select n)` was told as any there is.
+#[test]
+fn an_inner_get_in_no_filter_is_held_to_the_rules() {
+    let n = start();
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    let made = fennec_ql::parse_one("create collection pay (n int, t text)").unwrap();
+    n.db.write().unwrap().execute(&made).unwrap();
+    for sql in [
+        "get board select msg, msg in INNER as c",
+        "get board select count(*) as c group msg in INNER",
+        "get board select msg, count(*) as c group msg having msg in INNER",
+        "select msg, count(*) as c from board group by msg having max(msg) in INNER",
+        "get notes select body lookup board on id = board \
+         select msg, count(*) as c group msg having msg in INNER",
+        "get board where msg in (get board select msg in INNER as c)",
+        "set notes {body: case when body in INNER then 'x' else body end} where n = 1",
+        "put notes {body: 'x', email: 'alice@x'} if absent \
+         else set {body: case when body in INNER then 'y' else body end}",
+    ] {
+        let told = |inner: &str, name: &str| {
+            let sql = sql.replace("INNER", inner);
+            let answer = n.query(&alice, &sql);
+            let (status, line) = n.post(&alice, "/batch", &sql);
+            assert_eq!(status, answer.0, "{sql}: {line}");
+            (answer.0, answer.1.replace(&format!("`{name}`"), "`X`"))
+        };
+        let none = told("(get nowhere select n)", "nowhere");
+        assert_eq!(none.0, 404, "{sql}: {}", none.1);
+        for inner in ["(get pay select n)", "(get pay select t)"] {
+            assert_eq!(told(inner, "pay"), none, "{sql}");
+        }
+        let missing = told("(get sealed select nope)", "nope");
+        assert_eq!(missing.0, 403, "{sql}: {}", missing.1);
+        assert_eq!(
+            told("(get sealed select secret)", "secret"),
+            missing,
+            "{sql}"
+        );
+        // One the token may read is the engine's to refuse, as ever.
+        let (status, body) = told("(get board select msg)", "board");
+        assert_eq!(status, 400, "{sql}: {body}");
+        assert!(
+            body.contains("is answered before a query runs"),
+            "{sql}: {body}"
+        );
+    }
+}
+
 /// A plan counts the rows an index chose before the rules held them, and
 /// which index it names is a comparison of their counts: refused to a
 /// scoped token on every route, the server's token's as before.

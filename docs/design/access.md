@@ -885,6 +885,21 @@ rule's `courier = $jwt.sub`) -- nothing finer is proved. The terms are the
 policy's: what holds a comparison in one to its value's kind (`kind_held`),
 which no caller knows to write, is left out of the match (`as_written`).
 
+**Two files that differ only in what a token is not shown answer it alike**:
+the status, the rows and their order, the counts, the tag, the words of a
+refusal. Every rule below is for that, and
+`drawn_statements_tell_nothing_of_what_a_token_is_not_shown` asks it of two
+such nodes, by 900 statements over columns that are called as fields are. Told
+all the same: that a `@unique` value or an id is taken; how many writes landed
+(`Fennec-Seq`, [above](#scoped-tokens)); time; which rows a rule's own filter
+admits, whatever field it reads; a field every read rule grants, to an update
+rule that reaches rows no read rule does (below); a field's kind, to a token
+granted `insert` whose value does not fit it; and the kind of what stands on
+the way of a path a `set` writes, to one that may change the `json` field on a
+row that withholds it (`update(meta)` beside `read(title)`): refusing it would
+refuse a write the policy grants, and PostgreSQL 17 asks no `SELECT` for `SET
+meta['k']['z'] = ..` either, and names the scalar in its way.
+
 **An `order` key is held as the engine reads it** (`View::ordered`): a
 field's, but over groups, where a key names a column of the list. Rows are put
 in order by what each holds, and the engine looks a name up among the
@@ -901,6 +916,83 @@ REST (`select=id,upper(pickup) as fee&order=fee`), SQL's `order by`, an inner
 A bare key naming the list's column is the column now, before the rules see it
 (`Select::order_by_items`, [fennecql.md](fennecql.md#read-as-it-says)), and is
 held to what it reads.
+
+**A rule is asked of a row's fields, never of a column that has a field's
+name** (`View::answer`). The mask asks the rules' filters of the answered
+row's own columns, and looked a rule's field up among them by a name the list
+may give to anything. Under `notes read(title)` beside `notes read(title,
+secret) where owner = $jwt.sub`, `select 'u1' as owner, secret from notes`
+answered every note's `secret` -- in FennecQL's order, over a JOIN, over REST
+(`select=upper(title) as owner,secret`), and by an object where the rule reads
+a path (`{o: 'u1'} as meta` under `meta.o = $jwt.sub`) -- in 0.2.0 and
+1.0.0-rc.1; and `select title as owner, secret` withheld the token's own. A
+field whose name the list gives away comes in a column of its own now, worked
+out under a name no statement can write (`.owner`: an alias holds no dot), and
+is taken off after with the rest of `Level::added`. Refusing the name instead
+refuses `title as owner`, which reads nothing withheld, for what a policy
+happens to read. Which columns a list makes is told as the engine reads it, a
+highlight by its label and then a computed column by its name, each once
+(`Made`), so that a field called `highlight(title)` beside that highlight,
+which was shown as the highlight, is withheld as any is. An inner `get`'s one
+column was held by its name too: `in (get notes select title as secret)` left
+out the title of each row that shows no `secret`, and `as x` was refused as a
+field nobody has.
+
+**Over groups a name is the column's only where the engine reads the column**
+(`View::folded`). A `group` and a `having` passed over any name the list had,
+wherever it stood. The engine reads a key that is a column's whole name as
+that column and any other off the row, and a name a `having` writes by itself
+as a key's or a column's, but one inside an aggregate as the rows' field. So
+`select id, count(*) as secret from notes group by id having max(secret) > 30`
+told a withheld int to the unit by halving, `count(*) as secret, title group
+title, secret + 0` how many notes of a title hold one value, and `count(*) as
+meta group meta.o` answered a row for each value of a withheld path, at a
+`lookup` level and over REST too, in 0.2.0 and 1.0.0-rc.1. What is read of the
+rows is told by the functions the run reads it by, `group_keys` and
+`having_folds` (fennec-core's `query.rs`), rather than by a reading of the
+rules' own: three such readings had come apart from the engine's.
+
+**A statement's own inner `get`s are held before a rule's stands beside them**
+(`Scope::select`), wherever they stand (`Scope::inner_held`). A `where` over a
+field some rows withhold takes the filter of the rule that shows it, which may
+read another collection by fields the token is shown nowhere: the policy's
+own, held once a token. Held again as the caller's, it refused `get kids where
+note = 1` for a field of `teams` the statement does not name, by every route
+that holds a statement before the lock, its rules unanswered yet -- `/query`,
+`/batch`, MCP -- where REST answered it, in 0.2.0 and 1.0.0-rc.1. And the
+engine answers no inner `get` in a list, a key, a `having` or a `set`'s value,
+refusing it at the first row that comes to it, but asks the kinds it compares
+before, of the statement as it was sent: `n in (get pay select n) as c` told a
+token granted nothing on `pay` that it is there and what its field holds.
+Those are held to the rules too now, a collection a token is granted nothing
+on missing there as anywhere.
+
+**A `set` is no guess at what its row withholds** (`Scope::guesses`,
+`Scope::unread`). A write over a row is judged by the fields that differ, so
+under `notes read(title)` and `notes update(title)` beside `notes read,update
+where owner = $jwt.sub`, `set notes {owner: 'bob'} where id = 2` was 200 where
+the note was bob's and 403 where it was not, in 0.2.0 and 1.0.0-rc.1 -- a name
+or a PIN by a request a guess, nothing written to show for it. A field the
+statement names that its row withholds is judged as one that differs, whatever
+the row holds; over a row that shows it, a value it holds changes nothing, as
+before. And a path is written into what stands there: `set notes {meta.k.x:
+1}` was refused by the engine, "`meta.k` holds int, not an object", before any
+rule was asked. The engine hands a hook the row of a `set` that writes a path
+before it works its values out (`Hook::before_path`; an upsert's was handed
+over already, `before_upsert`), and a field the row withholds and no rule lets
+the token change there is refused whatever it holds.
+
+**What a rule's inner `get` lists is held by no `where`** (`View::holdable`).
+A rule whose filter reads another collection is, once that is read, the `in`
+list it came to. REST holds a read under the lock that answered the rules, so
+under `notes read(title, secret) where owner in (get teams select who where
+flag)`, `GET /notes?select=max(secret)&owner=in.(zed)` was 200 where the list
+was `['zed']` and 403 where it was not, in 0.2.0 and 1.0.0-rc.1: a list the
+token is shown nowhere, confirmed by a guess. No such rule is taken for one
+the `where` holds, by any route: `/query` never took one, holding a statement
+first with its rules unanswered. The rule's own `get`, written out in the
+`where` word for word, is not taken for it either, and the refusal says so
+where it said to write it.
 
 A level let read a field so is then held to the rows that show it, ahead of
 every term of its `where` (`View::narrow`): the one rule's terms, each asked
@@ -922,7 +1014,12 @@ the facet's field: up to 1.0.0-rc.1 the whole `where` was asked, so under
 `read(dept) where dept = $jwt.dept` a `get staff where dept = "ops" facet
 dept disjunctive` passed for a read of one's own department and answered
 every department's name and count
-(`a_disjunctive_facet_counts_the_rows_that_show_it`). A computed column
+(`a_disjunctive_facet_counts_the_rows_that_show_it`). The text of a `match`
+beside one is asked of the facet's rows too: held to the `where` alone, under
+`read(title, state, body) where state = 'open'`, `where state = 'open' match
+body 'red' facet state disjunctive` counted the posts of every other state
+whose withheld `body` holds the word, in 0.2.0 and 1.0.0-rc.1
+(`a_disjunctive_facet_beside_a_match_counts_no_hidden_word`). A computed column
 over one is `case when showing_f then <it> end`, null and never worked out
 where hidden. Writes reach the rows they reached: a field every read rule
 grants is as exposed to an update rule wider than the read rules as every
@@ -947,6 +1044,30 @@ that the stored-bytes path a masked `get` gives up. Each attack is
 a test of `tests/fields.rs` (and `mcp.rs`), every one failing with its
 part of the holding taken out. Native only: the browser module is the
 same to the byte.
+
+**A list of many names is no work for a thread.** A statement of 500 KB names
+30 000 columns, keys or terms, and any token may send one. Each was looked for
+among the others (the columns the list makes, the groups' columns, the fields
+the `where` lets a level read), or had the rule's filter looked for among all
+of the `where`'s terms once more. By a token with field lists, in a release
+build on an Apple M1 and the server's own CPU: a field beside 30 000
+worked-out columns took 4.5 s, 25 000 terms over a withheld field 3.3 s in
+1.0.0-rc.1 and 6.4 after it, a sum of 30 000 names nobody has 1.5 s and then
+40, where a token without such lists had each answer in 0.08 s at most. Past
+32 names they are looked up (`Made`, `Once`, the engine's own `Named`), a
+rule's filter is asked of a `where` once (`Reach::holds`), and the fields no
+rule lists are noted once for all (`View::open`): 0.10 s at most, by either
+token (`a_statement_of_many_names_is_no_work_for_a_thread`; what is held stays
+the same on both sides of the 32, `a_long_list_is_held_as_a_short_one_is`).
+
+What the names' mend costs, in instructions a statement run in process, 14 000
+to 118 000 of them, both trees' release builds under one allocator that costs
+alike: a token none of whose rules name fields, 0.1% of a page of twenty rows,
+0.3% of a row by id, 0.6% of a list that groups and 0.8% of a `set` by id; one
+whose rules do, 0.4% of the page, 0.3% of the row, 0.9% of a list that groups
+under a `having` and 2.3% of the `set`, 358 instructions, over half of them
+asking whether a row may withhold the field it names. A name that collides
+pays for its field's own column, 19% of the page.
 
 **REST asks the rules before a field's type** (`rules_refuse`, in
 `path_refusal`; `api::fields_read`). A route reads a value by the type of the
