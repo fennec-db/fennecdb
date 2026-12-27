@@ -675,13 +675,12 @@ impl<'a, 't> Asked<'a, 't> {
     }
 
     /// Whether the comparison `e` hangs on what a row holds, and not on the
-    /// kinds of its sides alone. Each value an `in` lists, and each of a list
-    /// handed over that `has` looks into, is asked as its `=` is: one of
-    /// another kind is a row not found, or not kept out, and refuses it, but
-    /// beside another in an `or`, where the rest go on.
+    /// kinds of its sides alone. The values an `in` lists, and those of a list
+    /// handed over that `has` looks into, are the `or` of their `=`: one that may
+    /// be met is enough, or a list of none. Under a `not` each is asked, for one
+    /// of another kind keeps no row out.
     fn may(&self, over: &Over<'_, 'a>, e: &'a Expr, at: At) -> bool {
-        // One is enough beside another in an `or`, as is a list of none.
-        let one = at == At::Either;
+        let one = matches!(at, At::Alone | At::Either);
         let (what, list) = match e {
             Expr::Cmp(op, a, b) => {
                 return self.compared(over, a, b, matches!(op, CmpOp::Eq | CmpOp::Ne));
@@ -1028,7 +1027,7 @@ impl<'a, 't> Asked<'a, 't> {
         // What is odd of it, noted anew: another was met since.
         self.met.set(0);
         self.value.set(None);
-        self.may(over, e, At::Alone);
+        self.may(over, e, At::Not);
         let mut out = String::new();
         let op = match e {
             Expr::Cmp(op, ..) => match op {

@@ -949,7 +949,7 @@ fn a_list_is_compared_with_one_of_its_own_items() {
             format!("`xs` is [int], and '5' in [\"5\"] is text: `<` {tail}"),
         ),
         (
-            "v in [[1, 2], [1]]",
+            "not v in [[1, 2], [1]]",
             format!("`v` is vector<2>, and [1] is vector: `=` {tail}"),
         ),
     ] {
@@ -964,7 +964,7 @@ fn a_list_is_compared_with_one_of_its_own_items() {
         // Two lists of kinds apart are equal where both are empty.
         "xs = ts and ts != ats",
         "xs < [5, '5'] and xs < [] and v < [1] and v < w",
-        "v in [[1, 2]] and xs in [[], [1]] and ts in [['a'], []]",
+        "v in [[1, 2], [1]] and xs in [[], [1]] and ts in [['a'], []]",
     ] {
         let sql = format!("get w where {cond}");
         assert_eq!(held(&db, &sql, &[]), Ok(()), "{sql}");
@@ -1069,12 +1069,6 @@ fn a_value_of_another_kind_is_let_by_beside_another_in_an_or() {
         assert_eq!(held(&db, &sql, &list), Err(Error::Query(why)), "{sql}");
         assert_eq!(ids(&db, &sql, &list).len(), n, "{sql}");
     }
-    // One of a list whose others are of its kind: found by them alone.
-    for (cond, n) in [("n in [5, '5']", 1), ("n not in (5, '5')", 1)] {
-        let sql = format!("get w where {cond}");
-        assert_eq!(held(&db, &sql, &[]), Err(Error::Query(int.into())), "{sql}");
-        assert_eq!(ids(&db, &sql, &[]).len(), n, "{sql}");
-    }
     // One value looked for in two columns, whichever kind it is of.
     let two = "get w where n = $1 or t = $1";
     for (v, want) in [
@@ -1122,6 +1116,73 @@ fn a_value_of_another_kind_is_let_by_beside_another_in_an_or() {
     // Its order says every row or none beside another side too.
     let e = held(&db, "get w where n < '5' or t = '5'", &[]).unwrap_err();
     assert_eq!(e, Error::Query(int.replace("`=`", "`<`")));
+}
+
+/// A mixed list is the `or` of its values: one that may be met is a row found,
+/// whatever stands beside it, and a list no value of which may be is refused by
+/// its first. Under a `not`, `not in` or a comparison of it, each is asked: one
+/// of another kind keeps no row out. `has` over a list handed over is read so.
+#[test]
+fn a_mixed_list_is_the_or_it_stands_for() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection w (n int, at timestamp, j json);
+         put w [{n: 5, at: '2026-01-01', j: 5}, {n: 6, at: '2025-01-01', j: 'x'}]",
+    );
+    let text = |t: &str| Value::Text(t.into());
+    let list = |v: &[Value]| Value::List(v.to_vec());
+    let mixed = [list(&[Value::Int(5), text("5")])];
+    let none = [list(&[text("5"), Value::Bool(true)])];
+    let int = "`n` is int, and '5' is text: `=` between them holds for every row or for none";
+    let listed = int.replace("'5'", "'5' in $1");
+    let time = "`soon` names no time: `at` is compared with an ISO time, `2026-12-25T07:00:00Z`, \
+                or epoch milliseconds";
+    for (cond, params, want) in [
+        ("n in [5, '5']", &mixed, &[1][..]),
+        ("n in ('5', 5)", &mixed, &[1]),
+        ("id in [2, '2'] and n > 0", &mixed, &[2]),
+        ("n in $1", &mixed, &[1]),
+        ("n = any($1)", &mixed, &[1]),
+        ("[5, '5'] has n", &mixed, &[1]),
+        ("$1 has n", &mixed, &[1]),
+        ("n in [null, '5']", &mixed, &[]),
+        ("n in []", &mixed, &[]),
+        ("[] has n", &mixed, &[]),
+        ("at in ['soon', '2026-01-01']", &mixed, &[1]),
+        ("j in [5, '5'] and not j in ['5', true]", &mixed, &[1]),
+        (
+            "case when n in [5, '5'] then true else false end",
+            &mixed,
+            &[1],
+        ),
+        ("n in [5, '5'] or n = 'x'", &mixed, &[1]),
+    ] {
+        let sql = format!("get w where {cond}");
+        assert_eq!(held(&db, &sql, params), Ok(()), "{sql}");
+        assert_eq!(ids(&db, &sql, params), want, "{sql}");
+    }
+    for (cond, params, why) in [
+        ("n not in (5, '5')", &mixed, int),
+        ("not n in [5, '5']", &mixed, int),
+        ("not n in $1", &mixed, &listed),
+        ("n <> all($1)", &mixed, &listed),
+        ("not $1 has n", &mixed, &listed.replace("`=`", "`has`")),
+        ("(n in [5, '5']) = true", &mixed, int),
+        ("(n in [5, '5']) is null", &mixed, int),
+        ("not (n in [5, '5'] or n = 6)", &mixed, int),
+        // None of them may be met.
+        ("n in ['5', true]", &mixed, int),
+        ("n in $1", &none, &listed),
+        ("$1 has n", &none, &listed.replace("`=`", "`has`")),
+        ("n in ['5', '6'] or n in ['7']", &mixed, int),
+        ("at in ['soon', 'later']", &mixed, time),
+    ] {
+        let sql = format!("get w where {cond}");
+        let why = Err(Error::Query(why.into()));
+        assert_eq!(held(&db, &sql, params), why, "{sql}");
+    }
 }
 
 /// What a json field holds may be any value, however deep it nests: no
@@ -1811,6 +1872,8 @@ fn a_verdict_kept_is_the_one_asked_anew() {
         "get w where j = $1",
         "set w {n: case when n = $1 then 1 else 0 end}",
         "put w {n: $1}",
+        "get w where n in [5, $1]",
+        "get w where not n in [5, $1]",
     ]
     .iter()
     .map(|t| fennec_ql::parse_one(t).unwrap())

@@ -390,8 +390,13 @@ fn a_definition_compares_a_field_with_its_own_kind() {
     for (part, body, why) in [
         (
             "its `check`",
-            "($n int) check $n in [1, '2'] as get accounts select id where id = $n",
+            "($n int) check not $n in [1, '2'] as get accounts select id where id = $n",
             "`$n` is int, and '2' is text: `=` between them holds for every row or for none",
+        ),
+        (
+            "its `check`",
+            "($n int) check $n in ['1', '2'] as get accounts select id where id = $n",
+            "`$n` is int, and '1' is text: `=` between them holds for every row or for none",
         ),
         (
             "statement 1 of its body",
