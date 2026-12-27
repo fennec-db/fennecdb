@@ -100,7 +100,11 @@ LISTED = "integrations/fennecql-corpus/kinds.txt"
 # in crates/fennec-core/src/named.rs names its texts as 2 to 4 did. Against
 # a 0.x BASE -- a 0.x tag's frozen corpus, or main before 1.0.0, its
 # candidates among them (`major`) -- a refusal whose stored reading holds
-# needs no epoch: 0.x promised nothing, nor does a candidate.
+# needs no epoch: 0.x promised nothing, nor does a candidate. Nor does a text
+# read otherwise afresh whose stored reading holds: a definition made before
+# keeps the reading its record's digest is of
+# (`fennec_ql::recorded_definition`), which marks none broken. From 1.0.0 on
+# there is no third reading to add, and it needs the epoch.
 #
 # A statement no definition holds read otherwise against a 1.x BASE -- a
 # `d` word moved -- is either: the word hashes a tree's form, which moves
@@ -286,6 +290,17 @@ ACCEPTED = [
     {"text": "del jobs order 1 desc limit 1", "base": ["ok c281cd0e771027400", "ok c281cd0e771027400", "-"], "head": ["err", "err", "-"], "pr": "#1021", "why": "a number with no `by` as a key, the same in every row, ordered nothing: refused now, naming `by` where the list has such an item"},
     {"text": "get tw order 1 + 1 limit 3", "base": ["ok cae67ced4bdd121af", "ok cae67ced4bdd121af", "-"], "head": ["err", "err", "-"], "pr": "#1021", "why": "an expression that reads no field as a key, the same in every row, ordered nothing: refused now"},
     {"text": "get t where a = 'C:\\backup\\files' select a", "base": ["ok c63ce3961f8f18096", "ok c63ce3961f8f18096", "-"], "head": ["err", "err", "-"], "pr": "#1023", "why": "a `\\b` or a `\\f` in single quotes, read as JSON's backspace and form feed since #1021: refused now as every other letter after a `\\` is, JSON's own in double quotes; a stored definition reads as it did"},
+    {"text": "get orders select id, pickup as fee order fee, fee + 0", "base": ["ok c836086c12e85653d", "ok c836086c12e85653d", "-"], "head": ["ok c133f77bce4d869b2", "ok c133f77bce4d869b2", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "select id, x.a * x.b as c from t x order by c", "base": ["ok cb6f5d10b8584ca0d", "ok cb6f5d10b8584ca0d", "-"], "head": ["ok c75e5d2cd66e79ddb", "ok c75e5d2cd66e79ddb", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "select id from t where a in (select a * 2 as b from t order by b limit 3)", "base": ["ok c49335c4030274580", "ok c49335c4030274580", "-"], "head": ["ok cfbcb3b0a051b16bd", "ok cfbcb3b0a051b16bd", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "get t select a as b, b as a order a, b", "base": ["ok c03e7d93fa9b42e62", "ok c03e7d93fa9b42e62", "-"], "head": ["ok cc1b554220e551969", "ok cc1b554220e551969", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "select x.a as b, x.b as a from t x order by x.a, a", "base": ["ok c5edcf703426a320a", "ok c5edcf703426a320a", "-"], "head": ["ok c03e7d93fa9b42e62", "ok c03e7d93fa9b42e62", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "create statement s() as get t select a * 2 as b order b desc", "base": ["ok s82b8f4a9473045f1", "ok s82b8f4a9473045f1", "ok s82b8f4a9473045f1"], "head": ["ok s8757f4fe7814ea0c", "ok s8757f4fe7814ea0c", "ok s82b8f4a9473045f1"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL; a stored definition reads as it did"},
+    {"text": "SELECT name, age * 2 AS twice FROM users ORDER BY twice DESC, name LIMIT 3", "base": ["ok c55aaaa69ad40e311", "ok c55aaaa69ad40e311", "-"], "head": ["ok cb4384a86b35a87b8", "ok cb4384a86b35a87b8", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "get staff select id, name as salary order salary", "base": ["ok c4760cd7aee7c5562", "ok c4760cd7aee7c5562", "-"], "head": ["ok c604c83c485e1cc49", "ok c604c83c485e1cc49", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "select price * qty as total from lines order by\n    total", "base": ["ok c73e092cc3fc109c5", "ok c73e092cc3fc109c5", "-"], "head": ["ok c421b57728e3c3651", "ok c421b57728e3c3651", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "get lines select id,\n    price * qty as total order total desc limit 10", "base": ["ok caee181c3eba331c7", "ok caee181c3eba331c7", "-"], "head": ["ok c46bad3d40c050759", "ok c46bad3d40c050759", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
+    {"text": "SELECT id, price * qty AS total FROM lines ORDER BY total DESC LIMIT 10", "base": ["ok caee181c3eba331c7", "ok caee181c3eba331c7", "-"], "head": ["ok c46bad3d40c050759", "ok c46bad3d40c050759", "-"], "pr": "#EQ", "why": "a key of `order` naming a column of the list was the field of that name, and is the column now, as in SQL"},
 ]
 
 # The words a statement begins with: FennecQL's, SQL's that it reads, and
@@ -969,12 +984,15 @@ def entry_errors(accepted):
 
 def needs(head_row, base_row, base_major):
     """What lets a change of a text through beside its entry: `epoch` --
-    `GRAMMAR_EPOCH` raised past BASE's, where a digest moved or a text a
-    1.x BASE read is refused -- `meaning` -- the epoch, or `same_meaning`,
-    where a 1.x BASE's statement no definition holds is read otherwise --
-    or None, the entry alone."""
+    `GRAMMAR_EPOCH` raised past BASE's, where a digest moved (against a 0.x
+    BASE its stored reading's alone) or a text a 1.x BASE read is refused --
+    `meaning` -- the epoch, or `same_meaning`, where a 1.x BASE's statement
+    no definition holds is read otherwise -- or None, the entry alone."""
     verdicts = [judge(x, y) for x, y in zip(head_row, base_row)]
-    if moves_digest(head_row, base_row) or (base_major >= 1 and "refused" in verdicts):
+    moved = moves_digest(head_row, base_row)
+    if moved and (base_major >= 1 or verdicts[2] in ("changed", "refused")):
+        return "epoch"
+    if base_major >= 1 and "refused" in verdicts:
         return "epoch"
     if base_major >= 1 and "changed" in verdicts:
         return "meaning"
