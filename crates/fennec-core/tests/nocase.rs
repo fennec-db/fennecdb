@@ -363,6 +363,11 @@ fn every_filter_and_order_over_a_nocase_field_is_its_fold_s() {
             same_ids(&db, &format!("get COLL where {f} >= $1"), &[t(q)]);
             same_ids(&db, &format!("get COLL where {f} < $1 and g = 3"), &[t(q)]);
             same_ids(&db, &format!("get COLL where g = 3 and {f} = $1"), &[t(q)]);
+            // Beside a term its field's type answers, true of every row
+            // (`engine::seen`): the equality is then the whole filter, and
+            // over a `@hash` field its bucket's rows have been asked it.
+            let whole = format!("get COLL where {f} = $1 and not (p < '')");
+            same_ids(&db, &whole, &[t(q)]);
         }
         for w in probes.windows(2).step_by(5) {
             same_ids(
