@@ -280,12 +280,12 @@
     },
     "pypi": {
       "fennecdb-*-py3-none-any.whl": {
-        "of": "PyPI's fennecdb, the wheel; built from 7477c513",
-        "measured": 57246
+        "of": "PyPI's fennecdb, the wheel; built by CI at 9fc071a42",
+        "measured": 63438
       },
       "fennecdb-*.tar.gz": {
-        "of": "PyPI's fennecdb, the sdist; built from 7477c513",
-        "measured": 86123
+        "of": "PyPI's fennecdb, the sdist, its tests inside; built by CI at 9fc071a42",
+        "measured": 106964
       }
     },
     "npm": {
@@ -334,7 +334,7 @@
       "fennecdb_flutter.tar.gz": {
         "of": "pub.dev's fennecdb_flutter, each platform's library inside once; CI's at 7477c513",
         "measured": 13809812,
-        "ceiling": 15400000,
+        "ceiling": 15600000,
         "held": "tools/flutter_archive_check.py's LIMIT_PACKED"
       }
     }
