@@ -319,7 +319,9 @@ type Row = (usize, DocId);
 /// what it last showed, and one made and deleted between two of its looks.
 ///
 /// In memory alone: a stream opened again names every row written since the
-/// cursor kept, or sends the whole shape where it may leave one out.
+/// cursor kept, or sends the whole shape where it may leave one out. The row
+/// the server did not write it names not: an app closed before its stream
+/// passed the write goes on with it where the stream resumes.
 struct Untold {
     /// The first write ([`Op::n`]) and what it would have put back.
     n: i64,

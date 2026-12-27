@@ -278,7 +278,10 @@ await p;                                               // the server has it
     three go back to what the stream last brought of them, and the one it
     wrote comes with the stream. Of as many as here, or more, it says nothing:
     a row the server passed over for one the page does not hold goes back as
-    the stream passes the write, with the next change of its collection. A tab
+    the stream passes the write, with the next change of its collection. A page
+    closed before that, its replica kept, opens again with the row as the write
+    left it, until it next changes on the server; under a policy's token the
+    rows are sent whole at each opening, and it is right. A tab
     opened meanwhile shows the server's rows, not the write's. Nobody is told
     of a refusal, there being none; a page that must be told asks for the row,
     <code>update({ .. }, { require: 1 })</code>, which the server refuses

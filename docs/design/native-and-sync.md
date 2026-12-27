@@ -555,18 +555,22 @@ there, one of them outside the shape, and the row it had not reached stood
 changed until the next whole seed (10 of 1 500 seeds of one tab under a policy,
 15 of 1 500 natively; none now). It is kept in memory alone, no write of the
 file the dearer for it: a stream opened again names every row written since its
-cursor, or is seeded whole where it may leave one out. The rows are kept in the
-order the stream passes them, so that a change looks at the first: looked
-through whole, 3 000 writes told of after the last of them had landed cost the
-page a sixth more, and 4 000 made offline the native core nearly two thirds
-more an answer. That is the order they landed in, but for a write whose answer
-named no change, which no stream passes, and for a server back at an older
-change after a power loss, its numbers lower than those of the writes it lost:
-kept as they landed, one such row held back all of the writes behind it. A row
-is held once: written again before its stream passed it, it keeps its place,
-and moves on to its last write's as that place comes up (`pass_at`, `lineUp`),
-so that one written each second, which its stream has nothing to say of, adds
-nothing. A stream with nothing to send says nothing, though, not that it
+cursor, and one held to a token's rules, which may leave some out, is seeded
+whole. No stream names the row the server did not write, though: an app closed
+after such an answer, before its stream passed the write, goes on with that row
+as the write left it where the stream resumes, on a server that asks for no
+token or under the server's own, until a change names the row or a seed lands.
+The rows are kept in the order the stream passes them, so that a change looks
+at the first: looked through whole, 3 000 writes told of after the last of them
+had landed cost the page a sixth more, and 4 000 made offline the native core
+nearly two thirds more an answer. That is the order they landed in, but for a
+write whose answer named no change, which no stream passes, and for a server
+back at an older change after a power loss, its numbers lower than those of the
+writes it lost: kept as they landed, one such row held back all of the writes
+behind it. A row is held once: written again before its stream passed it, it
+keeps its place, and moves on to its last write's as that place comes up
+(`pass_at`, `lineUp`), so that one written each second, which its stream has
+nothing to say of, adds nothing. A stream with nothing to send says nothing, though, not that it
 passed: such a row stands until the next change of its collection comes, as the
 temporary row of an insert the shape does not hold does.
 
