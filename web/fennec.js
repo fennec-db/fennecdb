@@ -5502,6 +5502,17 @@ export class FennecSync {
     }
     const s = this.#shapes.get(msg.c);
     if (!s) return;
+    // One after another, as the leader's stream brought them: a change that
+    // waited for its collation's data was taken in over a newer one of its row,
+    // and one that came while a seed waited was lost.
+    const taken = s.relayed.then(() => this.#take(s, msg));
+    s.relayed = taken.catch(() => {});
+    await taken;
+  }
+
+  /** What the leader relayed of `s`, taken in, unless this tab leads since: its own stream brings it. */
+  async #take(s, msg) {
+    if (this.#leader || this.#closed) return;
     if (msg.t === 'schema') {
       const news = [];
       await this.#remake(s, msg.s, news, true);
@@ -5793,6 +5804,8 @@ function normalizeShape(spec, url) {
     lacks: null,
     // A seed in parts under way: its change and its parts' texts (`#seedPart`).
     parts: null,
+    // The last message of its leader's taken in, or on its turn (`#onRelay`).
+    relayed: Promise.resolve(),
     // A landing of parts the page ended half way, found as it opened (`start`).
     cut: false,
   };

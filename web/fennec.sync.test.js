@@ -1584,6 +1584,69 @@ test("a tab opened while a write waits is handed the rows as the server sent the
   }
 });
 
+// The first of two changes of one row waits for its collation's data: taken in
+// again after the second, it left the tab that follows with the older row for
+// good, the leader's right. Come while the tab's first rows waited for them, a
+// change was lost.
+test("a tab that follows takes in what its leader hands on one after another, what waits for its collation's data among them", opts, async () => {
+  const s = await server();
+  await s.run('create collection people (key text @hash, name text collate und)');
+  await s.run('put people {key: "a", name: "ann"}');
+  const locks = fakeLocks();
+  const Channel = globalThis.BroadcastChannel;
+  const heard = [];
+  globalThis.BroadcastChannel = class extends Channel {
+    set onmessage(f) {
+      super.onmessage = (e) => {
+        f(e);
+        heard.push(e.data.t);
+      };
+    }
+  };
+  const told = (t) => heard.filter((x) => x === t).length;
+  const data = (name) => readFile(new URL(`./collate/${name}.bin`, import.meta.url));
+  const tabs = [];
+  /** A tab; `run` is told each statement its replica runs. */
+  const tab = async (collation, ran = () => {}) => {
+    const local = await Fennec.open(wasm, { collation });
+    const run = local.run;
+    local.run = function (q, ...more) {
+      ran(q);
+      return run.call(this, q, ...more);
+    };
+    tabs.push(await open(s.url, { leader: 'auto', locks, local, shapes: [{ collection: 'people', key: 'key' }] }));
+    return tabs.at(-1);
+  };
+  const name = async (db) => (await db.from('people').first())?.name;
+  const set = async (to, within) => {
+    await s.run('set people {name: $1} where key = "a"', [to]);
+    for (const db of within) await until(async () => (await name(db)) === to, 'the change in a tab');
+  };
+  try {
+    await (await tab(data)).ready();
+    for (const [first, changes] of [['ann', ['Анна', 'later', 'latest']], ['Анна', ['again', 'last']]]) {
+      await set(first, tabs);
+      heard.length = 0;
+      let give;
+      // Its first rows and each change it takes in end with the shape's cursor kept.
+      let took = 0;
+      const db = await tab((of) => new Promise((r) => (give = () => r(data(of)))), (q) => (took += q.startsWith('put _sync_shapes {')));
+      if (first === 'ann') await db.ready();
+      else await until(() => give, 'its first rows wait');
+      const were = tabs.length - 1;
+      for (const to of changes) await set(to, [tabs[0]]);
+      await until(() => give && told('change') === changes.length * were, 'the changes in each tab that follows');
+      give();
+      await until(() => took === 1 + changes.length, 'each taken in');
+      assert.equal(await name(db), changes.at(-1));
+    }
+  } finally {
+    globalThis.BroadcastChannel = Channel;
+    for (const db of tabs) db.close();
+    s.close();
+  }
+});
+
 // The leader's rows reach every tab, the one that opens too, before it has read
 // the server's collections, as they always do here: with no collection to land
 // in, they told `onError` "not found: collection `tasks`" in every second tab

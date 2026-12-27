@@ -2570,7 +2570,11 @@ the rows' statements were awaited one by one and marked as the server's after,
 and an answer handled in between put back the rows the change was of, a row it
 deleted for good. A row that waits for its collation's data breaks the task all
 the same; the change is then taken in again from its start, a write made
-meanwhile over its rows marked too.
+meanwhile over its rows marked too. What comes after it waits: in the tab that
+leads its stream is read no further, and in one that follows the leader's
+messages of a shape are taken in one after another (`relayed`). Taken in as they
+came, a newer change of the row landed while the older one waited, which then
+wrote its own over it, for good.
 
 ## Seeds in parts
 
