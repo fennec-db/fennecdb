@@ -643,7 +643,7 @@ const REFUSED: &[(&str, &str)] = &[
         "full text is the `match` clause",
     ),
     (
-        r"SELECT * FROM users WHERE email ~ '@example\.org$'",
+        r"SELECT * FROM users WHERE email ~ '@example\\.org$'",
         "not a regular expression",
     ),
     ("get users where name ~ '^Ad'", "not a regular expression"),

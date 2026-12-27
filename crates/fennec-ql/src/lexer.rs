@@ -385,18 +385,23 @@ pub fn json_operator(rest: &str) -> bool {
     }
 }
 
-/// The letter, the digit or `like`'s `%` or `_` after a `\` at byte `i` of a
-/// text between `quote`s, none of `\n`, `\t`, `\r` and `\0`: the character it
-/// says, and how many bytes from it on it takes. JSON's `\u00e9` is JSON's,
-/// by the one reading of a `\u` ([`fennec_core::json::unicode_escape`]), and
-/// so are its `\b` and `\f` in the double quotes JSON writes a text in: in
-/// single quotes, which none does, a path and a pattern hold them, and
-/// `'C:\backup\files'` was a backspace and a form feed. Every other was read
-/// as the letter, its `\` dropped -- what `json.dumps` wrote for `café`
-/// stored as `cafu00e9`, `'C:\Users'` as `C:Users` -- and is refused, `\\`
-/// naming the `\` itself. So are `\%` and `\_`, PostgreSQL's in a pattern,
-/// where `like '50\%'` took `500 euros`. Any other mark after one stays the
-/// mark (`\/`). A stored definition's text reads as it did
+/// The character `e` after a `\` at byte `i` of a text between `quote`s, past
+/// what the lexer's loop reads itself: the character it says, and how many
+/// bytes from it on it takes.
+///
+/// In double quotes, JSON's `\u00e9` is JSON's, by the one reading of a `\u`
+/// ([`fennec_core::json::unicode_escape`]), and so are its `\b` and `\f`. Any
+/// other letter was read as the letter, its `\` dropped -- what `json.dumps`
+/// wrote for `café` stored as `cafu00e9`, `"C:\Users"` as `C:Users` -- and is
+/// refused, `\\` naming the `\` itself. So are `\%` and `\_`, PostgreSQL's in
+/// a pattern, where `like '50\%'` took `500 euros`. Any other mark after one
+/// stays the mark (`\/`).
+///
+/// In single quotes nothing but `\\` is an escape. SQL's have none, and a
+/// program quotes its values for them by doubling the `'`: `\'` read as a
+/// quote let `'\'` run on to the next value's own quote, and what that value
+/// held past it was the statement's. `'C:\new'` was a line's end as
+/// `'C:\backup'` was a backspace. A stored definition's text reads as it did
 /// (`crate::stored`).
 #[cold]
 #[inline(never)]
@@ -409,9 +414,19 @@ fn escape(
 ) -> Result<(char, usize)> {
     let own = e.len_utf8();
     let read = match e {
-        _ if crate::stored() => Some((e, 0)),
-        'b' if quote == b'"' => Some(('\u{8}', 0)),
-        'f' if quote == b'"' => Some(('\u{c}', 0)),
+        _ if crate::stored() => Some((
+            match e {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                '0' => '\0',
+                e => e,
+            },
+            0,
+        )),
+        _ if quote == b'\'' => None,
+        'b' => Some(('\u{8}', 0)),
+        'f' => Some(('\u{c}', 0)),
         // Past the `u` at `i`, inside the text.
         #[allow(clippy::arithmetic_side_effects)]
         'u' => fennec_core::json::unicode_escape(src.as_bytes().get(i + own..).unwrap_or_default()),
@@ -427,6 +442,7 @@ fn escape(
             let e = (src.get(i..).and_then(|t| t.get(..own))).unwrap_or_default();
             let hint = match e {
                 "%" | "_" => UNESCAPED,
+                _ if quote == b'\'' => SINGLE,
                 _ => "",
             };
             let why = format!("unknown escape `\\{e}`: a backslash itself is written `\\\\`{hint}");
@@ -435,6 +451,11 @@ fn escape(
         }
     }
 }
+
+/// What an escape in single quotes is told beside: how each is written.
+const SINGLE: &str =
+    ", and single quotes hold no other: a quote is `''`, a line's end `\"a\\nb\"`, \
+                      in double quotes, and a parameter holds any text";
 
 /// What a `\%` or a `\_` is told beside: how a pattern says the mark itself.
 const UNESCAPED: &str = ", and a pattern has no escape but the one it names: `like '50!%' escape \
@@ -1652,11 +1673,15 @@ fn lex_with(
                         }
                         let (e, mut elen) = at(i);
                         s.push(match e {
-                            'n' => '\n',
-                            't' => '\t',
-                            'r' => '\r',
-                            '0' => '\0',
-                            e if e.is_alphanumeric() || matches!(e, '%' | '_') => {
+                            '\\' => '\\',
+                            'n' if quote == b'"' => '\n',
+                            't' if quote == b'"' => '\t',
+                            'r' if quote == b'"' => '\r',
+                            '0' if quote == b'"' => '\0',
+                            e if quote == b'\''
+                                || e.is_alphanumeric()
+                                || matches!(e, '%' | '_') =>
+                            {
                                 let read = escape(src, (chars, counted), i, e, quote)?;
                                 elen = read.1;
                                 read.0
@@ -2328,8 +2353,11 @@ mod tests {
                                 let digits = hex.bytes().all(|c| c.is_ascii_hexdigit());
                                 digits.then(|| u32::from_str_radix(&hex, 16).unwrap())
                             };
+                            // In single quotes nothing but `\\`, since
+                            // `'\'` ended where SQL's does not.
                             let hint = match b[i] {
                                 '%' | '_' => UNESCAPED,
+                                _ if quote == '\'' => SINGLE,
                                 _ => "",
                             };
                             let unknown = Err(Error::Query(format!(
@@ -2339,12 +2367,14 @@ mod tests {
                                 b[i]
                             )));
                             s.push(match b[i] {
+                                '\\' => '\\',
+                                _ if quote == '\'' => return unknown,
                                 'n' => '\n',
                                 't' => '\t',
                                 'r' => '\r',
                                 '0' => '\0',
-                                'b' if quote == '"' => '\u{8}',
-                                'f' if quote == '"' => '\u{c}',
+                                'b' => '\u{8}',
+                                'f' => '\u{c}',
                                 'u' => {
                                     let Some(mut code) = four(i + 1) else {
                                         return unknown;
@@ -2624,19 +2654,23 @@ mod tests {
             "'a''b'",
             "||",
             "\"a\\\"b\"",
-            "'x\\n'",
+            "'x\\\\n'",
+            "\"x\\n\"",
             "\"ü\\ğ\"",
-            "'\\u00e9'",
+            "\"\\u00e9\"",
             "\"\\ud83d\\ude00\"",
-            "'\\ud83d\\u0041'",
-            "'\\ude00\\ud83d'",
-            "'\\u00g0'",
-            "'\\u12'",
-            "'\\b\\f\\/'",
+            "\"\\ud83d\\u0041\"",
+            "\"\\ude00\\ud83d\"",
+            "\"\\u00g0\"",
+            "\"\\u12\"",
+            "\"\\b\\f\\/\"",
             "'50\\%'",
             "\"a\\_\"",
-            "'\\1'",
+            "\"\\1\"",
             "'ü\\d'",
+            "'x\\n'",
+            "'\\'",
+            "'\\u00e9'",
             "#>",
             "#>>",
             "#-",

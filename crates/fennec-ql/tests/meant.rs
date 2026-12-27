@@ -778,17 +778,16 @@ fn a_date_with_no_quotes_is_refused() {
     }
 }
 
-/// A letter after a `\` is JSON's escape, or none: read as the letter, what
-/// `json.dumps` wrote for `é` was stored as `u00e9`, and `C:\Users` lost its
-/// `\`.
+/// A letter after a `\` in double quotes is JSON's escape, or none: read as
+/// the letter, what `json.dumps` wrote for `é` was stored as `u00e9`, and
+/// `C:\Users` lost its `\`.
 #[test]
 fn an_escape_is_jsons_or_refused() {
     let text = |t: &str| {
-        // In both quotes, and as a json object's.
-        for around in ["put t {a: '?'}", "put t {a: \"?\"}", "put t {a: {b: '?'}}"] {
-            read(&around.replace('?', t));
-        }
-        let Statement::Put { docs, .. } = parse_one(&format!("put t {{a: '{t}'}}")).unwrap() else {
+        // As a json object's too.
+        read(&format!("put t {{a: {{b: \"{t}\"}}}}"));
+        let Statement::Put { docs, .. } = parse_one(&format!("put t {{a: \"{t}\"}}")).unwrap()
+        else {
             panic!("{t}")
         };
         match &docs[0][0].1 {
@@ -806,9 +805,10 @@ fn an_escape_is_jsons_or_refused() {
         (r"\ud83e\u0041", "\u{FFFD}A"),
         (r"\udd8a\ud83e", "\u{FFFD}\u{FFFD}"),
         (r"\n\t\r\0", "\n\t\r\0"),
+        (r"x\by\f", "x\u{8}y\u{c}"),
         (r"\u0000\u001f", "\0\u{1f}"),
         // A mark after one is the mark, as it was, but for a pattern's two.
-        (r#"\"\/\-\."#, "\"/-."),
+        (r#"\"\/\-\.\'"#, "\"/-.'"),
         (r"C:\\Users\\new", r"C:\Users\new"),
     ] {
         assert_eq!(text(escaped), says, "{escaped}");
@@ -830,42 +830,137 @@ fn an_escape_is_jsons_or_refused() {
         (r"\u+0e9", 'u'),
         (r"\u", 'u'),
     ] {
-        for (head, tail) in [("put t {a: 'x ", "'}"), ("put t {a: {b: \"ş", "\"}}")] {
+        for (head, tail, hint) in [
+            ("put t {a: 'x ", "'}", SINGLE),
+            ("put t {a: {b: \"ş", "\"}}", ""),
+        ] {
             let text = format!("{head}{escaped}{tail}");
             let at = head.chars().count() + escaped.chars().position(|c| c == '\\').unwrap();
-            assert_eq!(
-                refused(&text),
-                (
-                    at,
-                    format!("unknown escape `\\{letter}`: a backslash itself is written `\\\\`")
-                ),
-                "{text}"
-            );
+            assert_eq!(refused(&text), (at, unknown(letter, hint)), "{text}");
         }
     }
 }
 
-/// JSON's `\b` and `\f` are its two characters in the double quotes it writes
-/// a text in, and refused in single ones as any other letter is: a path and a
-/// pattern hold them there, and `'C:\backup\files'` was a backspace and a form
-/// feed. `\u0008` writes one in either.
+/// What an escape no text holds is refused with, `hint` after it.
+fn unknown(letter: char, hint: &str) -> String {
+    format!("unknown escape `\\{letter}`: a backslash itself is written `\\\\`{hint}")
+}
+
+/// The words single quotes add: how each other escape is written.
+const SINGLE: &str =
+    ", and single quotes hold no other: a quote is `''`, a line's end `\"a\\nb\"`, \
+                      in double quotes, and a parameter holds any text";
+
+/// SQL's single quotes hold no escape, so a program quotes its values for
+/// them by doubling the `'`. `\'` was a quote here, and `'\'`, a backslash to
+/// SQL, ran on into the next value, whose text was the statement's:
+/// `name = '\', note = '#' where id = 2` wrote every row. Every other escape was
+/// a path's or a pattern's letter: `'C:\new'`, `'C:\temp'`, `'C:\backup'`. Only
+/// `\\` is read, a backslash, as every client's builder writes one.
 #[test]
-fn a_backspace_is_an_escape_in_double_quotes_alone() {
-    let docs = |a: &str| read(&format!("put t {{a: {a}, b: [{a}], c: {{d: {a}}}}}"));
-    assert_eq!(docs(r#""x\by\f""#), docs(r"'x\u0008y\u000c'"));
+fn single_quotes_hold_no_escape_but_a_backslashs() {
     for (head, tail) in [
         ("put t {a: '", "'}"),
         ("put t {a: ['ş', 'x", "']}"),
         ("put t {a: {b: 'x", "'}}"),
-        ("get t where a like '", "%'"),
+        ("update t set a = '", "' where id = 1"),
+        ("insert into t (a) values ('", "')"),
+        ("get t where a like '%", "'"),
         ("del t where a = 1 require 1 else '", "'"),
     ] {
-        for (text, letter) in [(r"C:\backup\files", 'b'), (r"\files", 'f')] {
+        for (text, after) in [
+            (r"it\'s", '\''),
+            (r"\", '\''),
+            (r"C:\new", 'n'),
+            (r"C:\temp\new", 't'),
+            (r"a\rb", 'r'),
+            (r"a\0", '0'),
+            (r#"say \"no\""#, '"'),
+            (r"a\/b", '/'),
+            (r"caf\u00e9", 'u'),
+            (r"C:\backup\files", 'b'),
+            (r"C:\files", 'f'),
+            (r"@a\.b", '.'),
+            (r"a\ b", ' '),
+            (r"C:\\a\b", 'b'),
+        ] {
             let whole = format!("{head}{text}{tail}");
-            let at = head.chars().count() + text.find('\\').unwrap();
-            let why = format!("unknown escape `\\{letter}`: a backslash itself is written `\\\\`");
-            assert_eq!(refused(&whole), (at, why), "{whole}");
+            // The text's own quote, for the `\` that ends it.
+            let after = match text.ends_with('\\') {
+                true => tail.chars().next().unwrap(),
+                false => after,
+            };
+            let first = text.replace(r"\\", "..").find('\\').unwrap();
+            let at = head.chars().count() + first;
+            assert_eq!(refused(&whole), (at, unknown(after, SINGLE)), "{whole}");
         }
+    }
+    // What the words say to write.
+    alike("put t {a: 'it''s'}", r#"put t {a: "it's"}"#);
+    alike(r"put t {a: 'C:\\new\\'}", r#"put t {a: "C:\\new\\"}"#);
+    let Statement::Put { docs, .. } = parse_one(r"put t {a: '\\'}").unwrap() else {
+        panic!()
+    };
+    assert_eq!(docs[0][0].1, Expr::Lit(Value::Text("\\".into())));
+
+    // Values drawn from what a text's end is made of, quoted by SQL's rule: a
+    // statement of two either is refused or sets those two on that row.
+    let marks = [
+        "\\",
+        "'",
+        "\"",
+        "#",
+        "--",
+        " ",
+        ",",
+        "note",
+        " = ",
+        "where id = 1",
+        "\n",
+        "é",
+    ];
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    let mut draw = || -> String {
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 8) as usize
+        };
+        (0..rnd() % 5).map(|_| marks[rnd() % marks.len()]).collect()
+    };
+    let (mut taken, mut held) = (0, 0);
+    for _ in 0..20_000 {
+        let (name, note) = (draw(), draw());
+        let quoted = |v: &str| format!("'{}'", v.replace('\'', "''"));
+        let text = format!(
+            "update t set name = {}, note = {} where id = 2",
+            quoted(&name),
+            quoted(&note)
+        );
+        held += usize::from(name.contains('\\') || note.contains('\\'));
+        // Two backslashes are one here, and one is refused.
+        if text.replace(r"\\", "").contains('\\') {
+            assert!(parse(&text).is_err(), "{text}");
+            continue;
+        }
+        taken += 1;
+        let one = |v: &str| v.replace(r"\\", "\\");
+        let Ok(Statement::Update { set, filter, .. }) = parse_one(&text) else {
+            panic!("{text}")
+        };
+        let of = |n: &str, v: &str| (n.to_string(), Expr::Lit(Value::Text(one(v))));
+        assert_eq!(set, [of("name", &name), of("note", &note)], "{text}");
+        assert_eq!(filter, parse_filter("id = 2"), "{text}");
+    }
+    assert!(taken > 5_000 && held > 5_000, "{taken} {held}");
+}
+
+/// The condition `text` reads as.
+fn parse_filter(text: &str) -> Option<Expr> {
+    match parse_one(&format!("get t where {text}")).unwrap() {
+        Statement::Select(s) => s.filter,
+        s => panic!("{s:?}"),
     }
 }
 
@@ -1839,6 +1934,10 @@ fn a_stored_definition_reads_as_it_did() {
         (
             r"get t where a = 'C:\backup\files' select a",
             Some("get t where a = 'C:backupfiles' select a"),
+        ),
+        (
+            r#"get t where a = 'it\'s \"new\"\n\t\r\0\/\.' select a"#,
+            Some(r#"get t where a = "it's \"new\"\n\t\r\0/." select a"#),
         ),
         (
             "get t select a where j #>> '{k}' = 'x'\n order a",
