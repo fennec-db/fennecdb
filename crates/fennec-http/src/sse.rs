@@ -940,7 +940,14 @@ impl Opened {
                     // digested as the token is shown it off its stored
                     // bytes as it is read, and never sent, so a write to a
                     // withheld field alone wakes no live query (`Seen`).
+                    // Its list, which no row is sent by, is held to the
+                    // token's rules all the same: let go of unasked, one
+                    // naming a field they withhold was a stream, and one the
+                    // collection lacks refused.
                     if quiet {
+                        for f in sub.project.iter().flatten() {
+                            scope.shows(&sub.collection, f)?;
+                        }
                         sub.project = Some(vec!["id".to_string()]);
                         stored = withheld;
                     }

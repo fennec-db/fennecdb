@@ -139,7 +139,7 @@ fn fields_of(e: &Expr) -> Vec<String> {
 /// [`fields_of`], and where `upsert`, an upsert's `else set` value: its
 /// `new.` names the document written, the token's own, and is no field of
 /// the row.
-fn read_by(e: &Expr, upsert: bool) -> Vec<String> {
+pub(crate) fn read_by(e: &Expr, upsert: bool) -> Vec<String> {
     fn walk(e: &Expr, upsert: bool, out: &mut Vec<String>) {
         if let Expr::Field(name) = e {
             let b = base(name);
@@ -1254,6 +1254,18 @@ impl Scope {
         self.fielded
             && (self.rules.iter())
                 .any(|r| r.ops & READ != 0 && r.covers(collection) && r.read_fields.is_some())
+    }
+
+    /// Whether some read rule shows this token the field `name` of
+    /// `collection`, or the one a path reads into, in any row: the refusal of
+    /// a statement naming it otherwise ([`hold`]), the same where the
+    /// collection has no field of the name. Asked of a name alone, for a REST
+    /// request (`crate::path_refusal`).
+    pub(crate) fn shows(&self, collection: &str, name: &str) -> Result<()> {
+        match View::of(self, collection) {
+            Some(v) => v.named(name),
+            None => Ok(()),
+        }
     }
 
     /// A subscription's shape -- its `where` and its list -- as this token

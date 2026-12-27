@@ -321,7 +321,11 @@ fennec-server --jwt-secret-file jwt.secret --mint-token '{"sub":"alice","exp":18
     grants is not there: <code>select *</code> leaves it out,
     <code>describe</code>, <code>/collections</code> and
     <code>/_schema</code> do not list it, and naming it is refused (403)
-    as a name the collection lacks is.
+    as a name the collection lacks is. Over REST too, in whatever clause and
+    beside whatever value: of a hidden <code>cost</code>,
+    <code>?cost=eq.5</code>, <code>?cost=has.x</code> and
+    <code>?order=cost.k</code> are answered as <code>?nosuch=eq.5</code> is,
+    which tells neither its type nor that it is there.
 <pre data-lang="text">get orders where dropoff = $1                 -- no ready order matches, whatever its door
 get orders where not (dropoff = $1)           -- every ready order does: no door told from another
 get orders order dropoff                      -- 403: the order would tell the doors

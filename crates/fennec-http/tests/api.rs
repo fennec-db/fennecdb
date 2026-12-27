@@ -400,6 +400,25 @@ fn aggregates_over_the_query_string() {
         "[{\"article_id\":1,\"count\":2,\"sum(stars)\":8,\"avg(stars)\":4},\
          {\"article_id\":3,\"count\":1,\"sum(stars)\":2,\"avg(stars)\":2}]"
     );
+    // By the name the list gives it too, wherever the list stands, as over a
+    // level's groups; ungrouped the rows are ordered, which have no such name.
+    for query in [
+        "select=article_id%20as%20a,sum(stars)%20as%20s&group=article_id&order=s.desc",
+        "order=s.desc,a&group=article_id&select=article_id%20as%20a,sum(stars)%20as%20s",
+        "select=article_id%20as%20a,sum(stars)%20as%20s&group=a&order=a.asc",
+    ] {
+        let r = get(h.port, &format!("/remarks?{query}"));
+        assert_eq!(r.status, 200, "{query}: {}", r.body);
+        assert_eq!(r.body.trim(), r#"[{"a":1,"s":8},{"a":3,"s":2}]"#, "{query}");
+    }
+    for query in [
+        "select=article_id,count(*)%20as%20n&group=article_id&order=m",
+        "select=article_id,upper(body)%20as%20u&order=u",
+        "select=article_id&order=n",
+    ] {
+        let r = get(h.port, &format!("/remarks?{query}"));
+        assert_eq!(r.status, 404, "{query}: {}", r.body);
+    }
     // Whole, filtered; and what the engine refuses comes back as a 400.
     let r = get(
         h.port,

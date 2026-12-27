@@ -3416,7 +3416,7 @@ fn handle_for(
     } else {
         let guard = held::read(db);
         // Held where it was made: a `Statement` is most of a kilobyte.
-        let mut routed = api::route(&guard, req);
+        let mut routed = api::route_for(&guard, who.scope(), req);
         let routed = match &mut routed {
             Ok(r) => r,
             Err(e) => return error_response(path_refusal(&who, req).as_ref().unwrap_or(e)),
@@ -3496,22 +3496,55 @@ fn rest_collections(req: &Request) -> impl Iterator<Item = &str> {
 /// /_follow?nosuch=eq.1` answered `field \`nosuch\` in collection
 /// \`_follow\``, where `_none` was `collection \`_none\``, and `GET
 /// /notes?lookup=_follow` asked for `_follow.on` where `_none` was not
-/// there. The answer is the request's and the rules' alone, whatever the
-/// database holds. Asked of a refusal alone: a request the route takes
-/// meets the rules after it, which refuse a collection the token is
-/// granted nothing on in the same words, and pays nothing for it.
+/// there. Then where the rules refuse what it does there or names there
+/// ([`rules_refuse`]). The answer is the request's and the rules' alone,
+/// whatever the database holds. Asked of a refusal alone: a request the
+/// route takes meets the rules after it, which refuse a collection the
+/// token is granted nothing on in the same words, and pays nothing for it.
 pub(crate) fn path_refusal(who: &Who, req: &Request) -> Option<Error> {
     let mut named = rest_collections(req);
     match who.scope() {
         Some(scope) => named
             .find(|c| !scope.known(c))
-            .map(|c| Error::NotFound(format!("collection `{c}`"))),
+            .map(|c| Error::NotFound(format!("collection `{c}`")))
+            .or_else(|| rules_refuse(scope, req).err()),
         None => {
             let name = named.next()?;
             (fennec_core::declared::own(name) && wants_write(req))
                 .then(|| access::own_refusal(name))
         }
     }
+}
+
+/// What the token's rules refuse `req` for, a REST request or a subscription,
+/// asked of its text and of them alone: a collection it may not read, or write
+/// as its method does, then a field its clauses read that no read rule shows,
+/// or one its body sets that none lets it change. The route reads a value by
+/// its field's type before the rules are asked of the statement it makes, so
+/// `?salary=eq.x` was 400, an integer expected, where `?salary=eq.5` was the
+/// 403 of a field withheld, a path into it 403 where it held json and 404
+/// where it did not, and a name the collection lacks 404: a token was told of
+/// a field its rules withhold that it is there, and its type. Named in any
+/// clause, of any value, it is refused now as a statement naming it is, which
+/// says nothing of either (docs/design/access.md#field-lists).
+#[cold]
+#[inline(never)]
+fn rules_refuse(scope: &access::Scope, req: &Request) -> fennec_core::error::Result<()> {
+    let mut of = rest_collections(req);
+    let Some(name) = of.next() else {
+        return Ok(());
+    };
+    // A scoped token puts no row whole, whatever the body holds.
+    if req.method == Method::Put && api::row_name(req).is_some() {
+        return Err(put_row_refused());
+    }
+    let writes = wants_write(req);
+    scope.may(name, if writes { req.method } else { Method::Get })?;
+    of.try_for_each(|c| scope.may(c, Method::Get))?;
+    if writes && req.method != Method::Post {
+        scope.assignable(name, &api::fields_set(req)?)?;
+    }
+    (api::fields_read(req)?.iter()).try_for_each(|(c, field)| scope.shows(c, field))
 }
 
 /// The answer to the server's token's statement changing `name`, a

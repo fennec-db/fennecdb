@@ -925,6 +925,47 @@ a test of `tests/fields.rs` (and `mcp.rs`), every one failing with its
 part of the holding taken out. Native only: the browser module is the
 same to the byte.
 
+**REST asks the rules before a field's type** (`rules_refuse`, in
+`path_refusal`; `api::fields_read`). A route reads a value by the type of the
+field beside it, and a clause by the names the schema has, before the rules
+are asked of the statement it makes. So a refusal of its own told a token what
+the rules keep: `?salary=eq.x` was `400`, an integer expected, beside the `403`
+of `?salary=eq.5`; `?salary=has.x`, `like.x` and an `in.` named its type each
+in its way; `?salary.k=eq.1` and `order=salary.k` were 403 where it held json
+and 404 or 400 where it did not; and `?nosuch=eq.1` was 404, not there, where
+a statement naming either is one 403. Now where the route or the rules refuse
+a scoped token's request, the rules' own answer to it is looked for first, in
+what it says and never in the schema: the collections it names, as before
+([below](#the-servers-own-collections)); whether the token may do there what
+its method does, an insert's token being told nothing by a filter of a `GET`;
+the fields a `PATCH` sets (`Scope::assignable`); then each name its clauses
+read, in their order -- a filter's, `select`, `order`, `group`, `facet` and
+`where`, a level's and both sides of its key, `returning`, `/near`'s `field`,
+`match_field`, `select` and `where`, a subscription's -- the first that no read
+rule shows answered as `/query` answers it, whatever the value, the operator,
+the clause or the type, the field there or not. A request the route takes goes
+to the rules as it did and pays nothing; a refused one is read a second time,
+into a budget of values of its own. Two alternatives were weighed: asking the
+rules inside the route's own reading, a test a name for every request it takes;
+and routing a scoped token's request over the schema it is shown, one read of
+the schema a request and 404 where 403 is told today. `/near` picks the field
+it is not told among those the token is shown (`shown_fields`), where it named
+the withheld one or told of several; a live query's `select`, which no row is
+sent by, is held to the rules before it is let go of; and REST takes a column
+of a grouped list by the name `as` gave it as a key of `order`, as FennecQL
+and a level's `order` do, where it took it only if the collection had a field
+of that name, and so told that it had. What a write's body tells is as it was:
+a token granted `insert` names any field, and a value its type does not hold is
+refused naming the type, as the value would be stored. Held by
+`a_rest_request_tells_nothing_of_a_field_it_may_not_read`, which asks every
+clause of a field of each type and of none, and by the tests beside it. Looked
+for further by asking 232 statements, FennecQL's, SQL's and REST's, of twelve
+tenants alike but for a field the token is never shown -- its values, its
+type, whether it is there: 61 told two of them apart before, an `order` by a
+column's name, an alias over groups in REST and a live query's `select` among
+them, and none does now, nor any of 274 over tenants that differ only in the
+rows withholding a field, where 23 did.
+
 **A stream's own `select` opens nothing a rule withholds**
 (`Scope::withholds`, `sse::Seen`). The digests were kept only where a
 stream's rows were masked (`digests: shows(&view).is_some()`), and a mask
@@ -1310,7 +1351,8 @@ the tests to walk and the docs to name; no check reads it. So:
   (and `?as=fennecql`), a follow plan, which finds it missing, and MCP's
   `schema`.
 - *A REST request's refusal* is its collections' (`path_refusal`, in
-  `handle`, `rest_write` and `sse::Opened::open`): the route reads the schema of
+  `handle`, `rest_write` and `sse::Opened::open`), then [its
+  fields'](#field-lists): the route reads the schema of
   each collection the request names -- its path's, and a `GET`'s every
   `lookup` level, left to right -- before the token's rules are asked, and
   a filter, a `select` or a level's `on`, `parent`, `select` or `order`

@@ -78,6 +78,8 @@ fn start_with(policy: &str, setup: &[&str], pin_all: bool) -> Node {
         addr: "127.0.0.1:0".into(),
         token: Some(ROOT.into()),
         access: Some(Arc::clone(&access)),
+        // A clause is asked of a field of every type, a token's all at once.
+        request_rate: 0,
         ..Config::default()
     };
     let server = Server::new(Arc::new(RwLock::new(db)), cfg);
@@ -233,6 +235,263 @@ fn an_order_by_a_columns_name_is_held_as_the_field_it_reads() {
             ["assigned", "ready"]
         );
     }
+}
+
+/// What a withheld field may be, by its name in [`HIDDEN`], and a name no
+/// collection of theirs has.
+const KINDS: [&str; 13] = [
+    "fi", "ff", "fb", "ft", "fh", "fs", "fl", "fj", "fv", "fg", "fw", "fn", "nosuch",
+];
+
+const HIDDEN: &str = "fi int @sorted, ff float, fb bool, ft text @text, fh text @hash, \
+                      fs timestamp, fl [text], fj json, fv vector<2>, fg geo, fw sparse<8>, \
+                      fn text nocase";
+
+/// Every request of a token that names a field its rules withhold is answered
+/// one 403, whatever the field holds or whether it is there: as a statement
+/// naming it is. The route read a value by its field's type before the rules
+/// were asked, so `?salary=eq.x` was told "an integer", `?tags=eq.x` "a list",
+/// `?meta.k=eq.1` that it held json, and `?nosuch=eq.1` that it was not there.
+#[test]
+fn a_rest_request_tells_nothing_of_a_field_it_may_not_read() {
+    let policy = "docs read(id, title) for reader\n\
+                  docs insert,update(title),delete for reader\n\
+                  kids read(id, doc) for reader\n\
+                  docs insert for log\n\
+                  docs read for whole\n";
+    let setup = [
+        format!("create collection docs (title text, {HIDDEN})"),
+        format!("create collection kids (doc int @hash, {HIDDEN})"),
+        "insert docs [{title: 'a', fi: 5, fj: {k: 1}}, {title: 'b'}]".into(),
+        "insert kids {doc: 1, fi: 5}".into(),
+    ];
+    let setup: Vec<&str> = setup.iter().map(String::as_str).collect();
+    let n = start_with(policy, &setup, false);
+    let reader = n.token(r#"{"sub":"r","role":"reader"}"#);
+    // Asked of a field of each type and of none, `{}` its name.
+    let one = |token: &str, method: &str, target: &str, body: &str, says: &str| {
+        for name in KINDS {
+            let (t, b) = (target.replace("{}", name), body.replace("{}", name));
+            let (status, out) = n.call(token, method, &t, &b);
+            assert_eq!(status, 403, "{method} {t} {b}: {out}");
+            let told = format!(r#"{{"error":"{}"}}"#, says.replace("{}", name));
+            assert_eq!(out, told, "{method} {t} {b}");
+        }
+    };
+    let (docs, kids) = (
+        "this token may not read `{}` of `docs`",
+        "this token may not read `{}` of `kids`",
+    );
+    let level = "/docs?lookup=kids&kids.on=doc";
+    for op in [
+        "eq.5",
+        "eq.x",
+        "x",
+        "gt.x",
+        "has.x",
+        "like.x%25",
+        "contains.x",
+        "is.null",
+        "is.x",
+        "in.(5)",
+        "in.5",
+        "not.eq.x",
+        "not.x",
+        "fts.x",
+        "eq.1e999",
+        "eq.",
+    ] {
+        one(&reader, "GET", &format!("/docs?{{}}={op}"), "", docs);
+        one(&reader, "GET", &format!("/docs?{{}}.k={op}"), "", docs);
+        one(
+            &reader,
+            "GET",
+            &format!("/docs/changes?{{}}={op}"),
+            "",
+            docs,
+        );
+        one(&reader, "GET", &format!("{level}&kids.{{}}={op}"), "", kids);
+        one(&reader, "DELETE", &format!("/docs?{{}}={op}"), "", docs);
+        let title = r#"{"title":"z"}"#;
+        one(&reader, "PATCH", &format!("/docs?{{}}={op}"), title, docs);
+    }
+    for clause in [
+        "order={}",
+        "order={}.desc",
+        "order={}.k",
+        "order={}.zz",
+        "order=title,{}.tr",
+        "select={}",
+        "select=title,{}.k",
+        "select=sum({})",
+        "select=lower({})%20as%20x",
+        "select=title%20as%20{}&order={}",
+        "select=highlight({})",
+        "facet={}",
+        "facet={}.k",
+        "facet={}%20ranges%20[1,2]",
+        "group={}&select=count(*)",
+        "group={}.k&select={}.k,count(*)",
+        "group=title&select=title,count(*)&order={}",
+        "where={}%20=%205",
+        "where={}%20=%20'x'",
+        "where={}%20has%20'x'",
+        "where={}.k%20=%201",
+        "where={}%20in%20[1]",
+        "where=title%20=%20'a'%20or%20{}%20>%20'x'",
+        "limit=x&{}=eq.5",
+        "title=has.x&{}=eq.5",
+        "{}=eq.5&count=perhaps",
+    ] {
+        one(&reader, "GET", &format!("/docs?{clause}"), "", docs);
+    }
+    for clause in [
+        "kids.on={}",
+        "kids.on=doc,{}&kids.parent=id,title",
+        "kids.on=doc&kids.select={}",
+        "kids.on=doc&kids.select={}.k",
+        "kids.on=doc&kids.select=sum({})",
+        "kids.on=doc&kids.group={}&kids.select=count(*)",
+        "kids.on=doc&kids.order={}",
+        "kids.on=doc&kids.order={}.k",
+        "kids.on=doc&kids.where={}%20=%20'x'",
+        "kids.{}=eq.x",
+    ] {
+        one(
+            &reader,
+            "GET",
+            &format!("/docs?lookup=kids&{clause}"),
+            "",
+            kids,
+        );
+    }
+    one(
+        &reader,
+        "GET",
+        &format!("{level}&kids.parent={{}}"),
+        "",
+        docs,
+    );
+    for clause in [
+        "select={}",
+        "select=title,{}.k",
+        "where={}%20=%20'x'",
+        "where=false&select={}",
+    ] {
+        one(&reader, "GET", &format!("/docs/changes?{clause}"), "", docs);
+    }
+    for body in [
+        r#"{"vector":[1,2],"field":"{}"}"#,
+        r#"{"vector":"x","field":"{}"}"#,
+        r#"{"vector":[1],"field":"{}","limit":"x"}"#,
+        r#"{"vector":[1,2],"field":"{}","match":"a","match_field":"title"}"#,
+        r#"{"vector":[1,2],"field":"title","match":"a","match_field":"{}"}"#,
+        r#"{"vector":[1,2],"field":"title","select":["id","{}"]}"#,
+        r#"{"vector":[1,2],"field":"title","select":["{}.k"]}"#,
+        r#"{"vector":[1,2],"field":"title","where":"{} = 'x'"}"#,
+    ] {
+        one(&reader, "POST", "/docs/near", body, docs);
+    }
+    let title = r#"{"title":"z"}"#;
+    one(&reader, "POST", "/docs?returning={}", title, docs);
+    one(&reader, "POST", "/docs?returning=id,{}.k", title, docs);
+    // What a write sets is held to the fields its rules let it change.
+    for (body, says) in [
+        (r#"{"{}":5}"#, "`{}`"),
+        (r#"{"{}":"x"}"#, "`{}`"),
+        (r#"{"title":"z","{}":[1]}"#, "`{}`"),
+        (r#"{"{}.k":5}"#, "`{}.k`"),
+    ] {
+        let says = format!("this token may not change {says} in `docs`");
+        one(&reader, "PATCH", "/docs?title=eq.a", body, &says);
+        one(&reader, "PATCH", "/docs/1", body, &says);
+    }
+    // Over groups a key names a column of the list, by the name it is given
+    // there: answered alike too, a field of the name there or not.
+    let named = "/docs?group=title&select=title,count(*)%20as%20{}&order={}.desc,title";
+    for name in KINDS {
+        let target = named.replace("{}", name);
+        let (status, out) = n.call(&reader, "GET", &target, "");
+        assert_eq!(status, 200, "{target}: {out}");
+        let rows = format!(r#"[{{"title":"a","{name}":1}},{{"title":"b","{name}":1}}]"#);
+        assert_eq!(out, rows, "{target}");
+    }
+    // One that may not do there what its method does is told that alone.
+    let log = n.token(r#"{"sub":"l","role":"log"}"#);
+    let (read, update, delete) = (
+        "this token may not read `docs`",
+        "this token may not update rows of `docs`",
+        "this token may not delete rows of `docs`",
+    );
+    for clause in ["{}=eq.x", "{}.k=eq.1", "order={}.k", "select={}.k"] {
+        one(&log, "GET", &format!("/docs?{clause}"), "", read);
+        one(&log, "GET", &format!("/docs/changes?{clause}"), "", read);
+    }
+    one(&log, "PATCH", "/docs?{}=eq.x", title, update);
+    one(&log, "DELETE", "/docs?{}=eq.x", "", delete);
+    // A field it is shown is refused for what it is, and a request by its own
+    // words, as before; so is every one of a token whose rules list no field.
+    for (target, status, says) in [
+        ("/docs?title=has.x", 400, "`title` is text, not a list"),
+        ("/docs?title=eq.a&order=title.zz", 400, "`zz` in `title.zz`"),
+        ("/docs?title=eq.a&limit=x", 400, "`limit` expects a number"),
+        (
+            "/docs?select=title.k",
+            404,
+            "field `title.k` in collection `docs`",
+        ),
+        (
+            "/docs?lookup=kids&kids.doc=eq.x&kids.on=doc",
+            400,
+            "`doc` expects an integer",
+        ),
+    ] {
+        let (got, out) = n.call(&reader, "GET", target, "");
+        assert_eq!((got, out.contains(says)), (status, true), "{target}: {out}");
+        let (got, out) = n.call(ROOT, "GET", target, "");
+        assert_eq!((got, out.contains(says)), (status, true), "{target}: {out}");
+    }
+    let whole = n.token(r#"{"sub":"w","role":"whole"}"#);
+    for (target, status, says) in [
+        ("/docs?fi=eq.x", 400, "`fi` expects an integer, got `x`"),
+        ("/docs?ft.k=eq.1", 404, "field `ft.k` in collection `docs`"),
+        (
+            "/docs?nosuch=eq.1",
+            404,
+            "field `nosuch` in collection `docs`",
+        ),
+    ] {
+        let (got, out) = n.call(&whole, "GET", target, "");
+        assert_eq!((got, out.contains(says)), (status, true), "{target}: {out}");
+    }
+}
+
+/// `/near` without a `field`, or a `match` without a `match_field`, takes the
+/// one the token is shown: picked among all, a withheld one was named to it,
+/// or told of as one of several.
+#[test]
+fn a_near_naming_no_field_picks_among_those_shown() {
+    let setup = [
+        "create collection a (title text @text, v vector<2> @hnsw, face vector<2> @hnsw, \
+         notes text @text)",
+        "create collection b (title text, face vector<2> @hnsw)",
+        "insert a {title: 'red fox', v: [1, 0], face: [0, 1], notes: 'red'}",
+        "insert b {title: 'red', face: [0, 1]}",
+    ];
+    let n = start_with("a read(title, v)\nb read(title)\n", &setup, false);
+    let t = n.token(r#"{"sub":"u"}"#);
+    let (status, out) = n.call(&t, "POST", "/a/near", r#"{"vector":[1,0],"match":"red"}"#);
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(ids(&rows_of(&out)), [1]);
+    let (status, out) = n.call(ROOT, "POST", "/a/near", r#"{"vector":[1,0]}"#);
+    assert_eq!(
+        (status, out.contains("more than one vector field")),
+        (400, true),
+        "{out}"
+    );
+    let (status, out) = n.call(&t, "POST", "/b/near", r#"{"vector":[1,0]}"#);
+    assert_eq!(status, 400, "{out}");
+    assert!(out.contains("collection `b` has no vector field"), "{out}");
 }
 
 /// A row shows the fields of the rules admitting it: a ready order its

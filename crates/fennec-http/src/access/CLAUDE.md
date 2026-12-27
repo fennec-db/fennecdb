@@ -80,7 +80,11 @@ to the rows showing it, ahead of every term of the `where` (`View::narrow`),
 an `order` key a column of the list over groups alone, a field's anywhere
 else, as the engine reads it (`View::ordered`);
 it is `null` in a row (`Scope::shown`), absent from every schema
-answer (`Scope::shown_schema`) and refused by name as a missing one, and a
+answer (`Scope::shown_schema`) and refused by name as a missing one -- over
+REST before the route's word on its type is told, by what the request says
+alone, whatever the clause, the value or the schema (`rules_refuse`): a
+clause or a body's member that names a field joins `api::fields_read`, and
+a field picked for a token is one it is shown (`shown_fields`) -- and a
 stream sends no row a write left showing the same (`sse::Seen`). A
 stream's own `select` opens nothing a rule withholds: its digests are kept
 wherever a read rule of its token names fields of the collection

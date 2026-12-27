@@ -208,6 +208,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::SystemTime;
 
 mod fields;
+pub(crate) use fields::read_by;
 pub use fields::{Mask, Stored};
 
 /// Who a request is.
@@ -4269,6 +4270,22 @@ impl Scope {
         denied(format!("this token may not {what} `{collection}`"))
     }
 
+    /// Whether the token may do in `collection` what a REST request of
+    /// `method` does there -- read it, or write it -- its refusal as the
+    /// statement it makes gets it: asked of the rules alone, for a request
+    /// refused before they were (`crate::path_refusal`).
+    pub(crate) fn may(&self, collection: &str, method: crate::http::Method) -> Result<()> {
+        use crate::http::Method;
+        let op = match method {
+            Method::Post => INSERT,
+            Method::Patch | Method::Put => UPDATE,
+            Method::Delete => DELETE,
+            _ if self.readable(collection) => return Ok(()),
+            _ => return Err(self.refused(collection, "read")),
+        };
+        self.writable(collection, op).map(drop)
+    }
+
     /// The read filter of `collection`, ANDed in before `filter`, which is
     /// asked of a row only once the rules passed it ([`and`]); a collection
     /// the token is granted nothing on does not exist for it.
@@ -4438,7 +4455,7 @@ impl Scope {
     /// way, whatever the rows and whatever the value. A path (`meta.x`)
     /// is its field's; a field some rule names is still judged by each row
     /// it changes, a value it already holds changing nothing.
-    fn assignable(&self, collection: &str, set: &[(String, Expr)]) -> Result<()> {
+    pub(crate) fn assignable(&self, collection: &str, set: &[(String, Expr)]) -> Result<()> {
         let here = |r: &&Bound| r.ops & UPDATE != 0 && r.covers(collection);
         if self.rules.iter().filter(here).any(|r| r.fields.is_none()) {
             return Ok(());
