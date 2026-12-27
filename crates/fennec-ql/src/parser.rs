@@ -4043,7 +4043,7 @@ impl<'s> Parser<'s> {
             && matches!(&self.toks[self.i - 1].tok, Tok::Ident(w) if w.eq_ignore_ascii_case("select"))
             && matches!(
                 self.toks.get(self.i + 1).map(|t| &t.tok),
-                Some(Tok::Ident(_) | Tok::Star | Tok::Every(_))
+                Some(Tok::Ident(_) | Tok::Star | Tok::Every(_) | Tok::Str(_))
             );
         if listed {
             self.skip();
@@ -4540,6 +4540,10 @@ impl<'s> Parser<'s> {
                 }
                 on
             } else if self.eat_kw("using") {
+                // Refused whatever it pairs ([`crate::join::relate`]).
+                if !left && joins.last().is_some_and(|j: &Join| j.left) && !crate::stored() {
+                    return self.err(crate::join::INNER);
+                }
                 let from = self.i;
                 let this = alias.as_ref().unwrap_or(&collection);
                 let on = self.using(tables.last().unwrap_or(&tables[0]), this, merged)?;
@@ -4582,8 +4586,9 @@ impl<'s> Parser<'s> {
             let named = |t: &Token| matches!(&t.tok, Tok::Ident(w) | Tok::Str(w) if *w == k);
             if held.is_some_and(|h| !h.iter().any(named)) && !crate::stored() {
                 return self.err(format!(
-                    "`using` after another join pairs the column the joins merged, the first \
-                     table's: write `on {a}.{k} = {b}.{k}` where the table just before is meant"
+                    "`using` after another join pairs the first table's `{k}`, which a join here \
+                     cannot name, hanging off the table just before it: write `on {a}.{k} = \
+                     {b}.{k}` where that one is meant"
                 ));
             }
             let eq = Expr::Cmp(

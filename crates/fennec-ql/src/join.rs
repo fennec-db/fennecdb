@@ -57,6 +57,10 @@ const CLAUSES: &str = "a join takes SQL's clauses; `near`, `match`, `facet` and 
 const KEY: &str = "a join pairs a column of each table in `on` by `=`: `join customers c on \
                    c.id = o.customer_id`";
 
+/// What an inner JOIN after a LEFT JOIN is refused with.
+pub(crate) const INNER: &str = "an inner JOIN after a LEFT JOIN drops the rows it kept with \
+                                nulls: write the inner joins first";
+
 /// What a key written `is not distinct from` is refused with.
 const NULLS: &str = "`is not distinct from` pairs a null with a null, which no key does: write \
                      `=`, and ask for the rows whose key is null apart";
@@ -394,10 +398,7 @@ pub(crate) fn relate(
         // `j` a table's place, below their count.
         #[allow(clippy::arithmetic_side_effects)]
         if left && j + 1 < n && !from.joins[j].left {
-            return Err(
-                "an inner JOIN after a LEFT JOIN drops the rows it kept with nulls: \
-                        write the inner joins first",
-            );
+            return Err(INNER);
         }
     }
     // `left join orders o on .. where o.id is null`: the rows with none, the

@@ -1317,6 +1317,9 @@ fn a_double_quoted_word_is_no_text_where_sql_reads_a_column() {
         ("update t set a = \"c\" - 1", "c"),
         ("update t set a = -\"c\"", "c"),
         ("select a / \"b\" as c from t", "b"),
+        ("select \"a\" from t", "a"),
+        ("select distinct \"a\" from t", "a"),
+        ("select distinct \"a\", b from t", "a"),
         ("select a from t where a = b || \"c\"", "c"),
         ("select a from t where a in (b, c || \"d\")", "d"),
         (
@@ -2173,6 +2176,41 @@ fn a_key_that_is_a_field_to_sql_is_no_other_item() {
             "{text}"
         );
     }
+    // An item grouped by as it is written is told its place: told its name, it
+    // was the one refused above.
+    for (text, by, field) in [
+        (
+            "select upper(status) as status, count(*) as n from t group by upper(status)",
+            "group by 1",
+            "status",
+        ),
+        (
+            "select count(*) as n, len(z.a) as a from t z group by len(z.a)",
+            "group by 2",
+            "a",
+        ),
+        (
+            "get t select b, upper(a) as c, count(*) group b, upper(a)",
+            "group by 2",
+            "a",
+        ),
+    ] {
+        assert_eq!(
+            refused(text).1,
+            format!(
+                "`{field}` is neither aggregated nor grouped by: group by it, or by the item \
+                 reading it, `{by}`"
+            ),
+            "{text}"
+        );
+    }
+    // A `lookup` level's keys name no item by its place.
+    let level = "get t lookup u on t_id select upper(a) as b, count(*) group upper(a)";
+    assert_eq!(
+        refused(level).1,
+        "`a` is neither aggregated nor grouped by: group by it, or by the name an item reading it \
+         is given with `as`"
+    );
     // What the words say to write, and the names that are what they say:
     // FennecQL's `group s`, an item of the field itself, a `having` by the
     // list's own name, a key over rows.
@@ -2202,10 +2240,26 @@ fn a_key_that_is_a_field_to_sql_is_no_other_item() {
 fn a_using_after_another_join_pairs_the_same_column() {
     let on = |a: &str, b: &str| {
         format!(
-            "`using` after another join pairs the column the joins merged, the first table's: \
-             write `on {a} = {b}` where the table just before is meant"
+            "`using` after another join pairs the first table's `{}`, which a join here cannot \
+             name, hanging off the table just before it: write `on {a} = {b}` where that one is \
+             meant",
+            &a[2..]
         )
     };
+    // An inner join after a left one is refused whatever it pairs, and first:
+    // the `on` the words above say to write was refused for it.
+    for joins in [
+        "left join b using (k) join c using (k)",
+        "left join b using (k) inner join c on c.k = b.k",
+        "join b using (k) left join c using (k) join d using (k)",
+    ] {
+        assert_eq!(
+            refused(&format!("select a.n from a {joins}")).1,
+            "an inner JOIN after a LEFT JOIN drops the rows it kept with nulls: write the inner \
+             joins first",
+            "{joins}"
+        );
+    }
     for (joins, a, b) in [
         ("left join b using (k) left join c using (k)", "b.k", "c.k"),
         ("join b on b.id = a.b_id join c using (k)", "b.k", "c.k"),
