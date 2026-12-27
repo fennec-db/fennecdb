@@ -18,7 +18,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { FennecError } from '@fennecdb/web';
 import wasm from './fennec.wasm';
-import { BEFORE, READS, Refused, answer, bodyOf, idOf, later, pathOf, refusal, said, textsOf, unknown } from './answers.js';
+import { BEFORE, BODY, READS, Refused, answer, bodyOf, idOf, later, pathOf, refusal, said, textsOf, unknown } from './answers.js';
 import { CLAIMS } from './front.js';
 import { alarmBy, compacted, imageNow, loose, maintain, persist, rang, release, restore, schedule, setShort, shortOf } from './index.js';
 import { Checked, open, stopped } from './module.js';
@@ -37,7 +37,7 @@ const LIMITS = {
   /** The bytes of a read's answer (413). */
   answer: 1_000_000,
   /** The bytes of a request's body (413). */
-  body: 1_000_000,
+  body: BODY,
   /** The rows the statements of one request may examine (400). */
   rows: 1_000_000,
 };

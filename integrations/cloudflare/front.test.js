@@ -151,6 +151,15 @@ test('a path names its database, and what is no database or no name is refused b
     assert.equal(res.status, 400, name);
     assert.match((await res.json()).error, /^invalid database name `.*`: \[a-z0-9_-\], 1 to 64 characters$/);
   }
+  // Shown whole up to 40 characters, cut past them as a server cuts a number.
+  for (const [name, shown] of [
+    ['A'.repeat(40), 'A'.repeat(40)],
+    ['A'.repeat(41), `${'A'.repeat(40)}... (41 characters)`],
+    [`Acme${'x'.repeat(15_000)}`, `Acme${'x'.repeat(36)}... (15004 characters)`],
+  ]) {
+    const res = await w.post(`/t/${name}/query`, '{}');
+    assert.deepEqual([res.status, (await res.json()).error], [400, `invalid database name \`${shown}\`: [a-z0-9_-], 1 to 64 characters`]);
+  }
   assert.equal(w.seen.length, reached);
 });
 
@@ -268,11 +277,13 @@ test("the CORS headers are the server's, word for word", () => {
   });
 });
 
-test('a body past what the Worker holds is refused before the object is asked', async () => {
+test("a body past what the Worker holds is refused before the object is asked, naming the object's own ceiling too", async () => {
   const w = worker(() => json([]));
   const past = (16 << 20) + 1;
   const named = await w.post('/t/acme/query', new Uint8Array(past), { 'content-length': String(past) });
-  assert.deepEqual([named.status, (await named.json()).error], [413, `the body is ${past} bytes, the ceiling is ${16 << 20}`]);
+  // Alone, 16 MiB was read as what a database takes, which is 1 MB unless its class says so.
+  const whose = " at the Worker in front of the database; the database's own is `limits.body`, 1000000 unless its class sets it";
+  assert.deepEqual([named.status, (await named.json()).error], [413, `the body is ${past} bytes, the ceiling is ${16 << 20}${whose}`]);
   // One that names no length is let go of at the piece that passes it.
   let pulled = 0;
   const endless = new ReadableStream({
@@ -282,7 +293,7 @@ test('a body past what the Worker holds is refused before the object is asked', 
     },
   });
   const res = await w.fetch(`${HOST}/t/acme/query`, { method: 'POST', body: endless, duplex: 'half', headers: { authorization: `Bearer ${TOKEN}` } });
-  assert.equal(res.status, 413);
+  assert.deepEqual([res.status, (await res.json()).error], [413, `the body passes the ceiling of ${16 << 20} bytes${whose}`]);
   assert.ok(pulled <= 19, `${pulled} MiB were read`);
   assert.equal(w.seen.length, 0);
   // Whole pieces, joined.

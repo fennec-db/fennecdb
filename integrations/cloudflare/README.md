@@ -228,7 +228,7 @@ Durable Object's binding is asked for no token: `front` is the door.
 | `data` | 10 000 000 bytes of live records, a collection counted 1 KiB and 128 bytes a field, a statement 1 KiB and its text five times | a write that adds is a 507; reads, deletes and drops go on |
 | a quarter of `data`, beside it | 2 500 000 bytes of `Idempotency-Key`s, each kept a day with its answer: half the token's own, some 15 600, half its users', some 9 300, of which one user has a tenth, some 1 000 | a write under a key is a 507 for whoever is past their share; without a key it is made |
 | `answer` | 1 000 000 bytes | 413 |
-| `body` | 1 000 000 bytes | 413 |
+| `body` | 1 000 000 bytes | 413; `front` passes on 16 MiB at most, whatever is set |
 | `rows` | 1 000 000 examined by one request | 400 |
 
 ```js

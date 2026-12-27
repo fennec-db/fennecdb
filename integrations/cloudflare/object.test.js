@@ -491,6 +491,11 @@ test('a database is held to its limits, each refused as a server refuses it', { 
     assert.equal(many.status, 400, many.text);
     assert.match(many.json.error, /50 rows/);
   });
+  // What the Worker in front tells of a class that sets nothing (front.test.js).
+  await over(Tenant, async ({ post }) => {
+    const past = await post('/query', ' '.repeat(1_000_001), { 'content-length': '1000001' });
+    assert.deepEqual([past.status, past.json.error], [413, 'the body is 1000001 bytes, the ceiling is 1000000']);
+  });
 });
 
 test('limits that say nothing sensible are refused in words, and no database is opened', { skip }, async () => {
