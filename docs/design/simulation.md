@@ -447,7 +447,8 @@ row and lets the app write its own alone (`POLICY_OWN`), so the answer counts
 fewer rows than the replica changed and no change ever says which. S-end-2
 judges it: over the core before
 [a write's count was held to the replica's](native-and-sync.md#unwritten) two
-of the first 60 seeds ended with a replica that was not the server's shape.
+of the first 100 seeds (29 and 82) ended with a replica that was not the
+server's shape. None of `seeds/sync.txt`'s draws it.
 
 The faults: requests lost, answers lost and requests run twice as a
 proxy's retry runs them (0, 2% or 10% each); delays of 1 to 200 ms, or 1 to
