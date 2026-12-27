@@ -462,8 +462,12 @@ increment was lost. A range over ids, `id > 5`, names none and finds the
 server's copy as it stands. An insert the shape does not hold loses its
 temporary row once a stream passes the write's `Fennec-Seq`; a seed writes over
 and deletes the rest, keeping unanswered writes' rows, rather than clearing
-first (a row that stayed keeps its vector's node). A change with `"schema":
-true`, or rows naming a
+first (a row that stayed keeps its vector's node). The row of an insert answered
+after the seed was taken stays too, its copy on the way, unless the seed names
+another history than the shape stood on (`forked`): a server that came back at
+an older change has the insert in that seed or has lost it, and as it numbers
+its next writes from there, the row stood until it had made as many as it lost.
+A change with `"schema": true`, or rows naming a
 field the replica has not got, has the collection made again from `GET
 /collections`, its rows kept in the fields left (`remake`), and the shape
 seeded whole (`Shape::fresh`): applied as they came, the rows of an alter
@@ -551,23 +555,24 @@ there, one of them outside the shape, and the row it had not reached stood
 changed until the next whole seed (10 of 1 500 seeds of one tab under a policy,
 15 of 1 500 natively; none now). It is kept in memory alone, no write of the
 file the dearer for it: a stream opened again names every row written since its
-cursor, or is seeded whole where it may leave one out. The rows are kept in the
-order the stream passes them, so that a change looks at the first: looked
-through whole, 3 000 writes told of after the last of them had landed cost the
-page a sixth more, and 4 000 made offline the native core nearly two thirds
-more an answer. That is the order they landed in, but for a write whose answer
-named no change, which no stream passes, and for a server back at an older
-change after a power loss, its numbers lower than those of the writes it lost:
-kept as they landed, one such row held back all of the writes behind it. A row
-is held once: written again before its stream passed it, it keeps its place,
-and moves on to its last write's as that place comes up (`pass_at`, `lineUp`),
-so that one written each second, which its stream has nothing to say of, adds
-nothing. A stream with nothing to send says nothing, though, not that it
+cursor, and one held to a token's rules, which may leave some out, is seeded
+whole. No stream names the row the server did not write, though: an app closed
+after such an answer, before its stream passed the write, goes on with that row
+as the write left it where the stream resumes, on a server that asks for no
+token or under the server's own, until a change names the row or a seed lands.
+The rows are kept in the order the stream passes them, so that a change looks
+at the first: looked through whole, 3 000 writes told of after the last of them
+had landed cost the page a sixth more, and 4 000 made offline the native core
+nearly two thirds more an answer. That is the order they landed in, but for a
+write whose answer named no change, which no stream passes, and for a server
+back at an older change after a power loss, its numbers lower than those of the
+writes it lost: kept as they landed, one such row held back all of the writes
+behind it. A row is held once: written again before its stream passed it, it
+keeps its place, and moves on to its last write's as that place comes up
+(`pass_at`, `lineUp`), so that one written each second, which its stream has
+nothing to say of, adds nothing. A stream with nothing to send says nothing, though, not that it
 passed: such a row stands until the next change of its collection comes, as the
-temporary row of an insert the shape does not hold does. Of an undo the file
-kept no temporary row is held so (`Op::stored`): 1.0.0-rc.1 took one away as
-the server's copy came and told no write waiting over it, and a delete of one
-queued there and landed here brought it back for good.
+temporary row of an insert the shape does not hold does.
 
 A document `if absent` is 0 rows: its own line says whether it was written.
 Any other insert is written whole or refused; its step says so (`whole`) and
@@ -582,7 +587,17 @@ A write an earlier release queued keeps no count and is held to none. An
 earlier release that opens this one's queue reads `c`, `del`, `put` and `kept`
 of a step and keeps the rest as it writes the undo again; its own `rebase`
 leaves a step that says neither, as this one's does. A queue was handed both
-ways between this and 1.0.0-rc.1, and in the page 0.2.0. The counts are kept
+ways between this and 1.0.0-rc.1, and in the page 0.2.0, and back. Those take a
+temporary row away as the server's copy comes and tell no write waiting over it,
+so its undo holds a row there is no more. A write refused then, or answered a row
+short, put it back beside the server's copy for good, after the app had deleted
+that one too, and in the place of a row made since under the same id. So a start
+marks as gone, in each undo that holds it, a temporary row that no record of
+`_sync_temps` names and the replica does not hold (`forget_gone`,
+`#forgetGone`). One it holds is of a page that ended between a write and its
+rows' records, and goes with its write; an id from 2^53 on is a server's own, a
+snowflake's, and no temporary one: taken for one, a delete refused after a
+restart left the row off the device. The counts are kept
 beside the undo in memory (`Op::counts`, `op.counts`) and read from its text at
 a start alone: looked for in the text at each answer they cost the native
 library 4% of an update of 500 rows, and the undo parsed for them the page 1.2%
@@ -598,7 +613,7 @@ server sent since: each id a change names -- a row as it is now, or an id
 deleted -- and for a seed every id but the temporary rows it keeps joins
 the `kept` of every unanswered write's undo steps over that collection
 (`Sync::heard`, `#heard`), and the undo leaves those ids alone. Of a write of
-several steps each keeps its own ids of them (`keep_in`, `idsOf`): an insert `if
+several steps each keeps its own ids of them (`keep_in`, `keptIn`): an insert `if
 absent` is a step a document, and every id in each was their square, 425 MB of
 undo at 5 000 documents whose rows came before their answer, and a page out of
 memory. A seed
@@ -1147,11 +1162,12 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 202 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 208 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
-stream dropped, the status each write's request is answered with, a seed
-past the horizon, a seed in parts and a stream dropped between them, the
-network's signal, a token, a provider that failed or
+stream dropped, the status each write's request is answered with, a restart,
+over what an earlier release left in the file too, a seed past the horizon, a
+seed in parts and a stream dropped between them, the network's signal, a
+token, a provider that failed or
 never returns and the app's own token meanwhile, a stop, an answer held
 back until the script releases it (a stream's open or
 `GET /collections` answered after a token was handed over; given to no one

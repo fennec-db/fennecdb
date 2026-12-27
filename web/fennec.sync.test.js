@@ -1318,6 +1318,138 @@ test("an answer and a write that come while a change waits for its collation's d
   }
 });
 
+// A batch is on show while its function awaits something of its own, and in no
+// queue yet: what the stream sent of its rows then, or what an earlier write
+// undone left of them, was told to none of it, and refused, or thrown, it put
+// the rows back as they stood before that, for good.
+test('a batch still being made is told of its rows as a write waiting is', opts, async () => {
+  const enc = new TextEncoder();
+  const fields = [{ name: 'key', type: 'text', index: 'unique' }, { name: 'body', type: 'text', collate: 'und' }];
+  const schema = [{ name: 'notes', fields }, { name: 'tags', fields }];
+  const row = (id, body, key = `k${id}`) => ({ id, key, body });
+  const were = [row(1, 'one'), row(2, 'two')];
+  const no = [403, '{"error":"no"}'];
+  const all = (notes) => notes.where('id', '>', 0).update({ body: 'mine' });
+  const add = (notes) => notes.insert({ key: 'x', body: 'mine' });
+  // A write before it, what comes while it is made, and what is shown once it
+  // is over, as the server holds it: `were` unless said. `twice`: it inserts a
+  // row the server has `if absent`, which is passed over there.
+  const scenes = {
+    'a change of one row and the end of another': {
+      come: ({ tell }) => tell('change', { seq: 4, puts: [row(1, 'theirs')], dels: [2] }),
+      shown: ['k1 theirs'],
+    },
+    "a change of another collection's rows of the same ids": { come: ({ tell }) => tell('change', { seq: 4, puts: were, dels: [] }, { of: 'tags' }) },
+    'a seed': {
+      come: ({ tell }) => tell('seed', { seq: 9, rows: [row(1, 'theirs'), row(3, 'three')] }),
+      shown: ['k1 theirs', 'k3 three'],
+      twice: true,
+    },
+    'an insert before it refused': { before: add, come: ({ answer }) => answer(...no) },
+    'an update before it refused, and then a change': {
+      before: all,
+      come: async ({ answer, tell }) => {
+        await answer(...no);
+        await tell('change', { seq: 4, puts: [row(1, 'theirs')], dels: [] });
+      },
+      shown: ['k1 theirs', 'k2 two'],
+    },
+    'an update before it that wrote nothing': { before: all, come: ({ answer }) => answer(200, '{"affected":0}') },
+    'the stream past one that landed, naming nothing': {
+      before: all,
+      come: async ({ answer, tell }) => {
+        await answer(200, '{"affected":2}');
+        await tell('change', { seq: 4, puts: [], dels: [] });
+      },
+    },
+    // Let go, and with it what it had marked: the row the insert made.
+    "a seed that cannot have its collation's data": {
+      before: add,
+      come: async ({ answer, tell }) => {
+        await answer(200, '{"affected":1}');
+        await tell('seed', { seq: 9, rows: [row(1, 'Анна'), row(5, 'mine', 'x')] }, { taken: false });
+      },
+      shown: ['k1 one', 'k2 two', 'x mine'],
+      ends: ['thrown', 'refused'],
+    },
+  };
+  for (const [name, { before, come, shown = ['k1 one', 'k2 two'], twice = false, ends }] of Object.entries(scenes)) {
+    // How it ends: its function throws, or it is refused, or it lands, its
+    // update of one row there, or of more than here.
+    const landed = (n) => [200, JSON.stringify({ ok: 2 + twice, results: [1, ...(twice ? [0] : []), n].map((affected) => ({ affected })) }), 10];
+    const answers = { refused: no, 'of one row': landed(1), 'of nine': landed(9) };
+    for (const end of ends ?? ['thrown', ...Object.keys(answers)]) {
+      const scene = `${name}, ${end}`;
+      const streams = {};
+      const sent = [];
+      const db = await sync({
+        url: 'http://server',
+        local: await Fennec.open(wasm, { collation: () => assert.fail('no data') }),
+        leader: false,
+        shapes: [{ collection: 'notes', key: 'key' }, { collection: 'tags', key: 'key' }],
+        fetch: async (u, init) => {
+          if (init.method === 'POST') return Promise.race([new Promise((r) => sent.push(r)), never(init.signal)]);
+          const of = /(\w+)\/changes/.exec(u)?.[1];
+          if (!of) return new Response(JSON.stringify(schema));
+          const start = (c) => {
+            streams[of] = c;
+            never(init.signal).catch((e) => c.error(e));
+          };
+          return new Response(new ReadableStream({ start }));
+        },
+      });
+      // Not `taken`, it ends the stream, which opens again after the backoff.
+      const tell = async (event, data, { of = 'notes', taken = true } = {}) => {
+        const was = streams[of];
+        was.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        await until(() => (taken ? db.status().find((s) => s.collection === of).cursor === data.seq : streams[of] !== was), `${event} ${data.seq}`);
+      };
+      const answer = async (status, body, seq = 4) => {
+        (await until(() => sent.shift(), 'a write sent'))(new Response(body, { status, headers: { 'fennec-seq': `${seq}` } }));
+        await until(() => db.status()[0].pending === 0, 'its answer taken in');
+      };
+      const notes = db.from('notes');
+      const show = async () => (await notes.order('id').rows()).map((r) => `${r.key} ${r.body}`);
+      try {
+        await until(() => streams.notes && streams.tags, 'the streams opened');
+        await tell('seed', { seq: 3, rows: were });
+        await tell('seed', { seq: 3, rows: [] }, { of: 'tags' });
+        before?.(notes).catch(() => {});
+        let done;
+        const ready = new Promise((go, stop) => (done = { go, stop }));
+        const batch = db.batch(async (b) => {
+          await b.from('notes').insert({ key: 'y', body: 'new' });
+          if (twice) await b.from('notes').insert(row(3, 'new'), { ifAbsent: true });
+          await b.from('notes').where('id', '>', 0).update({ body: 'batch' });
+          await ready;
+        });
+        batch.catch(() => {});
+        await come({ tell, answer });
+        // Its own row stays on show, whatever came.
+        assert.ok((await show()).includes('y batch'), scene);
+        if (end === 'thrown') done.stop(new Error('thrown'));
+        else done.go();
+        if (end in answers) await answer(...answers[end]);
+        if (end === 'thrown' || end === 'refused') {
+          await assert.rejects(batch, /^\w*Error: (no|thrown)$/);
+          assert.deepEqual(await show(), shown, scene);
+          continue;
+        }
+        assert.equal(await batch, 2 + twice, 'its statements');
+        if (end === 'of one row') assert.deepEqual(await show(), [...shown, 'y batch'], scene);
+        // Its own row comes, and no other: the rest it wrote elsewhere. A write
+        // waiting behind it, and refused, finds them as they were sent.
+        all(notes).catch(() => {});
+        await tell('change', { seq: 10, puts: [row(7, 'batch', 'y')], dels: [] });
+        await answer(...no);
+        assert.deepEqual(await show(), [...shown, 'y batch'], scene);
+      } finally {
+        db.close();
+      }
+    }
+  }
+});
+
 test("a replica's write of 64 KiB or less is given up at the request's bound, one past it of UTF-8 given a bound more each 64 KiB", opts, async () => {
   const s = await server();
   const bound = 200;
@@ -1579,6 +1711,168 @@ test("a tab opened while a write waits is handed the rows as the server sent the
       }
     }
   } finally {
+    for (const db of tabs) db.close();
+    s.close();
+  }
+});
+
+// A tab that opens asks every 400 ms until it has rows, and its asks wait while
+// the leader undoes its queue for the first of them: each answered, 4 000 writes
+// waiting held the leading tab for half a minute.
+test('a leader undoes its waiting writes once for the asks a tab that opens made meanwhile', opts, async () => {
+  const s = await server();
+  await s.run('create collection notes (key text @unique, body text)');
+  await s.run('put notes [{key: "a", body: "one"}, {key: "b", body: "two"}]');
+  const locks = fakeLocks();
+  const [Channel, wait, clear, now] = [globalThis.BroadcastChannel, globalThis.setTimeout, globalThis.clearTimeout, Date.now];
+  // The asks a tab makes while the leader is busy, handed over as it is `free`,
+  // and those the leader heard.
+  let busy = false;
+  let asks = [];
+  let heard = 0;
+  let led = false;
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage(m) {
+      if (busy && m.t === 'hello') asks.push(() => super.postMessage(m));
+      else super.postMessage(m);
+    }
+    set onmessage(f) {
+      const leads = !led;
+      led = true;
+      super.onmessage = (e) => {
+        f(e);
+        if (leads && e.data.t === 'hello') heard++;
+      };
+    }
+  };
+  // Its hello again, due as it is asked to.
+  const again = new Set();
+  globalThis.setTimeout = (f, ms, ...args) => {
+    if (ms !== 400) return wait(f, ms, ...args);
+    const t = { f, unref() {} };
+    again.add(t);
+    return t;
+  };
+  globalThis.clearTimeout = (t) => again.delete(t) || clear(t);
+  const free = async () => {
+    // Later than the last of them, as the rows are handed out.
+    const at = now();
+    await until(() => now() > at, 'a millisecond');
+    const all = asks;
+    asks = [];
+    heard = 0;
+    for (const ask of all) ask();
+    await until(() => heard === all.length, 'the leader heard them');
+    return all.length;
+  };
+  const tabs = [];
+  const shapes = [{ collection: 'notes', key: 'key' }, { collection: 'tasks', key: 'key' }];
+  const tab = async (more) => {
+    tabs.push(await open(s.url, { leader: 'auto', locks, shapes, fetch: (u, init) => (init?.method === 'POST' || (more && String(u).includes('/tasks/changes')) ? new Promise(() => {}) : fetch(u, init)) }));
+    return tabs.at(-1);
+  };
+  const rows = (db) => db.local.rows('get notes order key').map((r) => r.body);
+  try {
+    // The leader waits for the rows of `tasks`: they are asked for again and again.
+    const leads = await tab(true);
+    await until(() => leads.status()[0].seeded, 'the rows of `notes`');
+    for (const body of ['x', 'y']) leads.from('notes').where('id', '>', 0).update({ body }).catch(() => {});
+    let undone = 0;
+    const run = leads.local.run;
+    leads.local.run = function (q, ...more) {
+      // The first of the two is undone the last.
+      if (q === 'put notes $1' && more[0][0].some((r) => r.body === 'one')) undone++;
+      return run.call(this, q, ...more);
+    };
+    for (const clock of [0, 0, -3_600_000]) {
+      undone = 0;
+      busy = true;
+      Date.now = () => now() + clock;
+      const db = await tab();
+      await until(() => asks.length, 'it asks');
+      for (let i = 0; i < 3; i++) {
+        for (const t of [...again]) if (again.delete(t)) t.f();
+      }
+      busy = false;
+      assert.ok((await free()) >= 4, 'asked again and again');
+      await until(() => db.status()[0].seeded, 'its rows');
+      assert.deepEqual(rows(db), ['one', 'two']);
+      // An hour back, the clock says nothing of the asks, and each is answered.
+      if (!clock) assert.equal(undone, 1);
+      // For a shape the leader has no rows of, nothing is undone.
+      undone = 0;
+      heard = 0;
+      for (const t of [...again]) if (again.delete(t)) t.f();
+      await until(() => heard, 'it asks for the other shape');
+      assert.equal(undone, 0);
+    }
+    assert.deepEqual(rows(leads), ['y', 'y']);
+  } finally {
+    Object.assign(globalThis, { BroadcastChannel: Channel, setTimeout: wait, clearTimeout: clear });
+    Date.now = now;
+    for (const db of tabs) db.close();
+    s.close();
+  }
+});
+
+// The first of two changes of one row waits for its collation's data: taken in
+// again after the second, it left the tab that follows with the older row for
+// good, the leader's right. Come while the tab's first rows waited for them, a
+// change was lost.
+test("a tab that follows takes in what its leader hands on one after another, what waits for its collation's data among them", opts, async () => {
+  const s = await server();
+  await s.run('create collection people (key text @hash, name text collate und)');
+  await s.run('put people {key: "a", name: "ann"}');
+  const locks = fakeLocks();
+  const Channel = globalThis.BroadcastChannel;
+  const heard = [];
+  globalThis.BroadcastChannel = class extends Channel {
+    set onmessage(f) {
+      super.onmessage = (e) => {
+        f(e);
+        heard.push(e.data.t);
+      };
+    }
+  };
+  const told = (t) => heard.filter((x) => x === t).length;
+  const data = (name) => readFile(new URL(`./collate/${name}.bin`, import.meta.url));
+  const tabs = [];
+  /** A tab; `run` is told each statement its replica runs. */
+  const tab = async (collation, ran = () => {}) => {
+    const local = await Fennec.open(wasm, { collation });
+    const run = local.run;
+    local.run = function (q, ...more) {
+      ran(q);
+      return run.call(this, q, ...more);
+    };
+    tabs.push(await open(s.url, { leader: 'auto', locks, local, shapes: [{ collection: 'people', key: 'key' }] }));
+    return tabs.at(-1);
+  };
+  const name = async (db) => (await db.from('people').first())?.name;
+  const set = async (to, within) => {
+    await s.run('set people {name: $1} where key = "a"', [to]);
+    for (const db of within) await until(async () => (await name(db)) === to, 'the change in a tab');
+  };
+  try {
+    await (await tab(data)).ready();
+    for (const [first, changes] of [['ann', ['Анна', 'later', 'latest']], ['Анна', ['again', 'last']]]) {
+      await set(first, tabs);
+      heard.length = 0;
+      let give;
+      // Its first rows and each change it takes in end with the shape's cursor kept.
+      let took = 0;
+      const db = await tab((of) => new Promise((r) => (give = () => r(data(of)))), (q) => (took += q.startsWith('put _sync_shapes {')));
+      if (first === 'ann') await db.ready();
+      else await until(() => give, 'its first rows wait');
+      const were = tabs.length - 1;
+      for (const to of changes) await set(to, [tabs[0]]);
+      await until(() => give && told('change') === changes.length * were, 'the changes in each tab that follows');
+      give();
+      await until(() => took === 1 + changes.length, 'each taken in');
+      assert.equal(await name(db), changes.at(-1));
+    }
+  } finally {
+    globalThis.BroadcastChannel = Channel;
     for (const db of tabs) db.close();
     s.close();
   }

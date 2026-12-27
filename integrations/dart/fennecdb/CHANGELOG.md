@@ -25,6 +25,9 @@ Fixed:
   it out, and refuses nothing -- is as it was once the server answers. It
   stayed changed, or gone, until the replica's next whole seed. Nobody is
   told of a refusal, as there is none; `require: 1` asks for one.
+- The row of an insert the server answered and then lost to a power loss goes
+  as the server sends its rows anew. It stayed until the server had made as
+  many changes as it lost.
 
 ## 1.0.0-rc.1
 

@@ -2585,11 +2585,22 @@ shows. `batch` answers its statements, as it did.
 The put back is a refused write's (`#undo`, `#rebase`) and is made as one is,
 not in a block of its own: `persist` stores a task's writes in one chunk, and
 under `openFile` a page that ended between two of them finds the write still
-queued, sends it again under its key and is answered the same. A tab that
+queued, sends it again under its key and is answered the same: the write leaves
+the queue last (`#landed`). Taken out before the row its insert had made was
+marked answered, it left a page that ended in between a row of no write, there
+for good where the shape does not hold it. A tab that
 follows is relayed the answer's body and holds its own undo to it; the tab that
 leads does so for its own writes alone. Behind a leader of 1.0.0-rc.1, which
 relays none, nothing is put back at the answer, as before, and what the stream
 did not name goes back as it passes the write (`#dropPassed`).
+
+The rows a landed write changed wait for their stream's word, and the last write
+to land waits as it is, its undo and its rows (`#last`), put among the others a
+row at a time only once something asks after them (`#untold`). Its own change
+mostly comes next, naming the rows as the write had them, and then none ever is.
+Put there as it landed, an object a row, a batch of 20 with its answer and its
+change cost a warm page 7.6% more instructions than before any was held; now
+1.9%.
 
 **A tab that opens is handed the rows as the leader's stream last sent them**
 (`#asSent`), not as they stand there: what the leader's writes did, waiting,
@@ -2598,14 +2609,32 @@ replica, the rows read in it, and the block let go. Handed as they stood, a
 delete the server then refused or filtered away was gone from the new tab for
 good, since the write, and so what puts it back, is the leader's alone; and as
 every tab hears the answer to a hello, a third tab opening made a second one
-wrong that had been right.
+wrong that had been right. A tab asks every 400 ms until it has rows, and a
+leader busy undoing a long queue for the first ask finds the next ones waiting:
+each answered in turn, 1 000 writes of 200 rows stood the leading tab still for
+16 s and more. An ask says when it was made, and one from before the shapes it
+names were last handed out is passed over (`handed`), those rows being on their
+way to every tab: the queue is undone once, 2 to 5 s there. By a clock set back
+since no ask is passed over.
 
 **A change is taken in in one task**, its marks and its rows (`#applyChange`):
 the rows' statements were awaited one by one and marked as the server's after,
 and an answer handled in between put back the rows the change was of, a row it
 deleted for good. A row that waits for its collation's data breaks the task all
 the same; the change is then taken in again from its start, a write made
-meanwhile over its rows marked too.
+meanwhile over its rows marked too. What comes after it waits: in the tab that
+leads its stream is read no further, and in one that follows the leader's
+messages of a shape are taken in one after another (`relayed`). Taken in as they
+came, a newer change of the row landed while the older one waited, which then
+wrote its own over it, for good.
+
+**A batch still being made is told as a write waiting is.** `batch` awaits its
+function, which may await something of its own: the batch's statements are on
+show then and in no queue. What the stream sends of their rows is marked in
+their undos (`#heard`), what an undone write leaves of them is a statement of no
+line before theirs (`#rebase`), and a seed keeps the rows they made
+(`#landParts`). Told of none, the batch refused, or its function thrown out of,
+put an older row back over the server's, and a refused insert's row, for good.
 
 ## Seeds in parts
 

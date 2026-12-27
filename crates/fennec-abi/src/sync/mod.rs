@@ -305,8 +305,6 @@ struct Op {
     /// out once the server sent it ([`Sync::heard`]): as the write knew them,
     /// read from `undo` for one the file kept ([`Sync::touched`]).
     touched: Option<Vec<Row>>,
-    /// The file kept it, and an older core may have ([`Sync::owe`]).
-    stored: bool,
 }
 
 /// A row: its collection's place in [`Sync::names`], and its id.
@@ -321,7 +319,9 @@ type Row = (usize, DocId);
 /// what it last showed, and one made and deleted between two of its looks.
 ///
 /// In memory alone: a stream opened again names every row written since the
-/// cursor kept, or sends the whole shape where it may leave one out.
+/// cursor kept, or sends the whole shape where it may leave one out. The row
+/// the server did not write it names not: an app closed before its stream
+/// passed the write goes on with it where the stream resumes.
 struct Untold {
     /// The first write ([`Op::n`]) and what it would have put back.
     n: i64,
@@ -1304,6 +1304,7 @@ impl Sync {
             last_state: "",
         };
         sync.load(db)?;
+        sync.forget_gone(db)?;
         // Parts of a seed a crash or a close left: the shape is seeded
         // again whole, its parts never landed.
         if !Self::rows(db, "get _sync_seed select id limit 1")?
@@ -1391,7 +1392,6 @@ impl Sync {
                 counts: counts_of(&text_of(&r.values[3])),
                 label: text_of(&r.values[4]),
                 touched: None,
-                stored: true,
             })
             .collect();
         ops.sort_unstable_by_key(|o| o.n);
@@ -1416,6 +1416,34 @@ impl Sync {
             .max()
             .unwrap_or(TEMP_BASE)
             .max(TEMP_BASE);
+        Ok(())
+    }
+
+    /// A temporary row the waiting writes would put back, which no record
+    /// names and the replica does not hold, is gone: 1.0.0-rc.1 took it away as
+    /// the server's copy came and told no write waiting over it. Marked as
+    /// [`Self::drop_temps`] marks one, or a write refused, or a row short,
+    /// brought it back for good. An id from 2^53 on is a server's own. The
+    /// browser's rule too (`#forgetGone`).
+    fn forget_gone(&mut self, db: &mut Database) -> Result<()> {
+        let named: HashSet<DocId> = self.temps.iter().map(|t| t.temp as DocId).collect();
+        let temporary = TEMP_BASE as DocId..2 * TEMP_BASE as DocId;
+        let mut gone: Vec<Row> = Vec::new();
+        for at in 0..self.queue.len() {
+            let mine = self.touched(at).iter();
+            gone.extend(mine.filter(|r| temporary.contains(&r.1) && !named.contains(&r.1)));
+        }
+        gone.sort_unstable();
+        gone.dedup();
+        gone.retain(|&(i, id)| {
+            let held = holding(db, &self.names[i], "id", Value::Int(id as i64));
+            !matches!(held, Ok(Some(_)))
+        });
+        for of in gone.chunk_by(|a, b| a.0 == b.0) {
+            let c = self.names[of[0].0].clone();
+            let ids: Vec<DocId> = of.iter().map(|r| r.1).collect();
+            self.heard(db, &c, Sent::Ids(&ids))?;
+        }
         Ok(())
     }
 
@@ -2367,16 +2395,9 @@ impl Sync {
     /// The `rows` of `op`, a landed write, its stream tells of by `until`. One
     /// an earlier such write holds stays with that one: a row written each
     /// second, which its stream has nothing to say of, is held once.
-    ///
-    /// No temporary row of an undo the file kept: 1.0.0-rc.1 took one away as
-    /// the server's copy came and told no write waiting over it, so that its
-    /// undo holds a row there is no more.
     fn owe(&mut self, op: Op, until: u64, rows: Vec<Row>) {
         let (n, undo) = (op.n, Arc::new(op.undo));
         for row in rows {
-            if op.stored && row.1 >= TEMP_BASE as DocId {
-                continue;
-            }
             let new = || Untold {
                 n,
                 undo: undo.clone(),
@@ -3223,11 +3244,16 @@ impl Sync {
                 }
             }
             // Kept: an unanswered write's rows, and an answered one's the
-            // seed is from before.
+            // seed is from before, on the history it was answered on: a
+            // server back at an older change has lost it, and numbers its
+            // next ones from there.
+            let s = &self.shapes[i];
+            let forked = s.seeded && s.history.as_deref() != history;
+            let stays = |t: &Temp| t.op != 0 || (t.until > seq && !forked);
             let keep: Vec<DocId> = self
                 .temps
                 .iter()
-                .filter(|t| t.collection == c && (t.op != 0 || t.until > seq))
+                .filter(|t| t.collection == c && stays(t))
                 .map(|t| t.temp as DocId)
                 .collect();
             let gone: Vec<DocId> = held
@@ -3241,7 +3267,7 @@ impl Sync {
             let dropped: Vec<i64> = self
                 .temps
                 .iter()
-                .filter(|t| t.collection == c && t.op == 0 && t.until <= seq)
+                .filter(|t| t.collection == c && !stays(t))
                 .map(|t| t.temp)
                 .collect();
             for t in &dropped {
@@ -3637,7 +3663,6 @@ impl Sync {
             counts,
             label,
             touched: Some(touched),
-            stored: false,
         };
         let temps: Vec<Temp> = applied
             .iter()

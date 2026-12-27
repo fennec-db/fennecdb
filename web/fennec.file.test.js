@@ -970,3 +970,78 @@ test('a replica kept in a file sends, opened again, the writes it had not', { sk
   assert.equal(second.status()[0].cursor, 3, 'and went on from its cursor');
   second.close();
 });
+
+// Each statement is in the file as it lands, and a page may end between any two
+// of them. The write an answer settles leaves the queue last: gone first, the
+// row it had made under a temporary id was no write's any more, and stood for
+// good. Of a write being made that row's record comes last, and the row goes
+// without it.
+test('a replica in a file whose page ends at any write of an answer, or of a write it queues, ends as its server does', { skip }, async (t) => {
+  const schema = [{ name: 'notes', fields: [{ name: 'key', type: 'text', index: 'hash' }, { name: 'owner', type: 'text' }] }];
+  const anns = (id) => ({ id, key: `k${id}`, owner: 'ann' });
+  const until = async (is, what) => {
+    for (const by = Date.now() + 5000; !is(); ) {
+      assert.ok(Date.now() < by, `never happened: ${what}`);
+      await new Promise((r) => setTimeout(r));
+    }
+  };
+  /** A page over `local`, the script its server: it answers a write of it, and sends an event down its stream. */
+  const page = async (local) => {
+    const sent = [];
+    let stream;
+    const fetch = async (url, init = {}) => {
+      const closed = () => new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)));
+      if (init.method === 'POST') return Promise.race([new Promise((r) => sent.push(r)), closed()]);
+      if (!String(url).includes('/changes')) return new Response(JSON.stringify(schema));
+      const start = (c) => {
+        stream = c;
+        closed().catch((e) => c.error(e));
+      };
+      return new Response(new ReadableStream({ start }));
+    };
+    const db = await sync({ url: 'http://server', local, leader: false, shapes: [{ collection: 'notes', key: 'key', where: { owner: 'ann' } }], fetch });
+    t.after(() => db.close());
+    const tell = async (event, data) => {
+      await until(() => stream, 'its stream opened');
+      stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      await until(() => db.status()[0].cursor === data.seq, `the ${event} taken in`);
+    };
+    const answer = async () => {
+      await until(() => sent.length, 'a write sent');
+      sent.shift()(new Response('{"affected":1}', { headers: { 'fennec-seq': '4' } }));
+      await until(() => db.status()[0].pending === 0, 'its answer taken in');
+    };
+    return { db, tell, answer };
+  };
+  for (const ends of ['made', 'answered']) {
+    const stood = new Set();
+    // A statement is a write and a flush.
+    for (let k = 0; k < 8; k++) {
+      const dir = fakeDir();
+      const local = await open();
+      await openFile(local, 'r.fennec', { dir });
+      const first = await page(local);
+      await first.tell('seed', { seq: 3, rows: [anns(1)] });
+      if (ends === 'made') dir.crashAfter(k);
+      // Of bob's, which the shape does not hold: no change ever names it. Made
+      // and queued by the time it returns.
+      first.db.from('notes').insert({ key: 'x', owner: 'bob' }).catch(() => {});
+      if (ends === 'answered') {
+        dir.crashAfter(k);
+        await first.answer();
+      }
+      first.db.close();
+      const { db: again } = await reopen(dir, 'r.fennec');
+      const queued = again.rows('get _sync_queue').length;
+      stood.add(`${queued} queued, ${again.rows('get _sync_temps').map((t) => (t.op ? 'its row waits' : 'its row answered')).join() || 'no row kept'}`);
+      // Ended before the write was queued, there is none.
+      if (ends === 'made' && !queued) continue;
+      const second = await page(again);
+      if (queued) await second.answer();
+      await second.tell('change', { seq: 5, puts: [anns(2)], dels: [] });
+      assert.deepEqual(await second.db.from('notes').order('id').rows(), [anns(1), anns(2)], `${ends}, ended after ${k} steps: ${[...stood].at(-1)}`);
+    }
+    const at = { made: ['0 queued, no row kept', '1 queued, no row kept', '1 queued, its row waits'], answered: ['1 queued, its row waits', '1 queued, its row answered', '0 queued, its row answered'] };
+    assert.deepEqual([...stood], at[ends], 'ended at each');
+  }
+});
