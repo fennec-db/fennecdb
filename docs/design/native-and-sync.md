@@ -207,7 +207,7 @@ still asked for left undone. A test in each closes from a listener
 listens, from its loop too`, `aCloseFromACollectorOfTheStatusComesBack`). The
 libraries are built alone
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
-the shared one 4% larger. 3.53 MB stripped on aarch64-apple-darwin, 4.08 on
+the shared one 4% larger. 3.73 MB stripped on aarch64-apple-darwin, 4.31 on
 x86_64 Linux with JNI (CI's figures, `integrations/ffi-sizes.md`, held by
 `site/build.py`; where the bytes went since v0.1.8 is
 [below](#where-the-librarys-bytes-went)), the sync (below) 165 and 198 KB
