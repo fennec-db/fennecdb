@@ -240,10 +240,10 @@ export class Tenant extends FennecObject {
 }
 ```
 
-Two ends are a 507, and one name tells them apart. With a `quota` (`bytes`, in
-the body, in `Fennec-Quota` and on an official client's error) it is `data` or
-the keys' share of it; with none it is the module's memory, as at a server past
-its `--max-memory`.
+A 507 says that something is full, and its `quota` says what. With one
+(`bytes`: in the body, in `Fennec-Quota` and on an official client's error) it is
+`data` or the keys' share of it; with none it is the module's memory, as at a
+server past its `--max-memory`.
 
 - With a `quota`: delete rows, or raise `data`. Where its words name
   `Idempotency-Key`s, send the write without one, or raise `data`: the keys

@@ -195,11 +195,11 @@ binding.</p>
   static limits = { data: 40_000_000, memory: 100 &lt;&lt; 20 };
 }</pre>
 
-<p>Two ends are a 507, and one name tells them apart. With a
-<code>quota</code> (<code>bytes</code>, in the body, in
-<code>Fennec-Quota</code> and on an official client's error) it is
-<code>data</code> or the keys' share of it; with none it is the module's
-memory, as at a server past its <code>--max-memory</code>.</p>
+<p>A 507 says that something is full, and its <code>quota</code> says what.
+With one (<code>bytes</code>: in the body, in <code>Fennec-Quota</code> and on an
+official client's error) it is <code>data</code> or the keys' share of it; with
+none it is the module's memory, as at a server past its
+<code>--max-memory</code>.</p>
 <ul>
   <li><b>With a <code>quota</code>:</b> delete rows, or raise
     <code>data</code>. Where its words name <code>Idempotency-Key</code>s, send
