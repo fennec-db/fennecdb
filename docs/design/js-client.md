@@ -2590,6 +2590,14 @@ messages of a shape are taken in one after another (`relayed`). Taken in as they
 came, a newer change of the row landed while the older one waited, which then
 wrote its own over it, for good.
 
+**A batch still being made is told as a write waiting is.** `batch` awaits its
+function, which may await something of its own: the batch's statements are on
+show then and in no queue. What the stream sends of their rows is marked in
+their undos (`#heard`), what an undone write leaves of them is a statement of no
+line before theirs (`#rebase`), and a seed keeps the rows they made
+(`#landParts`). Told of none, the batch refused, or its function thrown out of,
+put an older row back over the server's, and a refused insert's row, for good.
+
 ## Seeds in parts
 
 **A seed in parts lands in one task.** A seed past a mebibyte comes in

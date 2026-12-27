@@ -222,10 +222,11 @@ write's promise means the server's answer: its count where that is fewer
 than the page's, the rows put back
 ([js-client.md](../docs/design/js-client.md#a-write-the-server-wrote-fewer-rows-of),
 `#unwritten`, the native core's rule), a change's rows and their marks taken
-in in one task (`#applyChange`) and a new tab handed the rows as the stream
-last sent them, never as a write waiting here left them (`#asSent`); an insert
-`if absent` a line a document, so that the answer
-says which the server passed over
+in in one task (`#applyChange`), what a leader relays of a shape one message
+after another (`relayed`), a batch still being made told what a write waiting
+is, and a new tab handed the rows as the stream last sent them, never as a
+write waiting here left them (`#asSent`); an insert `if absent` a line a
+document, so that the answer says which the server passed over
 ([js-client.md](../docs/design/js-client.md#an-insert-if-absent-on-a-replica)).
 A write goes by the row's key too only where it names a
 temporary id (`byTemporary`, the core's `by_temporary`): beside any other,

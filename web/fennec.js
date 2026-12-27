@@ -3266,7 +3266,7 @@ export class FennecSync {
     }
     if (b.length === 0) return 0;
     await this.#enqueue(b);
-    return b.length;
+    return b.filter((a) => a.lines.length).length;
   }
 
   /** Finishes any pending live-query runs (for tests). */
@@ -4519,10 +4519,11 @@ export class FennecSync {
       // each write waiting (`#heard`) -- kept to put back with it: the
       // queue itself is not read again, which holds each write's promise.
       const temps = this.#temps;
-      const undos = whole ? this.#queue.map((op) => [op, op.undo, op.touched && new Map([...op.touched].map(([c, ids]) => [c, new Set(ids)]))]) : [];
+      const were = whole ? this.#queue.map((op) => [op, { undo: op.undo, touched: op.touched && new Map([...op.touched].map(([c, ids]) => [c, new Set(ids)])) }]) : [];
+      if (whole) for (const a of this.#batch ?? []) were.push([a, { ...a }]);
       const back = () => {
         this.#temps = temps;
-        for (const [op, undo, touched] of undos) Object.assign(op, { undo, touched });
+        for (const [x, was] of were) Object.assign(x, was);
       };
       let unlisted;
       if (whole) block(this.#local, 0);
@@ -4602,6 +4603,7 @@ export class FennecSync {
       const forked = s.seeded && seedHistory(last) !== s.history;
       const stays = (t) => t.op !== 0 || (t.until > seq && !forked);
       const keep = new Set(this.#temps.filter((t) => t.collection === c && stays(t)).map((t) => t.temp));
+      for (const a of this.#batch ?? []) for (const [of, , temp] of a.temps) if (of === c) keep.add(temp);
       this.#deleteLocal(c, held.filter((id) => !came.has(id) && !keep.has(id)));
       const dropped = this.#temps.filter((t) => t.collection === c && !stays(t));
       this.#deleteLocal('_sync_temps', dropped.map((t) => t.temp));
@@ -4696,16 +4698,18 @@ export class FennecSync {
       const hit = ids ? ids.filter((id) => mine.delete(id)) : [...mine].filter((id) => !keep.has(id));
       if (!ids) for (const id of hit) mine.delete(id);
       if (!hit.length) continue;
-      const steps = JSON.parse(op.undo);
-      const over = steps.filter((st) => st.c === c);
-      const sent = new Set(hit);
-      for (const st of over) {
-        // Each its own: an insert `if absent` is a step a document, and every id in each ran a page out of memory at 5 000.
-        const own = over.length > 1 ? idsOf(st).filter((id) => sent.has(id)) : hit;
-        if (own.length) st.kept = [...(st.kept ?? []), ...own];
-      }
-      op.undo = JSON.stringify(steps);
+      op.undo = JSON.stringify(keptIn(JSON.parse(op.undo), c, hit));
       this.#keep(op);
+    }
+    // And a batch being made, whose function awaits something of its own.
+    const sent = this.#batch && ids && new Set(ids);
+    for (const a of this.#batch ?? []) {
+      const steps = [a.undo].flat();
+      if (steps[0].c !== c) continue;
+      const hit = new Set([...a.ids].filter((id) => (sent ? sent.has(id) : !keep.has(id))));
+      if (!hit.size) continue;
+      const kept = keptIn(steps, c, [...hit]);
+      Object.assign(a, { ids: [...a.ids].filter((id) => !hit.has(id)), undo: a.absent ? kept : kept[0] });
     }
   }
 
@@ -4721,23 +4725,29 @@ export class FennecSync {
    * the ones since read it so. The native core's rule (`Sync::rebase`).
    */
   #rebase(undone) {
-    if (!this.#queue.length) return;
+    if (!this.#queue.length && !this.#batch) return;
     const rows = [...firstIn(undone)].map(([c, by]) => [c, [...by].filter(([, { step }]) => !step.left).map(([id]) => id)]).filter(([, ids]) => ids.length);
     if (!rows.length) return;
-    for (const op of this.#queue) {
-      op.touched ??= touchedIn(JSON.parse(op.undo));
+    const left = (touched) => {
       const steps = [];
       for (const [c, ids] of rows) {
-        const both = ids.filter((id) => op.touched.get(c)?.has(id));
+        const both = ids.filter((id) => touched.get(c)?.has(id));
         if (!both.length) continue;
         const { rows: now, text } = this.#held(...from(c).where('id', 'in', both).toFennecQL());
         const here = new Set(now.map((r) => r.id));
         steps.push({ c, del: both.filter((id) => !here.has(id)), put: text, left: true });
       }
+      return steps;
+    };
+    for (const op of this.#queue) {
+      op.touched ??= touchedIn(JSON.parse(op.undo));
+      const steps = left(op.touched);
       if (!steps.length) continue;
       op.undo = JSON.stringify([...steps, ...JSON.parse(op.undo)]);
       this.#keep(op);
     }
+    // A batch being made is told by a statement of no line, before its own.
+    this.#batch?.unshift(...left(touchedIn(this.#batch.flatMap((a) => a.undo))).map((undo) => ({ lines: [], undo, ids: idsOf(undo), temps: [], count: 0 })));
   }
 
   /**
@@ -5705,6 +5715,19 @@ function why(status, body) {
 
 /** The ids a step of an undo would delete or write back. */
 const idsOf = (step) => [...step.del, ...JSON.parse(step.put).map((r) => r.id)];
+
+/**
+ * `steps` with `hit`, ids of `c` the server sent, among the `kept` of those over
+ * it. Of several each its own: an insert `if absent` is a step a document, and
+ * every id in each ran a page out of memory at 5 000.
+ */
+function keptIn(steps, c, hit) {
+  const sent = steps.filter((s) => s.c === c).length > 1 && new Set(hit);
+  return steps.map((s) => {
+    const own = s.c !== c ? [] : sent ? idsOf(s).filter((id) => sent.has(id)) : hit;
+    return own.length ? { ...s, kept: [...(s.kept ?? []), ...own] } : s;
+  });
+}
 
 /** What `by` keeps under `c`, an empty `Of` where it kept nothing. */
 const under = (by, c, Of = Set) => by.get(c) ?? by.set(c, new Of()).get(c);

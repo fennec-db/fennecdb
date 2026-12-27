@@ -609,7 +609,7 @@ server sent since: each id a change names -- a row as it is now, or an id
 deleted -- and for a seed every id but the temporary rows it keeps joins
 the `kept` of every unanswered write's undo steps over that collection
 (`Sync::heard`, `#heard`), and the undo leaves those ids alone. Of a write of
-several steps each keeps its own ids of them (`keep_in`, `idsOf`): an insert `if
+several steps each keeps its own ids of them (`keep_in`, `keptIn`): an insert `if
 absent` is a step a document, and every id in each was their square, 425 MB of
 undo at 5 000 documents whose rows came before their answer, and a page out of
 memory. A seed
