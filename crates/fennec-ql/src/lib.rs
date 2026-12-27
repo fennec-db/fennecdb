@@ -81,7 +81,8 @@ pub fn stored_definition(text: &str) -> Result<(u64, fennec_core::named::Definit
 /// stored before 1.0's last look at the language reads
 /// ([`stored_definition`]), or, where that is another tree, as one defined
 /// since does. The two part where a text says something else now -- JSON's
-/// `\u00e9`, a `get`'s `order by 1`, a subquery's `distinct` beside a page
+/// `\u00e9`, a `get`'s `order by 1`, a key of `order` named as a column of
+/// the list, a subquery's `distinct` beside a page
 /// -- and one reading for both marked every definition made with one broken
 /// as it was made, its calls refused and, bound, its collection's writes. A
 /// record of neither is what it was, broken in the first reading's words.

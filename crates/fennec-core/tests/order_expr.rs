@@ -277,6 +277,54 @@ fn a_distance_from_a_point_walks_the_point_index_where_it_answers() {
     );
 }
 
+/// A key naming a column of the list is the column, as in SQL, in a JOIN, a
+/// `distinct` and over groups: a field has the name too (`a`, `courier`), or
+/// none does (`k`). It reads what the column reads, so a distance's page walks
+/// the point index and a field given another name its own index.
+#[test]
+fn a_key_naming_a_column_of_the_list_is_the_column() {
+    let p = [pt(CENTRE.0, CENTRE.1)];
+    let mut db = fixture(300, false);
+    for name in ["a", "courier", "k"] {
+        for (item, tail) in [
+            ("b * 2 - a", " desc limit 9"),
+            ("b", " limit 20 offset 5"),
+            ("lower(name)", " desc, id limit 9"),
+            ("case when ready then b else 0 - a end", ""),
+            ("distance(loc, $1)", " limit 7"),
+        ] {
+            let want = format!("get ix order {item}{tail}");
+            for sql in [
+                format!("get ix select id, {item} as {name} order {name}{tail}"),
+                format!("get ix order by {name}{tail} select {item} as {name}"),
+                format!("select id, {item} as {name} from ix order by {name}{tail}"),
+                format!("select {item} as {name} from ix t order by {name}{tail}"),
+            ] {
+                assert_eq!(
+                    ids(&rows(&mut db, &sql, &p)),
+                    ids(&rows(&mut db, &want, &p)),
+                    "{sql}"
+                );
+                let plan = |db: &mut Database, sql: &str| {
+                    let r = rows(db, &format!("explain {sql}"), &p);
+                    let line = |r: &Row| format!("{:?}", r.values[0]);
+                    r.rows.iter().map(line).any(|l| l.contains("point index"))
+                };
+                assert_eq!(plan(&mut db, &sql), plan(&mut db, &want), "{sql}");
+            }
+        }
+        // Inside an expression a name is a field's: `k` is none.
+        let sql = format!("get ix select id, 0 - b as {name} order {name} + 1 limit 9");
+        match run(&mut db, &sql, &[]) {
+            Ok(Response::Rows(got)) => {
+                let want = format!("get ix order {name} + 1 limit 9");
+                assert_eq!(ids(&got), ids(&rows(&mut db, &want, &[])), "{sql}");
+            }
+            other => assert!(name == "k", "{sql}: {other:?}"),
+        }
+    }
+}
+
 /// A write picks as the `get` with the same clauses answers.
 #[test]
 fn a_write_picks_the_rows_its_order_puts_first() {

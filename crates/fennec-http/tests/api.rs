@@ -401,7 +401,7 @@ fn aggregates_over_the_query_string() {
          {\"article_id\":3,\"count\":1,\"sum(stars)\":2,\"avg(stars)\":2}]"
     );
     // By the name the list gives it too, wherever the list stands, as over a
-    // level's groups; ungrouped the rows are ordered, which have no such name.
+    // level's groups.
     for query in [
         "select=article_id%20as%20a,sum(stars)%20as%20s&group=article_id&order=s.desc",
         "order=s.desc,a&group=article_id&select=article_id%20as%20a,sum(stars)%20as%20s",
@@ -413,11 +413,28 @@ fn aggregates_over_the_query_string() {
     }
     for query in [
         "select=article_id,count(*)%20as%20n&group=article_id&order=m",
-        "select=article_id,upper(body)%20as%20u&order=u",
+        "select=article_id,upper(body)%20as%20u&order=v",
         "select=article_id&order=n",
     ] {
         let r = get(h.port, &format!("/remarks?{query}"));
         assert_eq!(r.status, 404, "{query}: {}", r.body);
+    }
+    // So over rows, `stars` a field besides or `s` none: the least of what
+    // the list works out is the most stars'.
+    for name in ["stars", "s"] {
+        for query in [
+            format!("select=id,0%20-%20stars%20as%20{name}&order={name}&limit=1"),
+            format!("order={name}.asc,id&limit=1&select=id,0%20-%20stars%20as%20{name}"),
+        ] {
+            let r = get(h.port, &format!("/remarks?{query}"));
+            assert_eq!(r.status, 200, "{query}: {}", r.body);
+            let most = get(h.port, "/remarks?select=id,stars&order=stars.desc&limit=1");
+            let stars = most
+                .body
+                .trim()
+                .replace("\"stars\":", &format!("\"{name}\":-"));
+            assert_eq!(r.body.trim(), stars, "{query}");
+        }
     }
     // Whole, filtered; and what the engine refuses comes back as a 400.
     let r = get(

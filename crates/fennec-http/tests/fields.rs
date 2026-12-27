@@ -185,24 +185,22 @@ fn text(v: &Value) -> Option<&str> {
     }
 }
 
-/// Rows not grouped are put in order by what each holds, so a key named as a
-/// column of their list reads the field of that name. Held as the column, it
-/// put the rows in the order of a field the token is not shown, and an
-/// expression over it told the value by halving: over which ids come first,
-/// in fourteen statements for a fee below ten thousand.
+/// A key of `order` naming a column of the list is that column, and a name
+/// inside an expression is a field's, which the list's name hides nothing of.
+/// Held as the column while the engine read the field, a key put the rows in
+/// the order of a field the token is not shown, and an expression over it told
+/// the value by halving: over which ids come first, in fourteen statements for
+/// a fee below ten thousand.
 #[test]
-fn an_order_by_a_columns_name_is_held_as_the_field_it_reads() {
+fn an_order_reads_the_column_it_names_and_an_expression_of_it_the_field() {
     let n = start();
     let v = n.token(r#"{"sub":"v","role":"viewer"}"#);
     for sql in [
-        "get orders select id, pickup as fee order fee",
-        "get orders select id, upper(pickup) as fee order fee desc limit 1",
-        "get orders select id, pickup as fee order status, fee",
         "get orders select id, pickup as fee order fee + 0",
+        "get orders select id, pickup as fee order fee, fee + 0",
         "get orders select id, pickup as fee order case when fee > 600 then 0 else 1 end limit 1",
-        r#"get orders select id, pickup as fee where status = "ready" order fee"#,
         "get orders select max(pickup) as fee, max(id) as i order fee + 0 desc limit 1",
-        "select id, pickup as fee from orders order by fee",
+        "select o.id, o.pickup as fee from orders o order by o.fee",
     ] {
         let body = n.refused(&v, sql, "");
         assert!(
@@ -213,17 +211,31 @@ fn an_order_by_a_columns_name_is_held_as_the_field_it_reads() {
         let missing = n.refused(&v, &sql.replace("fee", "nosuch"), "");
         assert_eq!(missing.replace("nosuch", "fee"), body, "{sql}");
     }
-    for name in ["fee", "note", "meta", "at"] {
-        let target = format!("/orders?select=id,upper(pickup)%20as%20{name}&order={name}");
+    // The fees are 500, 700, 900 and 100, the pickups P1 to P4: put in order
+    // by what it is shown, whatever field has the column's name or none.
+    for name in ["fee", "note", "meta", "at", "nosuch"] {
+        for sql in [
+            format!("get orders select id, pickup as {name} order {name} desc"),
+            format!("get orders select id, upper(pickup) as {name} order {name} desc"),
+            format!("select id, pickup as {name} from orders order by {name} desc"),
+            format!("select o.id, upper(o.pickup) as {name} from orders o order by {name} desc"),
+        ] {
+            assert_eq!(ids(&n.rows(&v, &sql, "")), [4, 3, 2, 1], "{sql}");
+        }
+        let target = format!("/orders?select=id,upper(pickup)%20as%20{name}&order={name}.desc");
         let (status, body) = n.call(&v, "GET", &target, "");
-        assert_eq!(status, 403, "{target}: {body}");
+        assert_eq!(status, 200, "{target}: {body}");
+        assert_eq!(ids(&rows_of(&body)), [4, 3, 2, 1], "{target}");
+        // What the column reads is held where the list writes it.
+        for sql in [
+            format!("get orders select id, fee as {name} order {name}"),
+            format!("get orders select id, fee + 0 as {name} order {name}"),
+        ] {
+            let body = n.refused(&v, &sql, "");
+            assert!(body.contains("may not read `fee`"), "{sql}: {body}");
+        }
     }
-    // Shown on every row it reads, the key is the field's.
-    let c = n.courier();
-    let named = "get orders select id, pickup as fee order fee desc";
-    assert_eq!(ids(&n.rows(&c, named, "")), [3, 2, 1]);
-    // Over groups a key names a column of the list, whatever field has its
-    // name or none.
+    // Over groups a key names a column of the list.
     for name in ["fee", "meta", "nosuch"] {
         let sql = format!(
             "get orders select status, count(*) as {name} where id < 4 group status order {name}"
@@ -325,7 +337,7 @@ fn a_rest_request_tells_nothing_of_a_field_it_may_not_read() {
         "select=title,{}.k",
         "select=sum({})",
         "select=lower({})%20as%20x",
-        "select=title%20as%20{}&order={}",
+        "select=title%20as%20{}&order={}.k",
         "select=highlight({})",
         "facet={}",
         "facet={}.k",
@@ -406,15 +418,28 @@ fn a_rest_request_tells_nothing_of_a_field_it_may_not_read() {
         one(&reader, "PATCH", "/docs?title=eq.a", body, &says);
         one(&reader, "PATCH", "/docs/1", body, &says);
     }
-    // Over groups a key names a column of the list, by the name it is given
-    // there: answered alike too, a field of the name there or not.
-    let named = "/docs?group=title&select=title,count(*)%20as%20{}&order={}.desc,title";
-    for name in KINDS {
-        let target = named.replace("{}", name);
-        let (status, out) = n.call(&reader, "GET", &target, "");
-        assert_eq!(status, 200, "{target}: {out}");
-        let rows = format!(r#"[{{"title":"a","{name}":1}},{{"title":"b","{name}":1}}]"#);
-        assert_eq!(out, rows, "{target}");
+    // A key names a column of the list, by the name it is given there:
+    // answered alike too, a field of the name there or not.
+    for (named, rows) in [
+        (
+            "/docs?group=title&select=title,count(*)%20as%20{}&order={}.desc,title",
+            r#"[{"title":"a","{}":1},{"title":"b","{}":1}]"#,
+        ),
+        (
+            "/docs?select=title%20as%20{}&order={}.desc",
+            r#"[{"{}":"b"},{"{}":"a"}]"#,
+        ),
+        (
+            "/docs?order={}&limit=1&select=lower(title)%20as%20{}",
+            r#"[{"{}":"a"}]"#,
+        ),
+    ] {
+        for name in KINDS {
+            let target = named.replace("{}", name);
+            let (status, out) = n.call(&reader, "GET", &target, "");
+            assert_eq!(status, 200, "{target}: {out}");
+            assert_eq!(out, rows.replace("{}", name), "{target}");
+        }
     }
     // One that may not do there what its method does is told that alone.
     let log = n.token(r#"{"sub":"l","role":"log"}"#);

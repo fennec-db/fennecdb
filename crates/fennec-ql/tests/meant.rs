@@ -1156,6 +1156,102 @@ fn a_number_after_by_is_an_item_of_the_list() {
     }
 }
 
+/// A key of `order` that names an item of the list is the item, whatever
+/// field has its name, as in SQL: read as the field, `select id, price * qty
+/// as total from lines order by total limit 1` answered another row where
+/// `lines` has a `total`. A definition stored with one reads as it did.
+#[test]
+fn a_key_naming_an_item_of_the_list_is_the_item() {
+    let keys = |text: &str| -> Vec<(String, bool)> {
+        match read(text).as_slice() {
+            [Statement::Select(s)] => {
+                let key = |s: &fennec_core::query::Sort| (s.field.clone(), s.expr.is_some());
+                s.order.iter().map(key).collect()
+            }
+            other => panic!("{text}: {other:?}"),
+        }
+    };
+    for (named, written) in [
+        (
+            "select a, a * b as c order c desc",
+            "select a, a * b as c order a * b desc",
+        ),
+        (
+            "order by c, a select a, a * b as c",
+            "select a, a * b as c order a * b, a",
+        ),
+        (
+            "select lower(b) as b order b collate tr",
+            "select lower(b) as b order lower(b) collate tr",
+        ),
+        ("select j.k as k order k", "select j.k as k order j.k"),
+        (
+            "select a as c order c limit 3",
+            "select a as c order a limit 3",
+        ),
+    ] {
+        alike(&format!("get t {named}"), &format!("get t {written}"));
+    }
+    alike(
+        "select id, x.a * x.b as c from t x order by c",
+        "get t select id, a * b as c order a * b",
+    );
+    alike(
+        "select id from t where a in (select a * 2 as b from t order by b limit 3)",
+        "get t select id where a in (get t select a * 2 as b order a * 2 limit 3)",
+    );
+    let field = |f: &str| (f.to_string(), false);
+    // Each the item's field, looked for once; a name its table qualifies is
+    // the table's, and one inside an expression a field's.
+    assert_eq!(
+        keys("get t select a as b, b as a order a, b"),
+        [field("b"), field("a")]
+    );
+    assert_eq!(
+        keys("select x.a as b, x.b as a from t x order by x.a, a"),
+        [field("a"), field("b")]
+    );
+    assert_eq!(
+        keys("get t select a * 2 as b order a, id"),
+        [field("a"), field("id")]
+    );
+    let text = "get t select a * 2 as b order b + 1";
+    match read(text).as_slice() {
+        [Statement::Select(s)] => {
+            let mut names = Vec::new();
+            s.order[0]
+                .expr
+                .as_ref()
+                .unwrap()
+                .referenced_fields(&mut names);
+            assert_eq!(names, ["b"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Over groups, `distinct`'s among them, a key names the column.
+    assert_eq!(
+        keys("get t select a, max(b) as b group a order b, a"),
+        [field("b"), field("a")]
+    );
+    assert_eq!(
+        keys("select distinct a * 2 as b from t order by b"),
+        [field("b")]
+    );
+    #[cfg(feature = "statements")]
+    {
+        let text = "create statement s() as get t select a * 2 as b order b desc";
+        let (before, _) = fennec_ql::stored_definition(text).unwrap();
+        let afresh = fennec_ql::definition(text).unwrap().digest().unwrap();
+        assert_ne!(before, afresh);
+        for digest in [before, afresh] {
+            assert_eq!(
+                fennec_ql::recorded_definition(text, digest).unwrap().0,
+                digest
+            );
+        }
+    }
+}
+
 /// SQL pages the one row an aggregate answers, and FennecQL's clauses pick
 /// the rows it folds: `select count(*) from docs limit 1` counted one.
 #[test]
@@ -1720,9 +1816,9 @@ fn the_least_int_is_read_after_any_word() {
 #[test]
 fn a_stored_definition_reads_as_it_did() {
     use fennec_ql::{definition, stored_definition};
-    // Each beside a text of the same tree, where one is written. The two
-    // read otherwise now, a number after `by` and a page's `distinct`, are
-    // held in their own tests.
+    // Each beside a text of the same tree, where one is written. The three
+    // read otherwise now, a number after `by`, a key the list names and a
+    // page's `distinct`, are held in their own tests.
     for (body, same) in [
         ("get t where a = 1 or 2 select a", None),
         ("del t where 'a = 1'", None),

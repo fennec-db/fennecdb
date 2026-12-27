@@ -329,7 +329,7 @@ fennec-server --jwt-secret-file jwt.secret --mint-token '{"sub":"alice","exp":18
 <pre data-lang="text">get orders where dropoff = $1                 -- no ready order matches, whatever its door
 get orders where not (dropoff = $1)           -- every ready order does: no door told from another
 get orders order dropoff                      -- 403: the order would tell the doors
-get orders select pickup as dropoff order dropoff   -- 403: a key names a field, not the list's column
+get orders select pickup as dropoff order upper(dropoff)   -- 403: in an expression a name is the field's, not the list's
 get orders where courier = $1 order dropoff   -- $1 their sub: every order reached shows it
 </pre>
     A field withheld from a row must not show through what a statement does

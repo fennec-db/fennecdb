@@ -203,9 +203,12 @@ as a break:</p>
     were taken. Each is refused now, saying what to write; a named statement
     defined so before reads as it did until it is defined again, and an index
     made with such a <code>prefix</code> or <code>b</code> stays, as no
-    prefix and a <code>b</code> of 1. Two are
+    prefix and a <code>b</code> of 1. Three are
     read rightly instead: <code>order by 1</code> in a <code>get</code> is
-    its list's first item, as in a <code>select … from</code>, and
+    its list's first item, as in a <code>select … from</code>; a key of
+    <code>order</code> that names a column of the list is that column, as in
+    SQL, where <code>select price * qty as total from lines order by
+    total</code> read a field <code>total</code>; and
     <code>distinct</code> beside a <code>limit</code> in a subquery that
     ranks nothing makes its values one each before they are counted, and is
     ordered by them alone.</li>
@@ -454,7 +457,7 @@ as a break:</p>
     What a rule shows on some rows alone is ordered, counted, summed and
     faceted from those rows. And a field that no read rule shows is refused by
     name (<code>403</code>) wherever it stands: <code>select name as salary
-    order salary</code> gave the rows in the order of the hidden
+    order salary + 0</code> gave the rows in the order of the hidden
     <code>salary</code>, and <code>?salary=eq.x</code> told that it is an int
     (<a href="http-access.html#field-grants">Fields a read shows</a>).</li>
 </ul>

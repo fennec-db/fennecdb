@@ -559,6 +559,7 @@ fn select_from_query(db: &Database, schema: &Schema, req: &Request) -> Result<Se
             _ => {}
         }
     }
+    sel.order_by_items();
     sel.check()?;
     let one_row = !sel.aggregate.is_empty() && sel.group.is_empty();
     one_row_unpaged(one_row && sel.order.is_empty(), &sel.limit, &sel.offset)?;
@@ -791,10 +792,11 @@ fn projection(schema: &Schema, raw: &str) -> Result<Vec<String>> {
 
 /// `order=year.desc,title` -> `order year desc, title`. A collation's name
 /// among the modifiers puts a text field in its language's order:
-/// `order=name.tr.desc` is `order name collate tr desc`. Over groups a key
-/// may name an aggregate of the list, `order=sum(total).desc`, or a column by
-/// the name `as` gave it (`column`, asked where no field has the name); the
-/// engine checks it against the list.
+/// `order=name.tr.desc` is `order name collate tr desc`. A key may name an
+/// item of the list by the name `as` gave it (`column`, asked where no field
+/// has the name), `select=id,px*qty as total&order=total`
+/// ([`Select::order_by_items`]), and over groups an aggregate,
+/// `order=sum(total).desc`; the engine checks these against the list.
 fn order(schema: &Schema, raw: &str, column: &dyn Fn(&str) -> bool) -> Result<Vec<Sort>> {
     let mut out = Vec::new();
     for part in raw.split(',') {
@@ -865,21 +867,17 @@ fn columns_made(raw: &str) -> Vec<String> {
     })
 }
 
-/// The names a query over groups has given their columns, none where it
-/// answers rows: a key of its `order` then, `select=s,sum(n) as total&group=s&
-/// order=total.desc`, as over a level's groups and in FennecQL. Refused where
-/// no field had the name, it told a token whether one did, over a field its
-/// rules withhold too. Read once a request, at the first key naming no field:
-/// a list of 1 500 columns read again for each of its keys was seconds under
-/// the read lock.
+/// The names a query has given what its list works out: keys of its `order`,
+/// `select=s,sum(n) as total&group=s&order=total.desc`, as in FennecQL. Refused
+/// where no field had the name, it told a token whether one did, over a field
+/// its rules withhold too. Read once a request, at the first key naming no
+/// field: a list of 1 500 columns read again for each of its keys was seconds
+/// under the read lock.
 #[cold]
 #[inline(never)]
 fn columns_named(req: &Request) -> HashSet<String> {
     let lists = req.query.iter().filter(|(k, _)| k == "select");
-    match folds(req, "") {
-        true => lists.flat_map(|(_, v)| columns_made(v)).collect(),
-        false => HashSet::new(),
-    }
+    lists.flat_map(|(_, v)| columns_made(v)).collect()
 }
 
 fn number(raw: &str, what: &str) -> Result<usize> {
@@ -2072,8 +2070,8 @@ impl Names<'_> {
     }
 
     /// `year.desc,name.tr`: each key's field, or the one its path reads,
-    /// before its modifiers. A call is a column of the list, and over groups
-    /// a name `column` says.
+    /// before its modifiers. A call is a column of the list, and so is a name
+    /// `column` says.
     fn order(&self, at: usize, raw: &str, column: &dyn Fn(&str) -> bool) -> Result<()> {
         for key in raw.split(',').map(str::trim) {
             let mut name = key;

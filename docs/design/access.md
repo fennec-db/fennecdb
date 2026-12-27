@@ -864,20 +864,22 @@ rule's `courier = $jwt.sub`) -- nothing finer is proved. The terms are the
 policy's: what holds a comparison in one to its value's kind (`kind_held`),
 which no caller knows to write, is left out of the match (`as_written`).
 
-**An `order` key reads a column of the list over groups alone**
-(`View::ordered`). Rows not grouped are put in order by what each holds: the
-engine looks a key up among the collection's fields, `order fee` and an
-expression's `fee` alike, and never among the names its list gives what it
-works out. The rules took any name the list had for the list's column and held
-it to what that column reads, so `get orders select id, pickup as fee order
-fee` passed for an order by `pickup` and answered the rows in the order of a
-`fee` the token may not read; `order case when fee > 600 then 0 else 1 end
-limit 1` told on which side of 600 it stands, and halving read an int to the
-unit in some twenty statements, over `/query`, REST (`select=id,upper(pickup)
-as fee&order=fee`), SQL's `order by`, an inner `get` and a list that folds
-(`max(pickup) as fee order fee + 0`), in 0.2.0 and 1.0.0-rc.1. An expression's
-names are fields now, a bare key is a column only where there is a `group`,
-and both are refused as a field withheld is.
+**An `order` key is held as the engine reads it** (`View::ordered`): a
+field's, but over groups, where a key names a column of the list. Rows are put
+in order by what each holds, and the engine looks a name up among the
+collection's fields, `order fee` and an expression's `fee` alike, never among
+the names the list gives what it works out. The rules took any name the list
+had for the list's column and held it to what that column reads, so `get
+orders select id, pickup as fee order fee` passed for an order by `pickup` and
+answered the rows in the order of a `fee` the token may not read; `order case
+when fee > 600 then 0 else 1 end limit 1` told on which side of 600 it stands,
+and halving read an int to the unit in some twenty statements, over `/query`,
+REST (`select=id,upper(pickup) as fee&order=fee`), SQL's `order by`, an inner
+`get` and a list that folds (`max(pickup) as fee order fee + 0`), in 0.2.0 and
+1.0.0-rc.1. An expression's names are fields, refused as a field withheld is.
+A bare key naming the list's column is the column now, before the rules see it
+(`Select::order_by_items`, [fennecql.md](fennecql.md#read-as-it-says)), and is
+held to what it reads.
 
 A level let read a field so is then held to the rows that show it, ahead of
 every term of its `where` (`View::narrow`): the one rule's terms, each asked

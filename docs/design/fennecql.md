@@ -217,6 +217,21 @@ says so where the list read so far holds it. A write's `order` and a `lookup`
 level's have no list, so there a number with `by` is refused too, and a query
 string's `group=1`.
 
+**A key the list names is the list's** (`Select::order_by_items`, asked by
+the parser once every clause is read, and by REST's query string). `select id,
+price * qty as total from lines order by total limit 1` was put in order by the
+field `total` where `lines` has one, and was "not found" where it has none:
+SQL's key is the column the list names, and so it was here in a JOIN, under
+`distinct`, over groups and by its place, `order by 2`. Read as the field it
+answered another row with no word, for good from 1.0.0 on. Now the key is the
+item: its expression, or its field where the list only renames one, so an index
+walks it as it would the item written out (`order by d` of a `distance(loc, $1)
+as d` the point index). A name inside an expression stays a field's (`order
+by total + 1`), as in PostgreSQL, and so does one its table qualifies (`from
+lines l order by l.total`), a write's and a `lookup` level's. Weighed: refusing
+the one name that is both, which no parser can, reading no schema, and which
+would have left SQL's commonest report a 404.
+
 **SQL pages the row an aggregate answers**, and FennecQL's clauses pick the
 rows it folds, so `select count(*) from docs limit 1`, which hands and
 generators write by habit, was 1. Refused in SQL's order alone, where no
@@ -313,14 +328,15 @@ and a test of every key of every document a `put $1` makes would be on its hot
 path for that alone.
 
 A stored definition's text reads as it did when it was defined, refusals and
-the three changed readings alike (`crate::stored`): [the section
+the four changed readings alike (`crate::stored`): [the section
 above](#written-once) says why. One defined since reads as any text does now,
 and both are records of epoch 4. The digest a record holds, its tree's as it
 was defined, tells them apart: its text is read as a stored one, and where that
 is another tree, afresh (`fennec_ql::recorded_definition`). With the first
 reading for every record, a definition holding a `\u00e9`, a `get`'s `order by
-1` or a page's `distinct` in a subquery was broken as it was made: the server
-said `defined`, each call was 409, and a bound one's collection took no write.
+1`, a key the list names or a page's `distinct` in a subquery was broken as it
+was made: the server said `defined`, each call was 409, and a bound one's
+collection took no write.
 The corpus holds an entry for each text of
 the repository's that was read and is refused now: `tests/meant.rs`'s own,
 Rust templates such as `get t where {}`, and three tests' that v0.2.0's frozen

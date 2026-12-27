@@ -100,7 +100,8 @@ pub enum What {
 /// none reads as another tree.
 ///
 /// And still 4 where a text reads otherwise afresh -- JSON's escapes in a
-/// text, a `get`'s `order by 1`, a page's `distinct` in a subquery: a
+/// text, a `get`'s `order by 1`, a key of `order` named as a column of the
+/// list, a page's `distinct` in a subquery: a
 /// record made before holds the digest of what its text said then, one made
 /// since of what it says now, and each is read back by the reading its
 /// digest is of ([`Reader`]), so neither is marked broken.

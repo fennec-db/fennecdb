@@ -73,7 +73,8 @@ a `*`'s to what the rules show, `Flat::shown`), read or not; a join found by
 (`Flat::probe`, `Select::probed`). `create table` maps types by
 `fennec_ql::sqltypes`, as `fennec import` does; pgvector's `<->` is `near`
 held to the index's metric (`Near::metric`); SQL's `order by 1` names the
-list's first item.
+list's first item, and over rows a key naming an item is the item, whatever
+field has its name (`Select::order_by_items`).
 
 **[`limit`, `offset` and `top` take a parameter, read where the plan reads
 them](../../docs/design/fennecql.md#count-parameters)** (`Count::at`); a value is

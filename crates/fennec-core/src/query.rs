@@ -4156,6 +4156,39 @@ impl Select {
         Ok(())
     }
 
+    /// Reads each key of `order` that names an item the list works out, or a
+    /// field the list gives another name, as that item: in SQL's `select price
+    /// * qty as total from lines order by total` the key is the list's `total`,
+    /// though the collection has a field of that name. Read as the field, as
+    /// 1.0.0-rc.1 read it where a JOIN, a `distinct` and a group read the item,
+    /// `limit 1` answered another row with no word, and a name no field has was
+    /// "not found". The names inside an expression are fields' (`order by total
+    /// + 1`), as in SQL.
+    ///
+    /// Of rows alone: over groups a key names a column as it is. For whoever
+    /// makes a `Select` of a text, once its clauses are read -- the parser, and
+    /// REST's query string -- and not for the engine, which a definition stored
+    /// before reaches as it was read then.
+    #[inline(never)]
+    pub fn order_by_items(&mut self) {
+        if !self.aggregate.is_empty() || !self.group.is_empty() {
+            return;
+        }
+        for s in self.order.iter_mut().filter(|s| s.expr.is_none()) {
+            match self.computed.iter().find(|c| c.name == s.field) {
+                Some(Column {
+                    expr: Expr::Field(f),
+                    ..
+                }) => s.field = f.clone(),
+                Some(c) => {
+                    s.field = String::new();
+                    s.expr = Some(c.expr.duplicate());
+                }
+                None => {}
+            }
+        }
+    }
+
     /// Splits each disjunctive facet's filter off the query's
     /// ([`Facet::rest`]): the `and` chain without the terms that read the
     /// facet's field alone. A term reading it beside another field -- `brand

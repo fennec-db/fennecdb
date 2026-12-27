@@ -4358,6 +4358,13 @@ impl Parser {
         // group of the matches is in its keys' order, and a `near` has none.
         let distinct = distinct
             && (self.subqueries == 0 || paged && !crate::stored() && !crate::join::ranked(&sel));
+        // A key naming an item of the list is the item. A JOIN's are read
+        // beside its tables' names (`crate::join`), `distinct`'s name the
+        // list's columns, and a stored definition's text keeps the field.
+        let one = from.as_ref().is_none_or(|f| f.tables.len() == 1);
+        if one && !distinct && !sel.order.is_empty() && !crate::stored() {
+            sel.order_by_items();
+        }
         if let Some(from) = from {
             // A join's terms laid out again, held to the levels left under
             // where this `get` stands -- an inner one's under its `in` --

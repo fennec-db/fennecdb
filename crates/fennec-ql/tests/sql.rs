@@ -166,6 +166,11 @@ const SAME: &[(&str, &str)] = &[
         "SELECT name, age, age * 2 AS twice FROM users ORDER BY 2 DESC, 3, 1",
         "get users select name, age, age * 2 as twice order age desc, age * 2, name",
     ),
+    // A key by the name the list gives it.
+    (
+        "SELECT name, age * 2 AS twice FROM users ORDER BY twice DESC, name LIMIT 3",
+        "get users select name, age * 2 as twice order age * 2 desc, name limit 3",
+    ),
     // An alias alone: the names it qualifies, bare.
     ("SELECT * FROM users u WHERE u.id = 1", "get users where id = 1"),
     (

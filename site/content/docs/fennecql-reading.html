@@ -230,6 +230,14 @@ get orders order case when customer = "bo" then 0 else 1 end asc, id asc
     whose null distance comes first: the index holds every row, or the
     filter puts a radius or a box on the field
     (<a href="/docs/geo#nearest">Nearest first</a>).</li>
+  <li><b>A name the list gives is the list's.</b> <code>get lines select id,
+    price * qty as total order total desc limit 10</code> orders by the
+    product, as SQL does, whether or not <code>lines</code> has a field
+    <code>total</code>; by an index where the item's own expression would.
+    Inside an expression a name is a field's, <code>order total + 1</code>,
+    and so it is in a <code>set</code>, a <code>del</code> and a
+    <code>lookup</code> level: to order by a field whose name the list has
+    given away, give the column another name.</li>
   <li><b>A key reads the row.</b> A value alone and an expression that names
     no field, <code>order 1 + 1</code>, <code>order lower('x')</code>, are the
     same in every row and order nothing: refused, where
