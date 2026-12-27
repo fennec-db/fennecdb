@@ -832,20 +832,30 @@ pub(crate) const UNTERMINATED: &str = "unterminated string";
 /// last line, where reading it at each was the text lexed and parsed
 /// 10 000 times.
 ///
-/// It is the lexer's reading but for two texts the lexer refuses anyway: a
+/// It is the lexer's reading but for texts the lexer refuses anyway: a
 /// number whose exponent's sign is followed by a `-` (`1e--2`), where it
-/// sees a comment the lexer does not reach, and one holding PostgreSQL's
-/// `#>` or `#-`, read on past where the lexer stops (`#- array[..]` as the
-/// comment it is but for its word). `the_gate_reads_as_the_lexer` holds it to
-/// the lexer over generated texts.
+/// sees a comment the lexer does not reach; one holding PostgreSQL's
+/// `#>`, `#-` or `#`, read on past where the lexer stops (`#- array[..]` and
+/// `# 4 = 0` as the comments they are but for its word); and a `\'` in single
+/// quotes, read both ways it is written for ([`Self::other`]).
+/// `the_gate_reads_as_the_lexer` holds it to the lexer over generated texts.
 #[derive(Clone, Debug, Default)]
 pub struct Unclosed {
     /// Brackets opened and not closed: `(`, `[` and `{`.
     depth: i64,
     /// The quote of the string the text is inside, 0 outside one.
     quote: u8,
-    /// Inside a string, just after a backslash: the next byte is escaped.
+    /// Inside a string, just after a backslash: the next byte is escaped, in
+    /// single quotes another backslash alone.
     escape: bool,
+    /// The text read with a `\'` in single quotes a quote, as MySQL and
+    /// JavaScript write one, from the first on. The lexer refuses it, and
+    /// `'C:\'` ends there where `'it\'s'` does not: read one way, the other's
+    /// statement took a script's lines after it for its text, none of them run
+    /// and none told. It ends where it does in either.
+    other: Option<Box<Unclosed>>,
+    /// Whether this is that other reading.
+    escapes: bool,
     /// Inside a comment, which the line's end closes.
     comment: bool,
     /// Outside a string and a comment, the byte before was a `-`: one more
@@ -874,7 +884,10 @@ const KEY: u8 = b'.';
 impl Unclosed {
     /// The next piece of the text.
     pub fn feed(&mut self, piece: &str) {
-        for &b in piece.as_bytes() {
+        if let Some(other) = &mut self.other {
+            other.feed(piece);
+        }
+        for (i, b) in piece.bytes().enumerate() {
             if self.comment {
                 self.comment = b != b'\n';
                 continue;
@@ -887,10 +900,19 @@ impl Unclosed {
                 continue;
             }
             if self.quote != 0 {
-                match (self.escape, b) {
-                    (true, _) => self.escape = false,
-                    (false, b'\\') => self.escape = true,
-                    (false, q) if q == self.quote => self.quote = 0,
+                match (std::mem::take(&mut self.escape), b) {
+                    (true, b'\\') => {}
+                    (true, _) if self.quote == b'"' || self.escapes => {}
+                    (_, b'\\') => self.escape = true,
+                    (escaped, q) if q == self.quote => {
+                        if escaped && self.other.is_none() {
+                            let mut other = Box::new(self.clone());
+                            other.escapes = true;
+                            other.feed(piece.get(i.saturating_add(1)..).unwrap_or_default());
+                            self.other = Some(other);
+                        }
+                        self.quote = 0;
+                    }
                     _ => {}
                 }
                 continue;
@@ -937,14 +959,19 @@ impl Unclosed {
     /// Whether the text so far ends inside a string or with a bracket
     /// open.
     pub fn is_open(&self) -> bool {
-        self.quote != 0 || self.depth > 0
+        !self.either(|g| g.quote == 0 && g.depth <= 0)
+    }
+
+    /// Whether `is` so of the text, or of its [`other`](Self::other) reading.
+    fn either(&self, is: fn(&Unclosed) -> bool) -> bool {
+        is(self) || self.other.as_deref().is_some_and(is)
     }
 
     /// Whether a word fed next stands outside every string, bracket and
     /// comment: past a `#` none does, a comment's or an operator's.
     #[cfg(feature = "statements")]
     pub(crate) fn is_outside(&self) -> bool {
-        !self.is_open() && !self.comment && self.hash == 0
+        self.either(|g| g.quote == 0 && g.depth <= 0 && !g.comment && g.hash == 0)
     }
 }
 
