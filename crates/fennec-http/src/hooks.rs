@@ -1003,7 +1003,7 @@ fn noted(hook: &Hook, delivery: Option<&str>, t: Taken) -> Response {
             _ => format!(
                 "answered {}: {}",
                 t.resp.status,
-                t.why.as_deref().unwrap_or("refused")
+                crate::audit::in_a_line(t.why.as_deref().unwrap_or("refused"))
             ),
         };
         crate::log!("hook `{}`: event {key:?}{delivery} {what}", hook.name);

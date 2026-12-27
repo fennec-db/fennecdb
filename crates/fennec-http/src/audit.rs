@@ -370,8 +370,9 @@ const WORDS: usize = 1000;
 
 /// `words` as a line of the log holds them: a control character written as
 /// its escape -- a line break of a caller's began a line of its own, saying
-/// what it liked -- and cut past [`WORDS`].
-fn in_a_line(words: &str) -> String {
+/// what it liked -- and cut past [`WORDS`]. A hook's line holds an event's
+/// refusal so too (`hooks::noted`), whose words whoever sent the event chose.
+pub(crate) fn in_a_line(words: &str) -> String {
     let mut out = String::with_capacity(words.len().min(WORDS));
     for (n, c) in words.chars().enumerate() {
         match c {
