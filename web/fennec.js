@@ -4578,9 +4578,14 @@ export class FennecSync {
         const exact = longIn(s.ints, rows);
         this.#writeRows(s, exact ? exactly(text) : rows, exact);
       }
-      const keep = new Set(this.#temps.filter((t) => t.collection === c && (t.op !== 0 || t.until > seq)).map((t) => t.temp));
+      // The rows of the writes not answered stay, and of one answered after the
+      // seed was taken, on the history it was answered on: a server back at an
+      // older change has lost it, and numbers its next ones from there.
+      const forked = s.seeded && seedHistory(last) !== s.history;
+      const stays = (t) => t.op !== 0 || (t.until > seq && !forked);
+      const keep = new Set(this.#temps.filter((t) => t.collection === c && stays(t)).map((t) => t.temp));
       this.#deleteLocal(c, held.filter((id) => !came.has(id) && !keep.has(id)));
-      const dropped = this.#temps.filter((t) => t.collection === c && t.op === 0 && t.until <= seq);
+      const dropped = this.#temps.filter((t) => t.collection === c && !stays(t));
       this.#deleteLocal('_sync_temps', dropped.map((t) => t.temp));
       this.#temps = this.#temps.filter((t) => !dropped.includes(t));
       // Every id but the temporary rows kept: a row an unanswered write

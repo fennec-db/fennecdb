@@ -1384,6 +1384,30 @@
       ]
     },
     {
+      "name": "the row of an insert a server answered and lost to a power loss goes with the seed that names its new history, one it has not answered staying",
+      "covers": "sync.html#power-loss: the replica lets go of the writes the server lost; the row waited for a change the server had not made again, and stood till its new ones had numbered as many. On the history it was answered on, the row stays, its copy on the way",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 100, "rows": "@open", "history": "1-00000000000000a7"},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "open", "title": "lost"}]}},
+        {"do": "answer", "status": 200, "seq": 105, "body": {"affected": 1}, "expect": {"pending": 0, "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "lost"}]}}},
+        {"do": "drop"},
+        {"do": "fire"},
+        {"do": "seed", "seq": 104, "rows": "@open", "history": "1-00000000000000a7", "expect": {"rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "title": "lost"}]}}},
+        {"do": "write", "write": {"update": "tasks", "set": {"priority": 7}, "where": {"status": "open"}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "open", "title": "waits"}]}, "expect": {"pending": 2}},
+        {"do": "drop"},
+        {"do": "fire", "expect": {"streams": [{"path": "/tasks/changes?status=eq.open&since=104", "history": "1-00000000000000a7"}]}},
+        {"do": "seed", "seq": 10, "rows": "@open", "history": "2-00000000000000b8", "expect": {
+          "pending": 2, "rows": {"tasks": [{"id": 1, "priority": 1}, {"id": 2, "priority": 5}, {"id": 4503599627370497, "key": "<k2>", "title": "waits"}]}}},
+        {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
+          "pending": 1, "refused": [403], "rows": {"tasks": [{"id": 1, "priority": 1}, {"id": 2, "priority": 5}, {"id": 4503599627370497, "title": "waits"}]}}},
+        {"do": "answer", "status": 200, "seq": 12, "body": {"affected": 1}, "expect": {"pending": 0}},
+        {"do": "change", "seq": 12, "puts": [{"id": 3, "key": "<k2>", "status": "open", "title": "waits"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3, "title": "waits"}]}}}
+      ]
+    },
+    {
       "name": "a row a batch made stays until the server's copy comes, where another line of it fell short over that row too",
       "covers": "sync.html#unwritten, sync.html#batches: the server took the insert, so its row is on the way; gone at the answer, it blinked",
       "steps": [

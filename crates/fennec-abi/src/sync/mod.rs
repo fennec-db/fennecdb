@@ -3242,11 +3242,16 @@ impl Sync {
                 }
             }
             // Kept: an unanswered write's rows, and an answered one's the
-            // seed is from before.
+            // seed is from before, on the history it was answered on: a
+            // server back at an older change has lost it, and numbers its
+            // next ones from there.
+            let s = &self.shapes[i];
+            let forked = s.seeded && s.history.as_deref() != history;
+            let stays = |t: &Temp| t.op != 0 || (t.until > seq && !forked);
             let keep: Vec<DocId> = self
                 .temps
                 .iter()
-                .filter(|t| t.collection == c && (t.op != 0 || t.until > seq))
+                .filter(|t| t.collection == c && stays(t))
                 .map(|t| t.temp as DocId)
                 .collect();
             let gone: Vec<DocId> = held
@@ -3260,7 +3265,7 @@ impl Sync {
             let dropped: Vec<i64> = self
                 .temps
                 .iter()
-                .filter(|t| t.collection == c && t.op == 0 && t.until <= seq)
+                .filter(|t| t.collection == c && !stays(t))
                 .map(|t| t.temp)
                 .collect();
             for t in &dropped {

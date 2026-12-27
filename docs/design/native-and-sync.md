@@ -462,8 +462,12 @@ increment was lost. A range over ids, `id > 5`, names none and finds the
 server's copy as it stands. An insert the shape does not hold loses its
 temporary row once a stream passes the write's `Fennec-Seq`; a seed writes over
 and deletes the rest, keeping unanswered writes' rows, rather than clearing
-first (a row that stayed keeps its vector's node). A change with `"schema":
-true`, or rows naming a
+first (a row that stayed keeps its vector's node). The row of an insert answered
+after the seed was taken stays too, its copy on the way, unless the seed names
+another history than the shape stood on (`forked`): a server that came back at
+an older change has the insert in that seed or has lost it, and as it numbers
+its next writes from there, the row stood until it had made as many as it lost.
+A change with `"schema": true`, or rows naming a
 field the replica has not got, has the collection made again from `GET
 /collections`, its rows kept in the fields left (`remake`), and the shape
 seeded whole (`Shape::fresh`): applied as they came, the rows of an alter
@@ -1154,7 +1158,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 206 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 207 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a restart,
 over what an earlier release left in the file too, a seed past the horizon, a
