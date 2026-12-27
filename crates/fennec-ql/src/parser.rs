@@ -3091,6 +3091,15 @@ impl Parser {
             }
             break;
         }
+        // SQL's column default: a field holds none, and "expected `)`" said
+        // neither that nor what does its work.
+        if self.peek_kw("default") {
+            return self.err(format!(
+                "a field has no `default`: write `coalesce({}, <value>)` where it is read, or \
+                 the value in the `insert`",
+                field.name
+            ));
+        }
         Ok(field)
     }
 
@@ -4513,12 +4522,20 @@ impl Parser {
         #[allow(clippy::arithmetic_side_effects)]
         let after = self.toks.get(self.i + 1).map(|t| &t.tok);
         self.cut |= matches!(after, Some(Tok::Eof));
-        let listed = matches!(after, Some(Tok::Comma))
-            || matches!(after, Some(Tok::Ident(w)) if w.eq_ignore_ascii_case("from"));
-        match listed {
+        match self.names_item() {
             true => self.bare_alias(),
             false => None,
         }
+    }
+
+    /// Whether what is here stands where a select list writes an item's name
+    /// with no `as`: before a `,`, or the `from` the list ends at.
+    fn names_item(&self) -> bool {
+        // A place among the tokens, one on.
+        #[allow(clippy::arithmetic_side_effects)]
+        let after = self.toks.get(self.i + 1).map(|t| &t.tok);
+        matches!(after, Some(Tok::Comma))
+            || matches!(after, Some(Tok::Ident(w)) if w.eq_ignore_ascii_case("from"))
     }
 
     /// A name SQL writes without `as` -- `from orders o`, `count(*) n` --
@@ -5146,6 +5163,17 @@ impl Parser {
                     self.i += 2;
                 }
                 let mark = self.mark(low == "snippet")?;
+                // SQL's `highlight(t) as found`, or with no `as`: a mark is
+                // read back under its label alone, which "unknown command
+                // `as`" did not say.
+                let named = self.i;
+                if self.peek_kw("as") || self.names_item() && self.bare_alias().is_some() {
+                    self.i = named;
+                    return self.err(format!(
+                        "the column is named `{}` and takes no other name",
+                        mark.label()
+                    ));
+                }
                 items.push((Expr::Lit(Value::Null), Some(mark.label()), usize::MAX));
                 out.marks.push(mark);
             } else if star {

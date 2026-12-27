@@ -550,7 +550,9 @@ answer said the table was made:</p>
     which would take writes SQL refuses: <code>DEFAULT</code>,
     <code>REFERENCES</code> and <code>FOREIGN KEY</code>, <code>CHECK</code>,
     a computed column (<code>AS (…)</code>, <code>GENERATED ALWAYS AS
-    (…)</code>), a sequence on another column. A key a join reads is
+    (…)</code>), a sequence on another column. A default's work is done by
+    <code>coalesce(n, 0)</code> where the field is read, or by the value in
+    the <code>INSERT</code>. A key a join reads is
     a field with <code>@hash</code> — <code>CREATE INDEX … USING hash</code>.</li>
   <li><b><code>CREATE INDEX</code></b> keeps no name. A btree is
     <code>@sorted</code> (<code>UNIQUE</code>, <code>@unique</code>), over

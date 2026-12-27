@@ -472,8 +472,9 @@ the query and has no marks; a null field is <code>null</code>. Each item
 answers under its label, <code>highlight(body)</code> or
 <code>snippet(body)</code>, after the fields <code>select</code> names, where
 the list puts it — and after every field with <code>select *,
-highlight(body)</code>. The same item twice is refused: the two columns would
-answer to one name.</p>
+highlight(body)</code>. It takes no other name: <code>highlight(body) as
+found</code> is refused, naming the column. The same item twice is refused
+too: the two columns would answer to one name.</p>
 
 <p>A snippet is the window of <code>N</code> words holding the most marks,
 centred on the first and the last of them — the first <code>N</code> words

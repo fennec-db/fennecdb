@@ -910,10 +910,16 @@ pub fn arith(op: ArithOp, l: &Value, r: &Value) -> Result<Value> {
             return Err(Error::Type(format!(
                 "`{}` takes numbers, a timestamp and milliseconds, or (`+`) two texts; found {} \
                  and {}",
-                op.symbol(),
+                // SQL's `||` is read as `+`, and the tree keeps no word of
+                // which was written: both are named. `j.keys || $1` over two
+                // lists was told of a `+` its text had none of.
+                match op {
+                    ArithOp::Add => "+` or `||",
+                    _ => op.symbol(),
+                },
                 l.type_name(),
                 r.type_name()
-            )))
+            )));
         }
     })
 }

@@ -1480,6 +1480,150 @@ fn a_collection_has_a_name() {
     read("create collection \" \" (a int)");
 }
 
+/// `||` is read as `+`, and what refuses its two values names both: `j.keys
+/// || $1` over two lists was told of a `+`, an operator its text had none of.
+#[test]
+fn a_refused_plus_is_named_in_both_spellings() {
+    let mut db = Database::new();
+    for s in parse(
+        "create collection docs (n int, b text, j json);
+         insert docs {n: 1, b: 'x', j: {keys: ['a']}}",
+    )
+    .unwrap()
+    {
+        db.execute(&s).unwrap();
+    }
+    let mut says = |text: &str| match db.execute(&parse_one(text).unwrap()) {
+        Err(e) => e.to_string(),
+        Ok(r) => panic!("{text}: {r:?}"),
+    };
+    let of = |op: &str, found: &str| {
+        format!(
+            "type error: `{op}` takes numbers, a timestamp and milliseconds, or (`+`) two \
+             texts; found {found}"
+        )
+    };
+    for op in ["||", "+"] {
+        for (text, found) in [
+            (
+                format!("set docs {{j.keys: j.keys {op} ['b']}}"),
+                "list and list",
+            ),
+            (format!("set docs {{n: n {op} 'x'}}"), "int and text"),
+            (format!("get docs select b {op} n as k"), "text and int"),
+        ] {
+            assert_eq!(says(&text), of("+` or `||", found), "{text}");
+        }
+    }
+    for op in ["-", "*", "/"] {
+        assert_eq!(
+            says(&format!("set docs {{n: n {op} 'x'}}")),
+            of(op, "int and text")
+        );
+    }
+    alike(
+        "get docs select b || 'y' as k",
+        "get docs select b + 'y' as k",
+    );
+}
+
+/// SQL's column default was "expected `)`, found `default`": its refusal
+/// says that a field has none, and what does its work.
+#[test]
+fn a_default_is_told_what_does_it() {
+    for (text, name) in [
+        ("create collection t (n int default 0)", "n"),
+        (
+            "create collection t (a int, m text DEFAULT 'x', k int)",
+            "m",
+        ),
+        ("create collection t (n int required default 0)", "n"),
+        ("create collection t (n int @sorted default 0, k int)", "n"),
+        ("alter collection t add field n int default 0", "n"),
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(Some(at), text.to_lowercase().find("default"), "{text}");
+        assert_eq!(
+            words,
+            format!(
+                "a field has no `default`: write `coalesce({name}, <value>)` where it is read, \
+                 or the value in the `insert`"
+            ),
+            "{text}"
+        );
+    }
+    // What it tells to write, and a field of the word's name.
+    read("get t where coalesce(n, 0) = 0 select coalesce(n, 0) as n");
+    read("insert t {n: 0}");
+    read("create collection t (default int, n int)");
+}
+
+/// A mark is read back under its label alone. `highlight(b) as found` was
+/// "unknown command `as`", and SQL's list, its `from` after it, was told
+/// that `highlight(...)` names no collection.
+#[test]
+fn a_mark_takes_no_other_name() {
+    for (text, name, label) in [
+        (
+            "get t match b 'x' select highlight(b) as found",
+            "as found",
+            "highlight(b)",
+        ),
+        (
+            "get t match b 'x' select highlight(b, '<b>', '</b>') AS found, a",
+            "AS found",
+            "highlight(b)",
+        ),
+        (
+            "get t match b 'x' select a as k, snippet(b, 20) as found",
+            "as found",
+            "snippet(b)",
+        ),
+        (
+            "get t match b 'x' select *, highlight(b) as found",
+            "as found",
+            "highlight(b)",
+        ),
+        (
+            "select highlight(b) as found from t match b 'x'",
+            "as found",
+            "highlight(b)",
+        ),
+        (
+            "select highlight(b) found from t match b 'x'",
+            "found",
+            "highlight(b)",
+        ),
+        (
+            "select snippet(b, 20) found, a from t match b 'x'",
+            "found",
+            "snippet(b)",
+        ),
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(Some(at), text.find(name), "{text}: {words}");
+        assert_eq!(
+            words,
+            format!("the column is named `{label}` and takes no other name"),
+            "{text}"
+        );
+    }
+    alike(
+        "select highlight(b), a k from t match b 'x'",
+        "get t match b 'x' select highlight(b), a as k",
+    );
+    read("get t select highlight(b) match b 'x'");
+    // A mark at a line's end leaves the statement as whole as it was: what
+    // the next line holds names nothing.
+    for text in [
+        "get t match b 'x' select highlight(b)",
+        "get t match b 'x' select highlight(b);",
+        "get t match b 'x' select highlight(b)\ncollections",
+    ] {
+        assert!(!fennec_ql::reading(text).open, "{text}");
+    }
+}
+
 /// A stored definition's text reads as it did when it was defined, whatever
 /// is refused of one written now: else the database it is in would open with
 /// the statement broken, and a bound one's collection take no write.
