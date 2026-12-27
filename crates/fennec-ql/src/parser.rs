@@ -423,7 +423,9 @@ enum Around {
     At(usize),
 }
 
-pub struct Parser {
+pub struct Parser<'s> {
+    /// The text the tokens are of, which a refusal alone looks back into.
+    src: &'s str,
     toks: Vec<Token>,
     i: usize,
     /// Expressions the request's budget of values was charged for ahead
@@ -847,7 +849,7 @@ fn statements(
     exact: bool,
     noting: Noting,
 ) -> Result<(Vec<Statement>, Noting)> {
-    let mut p = Parser::new(toks, exact, noting);
+    let mut p = Parser::new(src, toks, exact, noting);
     let mut out = Vec::new();
     while !p.ended() {
         #[cfg(feature = "statements")]
@@ -1354,7 +1356,7 @@ fn unlexed(src: &str, error: Error) -> Reading {
 
 /// [`reading`], of the text's tokens.
 fn read_tokens(src: &str, toks: Vec<Token>) -> Reading {
-    let mut p = Parser::new(toks, false, Noting::off());
+    let mut p = Parser::new(src, toks, false, Noting::off());
     // In characters, as tokens are placed: each statement read whole, by
     // where it starts, and the one just read, which what follows decides,
     // with whether the end of the text cut its SQL list short and whether
@@ -1723,7 +1725,7 @@ fn every_column(name: &str, j: &str) -> String {
 /// A `;` after it reads as it did while a `;` was white space: a query
 /// string's list ends no statement (and so do `group=` and `facet=`'s).
 pub fn parse_select_list(src: &str) -> Result<SelectList> {
-    let mut p = Parser::new(tokenize(src)?, false, Noting::off());
+    let mut p = Parser::new(src, tokenize(src)?, false, Noting::off());
     let list = p.select_list()?;
     if !p.ended() {
         return p.err("a select list ends where the text does");
@@ -1736,7 +1738,7 @@ pub fn parse_select_list(src: &str) -> Result<SelectList> {
 /// A group list on its own -- `symbol, bucket(at, 1m)` -- as `get ...
 /// group` reads one, for a query string's `group=`.
 pub fn parse_group_list(src: &str) -> Result<Vec<Expr>> {
-    let mut p = Parser::new(tokenize(src)?, false, Noting::off());
+    let mut p = Parser::new(src, tokenize(src)?, false, Noting::off());
     let list = p.group_list(None)?;
     if !p.ended() {
         return p.err("a group list ends where the text does");
@@ -1747,7 +1749,7 @@ pub fn parse_group_list(src: &str) -> Result<Vec<Expr>> {
 /// A facet list on its own -- `brand top 5, color` -- as `get ... facet`
 /// reads one, for a query string's `facet=`.
 pub fn parse_facet_list(src: &str) -> Result<Vec<Facet>> {
-    let mut p = Parser::new(tokenize(src)?, false, Noting::off());
+    let mut p = Parser::new(src, tokenize(src)?, false, Noting::off());
     let list = p.facet_list()?;
     if !p.ended() {
         return p.err("a facet list ends where the text does");
@@ -1781,11 +1783,12 @@ impl Words for Error {
     }
 }
 
-impl Parser {
-    /// Of a text's tokens, at the first; `exact` as the field, and `noting`.
+impl<'s> Parser<'s> {
+    /// Of `src`'s tokens, at the first; `exact` as the field, and `noting`.
     #[inline(always)]
-    fn new(toks: Vec<Token>, exact: bool, noting: Noting) -> Parser {
+    fn new(src: &'s str, toks: Vec<Token>, exact: bool, noting: Noting) -> Parser<'s> {
         Parser {
+            src,
             #[cfg(not(target_arch = "wasm32"))]
             ahead: 0,
             toks,
@@ -4595,15 +4598,55 @@ impl Parser {
     /// goes on or ends at `from` after it -- at the text's end the next
     /// line says which (`cut`).
     #[inline(never)]
-    fn item_alias(&mut self) -> Option<String> {
+    fn item_alias(&mut self) -> Result<Option<String>> {
         // A place among the tokens, one on.
         #[allow(clippy::arithmetic_side_effects)]
         let after = self.toks.get(self.i + 1).map(|t| &t.tok);
         self.cut |= matches!(after, Some(Tok::Eof));
-        match self.names_item() {
+        let at = self.i;
+        let name = match self.names_item() {
             true => self.bare_alias(),
             false => None,
+        };
+        if let Some(name) = &name {
+            self.named_by(name, at)?;
         }
+        Ok(name)
+    }
+
+    /// Whether `name`, at the token `at`, names the item before it as SQL's
+    /// alias with no `as` does. `isnull` and `notnull` are PostgreSQL's and
+    /// SQLite's tests there; and one that begins where a number or a parameter
+    /// ends is a part of what was meant: `0x1F` was a column `x1F` of zeros,
+    /// `at + 30d` thirty milliseconds named `d`. A stored definition's text
+    /// reads as it did (`crate::stored`).
+    fn named_by(&mut self, name: &str, at: usize) -> Result<()> {
+        if crate::stored() {
+            return Ok(());
+        }
+        // The token before, and the character the text has before this one.
+        let last = at.checked_sub(1).and_then(|i| self.toks.get(i));
+        let number = matches!(
+            last.map(|t| &t.tok),
+            Some(Tok::Int(_) | Tok::Float(_) | Tok::Param(_) | Tok::Least)
+        );
+        let why = if among(name, &["isnull", "notnull"]) {
+            "a test is `a is null` or `a is not null`, and a column of this name `a as isnull`"
+        } else if number && self.runs_on(at) {
+            "a number ends before a letter, and this would name the column: write the number \
+             whole, and a span of time in milliseconds, 30 days as `30 * 86400000`"
+        } else {
+            return Ok(());
+        };
+        self.i = at;
+        self.err(why)
+    }
+
+    /// Whether the token `at` begins right where the one before it ends.
+    fn runs_on(&self, at: usize) -> bool {
+        let pos = self.toks.get(at).map_or(0, |t| t.pos);
+        let before = pos.checked_sub(1).and_then(|n| self.src.chars().nth(n));
+        before.is_some_and(|c| !c.is_whitespace())
     }
 
     /// Whether what is here stands where a select list writes an item's name
@@ -5286,7 +5329,7 @@ impl Parser {
                 }
                 let name = match matches!(self.peek(), Tok::Ident(_)) {
                     true if self.eat_kw("as") => Some(self.ident()?),
-                    true => self.item_alias(),
+                    true => self.item_alias()?,
                     false => None,
                 };
                 out.every |= every;
@@ -9259,7 +9302,7 @@ mod tests {
     /// What the parser made of a text before the lexer read a list of
     /// numbers as one token, as written where `exact`.
     fn parse_plain(src: &str, exact: bool) -> Result<Vec<Statement>> {
-        let mut p = Parser::new(crate::lexer::tokenize(src)?, exact, Noting::off());
+        let mut p = Parser::new(src, crate::lexer::tokenize(src)?, exact, Noting::off());
         let mut out = Vec::new();
         while !p.at_eof() {
             out.push(p.statement()?);

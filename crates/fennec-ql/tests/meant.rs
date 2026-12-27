@@ -1998,6 +1998,64 @@ fn a_list_of_whole_rows_drops_none_and_an_empty_one_is_no_list() {
     alike("get from t where a = 1", "get t where a = 1");
 }
 
+/// A name with no `as` is the item's, and was what followed a number's last
+/// digit, `0x1F` a column `x1F` of zeros and `at + 30d` thirty milliseconds
+/// named `d`, and PostgreSQL's test, `a isnull` the field `a` named so.
+#[test]
+fn an_items_name_is_no_part_of_a_number_and_no_test() {
+    const RUNS: &str = "a number ends before a letter, and this would name the column: write the \
+                        number whole, and a span of time in milliseconds, 30 days as `30 * \
+                        86400000`";
+    const TEST: &str = "a test is `a is null` or `a is not null`, and a column of this name `a as \
+                        isnull`";
+    for (text, name, why) in [
+        ("select id, 0x1F from t", "x1F", RUNS),
+        ("select a + 0x10 from t", "x10", RUNS),
+        ("select at + 30d from t", "d from", RUNS),
+        ("select at + 30d, b from t", "d, b", RUNS),
+        ("select 2b, a from t", "b, a", RUNS),
+        ("select 1.5kg from t", "kg", RUNS),
+        ("select a * 1_000ms from t", "ms", RUNS),
+        ("select a + $1x from t", "x from", RUNS),
+        ("get t select at + 30d, b", "d, b", RUNS),
+        ("select 'ş', a - 7g from t", "g from", RUNS),
+        ("select a isnull from t", "isnull", TEST),
+        ("select a NOTNULL, b from t", "NOTNULL", TEST),
+        ("select count(*) isnull from t", "isnull", TEST),
+    ] {
+        // `'ş'` answers under no name of its own.
+        let text = text.replace("'ş'", "'ş' as s");
+        let at = text.find(name).map(|b| text[..b].chars().count());
+        assert_eq!(refused(&text), (at.unwrap(), why.to_string()), "{text}");
+    }
+    for (text, same) in [
+        ("select 1 x, a from t", "select 1 as x, a from t"),
+        ("select a + 30 d from t", "select a + 30 as d from t"),
+        ("select a + 30\nd from t", "select a + 30 as d from t"),
+        ("select a + $1 x from t", "select a + $1 as x from t"),
+        ("select a + 0 as x1F from t", "get t select a + 0 as x1F"),
+        ("select a as isnull from t", "get t select a as isnull"),
+        (
+            "select isnull, notnull as b from t",
+            "get t select isnull, notnull as b",
+        ),
+        (
+            "select bucket(at, 1d) d, count(*) from t group by 1",
+            "select bucket(at, 1d) as d, \
+         count(*) from t group by 1",
+        ),
+        // Words of a clause read as they were meant.
+        (
+            "select id from t where a = 4and b = 2 limit 1offset 2",
+            "get t where a = 4 and b = 2 \
+         limit 1 offset 2 select id",
+        ),
+        ("select a + 2as b from t", "select a + 2 as b from t"),
+    ] {
+        alike(text, same);
+    }
+}
+
 /// SQL pages the one row an aggregate answers, and FennecQL's clauses pick
 /// the rows it folds: `select count(*) from docs limit 1` counted one.
 #[test]
@@ -2609,6 +2667,10 @@ fn a_stored_definition_reads_as_it_did() {
         (
             "select t.a from t where exists (select 1 from u where u.k is not distinct from t.k)",
             Some("select t.a from t where exists (select 1 from u where u.k = t.k)"),
+        ),
+        (
+            "select a + 30d, b isnull from t",
+            Some("get t select a + 30 as d, b as isnull"),
         ),
         (
             "get t where lower(\"b\") <> $1 and coalesce(\"c\", false) select a",
