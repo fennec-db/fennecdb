@@ -375,6 +375,50 @@ fn a_collated_field_orders_and_compares_in_its_collation() {
     }
 }
 
+/// A `@sorted` index over a collated field is walked for its order -- named
+/// or not -- and answers a range; byte order is its bytes' no longer.
+#[test]
+fn a_collated_sorted_field_is_walked_in_its_order() {
+    let db = people(" collate tr @sorted");
+    for sql in [
+        "explain get people select name order name limit 5",
+        "explain get people select name order name collate tr limit 5",
+    ] {
+        let steps = texts(&query(&db, sql).rows, 0);
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.starts_with("order: walked the ordered index on name")),
+            "{sql}: {steps:?}"
+        );
+    }
+    let steps = texts(
+        &query_with(
+            &db,
+            "explain get people select name where name > $1",
+            &[text("Kemal")],
+        )
+        .rows,
+        0,
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|s| s.contains("the ordered index on name")),
+        "{steps:?}"
+    );
+    let icu = icu();
+    let at = icu.iter().position(|n| *n == "Kemal").unwrap();
+    let rs = query_with(
+        &db,
+        "get people select name where name > $1",
+        &[text("Kemal")],
+    );
+    let mut got = texts(&rs.rows, 0);
+    got.sort_by(|a, b| Collation::Turkish.compare(a, b));
+    assert_eq!(got, &icu[at + 1..]);
+}
+
 /// A comparison worked out in a list, an aggregate, `having`, a key or an
 /// `order` goes by the field's collation as a `where`'s does, and so does a
 /// text worked out of the field without changing it.
@@ -433,50 +477,6 @@ fn an_expression_over_a_collated_field_compares_in_its_collation() {
         names(und),
         names("select name from w order by name collate und, id")
     );
-}
-
-/// A `@sorted` index over a collated field is walked for its order -- named
-/// or not -- and answers a range; byte order is its bytes' no longer.
-#[test]
-fn a_collated_sorted_field_is_walked_in_its_order() {
-    let db = people(" collate tr @sorted");
-    for sql in [
-        "explain get people select name order name limit 5",
-        "explain get people select name order name collate tr limit 5",
-    ] {
-        let steps = texts(&query(&db, sql).rows, 0);
-        assert!(
-            steps
-                .iter()
-                .any(|s| s.starts_with("order: walked the ordered index on name")),
-            "{sql}: {steps:?}"
-        );
-    }
-    let steps = texts(
-        &query_with(
-            &db,
-            "explain get people select name where name > $1",
-            &[text("Kemal")],
-        )
-        .rows,
-        0,
-    );
-    assert!(
-        steps
-            .iter()
-            .any(|s| s.contains("the ordered index on name")),
-        "{steps:?}"
-    );
-    let icu = icu();
-    let at = icu.iter().position(|n| *n == "Kemal").unwrap();
-    let rs = query_with(
-        &db,
-        "get people select name where name > $1",
-        &[text("Kemal")],
-    );
-    let mut got = texts(&rs.rows, 0);
-    got.sort_by(|a, b| Collation::Turkish.compare(a, b));
-    assert_eq!(got, &icu[at + 1..]);
 }
 
 /// The collation is the field's, so it travels with the schema: into the

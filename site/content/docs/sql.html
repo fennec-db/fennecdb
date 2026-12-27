@@ -395,7 +395,9 @@ compared — a <code>WHERE</code>, a select list, an aggregate's
 <code>'Straße' ILIKE 'STRASSE'</code>, and <code>_</code> stands for one
 character of the fold. Its escape takes no character with a case. A
 collated field's <code>LIKE</code> compares its bytes, as its
-<code>=</code> does. <code>~</code>, FennecQL's own, is a
+<code>=</code> does, and a text made of one orders by its bytes, where
+PostgreSQL's keeps the column's collation: <code>ORDER BY lower(name)
+COLLATE tr</code>. <code>~</code>, FennecQL's own, is a
 case-insensitive <i>contains</i>.</p>
 
 <p><code>LIKE</code> reads every row the rest of the filter leaves: no
@@ -444,9 +446,7 @@ refused.</p>
   <li><b>Text compares by its bytes</b>, as <code>COLLATE "C"</code> does.
     A field declared <code>collate tr</code> or <code>und</code> orders by
     that collation, and its <code>=</code> and <code>LIKE</code> compare
-    bytes — see <a href="/docs/fennecql-schema#collation">Collation</a>.
-    A text made of it orders by the bytes again, where PostgreSQL's keeps
-    the column's collation: <code>ORDER BY lower(name) COLLATE tr</code>.</li>
+    bytes — see <a href="/docs/fennecql-schema#collation">Collation</a>.</li>
   <li><b>Division between integers is whole</b>, toward zero:
     <code>7 / 2</code> is <code>3</code>, as in PostgreSQL and SQLite
     (MySQL's is <code>3.5</code>); an integer and a float make a
