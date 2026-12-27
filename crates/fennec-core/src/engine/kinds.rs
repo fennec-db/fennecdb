@@ -18,7 +18,7 @@ use crate::error::{Error, Result};
 use crate::query::{eval, truthy, EvalCtx, RowAccess};
 use crate::query::{ArithOp, CmpOp, Column, Expr, Facet, Lookup, Named, Select, Sort, Statement};
 use crate::schema::{split_path, Schema};
-use crate::value::{DataType, Value};
+use crate::value::{compared_vector, DataType, Value};
 use std::cell::Cell;
 
 impl Database {
@@ -906,7 +906,9 @@ impl<'a, 't> Asked<'a, 't> {
         match v {
             Value::List(l) => {
                 let mut items = l.iter().take(asked);
-                (items.all(|v| self.held(items_of(of), v, true, handed))).then_some(true)
+                let held = items.all(|v| self.held(items_of(of), v, true, handed));
+                // A vector is compared with numbers alone, by order too.
+                held.then(|| of & LIST != 0 || compared_vector(v).is_some())
             }
             _ => Some(asked == 0 || meet(items_of(of), NUMBER, true)),
         }
@@ -1084,10 +1086,33 @@ impl<'a, 't> Asked<'a, 't> {
         });
         out.push_str(op);
         out.push_str(match other {
+            Some(other) if self.by_rows(over, e, side, other) => {
+                "` between them goes by their kinds, not by what they hold"
+            }
             Some(_) => "` between them holds for every row or for none",
             None => "` finds nothing",
         });
+        // A list of numbers alone is read as a vector.
+        if let (Expr::Has(a, b), Some(Value::Vector(_))) = (e, self.given(side)) {
+            out.push_str("; write `");
+            self.said(b, &mut out);
+            out.push_str(" in ");
+            self.said(a, &mut out);
+            out.push('`');
+        }
         Error::Query(out)
+    }
+
+    /// Whether `e`, refused, may hold for one row and not for another: an order
+    /// goes by kind, and one row's list is empty, before any, where another's is
+    /// not, or what is of several kinds is of one below the other side's here and
+    /// of one above it there.
+    fn by_rows(&self, over: &Over<'_, 'a>, e: &Expr, a: &Expr, b: &Expr) -> bool {
+        let (a, b) = (self.kinds(over, a) & OWN, self.kinds(over, b) & OWN);
+        let several = |k: Kinds| !k.is_power_of_two();
+        let lists = LIST | VECTOR;
+        matches!(e, Expr::Cmp(op, ..) if !matches!(op, CmpOp::Eq | CmpOp::Ne))
+            && (a & lists != 0 && b & lists != 0 || several(a) || several(b))
     }
 
     /// `e` as [`Self::said`] says it, or as `code` is.

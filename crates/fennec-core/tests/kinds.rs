@@ -883,7 +883,9 @@ fn a_typed_field_is_compared_with_its_kind_alone() {
 /// A list is equal to one of its length whose every item may be equal to its
 /// own: of another length than a vector's or a point's, or holding a value of
 /// a kind its items never are, it is no row's. By order it goes as far as its
-/// first item.
+/// first item, but a vector, which is compared with numbers alone: any other
+/// list, an empty one too, is after every vector. An order between two lists is
+/// said to go by kind and no more, for a row's empty list is before any.
 #[test]
 fn a_list_is_compared_with_one_of_its_own_items() {
     fennec_ql::install();
@@ -896,6 +898,7 @@ fn a_list_is_compared_with_one_of_its_own_items() {
         db.execute(&s).unwrap();
     }
     let tail = "between them holds for every row or for none";
+    let kinds = "between them goes by their kinds, not by what they hold";
     let time = "names no time: `ats` is compared with an ISO time, `2026-12-25T07:00:00Z`, or \
                 epoch milliseconds";
     for (cond, why) in [
@@ -946,7 +949,23 @@ fn a_list_is_compared_with_one_of_its_own_items() {
         ("ats = ['soon']", format!("`soon` {time}")),
         (
             "xs < ['5']",
-            format!("`xs` is [int], and '5' in [\"5\"] is text: `<` {tail}"),
+            format!("`xs` is [int], and '5' in [\"5\"] is text: `<` {kinds}"),
+        ),
+        (
+            "ts < [5]",
+            format!("`ts` is [text], and [5] is vector: `<` {kinds}"),
+        ),
+        (
+            "v < []",
+            format!("`v` is vector<2>, and [] is list: `<` {kinds}"),
+        ),
+        (
+            "v >= [1, 'a']",
+            format!("`v` is vector<2>, and [1,\"a\"] is list: `>=` {kinds}"),
+        ),
+        (
+            "v < [null]",
+            format!("`v` is vector<2>, and [null] is list: `<` {kinds}"),
         ),
         (
             "not v in [[1, 2], [1]]",
@@ -955,8 +974,11 @@ fn a_list_is_compared_with_one_of_its_own_items() {
     ] {
         let sql = format!("get w where {cond}");
         assert_eq!(held(&db, &sql, &[]), Err(Error::Query(why)), "{sql}");
+        // An order between a list and one of other items is a row's by its
+        // being empty: `[]` before `[5]`, and `['a']` after it.
         let n = ids(&db, &sql, &[]).len();
-        assert!(n == 0 || n == 2 || cond.contains(" in "), "{sql}: {n} rows");
+        let some = cond.contains(" in ") || cond == "ts < [5]";
+        assert!(n == 0 || n == 2 || some, "{sql}: {n} rows");
     }
     for cond in [
         "v = [1, 2] and p = [1, 2] and xs = [1, 2] and ts = ['a'] and ats = ['2026-01-01']",
@@ -1343,7 +1365,10 @@ fn what_a_field_never_holds_is_not_looked_for_in_it() {
             no("`lower(...)`", "a text", "a list", "has"),
         ),
         ("5 has n", no("5", "int", "a list", "has")),
-        ("[5, 6] has n", no("[5,6]", "vector", "a list", "has")),
+        (
+            "[5, 6] has n",
+            no("[5,6]", "vector", "a list", "has") + "; write `n in [5,6]`",
+        ),
         (
             "xs has '5'",
             format!("`xs` is [int], and '5' is text: `has` between them {tail}"),
@@ -1536,8 +1561,8 @@ fn every_place_a_statement_compares_in_is_asked() {
     }
     // A name that is a key's and another column's is of either's kind.
     let both = "get w select n as k, max(t) as n group k having n < true";
-    let why = "`n` is a number or a text, and true is bool: `<` between them holds for every \
-               row or for none";
+    let why = "`n` is a number or a text, and true is bool: `<` between them goes by their \
+               kinds, not by what they hold";
     assert_eq!(held(&db, both, &[]), Err(Error::Query(why.into())));
     // A long text is named by its first characters, cut between two.
     let long = Value::Text("ü".repeat(1000));
@@ -1730,11 +1755,16 @@ fn two_columns_are_compared_where_the_engine_reads_what_they_hold() {
             for op in ["<", "<=", ">", ">=", "=", "!="] {
                 let sql = format!("get w where {a} {op} {b} select id");
                 let n = ids(&db, &sql, &[]).len();
+                // An order beside two of a list's kinds is said to go by them.
+                let lists = |ty: &str| ty == "[int]" || ty == "vector<24>";
+                let goes = match lists(is) && lists(and) && !matches!(op, "=" | "!=") {
+                    true => "goes by their kinds, not by what they hold",
+                    false => "holds for every row or for none",
+                };
                 let want = match n == 0 || n == every {
                     false => Ok(()),
                     true => Err(Error::Query(format!(
-                        "`{a}` is {is}, and `{b}` is {and}: `{op}` between them holds for \
-                         every row or for none"
+                        "`{a}` is {is}, and `{b}` is {and}: `{op}` between them {goes}"
                     ))),
                 };
                 refused += usize::from(want.is_err());
