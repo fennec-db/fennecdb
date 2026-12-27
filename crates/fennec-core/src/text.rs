@@ -1899,9 +1899,13 @@ fn merged(a: Postings, b: Postings) -> List {
 /// `ln(1 + ...)` form: always positive, so a term occurring in every
 /// document contributes ~0 rather than pushing the score negative the way
 /// the unsmoothed form does.
+///
+/// By [`crate::num::ln`], never `f32::ln`: the platform's differs in its
+/// last bit from one target to another, and a page and its server then
+/// scored one row two ways. It is the one step of a score that did.
 fn idf(n: usize, df: usize) -> f32 {
     let (n, df) = (n as f32, df as f32);
-    (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+    crate::num::ln(1.0 + (n - df + 0.5) / (df + 0.5))
 }
 
 /// How many of `docs` are in `within`, both ascending: the shorter walked,
@@ -3164,6 +3168,84 @@ mod tests {
         assert_eq!(hits[0].0, 2);
         assert_eq!(hits.len(), 2);
         assert!(hits[0].1 > hits[1].1);
+    }
+
+    /// A word weighs one number on every target: `idf`'s bits, each pair of
+    /// `n` rows and `df` holding the word one that Linux's `ln`, macOS's or
+    /// both gave other bits than the browser module's for. Then what they
+    /// decide: two words typed, one row holding the first as typed and the
+    /// second a letter off, another the other way round, so that the two
+    /// tie but for rounding. The first row was 2 in a page and 1 at a
+    /// server on Linux or macOS.
+    #[test]
+    fn a_word_weighs_the_same_on_every_target() {
+        for (n, df, bits) in [
+            (3, 2, 0x3ef0_a452),
+            (6, 5, 0x3e76_f32e),
+            (10, 4, 0x3f64_d140),
+            (12, 2, 0x3fd3_073e),
+            (17, 17, 0x3ce6_c6bb),
+            (18, 6, 0x3f89_4c2a),
+            (44, 20, 0x3f49_46de),
+            (65, 41, 0x3eed_8c54),
+            (12_000, 83, 0x409e_f906),
+            (1_000_000, 19, 0x412d_8584),
+            (16_777_216, 2, 0x417b_8204),
+        ] {
+            assert_eq!(idf(n, df).to_bits(), bits, "{df} of {n} rows");
+        }
+        let mut ix = TextIndex::new(spec());
+        for (id, text) in (1..).zip([
+            "river stones",
+            "rivers stone",
+            "river other",
+            "stone other",
+            "river other",
+            "stone other",
+            "river other",
+            "stone other",
+            "stones other",
+            "stones other",
+        ]) {
+            ix.insert(id, text);
+        }
+        let hits = ix.search_loose("river stone", 2, |_| true, None, fuzzy(), FREE);
+        assert_eq!(hits.unwrap(), [(2, 1.6110363), (1, 1.6110361)]);
+    }
+
+    /// A word fewer rows hold never weighs less than one more hold, none
+    /// weighs less than 0, and one weighs 0 only where every one of 2^23
+    /// rows or more holds it, or all but every one: every `n` up to 600
+    /// whole, and larger ones by a seed.
+    #[test]
+    fn a_rarer_word_never_weighs_less() {
+        for n in 1..=600 {
+            let mut was = f32::INFINITY;
+            for df in 1..=n {
+                let w = idf(n, df);
+                assert!(0.0 < w && w <= was, "{df} of {n} rows weigh {w}");
+                was = w;
+            }
+        }
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut nothing = 0;
+        for i in 0..200_000 {
+            let n = (1 << (9 + rng.upto(22))) + rng.upto(1 << 20);
+            // Any number of them, or nearly all.
+            let df = match i % 2 {
+                0 => 1 + rng.upto(n - 1),
+                _ => n - 1 - rng.upto(8),
+            };
+            let (w, more) = (idf(n, df), idf(n, df + 1));
+            assert!(0.0 <= more && more <= w, "{df} of {n} rows weigh {w}");
+            if w == 0.0 {
+                assert!(n >= 1 << 23 && n - df <= n >> 22, "{df} of {n} rows");
+                nothing += 1;
+            }
+        }
+        assert!(nothing > 1_000, "{nothing}");
+        assert_eq!(idf(1 << 23, 1 << 23), 0.0);
+        assert!(idf((1 << 23) - 1, (1 << 23) - 1) > 0.0);
     }
 
     #[test]

@@ -4067,7 +4067,7 @@ impl VectorIndex {
             entry: None,
             max_level: 0,
             rng: Rng(0x9E37_79B9_7F4A_7C15),
-            level_mult: 1.0 / (spec.m.max(2) as f32).ln(),
+            level_mult: 1.0 / crate::num::ln(spec.m.max(2) as f32),
             prune_buf: Pruning::default(),
             pending: Vec::new(),
             changes: 0,
@@ -4515,9 +4515,14 @@ impl VectorIndex {
         q
     }
 
+    /// The next node's level: 0 for all but one in `m`, 1 for all but one
+    /// in `m` of those, and so on. By [`crate::num::ln`], here and in
+    /// `level_mult`, so that a node is on one level on every target: by the
+    /// platform's, node 80 985 of an index of `m` 47 was on level 0 in the
+    /// browser module and on level 1 on Linux and macOS.
     fn random_level(&mut self) -> usize {
         let r = self.rng.next_f32().max(f32::MIN_POSITIVE);
-        (-r.ln() * self.level_mult) as usize
+        (-crate::num::ln(r) * self.level_mult) as usize
     }
 
     /// Opens storage for a new node and writes the vector into the arena.
@@ -7451,6 +7456,26 @@ mod tests {
         let r = ix.search(&[10.2, 0.0], 3, None, |_| true);
         assert_eq!(r[0].0, 10);
         assert_eq!(ix.len(), 200);
+    }
+
+    /// A node is on one level on every target: how many of the first
+    /// 100 000 are on each at the default `m`, and node 80 985 at an `m` of
+    /// 47, on level 1 by the `ln` of Linux and macOS. Of every `m` a schema
+    /// takes and every number a level is drawn from, that and one at 13 923
+    /// are all a platform's `ln` put on another level than the browser
+    /// module's.
+    #[test]
+    fn a_node_is_on_the_same_level_on_every_target() {
+        let levels = |m, n| {
+            let mut ix = VectorIndex::new(1, VectorIndexSpec { m, ..spec() });
+            (0..n).map(|_| ix.random_level()).collect::<Vec<_>>()
+        };
+        let mut on = [0; 6];
+        for level in levels(16, 100_000) {
+            on[level] += 1;
+        }
+        assert_eq!(on, [93_801, 5_757, 411, 29, 1, 1]);
+        assert_eq!(levels(47, 80_986)[80_985], 0);
     }
 
     /// [`VectorIndex::record_bound`] holds the record a graph writes, and

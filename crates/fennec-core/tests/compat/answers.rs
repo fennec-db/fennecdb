@@ -5,7 +5,8 @@
 //!
 //! An answer that differs is a finding, never a fixture to write again: a
 //! set is its release's, written once. A difference a change accepted on
-//! purpose explains is named in `ACCEPTED`, with the change and why.
+//! purpose explains is named in `ACCEPTED`, with the change and why, or,
+//! a score's digits alone, in `ACCEPTED_SCORES`.
 
 #![allow(dead_code)]
 
@@ -28,6 +29,34 @@ pub fn accepted(set: &str, file: &str, text: &str) -> bool {
     ACCEPTED
         .iter()
         .any(|(tag, f, t, _)| *tag == tag_of(set) && *f == file && *t == text)
+}
+
+/// Scores a later build gives otherwise, on purpose: (tag, the release's,
+/// this build's), wherever an answer of the tag's sets holds one. The
+/// release's stays in the set; this build is held to the one named here
+/// instead, so any other number is still a difference, as is the
+/// release's own.
+///
+/// v0.2.0's answers are a native build's, whose `ln` was its platform's.
+/// Since `num::ln` a score is the browser module's on every target
+/// (docs/design/text.md#one-ln-on-every-target): the first two are what
+/// v0.2.0's own page answered over the same file (`page-opfs.web`).
+pub const ACCEPTED_SCORES: &[(&str, &str, &str)] = &[
+    ("v0.2.0", "0.47908095", "0.47908098"),
+    ("v0.2.0", "0.45284328", "0.4528433"),
+    ("v0.2.0", "0.39513576", "0.3951358"),
+];
+
+/// `theirs`, an answer of the set `set`, with the scores
+/// [`ACCEPTED_SCORES`] names as this build gives them, by the set's tag: a
+/// row's `_score` is its last member.
+pub fn rescored(set: &str, theirs: &str) -> String {
+    let mut answer = theirs.to_string();
+    for (_, was, now) in ACCEPTED_SCORES.iter().filter(|x| x.0 == tag_of(set)) {
+        let [was, now] = [was, now].map(|score| format!("\"_score\":{score}}}"));
+        answer = answer.replace(&was, &now);
+    }
+    answer
 }
 
 /// A request to a release's server file (`server.http.json`) a later build
@@ -353,7 +382,8 @@ pub fn answer(db: &Database, text: &str) -> String {
 }
 
 /// Each statement of `<name>` whose answer is not the release's, with
-/// both, but those `ACCEPTED` names; `when` says which open it was.
+/// both, but those `ACCEPTED` names and the scores `ACCEPTED_SCORES` does;
+/// `when` says which open it was.
 pub fn differences(db: &Database, set: &Path, name: &str, when: &str) -> Vec<String> {
     let release = std::fs::read_to_string(set.join(format!("{name}.answers"))).unwrap();
     let release: Vec<&str> = release.lines().collect();
@@ -365,7 +395,7 @@ pub fn differences(db: &Database, set: &Path, name: &str, when: &str) -> Vec<Str
         .zip(release)
         .filter_map(|(text, theirs)| {
             let ours = answer(db, text);
-            (ours != theirs && !accepted(&set, name, text)).then(|| {
+            (ours != rescored(&set, theirs) && !accepted(&set, name, text)).then(|| {
                 format!("{set}/{name} ({when}): {text}\n  release: {theirs}\n  this build: {ours}")
             })
         })

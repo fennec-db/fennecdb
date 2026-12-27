@@ -16,7 +16,7 @@
 mod answers;
 
 use crate::support::*;
-use answers::{accepted_request, set_name, sets, tag_of, Scratch};
+use answers::{accepted_request, rescored, set_name, sets, tag_of, Scratch};
 use fennec_core::prelude::Value;
 use std::path::Path;
 
@@ -54,7 +54,8 @@ fn int(v: &Value) -> u16 {
 }
 
 /// Every recorded statement and request asked of the server at `port`, as
-/// the release's server answered each: what differs.
+/// the release's server answered each, the scores `ACCEPTED_SCORES` names
+/// as this build gives them: what differs.
 fn asked(
     port: u16,
     token: &str,
@@ -77,7 +78,7 @@ fn asked(
             Err(e) => e,
         };
         let theirs = list(theirs);
-        if status != int(&theirs[0]) || body != text(&theirs[1]) {
+        if status != int(&theirs[0]) || body != rescored(set, text(&theirs[1])) {
             found.push(format!(
                 "{set}/server.fennec over HTTP ({when}): {q}\n  release: {} {}\n  this build: {status} {body}",
                 int(&theirs[0]),
