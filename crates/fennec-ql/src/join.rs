@@ -661,10 +661,11 @@ pub(crate) fn misread<'a>(
     distinct: bool,
 ) -> Option<(&'a str, String)> {
     // Each row is its own by its `id`, so one table's whole rows are none of
-    // them another's double, where SQL drops the rows alike.
-    let whole = match sel.project.as_deref() {
-        Some(p) => matches!(p, [t] if t.ends_with(".*")),
-        None => sel.aggregate.is_empty() && sel.marks.is_empty(),
+    // them another's double, whatever is listed beside them, where SQL drops
+    // the rows alike.
+    let whole = match &sel.project {
+        Some(p) => p.iter().any(|t| t.ends_with(".*")),
+        None => sel.aggregate.is_empty(),
     };
     if distinct && whole && from.is_none_or(|f| f.tables.len() == 1) {
         let why = "every row has an `id`, so `distinct` over whole rows drops none: name the \

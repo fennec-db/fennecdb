@@ -2325,6 +2325,10 @@ fn a_list_of_whole_rows_drops_none_and_an_empty_one_is_no_list() {
         "select distinct * from t as x",
         "select distinct x.* from t x where x.a = 1",
         "select distinct t.* from t t",
+        "select distinct t.*, t.a from t t",
+        "select distinct a, x.* from t x",
+        "select distinct x.*, upper(x.a) as u from t x",
+        "select distinct *, highlight(b) from t match b 'x'",
         "get u where id in (select distinct * from t)",
         "select distinct * from t where a in (select distinct b from u)",
     ] {
