@@ -226,7 +226,9 @@ as a break:</p>
     its list's first item, as in a <code>select … from</code>; a key of
     <code>order</code> that names a column of the list is that column, as in
     SQL, where <code>select price * qty as total from lines order by
-    total</code> read a field <code>total</code>;
+    total</code> read a field <code>total</code>, and <code>select distinct
+    o.n as c, o.s as n from o join u on u.o_id = o.id order by c</code> went
+    by <code>n</code>, the other item;
     <code>distinct</code> beside a <code>limit</code> in a subquery that
     ranks nothing makes its values one each before they are counted, and is
     ordered by them alone; and a JOIN's column worked out under the name of a
@@ -238,7 +240,9 @@ as a break:</p>
     price / 100 &gt; 5</code> asked the list's column, divided once more, where
     a column has the name of a field the key reads. It asks the key, as SQL
     does; a name by itself is the column still
-    (<a href="fennecql-aggregates.html#group-keys">Aggregates</a>).</li>
+    (<a href="fennecql-aggregates.html#group-keys">Aggregates</a>). A named
+    statement answers so too, whenever it was defined: look at one whose
+    <code>delete</code> picks its rows by such a query.</li>
   <li><b>A <code>nocase</code> field folds wherever it is compared</b>, and a
     collated one compares in its collation. v0.2.0 did so in a
     <code>where</code> and went by the bytes in a select list, an aggregate

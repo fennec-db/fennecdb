@@ -24,7 +24,7 @@
 use fennec_core::query::{
     label_of, CmpOp, Column, Count, Expr, Flat, FlatColumn, JoinNames, Lookup, Select, Sort,
 };
-use fennec_core::query::{MAX_LOOKUP_DEPTH, TOO_DEEP};
+use fennec_core::query::{Again, MAX_LOOKUP_DEPTH, TOO_DEEP};
 use fennec_core::value::Value;
 use std::sync::Arc;
 
@@ -550,7 +550,7 @@ pub(crate) fn relate(
             }
             sel.flat = join_flat(names, probe);
             let own = std::mem::take(&mut filters[0]);
-            return driving(sel, from, items, own, None, room);
+            return driving(sel, from, items, own, None, room, distinct);
         }
         // The joined table's, the first table's a filter -- its key read
         // as the joined table's, which an inner join's rows hold too. Its
@@ -562,7 +562,8 @@ pub(crate) fn relate(
             filters[1].push(some);
             let own = std::mem::take(&mut filters[1]);
             sel.flat = join_flat(names, probe);
-            return driving(sel, from, items, own, Some((parent, child)), room);
+            let key: Option<(&str, &str)> = Some((parent, child));
+            return driving(sel, from, items, own, key, room, distinct);
         }
     }
     if folds || distinct {
@@ -803,23 +804,19 @@ pub(crate) fn misread<'a>(
     fn bare<'a>(from: Option<&From>, f: &'a str) -> &'a str {
         from.map_or(f, |from| from.owner(f).1)
     }
-    let mut told = None;
     let mut called = Called::new(list);
-    // Whether the keys asked are those after `by`, else `having`'s names and
-    // an order's.
-    let after = std::cell::Cell::new(by);
-    let mut ask = |f: &'a str| {
+    // `after`: whether `f` is a key after `by`, else one of `having`'s names
+    // or an order's.
+    let mut ask = |f: &'a str, after: bool| {
         let name = bare(from, f);
         let qualified = name.len() < f.len();
-        if told.is_some() || !(qualified || after.get()) {
-            return;
+        if !(qualified || after) {
+            return None;
         }
         // The item it names, where that is not the field itself.
-        let Some((at, Column { expr: e, .. })) = called.first(name) else {
-            return;
-        };
+        let (at, Column { expr: e, .. }) = called.first(name)?;
         if matches!(e, Expr::Field(g) if bare(from, g) == name) {
-            return;
+            return None;
         }
         let why = if qualified {
             format!(
@@ -835,7 +832,7 @@ pub(crate) fn misread<'a>(
                 matches!(rest, Some([] | [b'.', ..]))
             };
             if e.has_aggregate() || !read.iter().any(own) {
-                return;
+                return None;
             }
             format!(
                 "`group by {f}` is the field to SQL, and here the list's `{f}`: write `group by \
@@ -843,32 +840,69 @@ pub(crate) fn misread<'a>(
                 at.saturating_add(1)
             )
         };
-        told = Some((f, why));
+        Some((f, why))
     };
     for g in &sel.group {
         if let Expr::Field(f) = g {
-            ask(f);
+            if let told @ Some(_) = ask(f, by) {
+                return told;
+            }
         }
     }
-    after.set(false);
-    if let Some(h) = &sel.having {
-        outside(h, &mut ask);
-    }
-    for s in &sel.order {
-        if s.expr.is_none() {
-            ask(&s.field);
+    if let (Some(h), Some(from)) = (&sel.having, from) {
+        let mut ask = |f| ask(f, false);
+        // A group's key written again is that key, whatever the list calls it:
+        // looked for in the few that would be refused.
+        if outside(h, &Again::default(), &mut ask).is_some() {
+            let mut called = Called::new(list);
+            let mut key = |g: &'a Expr| {
+                let item = match g {
+                    Expr::Lit(Value::Int(n)) if by => {
+                        list.get(usize::try_from(*n).ok()?.checked_sub(1)?)?
+                    }
+                    Expr::Field(f) => called.first(from.owner(f).1)?.1,
+                    _ => return None,
+                };
+                Some(&item.expr)
+            };
+            let keys: Vec<&Expr> = sel.group.iter().map(|g| key(g).unwrap_or(g)).collect();
+            let again = Again::written(
+                &keys,
+                h,
+                Some(&|f| {
+                    let (table, name) = from.owner(f);
+                    (table.unwrap_or(0), name)
+                }),
+            );
+            if let told @ Some(_) = outside(h, &again, &mut ask) {
+                return told;
+            }
         }
     }
-    told
+    let mut order = sel.order.iter().filter(|s| s.expr.is_none());
+    order.find_map(|s| ask(&s.field, false))
 }
 
-/// Hands `ask` each field `e` reads outside an aggregate, whose argument is
-/// its rows'.
-fn outside<'a>(e: &'a Expr, ask: &mut dyn FnMut(&'a str)) {
+/// The first `ask` tells of the fields `e` reads outside an aggregate, whose
+/// argument is its rows', and outside a key of its group written `again`.
+fn outside<'a, T>(
+    e: &'a Expr,
+    again: &Again,
+    ask: &mut dyn FnMut(&'a str) -> Option<T>,
+) -> Option<T> {
     match e {
+        e if again.key(e).is_some() => None,
         Expr::Field(f) => ask(f),
-        e if e.aggregate_name().is_some() => {}
-        e => e.each_child(&mut |c| outside(c, ask)),
+        e if e.aggregate_name().is_some() => None,
+        e => {
+            let mut told = None;
+            e.each_child(&mut |c| {
+                if told.is_none() {
+                    told = outside(c, again, ask);
+                }
+            });
+            told
+        }
     }
 }
 
@@ -997,7 +1031,11 @@ fn in_get(
 }
 
 /// `sel` as the `get` of one table -- the first, or with `key` the second,
-/// the first's key read as its own -- its filter `terms`.
+/// the first's key read as its own -- its filter `terms`. `distinct`: its rows
+/// are made groups of its items after, which an order names by what they are
+/// called: read here as the field it renames, `select distinct o.n as c, o.s as
+/// n .. order by c` came in the order of `n`, another item. A stored definition
+/// has the tree its digest is of.
 fn driving(
     mut sel: Select,
     from: &From,
@@ -1005,6 +1043,7 @@ fn driving(
     terms: Vec<Expr>,
     key: Option<(&str, &str)>,
     room: usize,
+    distinct: bool,
 ) -> Result<Select, &'static str> {
     let at = key.map_or(0, |_| 1);
     sel.collection = from.tables[at].collection.clone();
@@ -1013,7 +1052,7 @@ fn driving(
     // a field named `*`, by the engine.
     let star = items.len() == 1 && items[0].star.is_some();
     let folds = !sel.group.is_empty() || sel.having.is_some() || items_fold(&items);
-    if !folds {
+    if !folds && (!distinct || crate::stored()) {
         order_by_items(&mut sel, from, &items);
     }
     let items = match star {

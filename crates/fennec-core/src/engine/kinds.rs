@@ -1277,6 +1277,12 @@ impl<'a, 't> Asked<'a, 't> {
             }
             Expr::InSelect(a, sel) => {
                 self.select(sel);
+                // In a `having` it is answered nowhere, and refused as that:
+                // asked of a column of its left side's name, it was told of two
+                // ints that nothing joins them.
+                if over.list.is_some() {
+                    return true;
+                }
                 self.met(ROW);
                 let inner = Over::row(&sel.collection);
                 let (of, its) = (self.kinds(over, a), self.answers(&inner, sel));

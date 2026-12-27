@@ -1966,3 +1966,35 @@ fn a_binding_runs_on(op: &str, left: usize) {
     let e = run(&mut db, &text.replace("create", "create or replace")).unwrap_err();
     assert_eq!(e, Error::Query(why));
 }
+
+/// A definition is held to its collection's fields in one walk of what it names:
+/// each of a `set`'s expressions gone through beside all the names before it, 7 600
+/// of them, 60 KB of the 64 a text has, held the write lock 1.6 s, and a debug
+/// build's 6.
+#[test]
+fn a_wide_definition_is_held_to_its_fields_in_one_walk() {
+    let mut db = opened(&Database::new().snapshot());
+    run(&mut db, "create collection t (a int, j json)").unwrap();
+    let mut took = |value: &str| {
+        let pairs: Vec<String> = (0..5_000).map(|i| format!("j.k{i:x}={value}")).collect();
+        let text = format!(
+            "create or replace statement s() public as update t set {} where id = 1",
+            pairs.join(",")
+        );
+        let start = std::time::Instant::now();
+        run(&mut db, &text).unwrap();
+        start.elapsed()
+    };
+    // Beside one whose pairs read no field.
+    let (none, each) = (took("1"), took("a"));
+    assert!(
+        each < none * 8 + std::time::Duration::from_secs(1),
+        "{each:?} beside {none:?}"
+    );
+    let e = run(
+        &mut db,
+        "create statement u() public as update t set a = 1, j.k = b, c = 2 where id = 1",
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("`b`"), "{e}");
+}

@@ -325,6 +325,38 @@ fn a_key_naming_a_column_of_the_list_is_the_column() {
     }
 }
 
+/// A `distinct` over a JOIN is ordered by what its items are called, as one over
+/// a table is: `c`, the field `n` renamed, was read as `n` first, and refused as
+/// no column -- or took the order of the column another item gives that name.
+#[test]
+fn a_distinct_over_a_join_is_ordered_by_its_items_names() {
+    let mut db = Database::new();
+    for sql in [
+        "create collection a (k int, n int, s text)",
+        "create collection b (k int @hash, v int)",
+        "put a [{k: 1, n: 5, s: 'x'}, {k: 1, n: 3, s: 'y'}, {k: 2, n: 5, s: 'x'}]",
+        "put b [{k: 1, v: 10}, {k: 2, v: 7}]",
+    ] {
+        run(&mut db, sql, &[]).unwrap();
+    }
+    for (list, order, want) in [
+        ("a.n as c, a.s as n", "c", [3, 5]),
+        ("a.n as c, a.s as n", "c desc", [5, 3]),
+        ("a.n as c", "1", [3, 5]),
+        ("a.n + 1 as c", "c desc", [6, 4]),
+        ("a.n + 1 as c, a.s as n", "1", [4, 6]),
+        ("a.n", "a.n desc", [5, 3]),
+        ("b.v as c, b.k as v", "c", [7, 10]),
+        ("b.v as c, b.k as v", "v", [10, 7]),
+    ] {
+        let sql = format!("select distinct {list} from a join b on b.k = a.k order by {order}");
+        let got: Vec<Value> = (rows(&mut db, &sql, &[]).rows.iter())
+            .map(|r| r.values[0].clone())
+            .collect();
+        assert_eq!(got, want.map(Value::Int), "{sql}");
+    }
+}
+
 /// A write picks as the `get` with the same clauses answers.
 #[test]
 fn a_write_picks_the_rows_its_order_puts_first() {

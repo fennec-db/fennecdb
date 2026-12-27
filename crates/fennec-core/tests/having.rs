@@ -182,6 +182,54 @@ fn a_having_reads_a_key_it_writes_again() {
     assert!(e.contains("neither aggregated nor grouped by"), "{e}");
 }
 
+/// With its table's name before it the key is that key too, where the list gives
+/// the field's name to something else: refused as a field the list hides, though
+/// 0.2.0 and 1.0.0-rc.1 answered each whose label keeps what it asks.
+#[test]
+fn a_key_written_again_may_name_its_table() {
+    let mut db = Database::new();
+    run(&mut db, "create collection t (n int, q int, s text)");
+    run(
+        &mut db,
+        "put t [{n: 10, q: 1, s: 'A'}, {n: 60, q: 2, s: 'b'}, {n: 65, q: 3, s: 'B'}]",
+    );
+    run(&mut db, "create collection u (t_id int @hash, s text)");
+    run(
+        &mut db,
+        "put u [{t_id: 2, s: 'x'}, {t_id: 3, s: 'Y'}, {t_id: 3, s: 'y'}]",
+    );
+    let count = |sql: &str| rows(&db, sql).len();
+    for (sql, want) in [
+        ("select z.n / 10 as n, count(*) as c from t z group by 1 having z.n / 10 > 5", 1),
+        ("select n / 10 as n, count(*) as c from t z group by 1 having coalesce(z.n / 10, 0) = 6", 1),
+        ("select lower(z.s) as s, count(*) as c from t z group by 1 having lower(z.s) <> 'b'", 1),
+        ("select lower(z.s) as s, z.q as q, count(*) as c from t z group by 1, 2 having lower(z.s) = 'b' and z.q > 2", 1),
+        // A key that is a field, whose name another column has.
+        ("select z.s as n, z.n as s, count(*) as c from t z group by 1, 2 having z.s = 'b'", 1),
+        // Of a join's either table, and not the other's field of its name.
+        ("select lower(u.s) as s, count(*) as c from t z join u on u.t_id = z.id group by 1 having lower(u.s) = 'y'", 1),
+    ] {
+        assert_eq!(count(sql), want, "{sql}");
+    }
+    // An inner `get` in a `having` is refused as that, whatever its sides hold.
+    let e = err(
+        &db,
+        "select n in (select id from u) as n, count(*) as c from t group by 1 \
+         having n in (select id from u)",
+    );
+    assert!(e.contains("is answered before a query runs"), "{e}");
+    let hidden = "names another item of the list: give the item another name";
+    for sql in [
+        "select z.s, sum(z.n) as n from t z group by z.s having z.n > 100",
+        "select z.n / 10 as n, count(*) as c from t z group by 1 having z.n / 9 > 5",
+        "select lower(z.s) as s, count(*) as c from t z group by 1 having lower(z.s) = z.s",
+        "select lower(u.s) as s, count(*) as c from t z join u on u.t_id = z.id group by 1 having lower(z.s) = 'y'",
+    ] {
+        let e = fennec_ql::parse_one(sql).unwrap_err().to_string();
+        assert!(e.contains(hidden), "{sql}: {e}");
+    }
+}
+
 /// A `having` as deep as an expression goes, around a wide call, is looked through
 /// for the group's keys once, not once for each of its levels.
 #[test]

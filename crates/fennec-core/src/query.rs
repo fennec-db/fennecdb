@@ -357,11 +357,20 @@ impl Expr {
 
     /// Its tree as bytes, the same of two that are written alike: each node's
     /// kind and name, then what it holds. An inner `get` is like no other. `met`
-    /// is handed each node with its own, a run of the whole's, as they end.
-    fn write_out(&self, out: &mut Vec<u8>, met: &mut dyn FnMut(&Expr, &[u8])) {
+    /// is handed each node with its own, a run of the whole's, as they end; a
+    /// field is written as `of` reads it, where it is given ([`Again::written`]).
+    fn write_out(&self, out: &mut Vec<u8>, of: Reads, met: &mut dyn FnMut(&Expr, &[u8])) {
         let from = out.len();
+        let mut table = 0;
         let (kind, name) = match self {
-            Expr::Field(n) => (0, n.as_str()),
+            Expr::Field(n) => match of {
+                Some(of) => {
+                    let (t, n) = of(n);
+                    table = t;
+                    (0, n)
+                }
+                None => (0, n.as_str()),
+            },
             Expr::Call(n, _) => (1, n.as_str()),
             Expr::Lit(_) => (2, ""),
             Expr::Param(_) => (3, ""),
@@ -384,12 +393,13 @@ impl Expr {
         out.push(0xFF);
         let mut place = |i: usize| out.extend_from_slice(&(i as u64).to_le_bytes());
         match self {
+            Expr::Field(_) if table > 0 => place(table),
             Expr::Param(i) | Expr::InParam(_, i) => place(*i),
             Expr::InSelect(_, s) => place(std::ptr::from_ref::<Select>(s) as usize),
             Expr::Lit(v) => crate::codec::encode_value(out, v),
             _ => {}
         }
-        self.each_child(&mut |c| c.write_out(out, met));
+        self.each_child(&mut |c| c.write_out(out, of, met));
         out.push(0xFF);
         met(self, &out[from..]);
     }
@@ -4071,9 +4081,11 @@ impl Select {
                 None => times(),
             };
             if met.again(&self.computed, i, |d| &d.name) || times > 1 {
+                // A join's, worked out beside a field of its name, has a `.`
+                // of the parser's after it (`fennec_ql`'s `join::worked_out`).
+                let name = c.name.strip_suffix('.').unwrap_or(&c.name);
                 return Err(Error::Query(format!(
-                    "`{}` names two columns of the list",
-                    c.name
+                    "`{name}` names two columns of the list"
                 )));
             }
         }
@@ -4992,17 +5004,27 @@ fn key(list: &[&Expr], e: &Expr) -> Option<usize> {
 /// By where they stand in memory, in a hash index's own map as the keys are, and
 /// the groups themselves (`engine::aggregate::Groups`): one of another type is 1 KB
 /// of the browser module.
+#[doc(hidden)]
 #[derive(Default)]
-pub(crate) struct Again(crate::maps::Map<Vec<u8>, crate::engine::Bucket>);
+pub struct Again(crate::maps::Map<Vec<u8>, crate::engine::Bucket>);
+
+/// What a field's name reads: its table's place, and its name there.
+type Reads<'r> = Option<&'r dyn Fn(&str) -> (usize, &str)>;
 
 impl Again {
-    pub fn of(keys: &[&Expr], having: &Expr) -> Again {
+    pub(crate) fn of(keys: &[&Expr], having: &Expr) -> Again {
+        Again::written(keys, having, None)
+    }
+
+    /// With `of`, what the parser asks before a table's name is taken off its
+    /// fields: a key that is a field is told too, `z.name`.
+    pub fn written(keys: &[&Expr], having: &Expr, of: Reads) -> Again {
         let mut known = Again::default().0;
         let mut lengths = Vec::new();
         for (i, k) in keys.iter().enumerate() {
-            if !matches!(k, Expr::Field(_)) {
+            if of.is_some() || !matches!(k, Expr::Field(_)) {
                 let mut bytes = Vec::new();
-                k.write_out(&mut bytes, &mut |_, _| {});
+                k.write_out(&mut bytes, of, &mut |_, _| {});
                 if !lengths.contains(&bytes.len()) {
                     lengths.push(bytes.len());
                 }
@@ -5012,7 +5034,7 @@ impl Again {
         }
         let mut out = Again::default();
         if !known.is_empty() {
-            having.write_out(&mut Vec::new(), &mut |e, bytes| {
+            having.write_out(&mut Vec::new(), of, &mut |e, bytes| {
                 if !lengths.contains(&bytes.len()) {
                     return;
                 }

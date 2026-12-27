@@ -1863,33 +1863,38 @@ fn beside_body(def: &Definition, part: &str, e: Error) -> Error {
 /// hold. A `get`'s select list, order and the levels of a join or a
 /// `lookup` may name an alias, which only running it tells from a field:
 /// those are the statement's own checks', as anywhere.
-fn unheld(schema: &Schema, st: &Statement) -> Option<String> {
-    let mut names = Vec::new();
-    match st {
+fn unheld<'a>(schema: &Schema, st: &'a Statement) -> Option<String> {
+    // Each asked once, however often it is written, and looked up: a list of them
+    // shared by a `set`'s expressions was gone through anew at each, and 7 600 of
+    // them, 60 KB, held the write lock 1.6 s.
+    let mut asked: crate::maps::Map<&'a str, usize> = Default::default();
+    let mut missing = None;
+    let mut ask = |n: &'a str| {
+        if missing.is_none() && asked.insert(n, 0).is_none() && !holds(schema, n) {
+            missing = Some(n.to_string());
+        }
+    };
+    let filter = match st {
         // An `insert`, the one a body holds (`named::body_refused`).
         Statement::Put { docs, .. } => {
-            names.extend(docs.iter().flatten().map(|(k, _)| k.clone()));
+            docs.iter().flatten().for_each(|(k, _)| ask(k));
+            return missing;
         }
         Statement::Update { set, filter, .. } => {
             for (k, e) in set {
-                names.push(k.clone());
-                e.referenced_fields(&mut names);
+                ask(k);
+                e.each_field(&mut ask);
             }
-            if let Some(f) = filter {
-                f.referenced_fields(&mut names);
-            }
+            filter
         }
-        Statement::Delete {
-            filter: Some(f), ..
-        } => f.referenced_fields(&mut names),
-        Statement::Select(sel) if plain(sel) => {
-            if let Some(f) = &sel.filter {
-                f.referenced_fields(&mut names);
-            }
-        }
-        _ => {}
+        Statement::Delete { filter, .. } => filter,
+        Statement::Select(sel) if plain(sel) => &sel.filter,
+        _ => &None,
+    };
+    if let Some(f) = filter {
+        f.each_field(&mut ask);
     }
-    names.into_iter().find(|n| !holds(schema, n))
+    missing
 }
 
 /// A `get` over one collection's own fields: no join, no `lookup`.

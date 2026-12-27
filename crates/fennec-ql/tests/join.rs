@@ -708,6 +708,10 @@ fn a_worked_out_column_and_the_field_of_its_name_are_two() {
     let two = parse_one("select t.n + 1 as n, t.n, u.v from t join u on u.tid = t.id").unwrap();
     let e = db.query(&two, &[]).unwrap_err().to_string();
     assert!(e.contains("the join answers two columns named `n`"), "{e}");
+    // And two worked out, by the name they were given.
+    let two = "select t.n, t.n + 1 as n, t.n + 2 as n, u.v from t join u on u.tid = t.id";
+    let e = parse_one(two).unwrap_err().to_string();
+    assert!(e.contains("`n` names two columns of the list"), "{e}");
 }
 
 /// A JSON writer's answer is the flat rows, and a FennecQL `lookup`'s still
