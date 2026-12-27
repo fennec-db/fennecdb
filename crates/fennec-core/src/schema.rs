@@ -1499,6 +1499,15 @@ impl Schema {
         self.fields.iter().position(|f| f.name == name)
     }
 
+    /// Whether a field's texts compare by an order of their own, a case
+    /// fold's or a collation's ([`Field::text_order`]), rather than by their
+    /// bytes. None does in a build that compares by neither, which refuses
+    /// the statements over a collection declaring one.
+    pub fn orders_texts(&self) -> bool {
+        cfg!(any(feature = "nocase", feature = "collate"))
+            && self.fields.iter().any(|f| f.nocase || f.collate.is_some())
+    }
+
     /// Fields carrying a full-text index.
     pub fn text_fields(&self) -> Vec<(usize, &Field, TextIndexSpec)> {
         self.fields

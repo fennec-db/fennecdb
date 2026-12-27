@@ -1074,6 +1074,45 @@ fn a_field_no_rule_grants_is_not_there() {
     assert!(out.contains("dropoff"), "{out}");
 }
 
+/// A `nocase` field some rows withhold compares by its fold on those that
+/// show it. A statement reads it as the field where a rule admitting the row
+/// grants it and null elsewhere, which is worked out of the field: it went
+/// by the bytes, so such a token found other rows than one shown them all.
+#[test]
+fn a_nocase_field_some_rows_withhold_folds_where_it_is_shown() {
+    let n = start_with(
+        "docs  read(id, n)                      for clerk\n\
+         docs  read(id, n, status, owner)  where n < 3  for clerk\n",
+        &[
+            "create collection docs (status text nocase, owner text nocase @hash, n int)",
+            r#"put docs [{status: "Paid", owner: "Ann", n: 1}, {status: "paid", owner: "ANN", n: 2},
+                         {status: "PAID", owner: "ann", n: 3}, {status: "open", owner: "bo", n: 1}]"#,
+        ],
+        false,
+    );
+    let t = n.token(r#"{"sub":"c","role":"clerk"}"#);
+    for test in [
+        "status = 'PAID'",
+        "status in ('PAID', 'x')",
+        "status like 'pai_'",
+        "coalesce(status, '') = 'PAID'",
+        "owner = 'ann'",
+        "'ann' in (owner, 'x')",
+    ] {
+        let sql = format!("get docs select id where {test} order id");
+        assert_eq!(ids(&n.rows(&t, &sql, "")), [1, 2], "{sql}");
+    }
+    let rows = n.rows(
+        &t,
+        "get docs select id, status = 'PAID' as paid order id",
+        "",
+    );
+    let paid: Vec<&Value> = rows.iter().map(|r| get(r, "paid")).collect();
+    assert_eq!(paid[..2], [&Value::Bool(true); 2]);
+    assert_ne!(paid[2], &Value::Bool(true));
+    assert_eq!(paid[3], &Value::Bool(false));
+}
+
 /// A computed column over a field a row does not show is null there, and
 /// is never worked out: `1 / n` over order 1's `n` of 0 was an error
 /// naming the division, which told the courier the value.

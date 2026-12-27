@@ -404,8 +404,10 @@ key names a column -- and anything else is `Sort::expr`, `field` empty.
 `page_ids` hands a key list holding one to `order_ids_by` (out of line,
 so an order of fields keeps its path): the computed columns' `Reader`
 decodes every field and path the keys read in one pass a row, a field key
-keeps its collation and fold, an expression's text orders by its bytes
-or the `collate` named, and ties go in id order, as the scan leaves them
+keeps its collation and fold, as does an expression that answers a field's
+text unchanged ([text.md](text.md#where-it-is-worked-out)), any other's text
+orders by its bytes or the `collate` named, and ties go in id order, as the
+scan leaves them
 (`tests/order_expr.rs` holds 7 keys x 4 filters x 5 pages x both ways to
 the rows read with the key as a column and sorted in the test).
 `distance(<field>, <point>)` ascending with a `limit` over a field with

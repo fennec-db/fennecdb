@@ -444,6 +444,102 @@ fn every_filter_and_order_over_a_nocase_field_is_its_fold_s() {
     assert!(plan("get nc where g = 1 and c = $1").contains("the index on (g, c)"));
 }
 
+/// Texts worked out of a `nocase` field without changing it, `$1` and `$2`
+/// beside it: each compares as the field does, wherever it is compared.
+const CARRIED: [&str; 8] = [
+    "p",
+    "coalesce(p, '')",
+    "coalesce(p, $1)",
+    "case when g < 3 then p else $2 end",
+    "case when p = $1 then h end",
+    "greatest(p, $2)",
+    "least(p, $2, h)",
+    "coalesce(case when s = $1 then null else least(c, $2) end, '')",
+];
+
+/// Every place an expression is worked out, over `nc` as written and over
+/// `tw` as its fold: `E` a text of [`CARRIED`], `T` a comparison of one. The
+/// answers are one, the fold of what `nc` answers, row for row.
+#[test]
+fn an_expression_over_a_nocase_field_is_its_fold_s_wherever_it_is_worked_out() {
+    let (db, vocab, _) = twins(240, 0x5DEE_CE66_D1CE_4E5B);
+    let table = python();
+    let mut rng = Rng(77);
+    let probes = probes(&mut rng, &vocab, 40);
+    let tests = [
+        "E = $1",
+        "E != $1",
+        "$2 = E",
+        "E < $1",
+        "E >= $2",
+        "E = E2",
+        "E in [$1, $2]",
+        "$1 in [E, c, 'x']",
+        "$1 in [E]",
+        "E ~ $1",
+        "E is null",
+        "case when E = $1 then 1 when $2 = E then 2 end = 1",
+    ];
+    let places = [
+        "get COLL where T",
+        "get COLL where not T and g < 5",
+        "get COLL select g, T as t",
+        "get COLL select case when T then g else 0 - 1 end as t",
+        "get COLL select sum(case when T then g else 0 end) as s",
+        "get COLL select count(*) filter (where T) as n, count(*)",
+        "get COLL select g, max(case when T then id end) as i group g",
+        "get COLL select T as t, count(*) group t",
+        "get COLL select p, count(*) as n group p having count(*) filter (where T) > 1",
+        "get COLL order case when T then 0 else 1 end, id desc limit 40",
+    ];
+    // What takes the text itself: its groups, its distinct values, the
+    // smallest and the largest, the first by it, a key's own comparison in
+    // `having` and in the list, and its order.
+    let texts = [
+        "get COLL select E as k, count(*) group k",
+        "get COLL select E as k, g, count(*) as n group k, g order n desc, k desc limit 25",
+        "get COLL select E as k, count(*) group k having k = $1 or k < $2",
+        "get COLL select E as k, min(h) as one, count(*) group k having one = $1",
+        "get COLL select count(distinct E) as n, approx_count_distinct(E) as m",
+        "get COLL select min(E) as a, max(E) as z",
+        "get COLL select g, max(E) as m group g order m desc, g",
+        "get COLL select g group g having max(E) >= $1",
+        "get COLL select g, coalesce(max(E), '') = $1 as t group g",
+        "get COLL select g, coalesce(max(E), 'zz') as m group g order m, g desc",
+        "get COLL select first(id by E) as a, last(id by E) as z",
+        "get COLL order E limit 30",
+        "get COLL order E desc, g limit 30",
+    ];
+    let mut asked = 0;
+    let mut same = |sql: &str, pair: &[String]| {
+        let given: Vec<Value> = pair.iter().map(|t| Value::Text(t.clone())).collect();
+        let folds: Vec<Value> = (pair.iter())
+            .map(|t| Value::Text(reference(&table, t, CaseFold::Unicode)))
+            .collect();
+        let a = answer(&db, &sql.replace("COLL", "nc"), &given);
+        let b = answer(&db, &sql.replace("COLL", "tw"), &folds);
+        let every: Vec<usize> = (0..a.columns.len()).collect();
+        assert_eq!(ids(&a), ids(&b), "{sql} {pair:?}");
+        assert_eq!(folded_rows(&a, &every), values(&b), "{sql} {pair:?}");
+        asked += 1;
+    };
+    for (i, e) in CARRIED.iter().enumerate() {
+        let other = CARRIED[(i + 3) % CARRIED.len()];
+        for (j, t) in tests.iter().enumerate() {
+            let t = t.replace("E2", other).replace('E', e);
+            for (k, place) in places.iter().enumerate() {
+                let at = (i * 7 + j * 3 + k) % (probes.len() - 1);
+                same(&place.replace('T', &t), &probes[at..at + 2]);
+            }
+        }
+        for (k, place) in texts.iter().enumerate() {
+            let at = (i * 5 + k) % (probes.len() - 1);
+            same(&place.replace('E', e), &probes[at..at + 2]);
+        }
+    }
+    assert_eq!(asked, 8 * (12 * 10 + 13));
+}
+
 /// `rs`'s rows with the texts at `keys` made their folds, by Python's
 /// table: what `tw` answers.
 fn folded_rows(rs: &ResultSet, keys: &[usize]) -> Vec<Vec<Value>> {
@@ -861,6 +957,326 @@ fn the_fold_survives_an_image_and_a_reopen() {
     }
     let schema = back.collection("nc").unwrap().schema.clone();
     assert!(schema.fields.iter().filter(|f| f.nocase).count() == 4);
+}
+
+/// The rows of `sql`, each its values.
+fn rows(db: &Database, sql: &str) -> Vec<Vec<Value>> {
+    values(&answer(db, sql, &[]))
+}
+
+/// What the finders of the first week's difference from PostgreSQL and
+/// SQLite asked: over a `nocase` field a `where` folded, and the same
+/// comparison in the list, in an aggregate or in `having` went by the
+/// bytes, a `delete` of all but each group's last row taking one more.
+#[test]
+fn a_list_an_aggregate_and_having_compare_as_a_where_does() {
+    let mut db = Database::new();
+    let (b, n) = (Value::Bool, Value::Int);
+    let text = |t: &str| Value::Text(t.into());
+    exec(
+        &mut db,
+        "create collection o (status text nocase, total int)",
+        &[],
+    )
+    .unwrap();
+    exec(
+        &mut db,
+        "insert into o (id, status, total) values (1, 'Paid', 10), (2, 'paid', 20), \
+         (3, 'open', 5), (4, null, 1)",
+        &[],
+    )
+    .unwrap();
+    for (sql, want) in [
+        (
+            "select count(*) from o where status = 'paid'",
+            vec![vec![n(2)]],
+        ),
+        (
+            "select count(*) filter (where status = 'paid') as n from o",
+            vec![vec![n(2)]],
+        ),
+        (
+            "select sum(case when status = 'paid' then total else 0 end) as n from o",
+            vec![vec![n(30)]],
+        ),
+        (
+            "select status = 'PAID' as k from o where id < 4 order by id",
+            vec![vec![b(true)], vec![b(true)], vec![b(false)]],
+        ),
+        (
+            "select status in ('PAID', 'x') as k, status like 'pa%' as l, status ~ 'PAI' as m \
+             from o where id in (1, 3) order by id",
+            vec![vec![b(true); 3], vec![b(false); 3]],
+        ),
+        (
+            "select status, count(*) as n from o group by status having status = 'PAID'",
+            vec![vec![text("Paid"), n(2)]],
+        ),
+        (
+            "select status = 'PAID' as k, count(*) as n from o where status is not null \
+             group by k order by k",
+            vec![vec![b(false), n(1)], vec![b(true), n(2)]],
+        ),
+        (
+            "select id from o where status is not null \
+             order by case when status = 'paid' then 0 else 1 end, id desc limit 1",
+            vec![vec![n(2)]],
+        ),
+    ] {
+        assert_eq!(rows(&db, sql), want, "{sql}");
+    }
+    // Every row but the last of the paid: two of three, as PostgreSQL's
+    // citext and SQLite's `collate nocase` take.
+    exec(&mut db, "delete from o where id = 4", &[]).unwrap();
+    let gone = exec(
+        &mut db,
+        "delete from o where id not in (select max(id) from o group by status \
+         having status = 'PAID')",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(gone, Response::Affected(2));
+    assert_eq!(rows(&db, "select id from o"), [[n(2)]]);
+}
+
+/// The list of a `lookup` level compares its children's fields as they do,
+/// and so does the list of a statement called with a value for one; two
+/// fields, one of them `nocase`, compare in a list as they do in a `where`.
+#[test]
+fn a_levels_and_a_called_statements_lists_fold() {
+    let mut db = Database::new();
+    for sql in [
+        "create collection u (name text)",
+        "create collection o (user int @hash, status text nocase, word text, total int)",
+        "insert into u (id, name) values (1, 'ann'), (2, 'bo')",
+        "insert into o (user, status, word, total) values (1, 'Paid', 'PAID', 10), \
+         (1, 'paid', 'x', 20), (1, 'open', 'Open', 5), (2, 'PAID', 'paid', 7)",
+    ] {
+        exec(&mut db, sql, &[]).unwrap();
+    }
+    let level = "get u select name lookup o on user = id select \
+                 count(*) filter (where status = 'paid') as n, \
+                 sum(case when coalesce(status, '') = 'PAID' then total else 0 end) as s";
+    let kids = |sql: &str| -> Vec<Vec<Value>> {
+        let rs = answer(&db, sql, &[]);
+        let groups = &rs.nested.as_ref().expect("children").groups;
+        groups.iter().map(|g| g[0].values.clone()).collect()
+    };
+    let n = Value::Int;
+    assert_eq!(kids(level), [[n(2), n(30)], [n(1), n(7)]]);
+    let kept = "get u select name lookup o on user = id select status, count(*) as n \
+                group status having status = 'PAID'";
+    assert_eq!(
+        kids(kept).iter().map(|k| k[1].clone()).collect::<Vec<_>>(),
+        [n(2), n(1)]
+    );
+    for test in ["status = word", "word = status", "word in (status, 'x')"] {
+        let found = rows(&db, &format!("select count(*) from o where {test}"));
+        let listed = rows(
+            &db,
+            &format!("select count(*) filter (where {test}) as n from o"),
+        );
+        assert_eq!(found, listed, "{test}");
+        let want = if test.contains("'x'") { 4 } else { 3 };
+        assert_eq!(found, [[n(want)]], "{test}");
+    }
+    #[cfg(feature = "statements")]
+    {
+        fennec_ql::install();
+        for sql in [
+            "create statement same($s text) public scans as get o select status = $s as same, \
+             coalesce(word, status) = $s as said order id",
+            "create statement paid($s text) public scans as get o select status, \
+             count(*) as n group status having status = $s",
+        ] {
+            exec(&mut db, sql, &[]).unwrap();
+        }
+        let call = |db: &mut Database, sql: &str| match exec(db, sql, &[]).unwrap() {
+            Response::Rows(r) => values(&r),
+            other => panic!("{other:?}"),
+        };
+        // The second column answers `word`, and has `status`'s order: the
+        // first of its values that has one, as the first side of an `=` does.
+        let b = Value::Bool;
+        assert_eq!(
+            call(&mut db, "call same {s: 'pAID'}"),
+            [
+                [b(true), b(true)],
+                [b(true), b(false)],
+                [b(false), b(false)],
+                [b(true), b(true)]
+            ]
+        );
+        let paid = call(&mut db, "call paid {s: 'PAID'}");
+        assert_eq!(paid, [[Value::Text("Paid".into()), n(3)]]);
+    }
+}
+
+/// A constant beside the list an inner `get` answers compares as the list's
+/// field does, whatever the inner `get` makes of it without changing it; a
+/// field there by its own order alone.
+#[test]
+fn a_constant_beside_a_subquerys_list_folds_as_its_field_does() {
+    let mut db = Database::new();
+    for sql in [
+        "create collection o (status text nocase, word text)",
+        "insert into o (id, status, word) values (1, 'Paid', 'Paid'), (2, 'open', 'OPEN')",
+    ] {
+        exec(&mut db, sql, &[]).unwrap();
+    }
+    let ids = |sql: &str| ids(&answer(&db, sql, &[Value::Text("pAID".into())]));
+    for list in [
+        "select status from o",
+        "select distinct status from o",
+        "select status as s from o",
+        "select max(status) from o",
+        "select max(coalesce(status, 'a')) as m from o",
+        "select status from o group by status",
+        "select status from o order by id limit 1",
+        "select coalesce(status, '') as s from o",
+        "select first(status by id) as s from o",
+    ] {
+        for (test, want) in [
+            (format!("'PAID' in ({list})"), &[1, 2][..]),
+            (format!("$1 in ({list})"), &[1, 2]),
+            (format!("not $1 in ({list})"), &[]),
+            (format!("$1 not in ({list})"), &[]),
+            (format!("coalesce($1, '') in ({list})"), &[1, 2]),
+        ] {
+            let sql = format!("select id from o where {test} order by id");
+            assert_eq!(ids(&sql), want, "{sql}");
+        }
+    }
+    for (test, want) in [
+        ("$1 = (select max(status) from o)", &[1, 2][..]),
+        ("status in (select word from o)", &[1, 2]),
+        // A list that is a text of its own, or a plain field's.
+        ("$1 in (select lower(status) as s from o)", &[]),
+        ("'paid' in (select lower(status) as s from o)", &[1, 2]),
+        ("$1 in (select word from o)", &[]),
+        // A plain field on the left goes by its bytes, as its index does.
+        ("word in (select status from o)", &[1]),
+    ] {
+        let sql = format!("select id from o where {test} order by id");
+        assert_eq!(ids(&sql), want, "{sql}");
+    }
+    let gone = "delete from o where 'OPEN' not in (select status from o where id = 1)";
+    assert_eq!(exec(&mut db, gone, &[]).unwrap(), Response::Affected(2));
+}
+
+/// A side worked out of a `nocase` field without changing it folds as the
+/// field does, `||` and `lower` make plain texts, and an `in` list whose left
+/// is a constant is an `=` with each of its items.
+#[test]
+fn what_is_worked_out_of_a_nocase_field_unchanged_folds() {
+    let fresh = || {
+        let mut db = Database::new();
+        exec(
+            &mut db,
+            "create collection i (email text nocase, alt text nocase, name text)",
+            &[],
+        )
+        .unwrap();
+        exec(
+            &mut db,
+            "insert into i (id, email, alt, name) values (1, 'Ada@x.com', null, 'Ada@x.com'), \
+             (2, 'bob@y.org', 'BOB@y.org', 'bob'), (3, 'ADA@X.com', 'z', 'cem')",
+            &[],
+        )
+        .unwrap();
+        db
+    };
+    let db = fresh();
+    let found = |test: &str| ids(&answer(&db, &format!("get i where {test} order id"), &[]));
+    for test in [
+        "email = 'ada@x.com'",
+        "coalesce(email, '') = 'ada@x.com'",
+        "coalesce(email, alt) = 'ada@x.com'",
+        "'ada@x.com' in (email, alt)",
+        "not 'ada@x.com' not in (email, alt)",
+        "case when id > 0 then email else name end = 'ADA@x.COM'",
+        "case when id > 0 then email end in ('ADA@x.COM')",
+        "greatest(email, 'aaa') = 'ada@x.com'",
+        "least(email, 'zzz') = 'ada@x.com'",
+        "coalesce(email, '') like 'ada@%'",
+        "coalesce(email, '') ~ 'aDa@'",
+    ] {
+        assert_eq!(found(test), [1, 3], "{test}");
+    }
+    for (test, want) in [
+        // A plain field among the items goes by its bytes beside a folded
+        // one.
+        ("'ada@x.com' in (name, alt)", &[][..]),
+        ("'Ada@x.com' in (name, alt)", &[1]),
+        ("'BOB@Y.ORG' in (name, alt)", &[2]),
+        // A text made of the field is a plain one, which is how its bytes
+        // are asked for.
+        ("email || '' = 'Ada@x.com'", &[1]),
+        ("coalesce(email || '', '') = 'Ada@x.com'", &[1]),
+        ("lower(email) = 'ada@x.com'", &[1, 3]),
+        ("lower(email) = 'Ada@x.com'", &[]),
+    ] {
+        assert_eq!(found(test), want, "{test}");
+    }
+    let n = Value::Int;
+    for (sql, want) in [
+        (
+            "select count(distinct coalesce(email, '')) as n from i",
+            vec![vec![n(2)]],
+        ),
+        (
+            "select min(id) as id, count(*) as n from i group by coalesce(email, '') order by id",
+            vec![vec![n(1), n(2)], vec![n(2), n(1)]],
+        ),
+        (
+            "select id from i order by coalesce(email, ''), id desc",
+            vec![vec![n(3)], vec![n(1)], vec![n(2)]],
+        ),
+        (
+            "select count(distinct email || '') as n from i",
+            vec![vec![n(3)]],
+        ),
+    ] {
+        assert_eq!(rows(&db, sql), want, "{sql}");
+    }
+    // In what is written too: the row of `Ada@x.com` stays.
+    let mut db = fresh();
+    let gone = "delete from i where coalesce(email, '') <> 'ada@x.com'";
+    assert_eq!(exec(&mut db, gone, &[]).unwrap(), Response::Affected(1));
+    let mut db = fresh();
+    let set = "update i set name = case when coalesce(email, '') = 'ada@x.com' then 'a' \
+               else 'b' end, alt = greatest(alt, 'BOB@Y.ORA')";
+    assert_eq!(exec(&mut db, set, &[]).unwrap(), Response::Affected(3));
+    let text = |t: &str| Value::Text(t.into());
+    assert_eq!(
+        rows(&db, "select name, alt from i order by id"),
+        [
+            [text("a"), text("BOB@Y.ORA")],
+            [text("b"), text("BOB@y.org")],
+            [text("a"), text("z")],
+        ]
+    );
+    // A path into a json field named as a row beside this one is read, `new`,
+    // is that field's, with no fold of its own.
+    for sql in [
+        "create collection p (new json, status text nocase)",
+        "put p {new: {status: 'Paid'}, status: 'Paid'}",
+    ] {
+        exec(&mut db, sql, &[]).unwrap();
+    }
+    for (test, want) in [("status", 1), ("new.status", 0)] {
+        let sql = format!("select count(*) from p where coalesce({test}, '') = 'PAID'");
+        assert_eq!(rows(&db, &sql), [[n(want)]], "{sql}");
+    }
+    // A program's own in `greatest`'s place answers over such a field too.
+    let own = |_: &[Value]| -> fennec_core::error::Result<Value> { Ok(Value::Text("own".into())) };
+    db.registry_mut()
+        .register_fn("Greatest", std::sync::Arc::new(own))
+        .unwrap();
+    assert_eq!(
+        rows(&db, "select greatest(alt, 'x') as g from i where id = 1"),
+        [[text("own")]]
+    );
 }
 
 /// The records a primary appends, as its feed would pass them on.

@@ -546,6 +546,74 @@ fn a_rule_over_a_nocase_field_compares_its_fold() {
     assert!(text.contains("owner text nocase @hash"), "{text}");
 }
 
+/// A rule over a text worked out of a `nocase` field without changing it
+/// compares as one over the field does, and a write's check as a read's
+/// filter: where the two parted, a token was shown the rows of its address in
+/// other letters and could not write one, or wrote one it was not shown.
+#[test]
+fn a_rule_over_what_a_nocase_field_comes_to_compares_its_fold() {
+    let n = start_with(
+        "mail  read,write  where coalesce(owner, '') = $jwt.sub\n\
+         runs  read        where status = 'open'\n\
+         runs  update      where case when new.status = 'PAID' then status end = 'open'\n",
+        &[
+            "create collection mail (owner text nocase @hash, n int)",
+            "create collection runs (status text nocase, n int)",
+            r#"put mail [{owner: "ALICE@x.com", n: 1}, {owner: "bob@x.com", n: 2}, {n: 3}]"#,
+            r#"put runs [{status: "Open", n: 1}, {status: "OPEN", n: 2}]"#,
+        ],
+    );
+    let t = n.token(r#"{"sub":"Alice@X.com"}"#);
+    let (status, body) = n.query(&t, "get mail select n");
+    assert_eq!((status, body.matches("\"n\":").count()), (200, 1), "{body}");
+    assert!(body.contains("\"n\":1"), "{body}");
+    let (status, body) = n.query(&t, r#"put mail {owner: "alice@x.COM", n: 4}"#);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(n.query(&t, r#"put mail {owner: "bob@x.com", n: 5}"#).0, 403);
+    // The row before and the row after, each by its field.
+    let (status, body) = n.query(&t, r#"set runs {status: "paid"} where n = 1"#);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        n.query(&t, r#"set runs {status: "gone"} where n = 2"#).0,
+        403
+    );
+}
+
+/// A claim beside the list a rule reads out of a `nocase` field compares as
+/// that field does: a deny list let in who it names in other letters.
+#[test]
+fn a_claim_beside_a_list_of_a_nocase_field_compares_its_fold() {
+    let n = start_with(
+        "bans   read\n\
+         staff  read\n\
+         posts  read  where not ($jwt.sub in (get bans select email))\n\
+         notes  read  where $jwt.sub in (get staff select email where level > 1)\n",
+        &[
+            "create collection bans (email text nocase)",
+            "create collection staff (email text nocase, level int)",
+            "create collection posts (n int)",
+            "create collection notes (n int)",
+            r#"put bans {email: "Eve@x.com"}"#,
+            r#"put staff [{email: "Ann@x.com", level: 2}, {email: "Bo@x.com", level: 1}]"#,
+            "put posts {n: 1}",
+            "put notes {n: 1}",
+        ],
+    );
+    for (sub, posts, notes) in [
+        ("eve@x.com", 0, 0),
+        ("ann@X.com", 1, 1),
+        ("bo@x.com", 1, 0),
+        ("cy@x.com", 1, 0),
+    ] {
+        let t = n.token(&format!(r#"{{"sub":"{sub}"}}"#));
+        for (of, want) in [("posts", posts), ("notes", notes)] {
+            let (status, body) = n.query(&t, &format!("get {of} select n"));
+            let found = body.matches("\"n\":").count();
+            assert_eq!((status, found), (200, want), "{sub} {of}: {body}");
+        }
+    }
+}
+
 /// An inner `get` reads its collection as any `get` does: held to the
 /// token's rules, so the list it makes holds only rows the token may read,
 /// and a token learns nothing of the others through what the outer query

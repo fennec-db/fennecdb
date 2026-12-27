@@ -1559,6 +1559,10 @@ fn a_condition_keeps_the_rows_a_get_finds_by_it() {
         ("len(raw) = 2", &[2, 3]),
         ("who = 'ana'", &[1, 3]),
         ("who ~ 'O'", &[2, 5]),
+        ("coalesce(who, '') = 'ana'", &[1, 3]),
+        ("'BO' in (who, 'x')", &[2, 5]),
+        ("greatest(who, 'AZ') = 'az'", &[1, 3, 4]),
+        ("who || '' = 'Ana'", &[1]),
     ] {
         let found: Vec<Value> = found.iter().map(|n| Value::Int(*n)).collect();
         let get = format!("get m select id where {condition} order id");

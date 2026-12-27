@@ -222,8 +222,9 @@ get orders order case when customer = "bo" then 0 else 1 end asc, id asc
   <li><b>Every match's key is worked out</b> and the page put in order: the
     cost follows the matches, as an order over a field without
     <code>@sorted</code> does. A field beside an expression keeps its own
-    collation and fold; an expression's text orders by its bytes, or in the
-    collation <code>collate</code> names.</li>
+    collation and fold, and so does an expression that answers a field's
+    text unchanged, <code>coalesce(name, '')</code>; any other's text orders
+    by its bytes, or in the collation <code>collate</code> names.</li>
   <li><b><code>distance(&lt;field&gt;, &lt;point&gt;)</code> ascending</b>
     over a field with <code>@geo</code>, with a <code>limit</code>, walks
     the point index nearest first and stops at the page, as

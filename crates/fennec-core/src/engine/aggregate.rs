@@ -9,7 +9,11 @@
 //! slot with nothing copied, `bucket` over a constant interval works the
 //! interval out once, and anything else is the expression with its fields
 //! made parameters past the query's own, which `eval` reads by place rather
-//! than look up by name. So a row costs what the old fixed aggregates cost
+//! than look up by name. A parameter has no schema to ask how its text
+//! compares, so where a field read is `nocase` or in a collation the
+//! expression is told as it is bound ([`Expr::bind_orders`]): a comparison
+//! in a list, in an aggregate's argument, in `having` or in a key answers
+//! as a `where`'s does. So a row costs what the old fixed aggregates cost
 //! when the list is fields alone, and the rest one `eval` an item.
 
 use super::weigh::Scale;
@@ -50,6 +54,10 @@ pub(super) struct Reader<'q> {
     /// browser module, which holds one copy of the reader.
     #[cfg(not(target_arch = "wasm32"))]
     passing: bool,
+    /// Whether a field read has a text order of its own, which what is
+    /// worked out of it is then bound to: asked once a query, and nothing
+    /// is said, nor paid a row, where none has.
+    ordered: bool,
     /// Under a budget ([`Self::units`]), the slots what is worked out names
     /// and how often each, copied every time, and whether what it makes is
     /// held until the statement is answered.
@@ -104,6 +112,7 @@ impl<'q> Reader<'q> {
             more: false,
             #[cfg(not(target_arch = "wasm32"))]
             passing: false,
+            ordered: false,
             #[cfg(feature = "statements")]
             uses: Vec::new(),
             #[cfg(feature = "statements")]
@@ -116,6 +125,7 @@ impl<'q> Reader<'q> {
             rd.find(e)?;
         }
         rd.places = rd.positions.iter().map(|&p| c.schema.place(p)).collect();
+        rd.ordered = (rd.positions.iter()).any(|&p| !c.schema.fields[p].text_order().is_bytes());
         #[cfg(not(target_arch = "wasm32"))]
         {
             rd.passing = match (c.schema.dropped.first(), rd.places.last()) {
@@ -172,6 +182,20 @@ impl<'q> Reader<'q> {
         self.positions.get(slot).map(|&p| &self.c.schema.fields[p])
     }
 
+    /// How the texts of a slot compare: a field's as the field does, and
+    /// those worked out of one without changing it as it was bound
+    /// ([`Self::lift`]).
+    pub(super) fn text_order(&self, slot: usize) -> TextOrder {
+        if let Some(f) = self.typed(slot) {
+            return f.text_order();
+        }
+        let said = self.calc.iter().find(|(_, at)| *at == slot);
+        match said {
+            Some((Calc::Expr(Expr::By(_, by)), _)) => *by,
+            _ => TextOrder::BYTES,
+        }
+    }
+
     /// The slot `e`'s value is in once a row is read: a field's or a
     /// path's own, or one it is worked out into.
     // Out of line: the plain select's computed columns and the
@@ -207,7 +231,10 @@ impl<'q> Reader<'q> {
     }
 
     /// `e` with each field it reads made the parameter its slot is, and
-    /// each of the query's parameters moved past the slots.
+    /// each of the query's parameters moved past the slots -- and where a
+    /// field has a text order of its own, said how its texts compare, the
+    /// whole of it too, for what groups, counts, picks or puts in order by
+    /// it ([`Self::text_order`]).
     fn lift(&self, e: &Expr) -> Result<Expr> {
         let (base, given) = (self.base(), self.given);
         let mut e = e.clone();
@@ -220,6 +247,13 @@ impl<'q> Reader<'q> {
             };
             Ok(true)
         })?;
+        if self.ordered {
+            let by = e.bind_orders(&|x| match x {
+                Expr::Param(i) => (self.typed(*i)).map_or(TextOrder::BYTES, |f| f.text_order()),
+                _ => TextOrder::BYTES,
+            });
+            e.say_order(by);
+        }
         Ok(e)
     }
 
@@ -485,8 +519,14 @@ impl Seen {
 
 impl Fold {
     /// The fold `name` starts at; `ty`, the type of the field it reads as
-    /// it is, refuses what that type cannot be folded by before any row.
-    fn new(name: &str, distinct: bool, ty: Option<&crate::schema::Field>) -> Result<Fold> {
+    /// it is, refuses what that type cannot be folded by before any row, and
+    /// `text` is how the texts it reads compare.
+    fn new(
+        name: &str,
+        distinct: bool,
+        ty: Option<&crate::schema::Field>,
+        text: TextOrder,
+    ) -> Result<Fold> {
         let t = ty.map(|f| &f.ty).filter(|t| **t != DataType::Json);
         let refuse = |what: &str| {
             let f = ty.map_or("", |f| f.name.as_str());
@@ -499,7 +539,7 @@ impl Fold {
         if SKETCHES.contains(&name) {
             return Err(not_built(&format!("`{name}`"), "analytics"));
         }
-        let fold = ty.and_then(|f| f.case_fold());
+        let fold = text.fold;
         Ok(match (name, t) {
             ("count", _) if distinct => Fold::Distinct(0, fold),
             #[cfg(feature = "analytics")]
@@ -526,11 +566,7 @@ impl Fold {
                     | DataType::Bool,
                 )
                 | None,
-            ) => Fold::Extreme(
-                None,
-                name == "max",
-                ty.map_or(TextOrder::BYTES, |f| f.text_order()),
-            ),
+            ) => Fold::Extreme(None, name == "max", text),
             _ => return refuse("a field with an order"),
         })
     }
@@ -779,6 +815,9 @@ pub(super) struct Folding<'q> {
     /// shown as the first row to hold it wrote it.
     key_folds: Vec<Option<CaseFold>>,
     folded: bool,
+    /// How each column's texts compare, for `order`: none, where no key and
+    /// no aggregate of the list has a text order of its own.
+    texts: Vec<TextOrder>,
     items: Vec<Item>,
     /// Each item's slot, `count(*)`'s one holding a value that is no null:
     /// one slot read a value whatever the item.
@@ -842,6 +881,23 @@ fn of_a_distinct(given: usize, len: usize) -> usize {
     given.min(len.saturating_sub(MADE_FREE))
 }
 
+/// How the texts of an expression's slots compare ([`Expr::bind_orders`]):
+/// `texts` holds each's but those of the query's `given` parameters, which
+/// stand after the first `at` and have no order.
+fn of_slots(texts: &[TextOrder], at: usize, given: usize) -> impl Fn(&Expr) -> TextOrder + '_ {
+    move |x| {
+        let Expr::Param(i) = x else {
+            return TextOrder::BYTES;
+        };
+        let slot = match *i < at {
+            true => Some(*i),
+            false => i.checked_sub(given).filter(|i| *i >= at),
+        };
+        let text = slot.and_then(|i| texts.get(i));
+        text.copied().unwrap_or_default()
+    }
+}
+
 impl<'q> Folding<'q> {
     /// `list` folded over rows of `c`, grouped by `group`, its groups held
     /// to `having`.
@@ -869,10 +925,10 @@ impl<'q> Folding<'q> {
         for k in &keys {
             terms.push(rd.bind(k)?);
         }
-        let key_folds: Vec<Option<CaseFold>> = terms
-            .iter()
-            .map(|&t| rd.typed(t).and_then(|f| f.case_fold()))
-            .collect();
+        // How the texts of each compare: the keys', then the aggregates' and
+        // the columns', as `having` names them ([`of_slots`]).
+        let mut texts: Vec<TextOrder> = terms.iter().map(|&t| rd.text_order(t)).collect();
+        let key_folds: Vec<Option<CaseFold>> = texts.iter().map(|t| t.fold).collect();
         let folded = key_folds.iter().any(Option::is_some);
         let mut items = Vec::with_capacity(calls.len());
         for call in &calls {
@@ -885,25 +941,37 @@ impl<'q> Folding<'q> {
             };
             let arg = arg.map(|a| rd.bind(a)).transpose()?;
             let ty = arg.and_then(|t| rd.typed(t));
+            let text = arg.map_or(TextOrder::BYTES, |t| rd.text_order(t));
             let by = args.get(1).map(|b| rd.bind(b)).transpose()?;
-            let mut start = Fold::new(name, distinct, ty)?;
+            let mut start = Fold::new(name, distinct, ty, text)?;
             // `first(e by k)` orders by `k` as its field compares.
             if let (Fold::Pick(_, _, text), Some(b)) = (&mut start, by) {
-                *text = rd.typed(b).map_or(TextOrder::BYTES, |f| f.text_order());
+                *text = rd.text_order(b);
             }
+            // The value one of its rows held compares as it did there.
+            texts.push(match start {
+                Fold::Extreme(..) | Fold::Pick(..) => text,
+                _ => TextOrder::BYTES,
+            });
             items.push(Item { start, arg, by });
         }
         let (nk, ni) = (keys.len(), items.len());
+        // Said in a column's expression and in `having`, whose keys and
+        // aggregates are parameters, where one has an order of its own.
+        let ordered = texts.iter().any(|t| !t.is_bytes());
         let mut outs = Vec::with_capacity(list.len());
         // The aggregates are numbered as `collect` met them, column by
         // column, so a copy's are told apart by their turn.
         let mut turn = 0;
         for col in list {
             let e = &col.expr;
+            let mut by = TextOrder::BYTES;
             outs.push(if let Some(j) = key_of(known, e) {
+                by = texts[j];
                 Out::Key(j)
             } else if e.aggregate_name().is_some() {
                 turn += 1;
+                by = texts[nk + turn - 1];
                 Out::Fold(turn - 1)
             } else {
                 let given = params.len();
@@ -923,8 +991,13 @@ impl<'q> Folding<'q> {
                     };
                     Ok(true)
                 })?;
+                if ordered {
+                    by = e.bind_orders(&of_slots(&texts, nk + ni, given));
+                    e.say_order(by);
+                }
                 Out::Expr(e)
             });
+            texts.push(by);
         }
         // `having` as a column is worked out, over the keys, the folds and
         // the parameters -- and the list's columns after them, by name.
@@ -954,6 +1027,9 @@ impl<'q> Folding<'q> {
                     };
                     Ok(true)
                 })?;
+                if ordered {
+                    h.bind_orders(&of_slots(&texts, nk + ni, given));
+                }
                 Some(h)
             }
         };
@@ -971,6 +1047,10 @@ impl<'q> Folding<'q> {
             terms,
             key_folds,
             folded,
+            texts: match ordered {
+                true => texts.split_off(nk + ni),
+                false => Vec::new(),
+            },
             items,
             args,
             outs,
@@ -1364,10 +1444,11 @@ impl<'q> Folding<'q> {
                 )));
             };
             // A key, `min`, `max`, `first` and `last` carry a field's
-            // values, and order in its collation when the query names
-            // none; `collate` orders only text.
-            let field = carried_field(&self.list[at].expr).and_then(|f| c.schema.field(f));
+            // values, as what is worked out of them without changing them
+            // does, and order in its collation when the query names none;
+            // `collate` orders only text.
             if let Some(coll) = s.collate {
+                let field = carried_field(&self.list[at].expr).and_then(|f| c.schema.field(f));
                 if !field.is_some_and(|f| collatable(&f.ty)) {
                     return Err(Error::Query(format!(
                         "`collate {}` orders text; `{name}` is not",
@@ -1376,7 +1457,7 @@ impl<'q> Folding<'q> {
                 }
             }
             picked.push(at);
-            let text = field.map_or(TextOrder::BYTES, |f| f.text_order());
+            let text = self.texts.get(at).copied().unwrap_or_default();
             keys.push((
                 None,
                 s.asc,
@@ -1388,11 +1469,7 @@ impl<'q> Folding<'q> {
             ));
         }
         // A `nocase` key by its fold, as its groups were told apart.
-        for k in &self.keys {
-            let fold = match k {
-                Expr::Field(f) => c.schema.field(f).and_then(|f| f.case_fold()),
-                _ => None,
-            };
+        for &fold in &self.key_folds {
             keys.push((None, true, TextOrder { coll: None, fold }, None));
         }
         let w = keys.len();

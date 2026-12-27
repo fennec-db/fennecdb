@@ -212,6 +212,25 @@ as a break:</p>
     <code>distinct</code> beside a <code>limit</code> in a subquery that
     ranks nothing makes its values one each before they are counted, and is
     ordered by them alone.</li>
+  <li><b>A <code>nocase</code> field folds wherever it is compared</b>, and a
+    collated one compares in its collation. v0.2.0 did so in a
+    <code>where</code> and went by the bytes in a select list, an aggregate
+    and its <code>filter</code>, <code>having</code> and the body of a
+    statement bound to its writes, so <code>count(*) filter (where status =
+    'paid')</code> counted fewer rows than the same <code>where</code> found;
+    and <code>coalesce(status, '') = 'paid'</code> and <code>$1 in (get bans
+    select email)</code>, or a rule's claim there, went by the bytes
+    everywhere. A named statement answers so too, whenever it was defined. To
+    compare the text as it was written, <code>status || '' = 'Paid'</code>
+    (<a href="fennecql-schema.html#nocase">Case-insensitive text</a>).</li>
+  <li><b>A row being made has no <code>id</code> to read.</b> <code>insert
+    into folders (id, root) values (54, id)</code> stored <code>0</code>
+    without a word, as a bare <code>id</code> did in the body of a statement
+    bound to writes. Each is refused: write the number, take the one the row
+    is given with <code>returning id</code>, or, in such a body, write
+    <code>new.id</code>
+    (<a href="fennecql-writing.html#writes">Writes that read the
+    row</a>).</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a

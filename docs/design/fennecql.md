@@ -327,6 +327,19 @@ parameter stay the key they say, a member named `*`: no row is lost by one,
 and a test of every key of every document a `put $1` makes would be on its hot
 path for that alone.
 
+**A row being made has no `id`** (`Parser::unmade`). The values of an
+`insert` and a `put` are worked out before their row is written, over no row
+(`NoRow`), which refuses every field's name but answered `id` with 0:
+`insert into m (id, root) values (54, id)`, MySQL's reading of a root folder,
+stored 0, an upsert that offers `root = id` wrote 0 over the row held, and in
+a body bound to writes a bare `id`, the `new.id` it forgot, stored 0 for each
+row. Refused as it is read, the parser knowing which values are a new row's
+(`Around::Unmade`), in words that name what to write there, `new.id` and
+`old.id` in a bound body. The engine's row still answers 0: refused there,
+a definition stored with one would have begun to refuse the writes it is
+bound to. An `else set` and a `do update set` write a row that is there, whose
+`id` they read, and no `call`'s argument reads a field at all.
+
 A stored definition's text reads as it did when it was defined, refusals and
 the four changed readings alike (`crate::stored`): [the section
 above](#written-once) says why. One defined since reads as any text does now,

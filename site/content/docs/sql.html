@@ -387,13 +387,20 @@ refused: write <code>LIKE '50!%' ESCAPE '!'</code>, or
 its escape is refused.</p>
 
 <p>A <code>nocase</code> field compares by its case fold wherever it is
-compared, <code>LIKE</code> too, as PostgreSQL's <code>citext</code> does.
+compared — a <code>WHERE</code>, a select list, an aggregate's
+<code>FILTER</code>, <code>HAVING</code>, <code>ORDER BY</code> —
+<code>LIKE</code> too, as PostgreSQL's <code>citext</code> does, and so does
+<code>COALESCE(email, '')</code>. <code>lower(email)</code> and
+<code>email || ''</code> are plain texts, as there: <code>WHERE email || ''
+= 'Ada@example.com'</code> compares the text as it was written.
 <code>ILIKE</code> compares the case folds — Unicode's full fold, the one
 <a href="/docs/fennecql-schema#nocase"><code>nocase</code></a> uses — so
 <code>'Straße' ILIKE 'STRASSE'</code>, and <code>_</code> stands for one
 character of the fold. Its escape takes no character with a case. A
 collated field's <code>LIKE</code> compares its bytes, as its
-<code>=</code> does. <code>~</code>, FennecQL's own, is a
+<code>=</code> does, and a text made of one orders by its bytes, where
+PostgreSQL's keeps the column's collation: <code>ORDER BY lower(name)
+COLLATE tr</code>. <code>~</code>, FennecQL's own, is a
 case-insensitive <i>contains</i>.</p>
 
 <p><code>LIKE</code> reads every row the rest of the filter leaves: no
@@ -409,7 +416,9 @@ statement could lean on: <code>id</code> is the database's and no
 field's, and a field added goes last. Each row of <code>VALUES</code> has
 as many values as there are fields named. An <code>id</code> among them
 names the row's id; one that is taken is refused, as a key is, unless
-<code>ON CONFLICT</code> says otherwise.</p>
+<code>ON CONFLICT</code> says otherwise. A value names no column, as in
+PostgreSQL and SQLite: MySQL's <code>INSERT INTO t (id, root) VALUES (54,
+id)</code> is refused.</p>
 
 <h3 id="upsert"><code>ON CONFLICT</code></h3>
 

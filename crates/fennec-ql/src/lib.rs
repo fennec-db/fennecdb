@@ -1354,7 +1354,27 @@ mod tests {
             let s = (1..n).fold("n = 1".to_string(), |s, _| format!("({s}) = 1"));
             format!("get a where {s}")
         };
+        // Over a `nocase` field a side of a comparison, a `greatest` and a
+        // list's left are told how their texts compare, each a node more
+        // (`Expr::By`) that the depth does not count.
+        let told = |n: usize, test: &str| {
+            (0..n).fold("s".to_string(), |s, _| {
+                format!("case when {} then s end", test.replace('E', &s))
+            })
+        };
         let deepest = vec![
+            format!("get c where {} = 'b'", told(255, "E = 'b'")),
+            format!("get c where {} = 'b'", told(255, "'b' in (E)")),
+            format!("get c where {} = 'b'", told(255, "E like 'b'")),
+            format!("get c where {} = 'b'", shape("greatest(", ")", 510, "s")),
+            format!("get c select {} as x", told(255, "E = 'b'")),
+            format!("get c select {} as x", shape("least(", ")", 511, "s")),
+            format!(
+                "get c select count(*) filter (where {} = 'b') as x",
+                told(254, "E = 'b'")
+            ),
+            format!("get c order {}", told(255, "E = 'b'")),
+            format!("set c {{s: {}}}", told(255, "E = 'b'")),
             chain_in(511),
             wrapped(512),
             compared(512),
@@ -1410,7 +1430,8 @@ mod tests {
                 ")".repeat(4)
             ),
         ];
-        let setup = "create collection a (n int @hash, j json, k int @hash); put a {n: 1, k: 1}"
+        let setup = "create collection a (n int @hash, j json, k int @hash); put a {n: 1, k: 1}; \
+                     create collection c (s text nocase); put c {s: 'B'}"
             .to_string()
             + &(1..=8)
                 .map(|i| format!("; create collection b{i} (n int, k int @hash)"))

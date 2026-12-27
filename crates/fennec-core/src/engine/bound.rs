@@ -22,6 +22,7 @@
 //! `del`'s row where it reads it, and a `put`'s row asks `wake` beside a
 //! `returning`'s look); nothing here is on its path.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,7 +32,7 @@ use crate::collate::TextOrder;
 use crate::error::{Error, Result};
 use crate::named::{Definition, MAX_WOKEN};
 use crate::plugin::Registry;
-use crate::query::{eval, EvalCtx, Expr, Response, RowAccess};
+use crate::query::{eval, EvalCtx, Expr, Response, RowAccess, Statement};
 use crate::schema::{Schema, SchemaCell};
 use crate::value::{DocId, Document, Value};
 
@@ -54,6 +55,10 @@ pub(super) struct Woken {
     /// The bound collection's schema, which a condition compares each
     /// field by (its collation and case fold, `Field::text_order`).
     schema: Option<SchemaCell>,
+    /// Each binding's condition with how its texts compare said in it, by
+    /// place, where the row's pair cannot say it ([`Expr::ordered`]): empty
+    /// over a collection no field of which has an order of its own.
+    conditions: Vec<Option<Expr>>,
     /// Each row passing a condition, in the order the statement wrote
     /// them.
     pub(super) rows: Vec<Woke>,
@@ -317,7 +322,8 @@ impl Woken {
                 continue;
             }
             self.reached |= 1 << i;
-            let pass = match &b.condition {
+            let said = self.conditions.get(i).and_then(Option::as_ref);
+            let pass = match said.or(b.condition.as_ref()) {
                 None => true,
                 Some(c) => {
                     let mut pair = Pair { new, old, schema };
@@ -402,6 +408,123 @@ impl RowAccess for Pair<'_> {
     }
 }
 
+/// `def`'s body with how the texts of its `new.<field>`s and `old.<field>`s
+/// compare said in it ([`Expr::bind_orders`]): each is a parameter there,
+/// which hands the field's value over and not how it compares, so `case when
+/// new.status = 'PAID' then ..` went by the bytes under a condition that
+/// folds. `None` where no field it reads has an order of its own.
+#[cfg(not(target_arch = "wasm32"))]
+fn body_said<'d>(schema: &Schema, def: &'d Definition) -> Option<Vec<Cow<'d, Statement>>> {
+    fn say(e: &mut Expr, of: &dyn Fn(&Expr) -> TextOrder) {
+        e.bind_orders(of);
+        within(e, of);
+    }
+    // An inner `get` reads the row's values as the statement around it does.
+    fn within(e: &mut Expr, of: &dyn Fn(&Expr) -> TextOrder) {
+        if let Expr::InSelect(_, sel) = e {
+            sel.each_tree_mut(&mut |e| say(e, of));
+        }
+        e.each_child_mut(&mut |c| within(c, of));
+    }
+    let places = &def.after.as_deref()?.places;
+    let by: Vec<TextOrder> = (places.iter())
+        .map(|p| (schema.field(&p.field)).map_or(TextOrder::BYTES, |f| f.text_order()))
+        .collect();
+    if by.iter().all(|t| t.is_bytes()) {
+        return None;
+    }
+    let of = |x: &Expr| match x {
+        Expr::Param(k) => by.get(*k).copied().unwrap_or_default(),
+        _ => TextOrder::BYTES,
+    };
+    let said = def.body.iter().map(|s| remade(s, &mut |e| say(e, &of)));
+    Some(said.collect())
+}
+
+/// None in a Durable Object's module, which runs no binding
+/// ([`Database::bind`]).
+#[cfg(target_arch = "wasm32")]
+fn body_said<'d>(_: &Schema, _: &'d Definition) -> Option<Vec<Cow<'d, Statement>>> {
+    None
+}
+
+/// `s`, a statement of a body, with `f` called on a copy of each expression
+/// it evaluates: made anew around them rather than cloned whole, as
+/// `due::slot_handed` makes one, `Statement`'s clone being its every
+/// variant's. A variant no body holds (`named::body_refused`) is as it is.
+#[cfg(not(target_arch = "wasm32"))]
+fn remade<'s>(s: &'s Statement, f: &mut dyn FnMut(&mut Expr)) -> Cow<'s, Statement> {
+    use crate::query::Pick;
+    fn pairs(of: &[(String, Expr)], f: &mut dyn FnMut(&mut Expr)) -> Vec<(String, Expr)> {
+        let mut made = of.to_vec();
+        made.iter_mut().for_each(|(_, e)| f(e));
+        made
+    }
+    fn picked(of: &Option<Box<Pick>>, f: &mut dyn FnMut(&mut Expr)) -> Option<Box<Pick>> {
+        let mut made = of.clone();
+        for s in made.iter_mut().flat_map(|p| &mut p.order) {
+            s.expr.iter_mut().for_each(&mut *f);
+        }
+        made
+    }
+    fn filtered(of: &Option<Expr>, f: &mut dyn FnMut(&mut Expr)) -> Option<Expr> {
+        let mut made = of.clone();
+        made.iter_mut().for_each(f);
+        made
+    }
+    Cow::Owned(match s {
+        Statement::Put {
+            collection,
+            docs,
+            docs_param,
+            insert,
+            if_absent,
+            else_set,
+            require,
+            pick,
+        } => Statement::Put {
+            collection: collection.clone(),
+            docs: docs.iter().map(|d| pairs(d, f)).collect(),
+            docs_param: *docs_param,
+            insert: *insert,
+            if_absent: *if_absent,
+            else_set: else_set.as_ref().map(|d| pairs(d, f)),
+            require: require.clone(),
+            pick: picked(pick, f),
+        },
+        Statement::Update {
+            collection,
+            set,
+            filter,
+            require,
+            pick,
+        } => Statement::Update {
+            collection: collection.clone(),
+            set: pairs(set, f),
+            filter: filtered(filter, f),
+            require: require.clone(),
+            pick: picked(pick, f),
+        },
+        Statement::Delete {
+            collection,
+            filter,
+            require,
+            pick,
+        } => Statement::Delete {
+            collection: collection.clone(),
+            filter: filtered(filter, f),
+            require: require.clone(),
+            pick: picked(pick, f),
+        },
+        Statement::Select(sel) => {
+            let mut sel = sel.clone();
+            sel.each_tree_mut(f);
+            Statement::Select(sel)
+        }
+        _ => return Cow::Borrowed(s),
+    })
+}
+
 /// A field of a row, or a path into a `json` one, `id` the row's id.
 fn value_at(d: &Document, f: &str) -> Value {
     match f {
@@ -456,6 +579,15 @@ impl Database {
                 })
             })
             .collect();
+        w.conditions = match schema.orders_texts() {
+            false => Vec::new(),
+            true => (bound.iter())
+                .map(|d| {
+                    let of = d.after.as_deref()?.condition.as_ref()?;
+                    of.ordered(&schema, &[NEW, OLD])
+                })
+                .collect(),
+        };
         w.bound = bound;
         w.versions = versions;
         w.schema = Some(schema);
@@ -629,6 +761,11 @@ impl Database {
     fn runs(&mut self, w: &Woken, timed: &mut [(Option<Instant>, Duration)]) -> Result<()> {
         let mut running: Option<(usize, Instant)> = None;
         let mut out = Ok(());
+        // Each body with how the values it is handed compare said in it,
+        // made as its first row runs it: once a statement, whatever it
+        // wrote. None, as no condition is, where no field has an order.
+        let mut said: Vec<Option<Option<Vec<Cow<'_, Statement>>>>> = Vec::new();
+        said.resize_with(w.conditions.len(), || None);
         'rows: for row in &w.rows {
             for (i, def) in w.bound.iter().enumerate() {
                 if row.passed & (1 << i) == 0 {
@@ -651,7 +788,12 @@ impl Database {
                         doc.as_ref().map_or(Value::Null, |d| value_at(d, &p.field))
                     })
                     .collect();
-                for s in &def.body {
+                let said = said.get_mut(i).and_then(|b| {
+                    let made = || body_said(w.schema.as_deref()?, def);
+                    b.get_or_insert_with(made).as_ref()
+                });
+                for (n, s) in def.body.iter().enumerate() {
+                    let s = said.map_or(s, |b| &*b[n]);
                     if let Err(e) = self.run_one(s, &values) {
                         self.refused(&def.name, &e);
                         out = Err(e);

@@ -2858,6 +2858,10 @@ impl Canon {
                 self.expr(a);
                 self.uint(*i as u64);
             }
+            // None in a definition, which holds what a parser made: an
+            // expression is said how its texts compare as it is bound, over
+            // a copy ([`Expr::bind_orders`]).
+            Expr::By(a, _) => self.expr(a),
         }
     }
 

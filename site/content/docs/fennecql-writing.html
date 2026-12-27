@@ -100,6 +100,13 @@ insert journal {entry: $1 + ":dr", amount: 0 - $2}           -- two texts joined
     refused so at the first row it would write, since the write that woke it
     is refused with it. A path into a json field that leads nowhere is
     <code>null</code>, as anywhere.</li>
+  <li><b>A row being made reads no field.</b> The values of a
+    <code>put</code> and an <code>insert</code> are literals, parameters and
+    what is worked out of them. A field's name there is refused, and so is
+    <code>id</code>, which the row has none of until it is written: write
+    the number, or take the one it is given with <code>returning
+    id</code>. An <code>else set</code> writes a row that is there, and
+    reads it.</li>
   <li><b>A comparison is a value.</b> <code>{behind: wanted &gt;
     have}</code> writes <code>true</code> or <code>false</code> into a
     <code>bool</code> field, from the row as it was.</li>
