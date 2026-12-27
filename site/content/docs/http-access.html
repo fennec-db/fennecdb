@@ -292,7 +292,9 @@ fennec-server --jwt-secret-file jwt.secret --mint-token '{"sub":"alice","exp":18
     granting <code>update</code> names is refused before any row is read,
     whatever the rows and whatever the value, as PostgreSQL's column grants
     refuse it; a field a rule names, written with the value a row holds, is
-    not changed there. A row no rule granting <code>update</code> admits is
+    not changed there, unless the row withholds it from the token (<a
+    href="#field-grants">below</a>): that is judged as a change whatever the
+    row holds, so a guess tells nothing. A row no rule granting <code>update</code> admits is
     one the write never finds: answered 200 with <code>affected</code> 0, as
     PostgreSQL's <code>UPDATE</code> passes over it, and <code>require
     1</code> makes that a 412. A replica, which shows a write at once, puts

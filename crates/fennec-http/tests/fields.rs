@@ -251,7 +251,7 @@ fn an_order_reads_the_column_it_names_and_an_expression_of_it_the_field() {
 
 /// Notes of which `u1` is shown the titles, and the secret of their own alone,
 /// which a field no rule shows on the others says are theirs: the owner
-/// (`reader`) or a path (`path`). The lists of `lister` and `either`
+/// (`reader`, `writer`) or a path (`path`). The lists of `lister` and `either`
 /// name every field and keep none back, as `whole` has them without a list.
 const NOTES: &str = "\
 notes read(title, n)                                        for reader
@@ -259,6 +259,9 @@ notes read(title, n, secret, meta)  where owner = $jwt.sub  for reader
 notes update(title)                                         for reader
 notes read(title, n)                                        for path
 notes read(title, n, secret)        where meta.o = $jwt.sub for path
+notes read(title, n)                                        for writer
+notes insert,update(title)                                  for writer
+notes read,update                   where owner = $jwt.sub  for writer
 notes read(title, n, secret, owner, meta)                   for lister
 notes read(title, n, secret, owner, meta)  where n > 0      for either
 notes read(title, n, secret, owner)        where n < 9      for either
@@ -524,6 +527,70 @@ fn a_column_s_name_opens_no_field_a_group_reads() {
     }
 }
 
+/// A `set` naming a field its row withholds is judged as one that changes it,
+/// whatever the row holds. Judged by the fields that differ, a guess that was
+/// right was answered 200 and one that was wrong 403; and a path into one failed
+/// by the kind of what it met, before any rule was asked.
+#[test]
+fn a_set_guesses_at_nothing_its_row_withholds() {
+    let writer = twins("writer");
+    let refused = |field: &str| {
+        format!(r#"{{"error":"this token may not change {field} of that row of `notes`"}}"#)
+    };
+    for (sql, field) in [
+        ("set notes {secret: 22} where n = 2", "`secret`"),
+        ("update notes set secret = 22 where n = 2", "`secret`"),
+        ("set notes {secret: null} where n = 4", "`secret`"),
+        ("set notes {owner: 'u2'} where n = 2", "`owner`"),
+        (
+            "set notes {title: 'x', owner: 'u2'} where n = 2",
+            "`title`, `owner`",
+        ),
+        ("set notes {meta: {k: 3, o: 'u2'}} where n = 3", "`meta`"),
+        ("set notes {meta: null} where n = 3", "`meta`"),
+        ("set notes {meta.k: 3} where n = 3", "`meta`"),
+        // `k` is an int of the one note, and of the other nothing.
+        ("set notes {meta.k.x: 1} where n = 3", "`meta`"),
+        ("set notes {title: 'x', meta.k.x: 1} where n = 3", "`meta`"),
+        (
+            "put notes {code: 'c2'} if absent else set {secret: 22}",
+            "`secret`",
+        ),
+        (
+            "put notes {code: 'c3'} if absent else set {meta.k.x: 1}",
+            "`meta`",
+        ),
+    ] {
+        let answer = alike(&writer, &|n, t| n.query(t, sql, ""));
+        assert_eq!(answer, (403, refused(field)), "{sql}");
+        let batch = |n: &Node, t: &str| n.call(t, "POST", "/batch", &line(sql, ""));
+        let (status, body) = alike(&writer, &batch);
+        assert!(status == 403 && body.contains(field), "{sql}: {body}");
+    }
+    for target in ["/notes/2", "/notes?n=eq.2"] {
+        let answer = alike(&writer, &|n, t| {
+            n.call(t, "PATCH", target, r#"{"secret":22}"#)
+        });
+        assert_eq!(answer, (403, refused("`secret`")), "{target}");
+    }
+    // The token's own note, shown whole, is written as it was: a value it holds
+    // changes nothing, and a path is refused by what it meets there.
+    let set = (200, r#"{"affected":1}"#);
+    let held = r#"{"error":"`meta.k` holds int, not an object: `meta.k.x` cannot be set in it"}"#;
+    for (sql, is) in [
+        ("set notes {secret: 11} where n = 1", set),
+        (
+            "set notes {title: 'a', secret: 12, meta.k: 1} where n = 1",
+            set,
+        ),
+        ("put notes {code: 'c1'} if absent else set {meta.k: 1}", set),
+        ("set notes {meta.k.x: 1} where n = 1", (400, held)),
+    ] {
+        let (status, body) = alike(&writer, &|n, t| n.query(t, sql, ""));
+        assert_eq!((status, body.as_str()), is, "{sql}");
+    }
+}
+
 /// An inner `get`'s one column is a field only where the list reads one: under
 /// a field's name, what it works out lost the rows that do not show that field,
 /// and was refused under the name of one no rule shows.
@@ -766,8 +833,20 @@ impl Draw {
             }
             _ => {
                 let back = self.one(&["title, secret", "*", "id, n", "secret", "title, owner"]);
-                let test = self.test();
-                format!("set notes {{title: title}} where {test} returning {back}")
+                let set = self.one(&[
+                    "title: title",
+                    "secret: 22",
+                    "secret: null",
+                    "owner: 'u2'",
+                    "meta: null",
+                    "meta.k: 3",
+                    "meta.k.x: 1",
+                ]);
+                let test = match self.below(2) {
+                    0 => format!("n = {}", 1 + self.below(4)),
+                    _ => self.test(),
+                };
+                format!("set notes {{{set}}} where {test} returning {back}")
             }
         }
     }
@@ -779,7 +858,7 @@ impl Draw {
 /// refused, what one with no field lists is. Each draw stands by its seed.
 #[test]
 fn drawn_statements_tell_nothing_of_what_a_token_is_not_shown() {
-    let of = ["reader", "path"].map(twins);
+    let of = ["reader", "path", "writer"].map(twins);
     let [(shown, whole), _] = twins("whole");
     let lists =
         ["lister", "either"].map(|role| shown.token(&format!(r#"{{"sub":"u1","role":"{role}"}}"#)));

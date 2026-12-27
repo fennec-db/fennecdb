@@ -4820,11 +4820,17 @@ impl Scope {
     /// as PostgreSQL's permissive policies do. A transition never lends a
     /// half: true of the pair or not, it is not the before of one change
     /// and the after of another.
+    ///
+    /// A field in `guesses`, one the statement names and some row withholds
+    /// ([`Self::guesses`]), is judged as one that differs over a row that
+    /// withholds it: that the row holds the very value is what the token is not
+    /// told.
     fn overwrites(
         &self,
         schema: &Schema,
         old: &Document,
         doc: &Document,
+        guesses: &[String],
         registry: &Registry,
     ) -> Result<()> {
         let name = schema.name.as_str();
@@ -4837,6 +4843,12 @@ impl Scope {
         {
             return Ok(());
         }
+        let ctx = EvalCtx {
+            params: &[],
+            registry,
+            clock: None,
+        };
+        let guess = |f: &String| guesses.contains(f) && !self.shows(schema, old, f, &ctx);
         // Compared as their encodings: `==` takes -0.0 for 0.0.
         let (mut a, mut b) = (Vec::new(), Vec::new());
         let mut changed = Vec::new();
@@ -4845,18 +4857,13 @@ impl Scope {
             b.clear();
             fennec_core::codec::encode_value(&mut a, v);
             fennec_core::codec::encode_value(&mut b, old.get(field).unwrap_or(&Value::Null));
-            if a != b {
+            if a != b || guess(field) {
                 changed.push(field.as_str());
             }
         }
         if changed.is_empty() {
             return Ok(());
         }
-        let ctx = EvalCtx {
-            params: &[],
-            registry,
-            clock: None,
-        };
         let mut failed = Unanswered(None);
         let covers = |r: &Bound| {
             r.fields
@@ -4902,6 +4909,45 @@ impl Scope {
                     .join(", ")
             ),
         }))
+    }
+
+    /// Whether a rule granting `update` lets this token change each field of
+    /// `guesses` that `old` withholds from it, asked before the write reads the
+    /// row for the values it writes: a path into a field fails by what it meets
+    /// on its way, naming its kind. Into one such a rule does let it change it is
+    /// written as the row stands, and what it fails by there is told, to a token
+    /// that may write over the whole of the field.
+    fn unread(
+        &self,
+        schema: &Schema,
+        old: &Document,
+        guesses: &[String],
+        registry: &Registry,
+    ) -> Result<()> {
+        let name = schema.name.as_str();
+        let ctx = EvalCtx {
+            params: &[],
+            registry,
+            clock: None,
+        };
+        let names = |r: &Bound, f: &String| r.fields.as_ref().is_none_or(|fs| fs.contains(f));
+        let changes = |f: &String| {
+            let mut failed = Unanswered(None);
+            let mut granting = (self.rules.iter())
+                .filter(|r| r.ops & UPDATE != 0 && r.covers(name) && names(r, f));
+            granting.any(|r| {
+                r.using().is_none_or(|u| {
+                    failed.admits(over(u, schema, &[], &mut Written(old, schema), &ctx))
+                })
+            })
+        };
+        let mut withheld = guesses.iter().filter(|f| !self.shows(schema, old, f, &ctx));
+        match withheld.find(|f| !changes(f)) {
+            Some(f) => Err(denied(format!(
+                "this token may not change `{f}` of that row of `{name}`"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Whether `doc`, as `op` would write it to `collection`, is one this
@@ -5097,9 +5143,14 @@ impl RowAccess for Pair<'_> {
     }
 }
 
+/// The fields a statement names that a row may withhold from its token
+/// ([`Scope::guesses`]): nearly always none.
+type Guesses = Option<Arc<[String]>>;
+
 /// The scope the write running on this thread is made under ([`CURRENT`]).
 struct Current {
     scope: Arc<Scope>,
+    guesses: Guesses,
     /// Whether the statement let a statement bound to its writes run
     /// ([`Check::waking`]): an error it ends with after that is the
     /// binding's -- its runs come after the statement's rows, hooks and
@@ -5124,6 +5175,17 @@ thread_local! {
     static CALLING: RefCell<Vec<Arc<Scope>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The scope the write running on this thread is made under and what its
+/// statement guesses at, for a hook handed a row the write goes over.
+#[inline]
+fn written_under() -> Option<(Arc<Scope>, Guesses)> {
+    CURRENT.with(|c| {
+        let c = c.borrow();
+        let c = c.as_ref()?;
+        Some((Arc::clone(&c.scope), c.guesses.clone()))
+    })
+}
+
 /// The scoped token a statement bound to the write running on this thread
 /// charges its runs to (`calls::charge_runs`): the writer's ([`CURRENT`])
 /// or a call's caller ([`CALLING`]).
@@ -5132,15 +5194,16 @@ fn charged_to() -> Option<Arc<Scope>> {
         .or_else(|| CALLING.with(|c| c.borrow().last().cloned()))
 }
 
-/// Runs `f` -- a statement executing under the write lock -- as `who`: the
+/// Runs `f` -- `stmt` executing under the write lock -- as `who`: the
 /// documents it writes are checked against the token's rules, and what a
 /// refusal tells is what the token may know ([`told`], and [`told_bound`]
 /// for a statement bound to its writes that refused it).
-pub fn within<T>(who: &Who, f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub fn within<T>(who: &Who, stmt: &Statement, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let Who::Scoped(scope) = who else {
         return f();
     };
-    let (r, woke) = with_scope(scope, f);
+    let guesses = scope.fielded.then(|| scope.guesses(stmt)).flatten();
+    let (r, woke) = with_scope(scope, guesses, f);
     r.map_err(|e| match woke {
         // The operator's line names what the writer is not told.
         true => {
@@ -5223,7 +5286,7 @@ pub fn run_as<T>(who: &Who, stmt: &Statement, f: impl FnOnce() -> Result<T>) -> 
                 told_call(&c.name, e)
             })
         }
-        _ => within(who, f),
+        _ => within(who, stmt, f),
     }
 }
 
@@ -5352,9 +5415,10 @@ fn told_call(name: &str, e: Error) -> Error {
     }
 }
 
-/// `f` run with `scope` installed for the `Check` hook ([`CURRENT`]), and
-/// whether a statement bound to its writes ran ([`Current::woke`]).
-fn with_scope<T>(scope: &Arc<Scope>, f: impl FnOnce() -> T) -> (T, bool) {
+/// `f` run with `scope` installed for the `Check` hook ([`CURRENT`]) beside the
+/// fields its statement `guesses` at, and whether a statement bound to its
+/// writes ran ([`Current::woke`]).
+fn with_scope<T>(scope: &Arc<Scope>, guesses: Guesses, f: impl FnOnce() -> T) -> (T, bool) {
     /// What was installed before, put back as `f` ends, a panic included.
     struct Restore(Option<Option<Current>>);
     impl Restore {
@@ -5371,6 +5435,7 @@ fn with_scope<T>(scope: &Arc<Scope>, f: impl FnOnce() -> T) -> (T, bool) {
     }
     let current = Current {
         scope: Arc::clone(scope),
+        guesses,
         woke: false,
     };
     let mut restore = Restore(Some(CURRENT.with(|c| c.replace(Some(current)))));
@@ -5461,8 +5526,7 @@ impl Hook for Check {
         )))
     }
     fn before_overwrite(&self, schema: &Schema, old: &Document, doc: &Document) -> Result<()> {
-        let Some(scope) = CURRENT.with(|c| c.borrow().as_ref().map(|c| Arc::clone(&c.scope)))
-        else {
+        let Some((scope, guesses)) = written_under() else {
             return Ok(());
         };
         // The row written over is one the token may update: a `set` found
@@ -5473,14 +5537,26 @@ impl Hook for Check {
         // asked again here as every row is: the hook keeps no note of the
         // rows it judged.
         Self::updatable(&scope, schema, old, &self.registry)?;
-        scope.overwrites(schema, old, doc, &self.registry)
+        let guesses = guesses.as_deref().unwrap_or_default();
+        scope.overwrites(schema, old, doc, guesses, &self.registry)
     }
     fn before_upsert(&self, schema: &Schema, old: &Document) -> Result<()> {
-        let Some(scope) = CURRENT.with(|c| c.borrow().as_ref().map(|c| Arc::clone(&c.scope)))
-        else {
+        let Some((scope, guesses)) = written_under() else {
             return Ok(());
         };
-        Self::updatable(&scope, schema, old, &self.registry)
+        Self::updatable(&scope, schema, old, &self.registry)?;
+        scope.unread(
+            schema,
+            old,
+            guesses.as_deref().unwrap_or_default(),
+            &self.registry,
+        )
+    }
+    fn before_path(&self, schema: &Schema, old: &Document) -> Result<()> {
+        match written_under() {
+            Some((scope, Some(guesses))) => scope.unread(schema, old, &guesses, &self.registry),
+            _ => Ok(()),
+        }
     }
     /// It judges whoever writes: a binding's writes, its text's authority,
     /// pass over it once [`Self::waking`] let the binding run.

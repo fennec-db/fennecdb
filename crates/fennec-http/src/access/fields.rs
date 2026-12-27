@@ -89,7 +89,9 @@
 //! are not written straight from the stored bytes where a column is masked
 //! (`query_json`).
 
-use super::{denied, order_of, read_over, Bound, Scope, READ};
+use super::{
+    denied, order_of, over, read_over, Bound, Guesses, Scope, Unanswered, Written, READ, UPDATE,
+};
 use fennec_core::prelude::*;
 use fennec_core::query::{
     eval, group_keys, having_folds, param_list, too_deep, truthy, EvalCtx, Lookup, Pick, RowAccess,
@@ -365,6 +367,13 @@ fn without_term(e: Expr, t: &Expr, params: &[Value]) -> Option<Expr> {
     }
 }
 
+/// Whether every row of a collection shows `f`, by `rules`, a token's read rules
+/// there: one with no filter grants it, or every one does.
+fn always<'r>(mut rules: impl Iterator<Item = &'r Bound> + Clone, f: &str) -> bool {
+    let mut open = rules.clone().filter(|r| r.filter.is_none());
+    open.any(|r| View::grants(r, f)) || rules.all(|r| View::grants(r, f))
+}
+
 /// A token's read rules over one collection, one of them naming the fields
 /// it shows.
 pub(super) struct View<'a> {
@@ -432,9 +441,9 @@ impl<'a> View<'a> {
     }
 
     /// Whether every row of the collection shows `f`, whatever a level's
-    /// `where`: every read rule grants it, or one with no filter does.
+    /// `where` ([`always`]).
     fn always(&self, f: &str) -> bool {
-        self.everywhere(f) || (self.rules.iter()).any(|r| Self::grants(r, f) && r.filter.is_none())
+        always(self.rules.iter().copied(), f)
     }
 
     /// The filters of the rules granting `f` that a `where` may hold: those of
@@ -1206,6 +1215,57 @@ impl Stored {
 }
 
 impl Scope {
+    /// The fields `stmt` writes by name over a row it finds -- a `set`'s, an
+    /// upsert's `else set`'s -- that a field list withholds from this token on
+    /// some rows, where its `update` rules name fields or are transitions:
+    /// [`Self::overwrites`] judges each as changed over a row that withholds it,
+    /// whatever the row holds. Judged by the fields that differ alone, under
+    /// `notes read(title)` and `notes update(title)` beside `notes read,update
+    /// where owner = $jwt.sub`, `set notes {owner: 'bob'} where id = 2` was
+    /// answered 200 where the note was bob's and 403 where it was not, in 0.2.0
+    /// and 1.0.0-rc.1: a name a request, and nothing written to show for it.
+    /// None for any other statement; a field every read rule grants is told an
+    /// update rule reaching further as it was before field lists. Asked of a
+    /// token whose rules name fields alone ([`Self::fielded`]).
+    #[inline(never)]
+    pub(super) fn guesses(&self, stmt: &Statement) -> Guesses {
+        let (collection, set) = match stmt {
+            Statement::Update {
+                collection, set, ..
+            } => (collection, set),
+            Statement::Put {
+                collection,
+                else_set: Some(set),
+                ..
+            } => (collection, set),
+            _ => return None,
+        };
+        let here = || self.rules.iter().filter(|r| r.covers(collection));
+        let shown = |f: &str| always(here().filter(|r| r.ops & READ != 0), f);
+        let keys = set.iter().map(|(key, _)| base(key));
+        let named: Vec<String> = keys.filter(|f| !shown(f)).map(str::to_string).collect();
+        let judged = |r: &Bound| r.ops & UPDATE != 0 && (r.fields.is_some() || r.transition);
+        (!named.is_empty() && here().any(judged)).then(|| named.into())
+    }
+
+    /// Whether a read rule shows this token `field` of `row`, a document of the
+    /// collection `schema` describes, as it stands.
+    pub(super) fn shows(
+        &self,
+        schema: &Schema,
+        row: &Document,
+        field: &str,
+        ctx: &EvalCtx,
+    ) -> bool {
+        let mut failed = Unanswered(None);
+        let mut showing = (self.rules.iter())
+            .filter(|r| r.ops & READ != 0 && r.covers(&schema.name) && View::grants(r, field));
+        showing.any(|r| {
+            r.filter()
+                .is_none_or(|f| failed.admits(over(f, schema, &[], &mut Written(row, schema), ctx)))
+        })
+    }
+
     /// Whether `condition` -- a statement bound to `collection`'s writes,
     /// reading `new.<field>` and `old.<field>` -- reads a field this token
     /// is not shown on every row: one a read rule over the collection

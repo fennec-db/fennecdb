@@ -20,7 +20,7 @@
 //!     before the statement under its lock (`Scope::bound`).
 //!
 //! In process, the statement held to the token (`Scope::rewrite`) and run
-//! under it (`access::within`) with the `Check` hook installed, as a
+//! under it (`access::run_as`) with the `Check` hook installed, as a
 //! server runs one, ns a write; over HTTP on loopback, one server a side,
 //! a `POST /query` each in turns over a keep-alive connection, p50 and p99.
 //! The servers hold no caller to `--request-rate` (`request_rate: 0`): a
@@ -221,14 +221,14 @@ fn engine(rounds: usize, only: &[String]) {
                 let params = [Value::Int(id)];
                 if who.reaches_out() {
                     let (stmt, bound) = bound(who, &db, &stmts[side], &params);
-                    access::within(&bound, || db.execute_with(&stmt, &params)).unwrap();
+                    access::run_as(&bound, &stmt, || db.execute_with(&stmt, &params)).unwrap();
                     continue;
                 }
                 let stmt = match who.scope() {
                     None => stmts[side].clone(),
                     Some(s) => s.rewrite(stmts[side].clone()).unwrap(),
                 };
-                access::within(who, || db.execute_with(&stmt, &params)).unwrap();
+                access::run_as(who, &stmt, || db.execute_with(&stmt, &params)).unwrap();
             }
             times[side].push(t.elapsed().as_nanos() as f64 / TURN as f64);
         }

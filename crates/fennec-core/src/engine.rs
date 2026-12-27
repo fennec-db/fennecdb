@@ -18087,11 +18087,17 @@ impl Database {
         // An upsert's row was found by the value it holds, no hook's rule
         // asked of it: judged before its `else set` reads it
         // ([`crate::plugin::Hook::before_upsert`]). A `set`'s rows met the
-        // rules in its filter. The browser module registers no hook.
+        // rules in its filter, and one writing a path into a field reads that
+        // field to write it ([`crate::plugin::Hook::before_path`]). The
+        // browser module registers no hook.
         #[cfg(not(target_arch = "wasm32"))]
         if new.is_some() {
             for h in hooks {
                 h.before_upsert(schema, &old)?;
+            }
+        } else if assigns.iter().any(|a| a.at.is_none()) {
+            for h in hooks {
+                h.before_path(schema, &old)?;
             }
         }
         let mut doc = updated(schema, &old, assigns, ctx, new)?;

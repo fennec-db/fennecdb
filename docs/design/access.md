@@ -932,6 +932,21 @@ token granted nothing on `pay` that it is there and what its field holds.
 Those are held to the rules too now, a collection a token is granted nothing
 on missing there as anywhere.
 
+**A `set` is no guess at what its row withholds** (`Scope::guesses`,
+`Scope::unread`). A write over a row is judged by the fields that differ, so
+under `notes read(title)` and `notes update(title)` beside `notes read,update
+where owner = $jwt.sub`, `set notes {owner: 'bob'} where id = 2` was 200 where
+the note was bob's and 403 where it was not, in 0.2.0 and 1.0.0-rc.1 -- a name
+or a PIN by a request a guess, nothing written to show for it. A field the
+statement names that its row withholds is judged as one that differs, whatever
+the row holds; over a row that shows it, a value it holds changes nothing, as
+before. And a path is written into what stands there: `set notes {meta.k.x:
+1}` was refused by the engine, "`meta.k` holds int, not an object", before any
+rule was asked. The engine hands a hook the row of a `set` that writes a path
+before it works its values out (`Hook::before_path`; an upsert's was handed
+over already, `before_upsert`), and a field the row withholds and no rule lets
+the token change there is refused whatever it holds.
+
 **What a rule's inner `get` lists is held by no `where`** (`View::holdable`).
 A rule whose filter reads another collection is, once that is read, the `in`
 list it came to. REST holds a read under the lock that answered the rules, so

@@ -89,6 +89,17 @@ pub trait Hook: Send + Sync {
     fn before_upsert(&self, _schema: &Schema, _old: &Document) -> Result<()> {
         Ok(())
     }
+    /// Called with a `set`'s row as it stands, where the `set` writes a path
+    /// into a field (`meta.k`), before its values are worked out over it: the
+    /// one write that reads what it writes over, and fails by it -- "`meta`
+    /// holds int, not an object" -- which told a scoped token what a row it
+    /// may not change there holds, 400 against the 403
+    /// [`Self::before_overwrite`] gave it after. Returning `Err` aborts the
+    /// write. An upsert's row is handed to [`Self::before_upsert`] whatever
+    /// its `else set` writes. Natively, as there.
+    fn before_path(&self, _schema: &Schema, _old: &Document) -> Result<()> {
+        Ok(())
+    }
     fn after_write(&self, _collection: &str, _op: WriteOp, _doc: &Document) -> Result<()> {
         Ok(())
     }
