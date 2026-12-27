@@ -223,7 +223,7 @@ whose name begins <code>Fennec-</code> or <code>If-</code>, but a poll's
 <thead><tr><th>Refused</th><th>What to do instead</th></tr></thead>
 <tbody>
 <tr><td>the REST API: <code>/</code>, <code>/collections</code>, <code>/&lt;name&gt;</code> and what is under it (<code>/&lt;id&gt;</code>, <code>/all</code>, <code>/near</code>)</td><td>the same in FennecQL at <code>/query</code> or <code>/batch</code>, as the official clients send it</td></tr>
-<tr><td><code>If-Match</code> (400 at <code>/query</code> and <code>/batch</code>)</td><td>the condition in the statement, <code>set notes {n: 2} where id = 1 and n = 1 require 1</code>: a 412 where it does not hold</td></tr>
+<tr><td><code>If-Match</code> (400)</td><td>the condition in the statement, <code>set notes {n: 2} where id = 1 and n = 1 require 1</code>: a 412 where it does not hold</td></tr>
 <tr><td><code>/_call/&lt;name&gt;</code></td><td><code>call &lt;name&gt; $1</code> at <code>/query</code>, as <code>db.call</code> sends it</td></tr>
 <tr><td>change streams, <code>/&lt;name&gt;/changes</code>: <code>subscribe</code>, and <code>live</code> without <code>poll</code></td><td><code>live(query, cb, { poll: 30000 })</code>. Each asking is a request that runs the query again, 2 880 a day of a page left open</td></tr>
 <tr><td>a <a href="/docs/sync">replica that syncs</a>, in a page, an app or a server; <code>/_changes</code> and its consumers, <code>/_replication</code>, <code>/_digest</code></td><td>a <code>fennec-server</code>, started on <a href="#copies">a copy</a> of the database</td></tr>
