@@ -858,6 +858,10 @@ impl<'a, 't> Asked<'a, 't> {
     /// a list one the other side may be ([`Asked::list`]). `handed` over, that
     /// hangs on the value.
     fn held(&self, of: Kinds, v: &'a Value, equal: bool, handed: bool) -> bool {
+        // What a json field holds may be any value, however deep it nests.
+        if of & WRITTEN == WRITTEN {
+            return true;
+        }
         let held = match v {
             Value::Text(_) if of & (TEXT | BYTES) == 0 && of & TIME != 0 => {
                 self.met(if handed { HANDED } else { 0 });

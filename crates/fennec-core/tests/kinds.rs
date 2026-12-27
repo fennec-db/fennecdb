@@ -1124,6 +1124,129 @@ fn a_value_of_another_kind_is_let_by_beside_another_in_an_or() {
     assert_eq!(e, Error::Query(int.replace("`=`", "`<`")));
 }
 
+/// What a json field holds may be any value, however deep it nests: no
+/// comparison with one is refused for what stands beside it, by any operator, a
+/// row's own value handed back least of all. Its items' items were asked as
+/// numbers, and `j = [['x', 1], [true]]` was refused beside the row holding it.
+#[test]
+fn json_is_compared_with_any_value_however_deep() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(&mut db, "create collection c (j json, n int)");
+    let text = |t: &str| Value::Text(t.into());
+    let list = |v: &[Value]| Value::List(v.to_vec());
+    let object = |v: Value| Value::Object(vec![("a".into(), v)]);
+    let point = list(&[Value::Int(0), Value::Float(0.5)]);
+    let values = [
+        text("x"),
+        Value::Int(1),
+        Value::Bool(true),
+        list(&[text("x")]),
+        list(&[Value::Bool(true), Value::Null]),
+        list(&[point.clone(), point.clone()]),
+        list(&[list(&[point.clone(), point.clone()])]),
+        list(&[
+            list(&[text("x"), Value::Int(1)]),
+            list(&[Value::Bool(true)]),
+        ]),
+        list(&[
+            list(&[list(&[list(&[text("x")]), Value::Int(1)])]),
+            object(text("x")),
+        ]),
+        list(&[object(list(&[list(&[text("x")])])), list(&[])]),
+        object(list(&[list(&[text("x")]), Value::Int(5)])),
+        Value::Timestamp(MS),
+        Value::Bytes(vec![1]),
+        Value::Sparse(8, vec![(1, 9.0)]),
+        list(&[
+            Value::Vector(vec![1.0]),
+            Value::Timestamp(MS),
+            Value::Bytes(vec![1]),
+        ]),
+    ];
+    let mut rows = 0;
+    for v in &values[..11] {
+        with(&mut db, "put c {j: $1}", std::slice::from_ref(v)).unwrap();
+        rows += 1;
+        let handed = [v.clone(), list(std::slice::from_ref(v))];
+        let own = |of: &str| ids(&db, &format!("get c where {of}"), &handed);
+        // A row's own value finds it.
+        for of in ["j = $1", "j in [$1]", "j in $2", "$2 has j"] {
+            assert_eq!(own(of), [rows], "{of} {v:?}");
+        }
+    }
+    for side in [
+        "j",
+        "j.a",
+        "coalesce(j, 1)",
+        "case when n is null then j else 5 end",
+    ] {
+        for v in &values {
+            let handed = [v.clone(), list(std::slice::from_ref(v))];
+            for cond in [
+                "{} = $1",
+                "$1 = {}",
+                "{} != $1",
+                "{} < $1",
+                "$1 <= {}",
+                "{} > $1",
+                "{} >= $1",
+                "{} in [$1]",
+                "not {} in [$1, 5]",
+                "{} in $2",
+                "not {} in $2",
+                "{} has $1",
+                "not {} has $1",
+                "$2 has {}",
+                "not $2 has {}",
+            ] {
+                let sql = format!("get c where {}", cond.replace("{}", side));
+                assert_eq!(held(&db, &sql, &handed), Ok(()), "{sql} {v:?}");
+            }
+        }
+    }
+    // What is beside it is refused for itself: `5` looks into nothing.
+    let no = "5 is int, not a list: `has` finds nothing";
+    assert_eq!(
+        held(&db, "get c where 5 has j", &[]),
+        Err(Error::Query(no.into()))
+    );
+    // Beside what a definition declares too, a list of any items among it.
+    for side in ["j", "j.a", "coalesce(j, 1)"] {
+        for ty in [
+            "int",
+            "text",
+            "bool",
+            "timestamp",
+            "bytes",
+            "geo",
+            "json",
+            "vector<2>",
+            "sparse<3>",
+            "[int]",
+            "[float]",
+            "[text]",
+            "[bool]",
+            "[timestamp]",
+            "[bytes]",
+        ] {
+            for cond in [
+                "{} = $v",
+                "{} != $v",
+                "$v < {}",
+                "{} >= $v",
+                "{} has $v",
+                "not {} in [$v]",
+            ] {
+                let cond = cond.replace("{}", side);
+                let def = format!("create statement s($v {ty}) as get c select id where {cond}");
+                run(&mut db, &def);
+                run(&mut db, "drop statement s");
+            }
+        }
+    }
+}
+
 /// `has` looks into a list for a value of its items' kind, `~`, `like` and
 /// `ilike` into a text for another: over a field that holds none, or for a
 /// value none is, `has` and `~` are true of no row, and refused as `=` is.
