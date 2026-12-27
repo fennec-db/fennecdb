@@ -122,11 +122,9 @@ impl From {
 
     /// The tables an expression reads, a bit each.
     fn levels(&self, e: &Expr) -> u32 {
-        let mut names = Vec::new();
-        e.referenced_fields(&mut names);
-        names
-            .iter()
-            .fold(0, |m, n| m | 1 << self.owner(n).0.unwrap_or(0))
+        let mut read = 0;
+        e.each_field(&mut |f| read |= 1 << self.owner(f).0.unwrap_or(0));
+        read
     }
 
     /// `e` with each name its table qualifies written bare, and where
@@ -453,33 +451,34 @@ pub(crate) fn relate(
     let items = items(&mut sel, from);
     // What the answer reads beyond each table's filters: the list, the
     // keys, `having` and the order. A name the list gives an item stands
-    // for it there.
-    let mut read = Vec::new();
+    // for it there. As often as they are written: they are told apart
+    // below, once ([`Once`]).
+    let mut read: Vec<&str> = Vec::new();
     let mut reads = 0u32;
     for i in &items {
         match i.star {
             Some(t) => reads |= 1 << t,
-            None => i.expr.referenced_fields(&mut read),
+            None => i.expr.each_field(&mut |f| read.push(f)),
         }
     }
     // A key, `having` or the order naming an item reads what it does.
-    let mut keys_read = Vec::new();
+    let mut called = Listed::new(from, &items);
+    let mut key = |f| {
+        if called.first(f).is_none() {
+            read.push(f);
+        }
+    };
     for g in &sel.group {
-        g.referenced_fields(&mut keys_read);
+        g.each_field(&mut key);
     }
     if let Some(h) = &sel.having {
-        h.referenced_fields(&mut keys_read);
+        h.each_field(&mut key);
     }
     for s in &sel.order {
         match &s.expr {
-            Some(e) => e.referenced_fields(&mut keys_read),
+            Some(e) => e.each_field(&mut key),
             None if s.field.contains('(') => {}
-            None => keys_read.push(s.field.clone()),
-        }
-    }
-    for f in keys_read {
-        if named(from, &items, &f).is_none() {
-            read.push(f);
+            None => key(&s.field),
         }
     }
     // Whether the first table is read for more than its key, where one
@@ -494,25 +493,22 @@ pub(crate) fn relate(
     }
     // The rest of the names the statement writes, each its table's: the
     // engine holds them to the tables' fields ([`Flat::names`]).
-    let mut written = read;
-    for f in &filters {
-        for t in f {
-            t.referenced_fields(&mut written);
-        }
+    for t in filters.iter().flatten() {
+        t.each_field(&mut |f| read.push(f));
     }
-    for f in written {
-        let (t, name) = from.owner(&f);
+    for f in read {
+        let (t, name) = from.owner(f);
         names.push((t.unwrap_or(0), name.to_string(), t.is_none()));
     }
     // Each once: the engine asks each of every run of the statement.
-    let mut each = Vec::with_capacity(names.len());
+    let mut each = Once::with_capacity(names.len());
     for n in &mut names {
         let n = std::mem::take(n);
-        if n.1 != "id" && !n.1.contains('(') && !each.contains(&n) {
-            each.push(n);
+        if n.1 != "id" && !n.1.contains('(') && !each.has(&n) {
+            each.list.push(n);
         }
     }
-    let names = each;
+    let names = each.list;
     let mut tables = Vec::with_capacity(n);
     for t in &from.tables {
         let name = t.alias.as_ref().unwrap_or(&t.collection);
@@ -593,9 +589,106 @@ fn named<'a>(from: &From, items: &'a [Item], f: &str) -> Option<&'a Item> {
     if f.contains('.') {
         return None;
     }
-    items
-        .iter()
-        .find(|i| i.star.is_none() && (i.name == f || from.label(&i.name) == f))
+    items.iter().find(|i| {
+        crate::walked(1);
+        i.star.is_none() && (i.name == f || from.label(&i.name) == f)
+    })
+}
+
+/// A join's items for its keys to ask for one after another ([`named`]),
+/// looked through for the first few and looked up for the rest, as
+/// [`Called`] is: each walk writes every item's label out.
+struct Listed<'a> {
+    from: &'a From,
+    items: &'a [Item],
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    asked: usize,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    many: fennec_core::maps::Map<String, usize>,
+}
+
+impl<'a> Listed<'a> {
+    fn new(from: &'a From, items: &'a [Item]) -> Listed<'a> {
+        Listed {
+            from,
+            items,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            asked: 0,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            many: Default::default(),
+        }
+    }
+
+    fn first(&mut self, f: &str) -> Option<&'a Item> {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        {
+            self.asked = self.asked.saturating_add(1);
+            if self.asked > FEW {
+                if self.many.is_empty() {
+                    crate::walked(self.items.len());
+                    let plain = |(_, i): &(usize, &Item)| i.star.is_none();
+                    for (at, i) in self.items.iter().enumerate().filter(plain) {
+                        self.many.entry(i.name.clone()).or_insert(at);
+                        self.many.entry(self.from.label(&i.name)).or_insert(at);
+                    }
+                }
+                crate::walked(1);
+                if f.contains('.') {
+                    return None;
+                }
+                return self.items.get(*self.many.get(f)?);
+            }
+        }
+        named(self.from, self.items, f)
+    }
+}
+
+/// How many names are looked through before the rest are looked up
+/// ([`LOOKED_UP`]).
+const FEW: usize = 32;
+
+/// What a text lists, in its order, each to be put once: asked of the few
+/// there are one by one, and looked up past them ([`LOOKED_UP`]). The 56 000
+/// fields of a join's list, 512 KB of text, were each compared with every one
+/// before it, 19 s of a server's thread, and 30 000 of them each named again
+/// in its `order by`, 200 s.
+struct Once<T> {
+    list: Vec<T>,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    many: fennec_core::maps::Map<T, ()>,
+    /// How many of `list` are in `many`.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    seen: usize,
+}
+
+impl<T: Clone + Eq + std::hash::Hash> Once<T> {
+    fn with_capacity(n: usize) -> Once<T> {
+        Once {
+            list: Vec::with_capacity(n),
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            many: Default::default(),
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            seen: 0,
+        }
+    }
+
+    /// Whether `one` is in the list.
+    fn has(&mut self, one: &T) -> bool {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        if self.list.len() > FEW {
+            for x in self.list.iter().skip(self.seen) {
+                crate::walked(1);
+                self.many.insert(x.clone(), ());
+            }
+            self.seen = self.list.len();
+            crate::walked(1);
+            return self.many.contains_key(one);
+        }
+        self.list.iter().any(|x| {
+            crate::walked(1);
+            x == one
+        })
+    }
 }
 
 /// A list's items by the names they answer under, the first of each, for the
@@ -627,7 +720,7 @@ impl<'a> Called<'a> {
         #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
         {
             self.asked = self.asked.saturating_add(1);
-            if self.asked > 32 {
+            if self.asked > FEW {
                 if self.many.is_empty() {
                     crate::walked(self.list.len());
                     for (i, c) in self.list.iter().enumerate() {
@@ -757,11 +850,12 @@ fn outside<'a>(e: &'a Expr, ask: &mut dyn FnMut(&'a str)) {
 /// its field, or what it works out.
 #[inline(never)]
 fn order_by_items(sel: &mut Select, from: &From, items: &[Item]) {
+    let mut called = Listed::new(from, items);
     for s in &mut sel.order {
         if s.expr.is_some() {
             continue;
         }
-        if let Some(i) = named(from, items, &s.field) {
+        if let Some(i) = called.first(&s.field) {
             match &i.expr {
                 Expr::Field(f) => s.field = f.clone(),
                 e if i.star.is_none() => {
@@ -800,8 +894,9 @@ fn items(sel: &mut Select, from: &From) -> Vec<Item> {
             }
         }
         Some(names) => {
+            let mut worked = Called::new(&computed);
             for name in names {
-                if let Some(c) = computed.iter().find(|c| c.name == name) {
+                if let Some((_, c)) = worked.first(&name) {
                     out.push(Item {
                         expr: c.expr.duplicate(),
                         name,
@@ -966,8 +1061,9 @@ fn bare(sel: &mut Select, from: &From, key: Option<(&str, &str)>) {
             }
             from.strip(&mut c.expr, None);
         }
+        let mut worked = Called::new(&sel.computed);
         for p in sel.project.as_mut().map_or(&mut [][..], |p| &mut p[..]) {
-            if !sel.computed.iter().any(|c| c.name == *p) {
+            if worked.first(p).is_none() {
                 *p = from.owner(p).1.to_string();
             }
         }
@@ -1042,9 +1138,9 @@ fn flat(
             );
         }
     }
-    let mut projects: Vec<Option<Vec<String>>> = Vec::with_capacity(n);
+    let mut projects: Vec<Option<Once<String>>> = Vec::with_capacity(n);
     for _ in 0..n {
-        projects.push(Some(Vec::new()));
+        projects.push(Some(Once::with_capacity(0)));
     }
     // The first table's fields the list answers as they are, where it works
     // one out beside them ([`worked_out`]).
@@ -1079,15 +1175,15 @@ fn flat(
         let column = match i.expr {
             Expr::Field(f) => {
                 let (t, bare) = from.owner(&f);
-                let t = t.unwrap_or(0);
+                let (t, column) = (t.unwrap_or(0), bare.to_string());
                 if let Some(p) = &mut projects[t] {
-                    if !p.iter().any(|c| c == bare) {
-                        p.push(bare.to_string());
+                    if !p.has(&column) {
+                        p.list.push(column.clone());
                     }
                 }
                 FlatColumn {
                     level: t,
-                    column: bare.to_string(),
+                    column,
                     name: i.name,
                 }
             }
@@ -1104,7 +1200,7 @@ fn flat(
                 }
                 let column = worked_out(&i.name, &fields);
                 if let Some(p) = &mut projects[0] {
-                    p.push(column.clone());
+                    p.list.push(column.clone());
                 }
                 sel.computed.push(Column {
                     expr: e,
@@ -1137,7 +1233,7 @@ fn flat(
                 collection: from.tables[j].collection.clone(),
                 on,
                 parent,
-                project: projects[j].take(),
+                project: projects[j].take().map(|p| p.list),
                 filter,
                 required: !from.joins[j - 1].left,
                 next,
@@ -1146,7 +1242,7 @@ fn flat(
         }
     }
     sel.lookup = next.map(|l| *l);
-    sel.project = projects[0].take();
+    sel.project = projects[0].take().map(|p| p.list);
     sel.filter = joined(std::mem::take(&mut filters[0]), room)?;
     bare(&mut sel, from, None);
     let mut page = Flat {
@@ -1188,9 +1284,9 @@ pub(crate) fn correlate(
     let mut own = Vec::new();
     let mut key: Option<(String, String)> = None;
     for t in terms(filter) {
-        let mut names = Vec::new();
-        t.referenced_fields(&mut names);
-        if !names.iter().any(|f| outside(f)) {
+        let mut around = false;
+        t.each_field(&mut |f| around |= outside(f));
+        if !around {
             own.push(t);
             continue;
         }

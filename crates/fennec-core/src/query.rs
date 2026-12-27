@@ -266,37 +266,36 @@ impl Expr {
         }
     }
 
-    /// Collects the field names used in the expression (for the planner).
+    /// Collects the field names used in the expression (for the planner),
+    /// each once, in the order they are read. Past [`FEW_NAMES`] natively
+    /// they are looked up, not compared with each: a text's `coalesce(a1,
+    /// a2, ..)` names as many as it has room for.
     pub fn referenced_fields(&self, out: &mut Vec<String>) {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        let mut many: Option<crate::maps::Map<String, ()>> = None;
+        self.each_field(&mut |f| {
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            if out.len() >= FEW_NAMES {
+                let many =
+                    many.get_or_insert_with(|| out.iter().map(|o| (o.clone(), ())).collect());
+                if !many.contains_key(f) {
+                    many.insert(f.to_string(), ());
+                    out.push(f.to_string());
+                }
+                return;
+            }
+            if !out.iter().any(|o| o == f) {
+                out.push(f.to_string());
+            }
+        });
+    }
+
+    /// Hands `f` each field the expression names, as often as it names it: an
+    /// inner `get`'s are its own collection's.
+    pub fn each_field<'a>(&'a self, f: &mut dyn FnMut(&'a str)) {
         match self {
-            Expr::Field(f) => {
-                if !out.contains(f) {
-                    out.push(f.clone());
-                }
-            }
-            Expr::Lit(_) | Expr::Param(_) => {}
-            Expr::And(a, b) | Expr::Or(a, b) => {
-                a.referenced_fields(out);
-                b.referenced_fields(out);
-            }
-            Expr::Not(a) | Expr::IsNull(a) | Expr::By(a, _) => a.referenced_fields(out),
-            Expr::Cmp(_, a, b) | Expr::Like(a, b) | Expr::Has(a, b) | Expr::Arith(_, a, b) => {
-                a.referenced_fields(out);
-                b.referenced_fields(out);
-            }
-            Expr::In(a, items) => {
-                a.referenced_fields(out);
-                for i in items {
-                    i.referenced_fields(out);
-                }
-            }
-            // The inner `get`'s fields are its own collection's.
-            Expr::InSelect(a, _) | Expr::InParam(a, _) => a.referenced_fields(out),
-            Expr::Call(_, args) => {
-                for a in args {
-                    a.referenced_fields(out);
-                }
-            }
+            Expr::Field(name) => f(name),
+            e => e.each_child(&mut |c| c.each_field(f)),
         }
     }
 

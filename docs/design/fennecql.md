@@ -528,9 +528,16 @@ its own up) and the pairs of names beside an `exists` or a join's keys (each
 query its own, in order). A text twice as long took four times the
 instructions, and one of 512 KB, from whoever may ask a server anything, held a
 thread of it for 15 s, a list's left side for 43, where it reads in 50 ms.
-`what_a_text_s_items_ask_is_walked_once` holds the steps of eleven such texts
+`what_a_text_s_items_ask_is_walked_once` holds the steps of fourteen such texts
 to twice where the text is twice as long. The same walk finds each definition's
 own text in a text of many, which 1.0.0-rc.1 found from the text's start.
+
+A join asked the same of its list, in 1.0.0-rc.1 too, and longer: each of
+56 000 fields compared with those before it, 500 KB of text, was 19 s of a
+thread, and 30 000 of them each named again in an `order by`, every item's label
+written out at each, 200 s on a loaded machine. Both read in 0.1 s (`join::Once`,
+`join::Listed`, and `Expr::each_field`, which hands a join its names as they
+come where `Expr::referenced_fields` told them apart for it again and again).
 
 ## SQL joins, subqueries and schema
 

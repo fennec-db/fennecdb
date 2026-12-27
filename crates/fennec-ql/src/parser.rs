@@ -8977,7 +8977,7 @@ mod tests {
             }
         }
         type Text = fn(usize) -> String;
-        let texts: [(&str, Text); 11] = [
+        let texts: [(&str, Text); 14] = [
             ("a number and a name", |n| {
                 format!("select {} from t", list(n, |i| format!("1 a{i}"), ","))
             }),
@@ -9031,6 +9031,23 @@ mod tests {
                 let fields = list(n, |i| format!("a.x{i}"), ",");
                 let worked = list(n, |i| format!("a.n + 1 as c{i}"), ",");
                 format!("select {fields}, {worked}, b.v from a join b on b.k = a.k")
+            }),
+            ("a join's fields, and the items its order names", |n| {
+                let fields = list(n, |i| format!("a.x{i}, b.y{i}"), ",");
+                let named = list(n, |i| format!("x{i}"), ",");
+                format!("select {fields} from a join b on b.k = a.k order by {named}")
+            }),
+            ("the items a join's keys name", |n| {
+                let fields = list(n, |i| format!("a.x{i}"), ",");
+                format!(
+                    "select {fields}, count(*) as c from a join b on b.id = a.k group by {}",
+                    list(n, |i| format!("x{i}"), ",")
+                )
+            }),
+            ("an alias's columns worked out beside its fields", |n| {
+                let fields = list(n, |i| format!("z.x{i}"), ",");
+                let worked = list(n, |i| format!("z.n + 1 as c{i}"), ",");
+                format!("select {fields}, {worked} from a z")
             }),
             ("a definition's text", |n| {
                 #[cfg(feature = "statements")]
