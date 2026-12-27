@@ -480,7 +480,8 @@ test('a database is held to its limits, each refused as a server refuses it', { 
     assert.deepEqual([last.json.quota, last.headers['fennec-quota'], last.headers['retry-after']], ['bytes', 'bytes', undefined]);
     const wide = await query('get notes');
     assert.equal(wide.status, 413);
-    assert.match(wide.json.error, /2000 bytes/);
+    // The limit of its class: an object has no flag, which a server names here.
+    assert.match(wide.json.error, /^the answer passed 2000 bytes, this object's ceiling \(limits\.answer\): refused rather than cut\. Ask for it in pages/);
     // A read and a delete go on past the data's limit, and a write once there is room.
     assert.equal((await rows('get notes count'))[0].count, 9);
     assert.equal((await query('del notes where n < 5')).text, '{"affected":5}');

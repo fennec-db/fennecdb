@@ -111,6 +111,14 @@ function same(got, want, said) {
   assert.equal(got.replace(SCORE, '"_score":'), want.replace(SCORE, '"_score":'), said);
 }
 
+/**
+ * What the ceiling of an answer is called, by a server and by an object: a
+ * flag, of which an object has none, and its class's limit. Let differ by
+ * these words and in a 413 alone: where the server says its own there, the
+ * module has to say the object's.
+ */
+const CEILING = ["this server's ceiling (--http-max-answer-bytes)", "this object's ceiling (limits.answer)"];
+
 /** A database in each, over the image `file` where one is given, and `ask`, which sends both the same and holds the module's answer to the server's. */
 async function pair(opts = {}) {
   const server = await serve(opts);
@@ -121,7 +129,7 @@ async function pair(opts = {}) {
     const want = await asked(server, kind, body, { key, token });
     const before = db.changeSeq;
     const { wrote, ...got } = db.request(kind, body, claims ? { key, claims } : { key });
-    same(text(got.body), text(want.body), said);
+    same(text(got.body), want.status === 413 ? text(want.body).replace(...CEILING) : text(want.body), said);
     assert.deepEqual([got.status, got.seq, got.replayed], [want.status, want.seq, want.replayed], said);
     if (db.changeSeq !== before) assert.ok(wrote, said);
     return { ...got, wrote, text: text(got.body), json: () => JSON.parse(text(got.body)) };
@@ -1739,6 +1747,7 @@ describe('what a database is held to', { skip }, () => {
       await p.batch([['insert t $1 returning s', long], small]);
       const past = await p.batch(['insert t {g: 2000}', some, some, 'insert t {g: 2000}', small]);
       assert.deepEqual([past.status, past.wrote, past.json().completed], [413, true, 5]);
+      assert.ok(past.json().error.startsWith(`query error: the answer passed ${most} bytes, ${CEILING[1]}: refused`), past.text);
       assert.equal((await p.q('get t where g = 2000 count')).text, '[{"count":2}]');
       // Under a key, the refusal is what is kept: its writes are made once.
       const lines = ['insert t {g: 3000}', some, some];

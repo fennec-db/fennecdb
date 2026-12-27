@@ -1522,8 +1522,12 @@ its own; the bytes a database is held to, which are its live records' and not
 a file's; the words, never the status, of a parameter numbered past 2^32,
 which a 32-bit module cannot count to; a group by an ordered field over a
 range of it, which a server counts off the index and the module from its rows,
-as `explain` says and `rows` is charged; and the key of a caller with claims whose
-text does not parse, for which a server looks and the module cannot (*A key*, below).
+as `explain` says and `rows` is charged; the key of a caller with claims whose
+text does not parse, for which a server looks and the module cannot (*A key*, below);
+and what a 413 calls the ceiling an answer passed (`json::CEILING`), the class's
+`limits.answer` where a server names its flag, of which an object has none:
+`parity.test.js` has the two names, and asks for the object's wherever a server
+says its own.
 
 *What the page leaves out for its size is asked of this module again.* The
 engine builds some paths natively alone: a page's rows are few and its own
