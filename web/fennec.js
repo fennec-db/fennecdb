@@ -4608,10 +4608,24 @@ export class FennecSync {
     const puts = msg.puts ?? [];
     const unlisted = this.#unlisted(s, puts);
     if (msg.schema || unlisted !== null) return this.#refresh(s, unlisted);
-    this.#reconcile(s, puts);
-    this.#deleteLocal(s.collection, msg.dels ?? []);
-    await this.#putRows(s, msg.data ? exactly(msg.data) : puts, !!msg.data);
-    this.#heard(s.collection, [...puts.map((r) => r.id), ...(msg.dels ?? [])]);
+    const dels = msg.dels ?? [];
+    const rows = msg.data ? exactly(msg.data) : puts;
+    // In one task, so that no answer and no write comes between the rows and
+    // their marks: an answer that counted fewer rows put an older one back over
+    // the server's, and one the change deleted. The marks first, and again
+    // where a row waited for its collation data, a write made meanwhile among
+    // them.
+    for (;;) {
+      try {
+        this.#heard(s.collection, [...puts.map((r) => r.id), ...dels]);
+        this.#reconcile(s, puts);
+        this.#deleteLocal(s.collection, dels);
+        this.#writeRows(s, rows, !!msg.data);
+        break;
+      } catch (e) {
+        if (!e.collation || !(await this.#local.collation(...e.collation))) throw e;
+      }
+    }
     const seq = msg.seq ?? s.cursor;
     this.#dropPassed(s.collection, seq);
     s.cursor = Math.max(seq, s.cursor);
@@ -4627,8 +4641,8 @@ export class FennecSync {
    * `kept`), else an insert refused for an id the server holds deleted the
    * server's row the stream had brought. The native core's rule
    * (`Sync::heard`). Each write's ids are read once (`touched`), so a
-   * change reaching none of them rewrites nothing; it runs once the rows
-   * are in, as the native core marks them in the change's own block. A row
+   * change reaching none of them rewrites nothing; it runs in the task the
+   * rows go in, as the native core marks them in the change's own block. A row
    * a write the server took changed here waits for no word more (`#untold`).
    */
   #heard(c, ids, keep) {

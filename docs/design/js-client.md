@@ -2553,6 +2553,13 @@ leads does so for its own writes alone. Behind a leader of 1.0.0-rc.1, which
 relays none, nothing is put back at the answer, as before, and what the stream
 did not name goes back as it passes the write (`#dropPassed`).
 
+**A change is taken in in one task**, its marks and its rows (`#applyChange`):
+the rows' statements were awaited one by one and marked as the server's after,
+and an answer handled in between put back the rows the change was of, a row it
+deleted for good. A row that waits for its collation's data breaks the task all
+the same; the change is then taken in again from its start, a write made
+meanwhile over its rows marked too.
+
 ## Seeds in parts
 
 **A seed in parts lands in one task.** A seed past a mebibyte comes in

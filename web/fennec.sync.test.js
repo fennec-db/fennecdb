@@ -1260,6 +1260,64 @@ test("a replica's seed whose part lands past the stream's bound is not cut: the 
   }
 });
 
+// A change is taken in as one, the marks that its rows are the server's with
+// it. Its rows waiting for their collation's data, an answer come meanwhile
+// put back the rows the change was of, one it deleted for good, and a write
+// made meanwhile stood unmarked.
+test("an answer and a write that come while a change waits for its collation's data leave its rows as the server sent them", opts, async () => {
+  const s = await server();
+  await s.run('create collection people (key text @hash, name text collate und)');
+  const enc = new TextEncoder();
+  try {
+    for (const [status, body] of [[200, '{"affected":0}'], [403, '{"error":"no"}']]) {
+      let stream;
+      let give;
+      const sent = [];
+      const db = await sync({
+        url: s.url,
+        local: await Fennec.open(wasm, {
+          collation: (name) =>
+            new Promise((r) => {
+              give = () => r(readFile(new URL(`./collate/${name}.bin`, import.meta.url)));
+            }),
+        }),
+        leader: false,
+        shapes: [{ collection: 'people', key: 'key' }],
+        fetch: async (u, init) => {
+          if (init?.method === 'POST') return new Promise((r) => sent.push(r));
+          if (!String(u).includes('/changes')) return fetch(u, init);
+          init.signal.addEventListener('abort', () => stream.error(init.signal.reason), { once: true });
+          return new Response(new ReadableStream({ start: (c) => void (stream = c) }));
+        },
+      });
+      const tell = (event, data) => stream.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      const answer = async () => (await until(() => sent.shift(), 'the write sent'))(new Response(body, { status, headers: { 'fennec-seq': '2' } }));
+      const write = (q) => q.catch(() => {});
+      try {
+        await until(() => stream, 'the stream opened');
+        tell('seed', { seq: 1, rows: [{ id: 1, key: 'a', name: 'ann' }, { id: 2, key: 'b', name: 'bob' }] });
+        await db.ready();
+        const people = db.from('people');
+        const before = write(people.where('id', '>', 0).update({ name: 'mine' }));
+        tell('change', { seq: 2, puts: [{ id: 1, key: 'a', name: 'Анна' }], dels: [2] });
+        await until(() => give, "the change waits for its collation's data");
+        const meanwhile = write(people.where('key', 'a').update({ name: 'later' }));
+        await answer();
+        await before;
+        give();
+        await until(async () => (await people.where('key', 'a').first()).name === 'Анна', "the server's rows");
+        await answer();
+        await meanwhile;
+        assert.deepEqual(await people.rows(), [{ id: 1, key: 'a', name: 'Анна' }]);
+      } finally {
+        db.close();
+      }
+    }
+  } finally {
+    s.close();
+  }
+});
+
 test("a replica's write of 64 KiB or less is given up at the request's bound, one past it of UTF-8 given a bound more each 64 KiB", opts, async () => {
   const s = await server();
   const bound = 200;
