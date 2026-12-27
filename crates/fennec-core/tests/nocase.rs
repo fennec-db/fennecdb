@@ -1491,8 +1491,20 @@ fn what_is_worked_out_of_a_nocase_field_unchanged_folds() {
         let sql = format!("select count(*) from p where coalesce({test}, '') = 'PAID'");
         assert_eq!(rows(&db, &sql), [[n(want)]], "{sql}");
     }
-    // A program's own in `greatest`'s place answers over such a field too.
+    // A program's own in `greatest`'s place answers over such a field too, and
+    // in no other's: with `lower` replaced the two chose by the bytes.
     let own = |_: &[Value]| -> fennec_core::error::Result<Value> { Ok(Value::Text("own".into())) };
+    let chosen = "select greatest(alt, 'BOB@Z') as g, least(alt, 'BOB@Z') as l from i where id = 2";
+    let want = [[text("BOB@Z"), text("BOB@y.org")]];
+    assert_eq!(rows(&db, chosen), want);
+    db.registry_mut()
+        .register_fn("Lower", std::sync::Arc::new(own))
+        .unwrap();
+    assert_eq!(
+        rows(&db, "select lower(alt) as l from i where id = 2"),
+        [[text("own")]]
+    );
+    assert_eq!(rows(&db, chosen), want);
     db.registry_mut()
         .register_fn("Greatest", std::sync::Arc::new(own))
         .unwrap();

@@ -149,9 +149,12 @@ pub struct Registry {
     /// the vtable, and with `arity` asked a call as well, `lower()` over a
     /// scan took 158 -> 160 ns a row.
     functions: Vec<Entry>,
-    /// A function was registered in a builtin's place, as `Greatest` is in
-    /// `greatest`'s: the two the engine chooses with itself over a `nocase`
-    /// field ([`chosen`]) are then called there as they are elsewhere.
+    /// A program's own function was registered in `greatest`'s place or
+    /// `least`'s, `Greatest` as any case of it: the two, which the engine
+    /// chooses with itself over a `nocase` field ([`chosen`]), are then
+    /// called there as they are elsewhere. Of no other name: with `lower` or
+    /// `now` replaced, as a test's clock is, `greatest(status, 'PAID')` chose
+    /// by the bytes.
     replaced: bool,
     hooks: Vec<Arc<dyn Hook>>,
     /// The hooks a binding's writes meet: every one but those judging
@@ -186,7 +189,7 @@ impl Registry {
         match self.functions.iter_mut().find(|(n, ..)| *n == lowered) {
             Some(slot) => {
                 (slot.1, slot.2) = (f, arity);
-                self.replaced = true;
+                self.replaced |= matches!(lowered.as_str(), "greatest" | "least");
             }
             None => self.functions.push((lowered, f, arity)),
         }
@@ -215,7 +218,8 @@ impl Registry {
         self.entry(name).map(|(_, f, _)| f)
     }
 
-    /// Whether a program put a function of its own in a builtin's place.
+    /// Whether a program put a function of its own in `greatest`'s place or
+    /// `least`'s.
     pub(crate) fn replaced(&self) -> bool {
         self.replaced
     }
