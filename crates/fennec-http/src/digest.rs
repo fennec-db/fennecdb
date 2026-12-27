@@ -87,9 +87,12 @@ type Made = (Where, Arc<str>);
 /// taking 10 writes a second, compared once in 14 asks.
 pub(crate) fn kept_answer(out: &mut &crate::conn::Conn, db: &RwLock<Database>, kept: &Kept) {
     let made = kept.json(db, |seq, fork| {
+        // Asked of nginx as a stream asks it: it held the head back until
+        // the walk's end, and eleven comparisons of fourteen were passed
+        // over behind it, under writes.
         let mut head = String::from(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n\
-             Connection: close\r\nFennec-Seq: ",
+             Connection: close\r\nX-Accel-Buffering: no\r\nFennec-Seq: ",
         );
         push_number(&mut head, seq);
         head.push_str("\r\n");

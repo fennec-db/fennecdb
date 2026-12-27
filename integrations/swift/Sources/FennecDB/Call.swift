@@ -233,7 +233,8 @@ public struct LastRun: Sendable, Equatable {
     /// The slot it ran for: what `slot()` read.
     public let slot: Date
     /// `ran`, or `refused`: the statement's own refusal -- a `require` not
-    /// met, a broken statement -- which marks the slot as run.
+    /// met, a broken statement -- which marks the slot as run. A string
+    /// later releases may add to.
     public let outcome: String
     /// A refusal's status: 412 a `require` not met, 409 broken or a value
     /// taken.

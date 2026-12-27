@@ -22,11 +22,12 @@ from fennecdb import AsyncClient, Client, FennecError, Retry
 class Server:
     """A server on loopback answering from `plan`, one item a request it
     reads: `(status, body, headers)`, answered over the kept connection;
-    "drop", the connection closed with no answer; "hang", no answer until
-    the client lets the connection go; "trickle", a head and then a body a
-    byte every 20 ms; "stall", a head and five bytes of its body, then
-    nothing until the client lets the connection go. Each request read is
-    noted with the time it came and its head (`seen`)."""
+    bytes, sent over it as they are; "drop", the connection closed with no
+    answer; "hang", no answer until the client lets the connection go;
+    "trickle", a head and then a body a byte every 20 ms; "stall", a head
+    and five bytes of its body, then nothing until the client lets the
+    connection go. Each request read is noted with the time it came and its
+    head (`seen`)."""
 
     def __init__(self, *plan):
         self.plan = list(plan)
@@ -81,6 +82,9 @@ class Server:
                     except OSError:
                         pass
                     return
+                if isinstance(what, bytes):
+                    conn.sendall(what)
+                    continue
                 status, body, headers = what
                 raw = json.dumps(body).encode()
                 head = f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(raw)}\r\n"

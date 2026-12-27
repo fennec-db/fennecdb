@@ -8,10 +8,10 @@
 //! operation reaches its handler -- none is refused before it, 401 -- and
 //! one the document marks `deprecated` answers `Deprecation` whatever its
 //! status, no other ever. Each answer is one the document lists -- its
-//! status, a success's by name, and its JSON of the schema there -- and a
-//! body the document closes (`additionalProperties` false) is refused for a
-//! member it does not list. A row of the document with no route behind it
-//! fails here; a route with no row, fennec-http's
+//! status, a success's by name, its body's media type and its JSON of the
+//! schema there -- and a body the document closes (`additionalProperties`
+//! false) is refused for a member it does not list. A row of the document
+//! with no route behind it fails here; a route with no row, fennec-http's
 //! `every_route_the_server_matches_is_documented`.
 //! fennec-shard's `tests/openapi.rs` sends the router's.
 //!
@@ -70,15 +70,20 @@ fn listed<'a>(schema: &'a Value, key: &str) -> &'a [Value] {
 }
 
 /// What `v`, at `at`, holds that `schema` does not say, if anything: the
-/// keywords the document writes, a `oneOf` met by one at the least -- a
-/// count is a `Faceted` and an `Outcome` both.
+/// keywords the document writes, read as the strictest of its readers do --
+/// a `oneOf` met by one alternative and no more, which a client generated
+/// from the document refuses otherwise, and an object listing members that
+/// says nothing of others closed to them (`additionalProperties`), as
+/// OpenAPI Generator takes one.
 fn unsaid(doc: &Value, schema: &Value, v: &Value, at: &str) -> Option<String> {
     let schema = resolved(doc, schema);
     let one_of = listed(schema, "oneOf");
     if !one_of.is_empty() {
-        let all: Option<Vec<String>> = one_of.iter().map(|s| unsaid(doc, s, v, at)).collect();
-        if let Some(all) = all {
-            return Some(all.join("; or "));
+        let each: Vec<Option<String>> = one_of.iter().map(|s| unsaid(doc, s, v, at)).collect();
+        match each.iter().filter(|why| why.is_none()).count() {
+            1 => {}
+            0 => return Some(each.into_iter().flatten().collect::<Vec<_>>().join("; or ")),
+            n => return Some(format!("{at} is {n} of its oneOf's alternatives: {v:?}")),
         }
     }
     if let Some(why) = (listed(schema, "allOf").iter()).find_map(|s| unsaid(doc, s, v, at)) {
@@ -125,6 +130,9 @@ fn unsaid(doc: &Value, schema: &Value, v: &Value, at: &str) -> Option<String> {
                     None => match get(schema, "additionalProperties") {
                         Some(Value::Bool(false)) => Some(format!("{at} is not listed")),
                         Some(s @ Value::Object(_)) => unsaid(doc, s, v, &at),
+                        None if known.is_some() => {
+                            Some(format!("{at} is not listed, and others are not said taken"))
+                        }
                         _ => None,
                     },
                 }
@@ -150,6 +158,12 @@ fn closed(doc: &Value, schema: &Value) -> bool {
     }
 }
 
+/// The media types of `answer`'s body, none where it has no body.
+fn media_of(answer: &Value) -> Vec<String> {
+    let content = members(get(answer, "content"));
+    content.iter().map(|(media, _)| media.clone()).collect()
+}
+
 /// The schema of `answer`'s or `request`'s JSON, where it has any.
 fn json_of(v: &Value) -> Option<&Value> {
     get(get(get(v, "content")?, "application/json")?, "schema")
@@ -170,8 +184,9 @@ struct Operation {
     body: bool,
     /// Its body's members are the ones the document lists, and no other.
     closed: bool,
-    /// Each status it answers, and the schema of its JSON.
-    answers: Vec<(String, Option<Value>)>,
+    /// Each status it answers, its body's media types, and the schema of
+    /// its JSON.
+    answers: Vec<(String, Vec<String>, Option<Value>)>,
     /// The document marks it `deprecated`: its answer carries
     /// `Deprecation` (RFC 9745).
     deprecated: bool,
@@ -272,7 +287,10 @@ fn operations(doc: &Value) -> Vec<Operation> {
                 body: get(op, "requestBody").is_some(),
                 closed: (get(op, "requestBody").and_then(json_of)).is_some_and(|s| closed(doc, s)),
                 answers: (members(get(op, "responses")).iter())
-                    .map(|(status, r)| (status.clone(), json_of(resolved(doc, r)).cloned()))
+                    .map(|(status, r)| {
+                        let r = resolved(doc, r);
+                        (status.clone(), media_of(r), json_of(r).cloned())
+                    })
                     .collect(),
                 deprecated: get(op, "deprecated") == Some(&Value::Bool(true)),
             });
@@ -319,6 +337,19 @@ fn body(id: &str) -> &'static str {
     }
 }
 
+/// The bodies an operation is sent, a request each: [`body`]'s, and to MCP
+/// a message that asks for no answer besides, which gets none.
+fn bodies(op: &Operation) -> Vec<&'static str> {
+    match op.id.as_str() {
+        _ if !op.body => vec![""],
+        "mcp" => vec![
+            body("mcp"),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        ],
+        id => vec![body(id)],
+    }
+}
+
 /// The headers an operation is sent beside its token: a hook's event its
 /// sender's signature, so its handler -- never the refusal before it --
 /// answers it.
@@ -349,12 +380,22 @@ fn filled(path: &str) -> String {
 /// The status `method path` is answered with, on a connection of its own:
 /// its head alone, so a stream's is enough.
 fn status(port: u16, method: &str, path: &str, token: Option<&str>, body: &str) -> u16 {
-    answer(port, method, path, token, body, &[]).0
+    answer(port, method, path, token, body, &[]).status
 }
 
-/// The status `method path` is answered with, sent `headers` too, whether
-/// its head carries `Deprecation`, and its body where it is JSON of a
-/// length: the head read to its blank line, a stream's body never.
+/// What [`answer`] reads of an answer: the head to its blank line, a
+/// stream's body never.
+struct Answered {
+    status: u16,
+    /// Its head carries `Deprecation`.
+    marked: bool,
+    /// Its body's media type, `None` where it has no body.
+    media: Option<String>,
+    /// Its body, where it is JSON of a length.
+    said: Option<Value>,
+}
+
+/// What `method path` is answered with, sent `headers` too.
 fn answer(
     port: u16,
     method: &str,
@@ -362,7 +403,7 @@ fn answer(
     token: Option<&str>,
     body: &str,
     headers: &[(&str, String)],
-) -> (u16, bool, Option<Value>) {
+) -> Answered {
     let target = filled(path);
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
@@ -385,7 +426,7 @@ fn answer(
         .nth(1)
         .and_then(|c| c.parse().ok())
         .unwrap_or_else(|| panic!("{method} {target}: no status line: {line:?}"));
-    let (mut marked, mut json, mut len) = (false, false, 0);
+    let (mut marked, mut media, mut len) = (false, String::new(), None);
     loop {
         let mut h = String::new();
         if head.read_line(&mut h).unwrap_or(0) == 0 || h.trim_end().is_empty() {
@@ -393,19 +434,29 @@ fn answer(
         }
         let (name, value) = h.split_once(':').unwrap_or((&h, ""));
         marked |= name.eq_ignore_ascii_case("deprecation");
-        json |= name.eq_ignore_ascii_case("content-type") && value.contains("application/json");
+        if name.eq_ignore_ascii_case("content-type") {
+            media = value.split(';').next().unwrap().trim().to_string();
+        }
         if name.eq_ignore_ascii_case("content-length") {
-            len = value.trim().parse().unwrap();
+            len = Some(value.trim().parse().unwrap());
         }
     }
-    let read = json && len > 0 && method != "HEAD";
-    let body = read.then(|| {
+    // A length of 0 is no JSON, and NDJSON of no lines.
+    let bodyless = matches!(status, 204 | 304) || len == Some(0) && media == "application/json";
+    let media = (method != "HEAD" && !bodyless).then_some(media);
+    let read = len.filter(|_| media.as_deref() == Some("application/json"));
+    let said = read.map(|len: usize| {
         let mut body = vec![0; len];
         head.read_exact(&mut body).unwrap();
         let body = String::from_utf8(body).unwrap();
         fennec_core::json::parse_json(&body).unwrap_or_else(|e| panic!("{target}: {e}: {body}"))
     });
-    (status, marked, body)
+    Answered {
+        status,
+        marked,
+        media,
+        said,
+    }
 }
 
 /// Holds the server on `port` to `doc`, the fixtures made: what a token
@@ -436,8 +487,8 @@ fn every_operation_is_answered(port: u16, doc: &Value, least: usize) {
             "{}" => r#"{"nosuch":1}"#.to_string(),
             body => body.replacen('{', r#"{"nosuch":1,"#, 1),
         };
-        let (s, _, why) = answer(port, &op.method, &op.path, op.token, &sent, &[]);
-        let why = format!("{why:?}");
+        let a = answer(port, &op.method, &op.path, op.token, &sent, &[]);
+        let (s, why) = (a.status, format!("{:?}", a.said));
         if s != 400 || !why.contains("nosuch") {
             wrong.push(format!(
                 "{s} {} {} with a member the document does not list: {why}",
@@ -460,26 +511,38 @@ fn every_operation_is_answered(port: u16, doc: &Value, least: usize) {
     // order sent: a 404 after a refused make reads as the make's failure.
     let mut answered = Vec::new();
     let mut unrouted = false;
-    for op in &ops {
-        let body = if op.body { body(&op.id) } else { "" };
-        let (s, marked, said) = answer(port, &op.method, &op.path, op.token, body, &signed(&op.id));
+    let asked = (ops.iter()).flat_map(|op| bodies(op).into_iter().map(move |body| (op, body)));
+    for (op, body) in asked {
+        let a = answer(port, &op.method, &op.path, op.token, body, &signed(&op.id));
+        let (s, marked) = (a.status, a.marked);
         unrouted |= s == 404 || s == 405;
+        answered.push(format!("{s} {} {} ({})", op.method, op.path, op.id));
         // A refusal may be `default`'s; a success is its own.
         let mut answers = op.answers.iter();
-        let listed = answers.find(|(a, _)| *a == s.to_string() || (s >= 400 && a == "default"));
-        match (listed, &said) {
-            (None, _) => wrong.push(format!(
+        let listed = answers.find(|(l, ..)| *l == s.to_string() || (s >= 400 && l == "default"));
+        let Some((_, media, schema)) = listed else {
+            wrong.push(format!(
                 "{s} {} {}: a status the document does not list",
                 op.method, op.path
-            )),
-            (Some((_, Some(schema))), Some(said)) => {
-                if let Some(why) = unsaid(doc, schema, said, "the answer") {
-                    wrong.push(format!("{s} {} {}: {why}", op.method, op.path));
-                }
-            }
-            _ => {}
+            ));
+            continue;
+        };
+        // A client reads a body by its media type; a HEAD has none to read.
+        let as_listed = match &a.media {
+            Some(m) => media.iter().any(|l| l == m || l == "*/*"),
+            None => media.is_empty() || op.method == "HEAD",
+        };
+        if !as_listed {
+            wrong.push(format!(
+                "{s} {} {}: a body of {:?}, where the document lists {media:?}",
+                op.method, op.path, a.media
+            ));
         }
-        answered.push(format!("{s} {} {} ({})", op.method, op.path, op.id));
+        if let (Some(schema), Some(said)) = (schema, &a.said) {
+            if let Some(why) = unsaid(doc, schema, said, "the answer") {
+                wrong.push(format!("{s} {} {}: {why}", op.method, op.path));
+            }
+        }
         // A token and a hook's signature are what is asked before a
         // handler runs: each given, every answer is its handler's, which a
         // deprecated route's marks whatever its status.
@@ -549,6 +612,134 @@ fn every_operation_of_a_files_server_is_answered() {
         http.query(q).unwrap_or_else(|e| panic!("{q}: {e:?}"));
     }
     every_operation_is_answered(server.port, &doc, 35);
+}
+
+/// `v` as a later server would say it: a member more in it, or in each row
+/// of a list.
+fn grown(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut m = m.clone();
+            m.push(("later".into(), Value::Int(1)));
+            Value::Object(m)
+        }
+        Value::List(all) => Value::List(all.iter().map(grown).collect()),
+        v => v.clone(),
+    }
+}
+
+/// Every kind of answer -- a write's, a schema change's, a read's with its
+/// facets, a batch's, a REST route's -- is what the document says of it,
+/// one alternative of its schema and no other, and is so still once it
+/// holds a member more: what a client generated from this document reads
+/// today's answers and a later server's by. `Answer` was a list or one of
+/// two open objects, so a client holding a `oneOf` to one refused every
+/// write's, a batch's and a facet's, and one member more made any answer
+/// that said nothing of others too many for OpenAPI Generator's.
+#[test]
+fn every_kind_of_answer_is_one_the_document_says_with_room_for_more() {
+    let tag = "openapi-kinds";
+    let data = tmp(tag, "data.fennec");
+    let server = start(&["--file", data.to_str().unwrap()]);
+    let written = std::str::from_utf8(document(Kind::File)).unwrap();
+    let doc = fennec_core::json::parse_json(written).unwrap();
+    // Each: the method, the path sent, the path listed, the body, and a
+    // member its answer holds (none, a bare list).
+    let text = |q: &str| {
+        let mut out = String::from("{\"query\":");
+        fennec_core::json::escape_into(&mut out, q);
+        out.push('}');
+        out
+    };
+    let query = |q: &str, holds: &'static str| ("POST", "/query", "/query", text(q), holds);
+    let rest = |m, path, listed, body: &str, holds| (m, path, listed, body.to_string(), holds);
+    let (all, one) = ("/{collection}", "/{collection}/{id}");
+    let batch = [
+        "insert k {t: \"e\", n: 1}",
+        "get k count",
+        "get k match b \"red\" facet t",
+        "describe k",
+        "create index on k (n) @sorted",
+    ];
+    let asked = [
+        query(
+            "create collection k (t text @hash, n int, b text @text)",
+            "message",
+        ),
+        query(
+            "put k [{t: \"a\", n: 1, b: \"red hen\"}, {t: \"b\", n: 2}]",
+            "affected",
+        ),
+        query("insert k {t: \"c\"} returning id", ""),
+        query("set k {n: 5} where t = \"a\"", "affected"),
+        query("set k {n: 6} where t = \"a\" returning id, n", ""),
+        query("get k", ""),
+        query("get k count", ""),
+        query("get k match b \"red\" facet t", "facets"),
+        query("get k count facet t", "facets"),
+        query("explain get k where t = \"a\"", ""),
+        query("describe k", ""),
+        query(
+            "create statement seven($t text) public as set k {n: 7} where t = $t",
+            "message",
+        ),
+        (
+            "POST",
+            "/_call/seven",
+            "/_call/{statement}",
+            "{\"params\":{\"t\":\"a\"}}".into(),
+            "affected",
+        ),
+        (
+            "POST",
+            "/batch",
+            "/batch",
+            batch.map(text).join("\n"),
+            "results",
+        ),
+        rest("POST", "/k", all, "{\"t\":\"r\"}", "inserted"),
+        rest("POST", "/k?returning=id", all, "{\"t\":\"r\"}", ""),
+        rest("GET", "/k?limit=1", all, "", ""),
+        rest("GET", "/k?count", all, "", "count"),
+        rest("GET", "/k?count&facet=t", all, "", "count"),
+        rest("GET", "/k?facet=t", all, "", "facets"),
+        rest("PATCH", "/k?t=eq.r", all, "{\"n\":8}", "updated"),
+        rest("PUT", "/k/77", one, "{\"t\":\"q\"}", "written"),
+        rest("DELETE", "/k?t=eq.r", all, "", "deleted"),
+        query("del k where t = \"b\"", "affected"),
+        query("compact", "message"),
+        query("get nosuch", "error"),
+        query("del k where n = 9 require 1 else \"gone\"", "reason"),
+        rest("GET", "/k/9999", one, "", "error"),
+        rest("GET", "/", "/", "", "fennecdb"),
+        rest("GET", "/collections", "/collections", "", ""),
+        rest("GET", "/_schema", "/_schema", "", "format"),
+        rest("GET", "/_whoami", "/_whoami", "", "kind"),
+    ];
+    let mut wrong = Vec::new();
+    for (method, path, of, body, holds) in &asked {
+        let mut http = server.http();
+        let a = http.ask(method, path, body);
+        let said = fennec_core::json::parse_json(&a.body).unwrap_or_else(|e| {
+            panic!("{method} {path} {body}: {e}: {}", a.body);
+        });
+        let what = format!("{} {method} {path} {body}", a.status);
+        match holds.is_empty() {
+            true => assert!(matches!(said, Value::List(_)), "{what}: {}", a.body),
+            false => assert!(get(&said, holds).is_some(), "{what}: {}", a.body),
+        }
+        let op = get(get(&doc, "paths").unwrap(), of).and_then(|p| get(p, &method.to_lowercase()));
+        let answers = get(op.unwrap_or_else(|| panic!("{method} {of}")), "responses");
+        let listed = get(answers.unwrap(), &a.status.to_string());
+        let listed = listed.or(get(answers.unwrap(), "default")).unwrap();
+        let schema = json_of(resolved(&doc, listed)).unwrap();
+        for (v, when) in [(&said, "today"), (&grown(&said), "with a member more")] {
+            if let Some(why) = unsaid(&doc, schema, v, "the answer") {
+                wrong.push(format!("{what}: {when}: {why}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

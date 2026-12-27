@@ -628,7 +628,10 @@ condition. A list of conditions goes in as the language hands one over:
 <code>or_(*conds)</code> in Python, <code>Or(conds...)</code> in Go, Swift's
 <code>.or(conds)</code>. <code>first</code> is the first row, and over a list
 that aggregates without <code>group</code> the one row it answers, every row
-folded.</p>
+folded. An aggregate your release of the SDK does not know, a later server's
+written through <code>expr</code>, is read with <code>rows</code>: a builder
+takes it for a value of each row, and <code>first</code>'s
+<code>limit 1</code> would pick the rows it folds.</p>
 
 <p>A value goes as JSON carries it: a date as its ISO text, a vector as its
 numbers, and bytes — Go's <code>[]byte</code>, .NET's <code>byte[]</code> and
@@ -744,7 +747,11 @@ the <code>exp</code> carrying it too (Go's <code>Event.Err</code>, .NET's
 error kind. None where the body names no code, which is every other refusal
 today; a later server may name others, and a 401 naming none may be cured by
 a fresh token too, so it is no sign-out by itself
-(<a href="/docs/auth#expiry">Expiry</a>).</p>
+(<a href="/docs/auth#expiry">Expiry</a>). On the JVM such a 401 may be one that
+named its code: <code>HttpURLConnection</code> drops the body of a 401 to a
+request that must not run twice, a text run with no idempotency key, and
+Kotlin's <code>errorCode</code> is null there. Take a fresh token at any
+401.</p>
 </details>
 
 <h2 id="named-statements">Named statements</h2>

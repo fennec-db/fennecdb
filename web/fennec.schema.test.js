@@ -582,7 +582,7 @@ test('fennec types --schema writes tables an open finds no difference with', { s
     for (const sql of [
       'create collection t (a text required collate tr @text(prefix=6, chars), b int @hash, c float @sorted, d bool, ' +
         'e timestamp @ttl(90m), f bytes, g json, h vector<4, f16> @hnsw(l2, m=8, ef_construction=50, ef_search=33, quant=int8), ' +
-        'i sparse<100> @inverted, j [text] @hash, u text @unique, v vector<3> @hnsw(cosine), w [text] collate und, año int)',
+        'i sparse<100> @inverted, j [text] @hash, u text @unique, v vector<3> @hnsw(cosine), w [text] collate und, p geo @geo, año int)',
       'create index on t (g.lang) @hash',
       'create index on t (g.src.rank) @sorted',
       'create collection text (x int, y vector<8> @hnsw(cosine, quant=bit))',

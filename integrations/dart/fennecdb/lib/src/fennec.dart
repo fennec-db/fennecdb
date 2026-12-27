@@ -41,7 +41,8 @@ class FennecException implements Exception {
   /// The tenant's quota a server refused with ([FennecRemote] to a tenant
   /// node): "bytes" and "rows" answer 507, and room is made by deleting;
   /// "streams", "held", "requests", "writes" and "write_bytes" answer 429
-  /// with [retryAfter]. Null for any other refusal.
+  /// with [retryAfter]. A string later releases may add to; null for any
+  /// other refusal.
   final String? quota;
 
   /// How long to wait before sending again, where the server said: a
@@ -275,7 +276,7 @@ class NamedStatement {
 /// ran for (what `slot()` read); `ran`, or `refused` -- the statement's own
 /// refusal, a `require` not met or a broken statement, which marks the slot
 /// as run -- its status and the `reason` its `require` gave; and the slots
-/// passed over before it.
+/// passed over before it. [outcome] is a string later releases may add to.
 class LastRun {
   final DateTime slot;
   final String outcome;
@@ -406,7 +407,7 @@ class Fennec {
   /// 128-dim vector against 2.12 (`ffi_bench lists`). Forgotten past 256
   /// texts, as the JavaScript client's are.
   final _asked = <String, Set<int>>{};
-  late final Lives lives = Lives(this);
+  late final Lives _lives = Lives(this);
 
   /// The replica's sync, when the database is one ([Fennec.openSynced]).
   Replica? get replica => _replica;
@@ -520,7 +521,7 @@ class Fennec {
 
   /// Runs FennecQL -- one statement or several, which land together -- with
   /// [params] for `$1`, `$2` ...
-  Future<Answer> run(String text, [List<Object?> params = const []]) => runQuiet(text, params, quiet: false);
+  Future<Answer> run(String text, [List<Object?> params = const []]) => _run(text, params, quiet: false);
 
   /// The rows a statement answers.
   Future<List<Map<String, Object?>>> query(String text, [List<Object?> params = const []]) async =>
@@ -562,7 +563,7 @@ class Fennec {
   Future<List<NamedStatement>> statements() async => (await query('statements')).map(namedStatement).toList();
 
   /// [run], the live queries' own runs not asking for a look.
-  Future<Answer> runQuiet(String text, List<Object?> params, {required bool quiet}) async {
+  Future<Answer> _run(String text, List<Object?> params, {required bool quiet}) async {
     if (_closed) throw FennecException(FennecCode.misuse, 'the database was closed');
     final values = params.map(normalize).toList();
     if (!quiet) _inflight++;
@@ -591,14 +592,12 @@ class Fennec {
         _inflight--;
         // After an error too: a text that failed may follow statements
         // that wrote, and the change ring says what landed.
-        lives.touch();
+        _lives.touch();
         // A write to a synced collection left a request for the server due.
         _replica?._poll();
       }
     }
   }
-
-  bool get writing => _inflight > 0;
 
   /// Runs [text]: the vectors among the parameters -- a [Float32List], or a
   /// list of finite numbers, which the engine reads as a vector either way
@@ -674,11 +673,24 @@ class Fennec {
   Future<void> _close() async {
     _closed = true;
     await _replica?._stop();
-    lives.clear();
+    _lives.clear();
     try {
       _answer(await _worker.call('close', [_handle]));
     } finally {
       _worker.stop();
     }
   }
+}
+
+/// What the live queries ask of a [Fennec], which `lib/fennecdb.dart` leaves
+/// out: public members of the class, 1.x would keep them as they are for an
+/// app that called one.
+extension Inside on Fennec {
+  Lives get lives => _lives;
+
+  /// Whether a write is under way.
+  bool get writing => _inflight > 0;
+
+  /// [Fennec.run], a live query's own, which asks for no look.
+  Future<Answer> runQuiet(String text, List<Object?> params) => _run(text, params, quiet: true);
 }

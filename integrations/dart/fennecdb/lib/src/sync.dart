@@ -153,7 +153,9 @@ class SyncStatus {
 
   /// The last error: a connection's until it is back, a refused write's
   /// until the next -- the token's while one is wanted, whatever else
-  /// failed since (a stream that ended, as streams end offline).
+  /// failed since (a stream that ended, as streams end offline). With none
+  /// of these, why the server's schema was not read, or a collection not made
+  /// of it, until one is; or what one is kept without.
   final SyncFailure? error;
   final List<ShapeState> shapes;
 
@@ -214,7 +216,7 @@ class Refusal {
 
   /// The tenant's quota that refused it -- "bytes" or "rows", a 507 --
   /// null for any other refusal: room is made by deleting, and the writes
-  /// behind it went on.
+  /// behind it went on. A string later releases may add to.
   final String? quota;
 
   /// What the write's `require n else '<reason>'` said, where one refused
@@ -360,8 +362,10 @@ class Replica {
     _streams.clear();
     _requests.clear();
     _client.close(force: true);
-    await _statuses.close();
-    await _refusals.close();
+    // Not waited for: done once every listener has had its end, which an app
+    // closing from its own `await for`, or one that paused, never has.
+    _statuses.close();
+    _refusals.close();
   }
 
   void _signalJson(Map<String, Object?> fields) {
@@ -419,7 +423,7 @@ class Replica {
                 onError: (Object e) => _provided(null, '$e'));
           }
         case 'changed':
-          _db.lives.touch();
+          _db._lives.touch();
         case 'refused':
           if (!_refusals.isClosed) {
             _refusals.add(Refusal(a['status'] as int, a['message'] as String, a['query'] as String,

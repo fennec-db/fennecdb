@@ -1930,6 +1930,82 @@ fn a_preflight_is_answered_before_the_token_is_asked_for() {
     );
 }
 
+/// Whether a page may send, or read, `name` by a list of
+/// `Access-Control-Allow-Headers` or `-Expose-Headers`, as a browser reads
+/// one for a request without credentials: named there, or covered by its
+/// `*`, which covers no `Authorization`.
+fn in_list(list: &str, name: &str) -> bool {
+    (list.split(',').map(str::trim)).any(|l| {
+        l.eq_ignore_ascii_case(name) || (l == "*" && !name.eq_ignore_ascii_case("authorization"))
+    })
+}
+
+/// A page sends a header no route here knows -- one a later release's
+/// client sends -- or one no list named, `traceparent`, and reads one a
+/// later release answers. From anywhere else such a header is passed over;
+/// from a page the browser asks a preflight first, and up to 1.0.0-rc.1 its
+/// answer named every header a page might send, so the request was never
+/// sent. A server's list is the one it shipped with: a later client's page
+/// could not have reached a 1.0 server at all.
+#[test]
+fn a_page_sends_and_reads_a_header_nobody_here_knows() {
+    const APP: (&str, &str) = ("Origin", "https://app.example");
+    let h = start(Config {
+        token: Some("secret".into()),
+        cors: Some(APP.1.into()),
+        ..Config::default()
+    });
+    let sends = [
+        "authorization",
+        "content-type",
+        "fennec-later",
+        "traceparent",
+        "x-request-id",
+    ];
+    let asked = sends.join(", ");
+    let preflight = [
+        APP,
+        ("Access-Control-Request-Method", "POST"),
+        ("Access-Control-Request-Headers", &asked),
+    ];
+    let r = call_with(h.port, "OPTIONS", "/query", None, &preflight);
+    assert_eq!(r.status, 204, "{}", r.body);
+    let allowed = r.header("Access-Control-Allow-Headers").unwrap_or("");
+    for name in sends {
+        assert!(
+            in_list(allowed, name),
+            "{name} is refused a page: {allowed}"
+        );
+    }
+    // Under credentials a `*` is a header of that name and no wildcard: no
+    // answer allows any, so none is read under them, today's names or not.
+    assert!(r.header("Access-Control-Allow-Credentials").is_none());
+
+    let count = Some(r#"{"query":"get articles count"}"#);
+    let sent = [
+        APP,
+        ("Authorization", "Bearer secret"),
+        ("Fennec-Later", "1"),
+        ("X-Request-Id", "page-7"),
+    ];
+    let r = call_with(h.port, "POST", "/query", count, &sent);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.header("X-Request-Id"), Some("page-7"));
+    let exposed = r.header("Access-Control-Expose-Headers").unwrap_or("");
+    for name in ["fennec-seq", "x-request-id", "fennec-later"] {
+        assert!(in_list(exposed, name), "{name} is kept from it: {exposed}");
+    }
+    // Whose page may ask is the flag's, whatever the page sends.
+    let other = [
+        ("Origin", "https://evil.example"),
+        preflight[1],
+        preflight[2],
+    ];
+    let r = call_with(h.port, "OPTIONS", "/query", None, &other);
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.header("Access-Control-Allow-Origin"), Some(APP.1));
+}
+
 /// The refusal past the connection ceiling is an answer a page on another
 /// origin reads, as every other is: without the CORS headers it read as
 /// the network failing.

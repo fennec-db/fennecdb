@@ -207,6 +207,13 @@ fn a_tenant_is_placed_in_the_region_it_names_and_refused_where_none_is() {
     assert_eq!(status, 409, "{body}");
     assert!(body.contains("region `us`, not region `eu`"), "{body}");
 
+    // One made already is refused in the words the global router of another
+    // release reads in its region's answer (`region::EXISTS`): 1.x keeps
+    // them.
+    let (status, body) = call(port, "PUT", "/_shard/tenants/a1", r#"{"region":"eu"}"#);
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("tenant `a1` already exists"), "{body}");
+
     // A region no node is in is refused, and nothing is left behind.
     let (status, body) = call(port, "PUT", "/_shard/tenants/c1", r#"{"region":"asia"}"#);
     assert_eq!(status, 409, "{body}");
@@ -439,4 +446,32 @@ fn a_tenant_leaves_its_region_by_a_move_that_names_the_one_it_goes_to() {
     assert_eq!(status, 409, "{body}");
     let (status, body) = call(port, "POST", "/_shard/tenants/acme/move", "{}");
     assert_eq!(status, 400, "{body}");
+}
+
+/// A change of a region whose router was never reached is told that nothing
+/// was changed: it went nowhere, port 0 being no one's. One that router may
+/// have made is not (`region_leases.rs`,
+/// `a_create_whose_answer_is_lost_is_told_it_may_have_been_made`).
+#[test]
+fn a_create_its_region_was_never_sent_is_told_nothing_was_changed() {
+    let mut d = Directory::in_memory();
+    let routers = ["http://127.0.0.1:0".to_string()];
+    d.set_region("us", Some(&routers)).unwrap();
+    let router = Router::new(
+        d,
+        Config {
+            addr: "127.0.0.1:0".into(),
+            ..Config::default()
+        },
+    );
+    let listener = router.bind().unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let _ = router.serve_on(listener);
+    });
+    let (status, body) = call(port, "PUT", "/_shard/tenants/acme", r#"{"region":"us"}"#);
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("nothing was changed"), "{body}");
+    let (status, body) = call(port, "GET", "/_shard/tenants/acme", "");
+    assert_eq!(status, 404, "{body}");
 }

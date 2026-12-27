@@ -864,6 +864,11 @@ integrations/openapi/` against the last tag shows each operation added
 and each newly `deprecated`, with its `x-fennec-sunset`. A deprecated route
 is removed no sooner than its sunset, in a release whose notes say so.
 
+**And every floor it raised.** A minor may raise the oldest iOS, macOS,
+Android, glibc, Swift, Kotlin or Dart it builds for
+(`docs/design/compatibility.md`, *Not frozen*), and its notes name each: an app
+under the new floor stays on the release before.
+
 **Every reader upgrades before any primary.** Across two releases, every
 binary that reads a file or a stream -- a replica, a standby, an archiver,
 a router, a node, the `fennec` that verifies and restores -- runs the new
@@ -1280,10 +1285,11 @@ Before a 1.x tag, check:
    held to its release's reading and to the tag's -- and `GRAMMAR_EPOCH`
    (`crates/fennec-core/src/named.rs`) is still 4.
 3. `make api-check` is green and `make api-golden` leaves no diff:
-   `fennec.h`'s prototypes and macros, `web/fennec.d.ts` and
-   `web/client.d.ts`, the flags and exit codes of `fennec`, `fennec-server`
-   and `fennec-shard`, and the `/_metrics` names, types and labels of the
-   server and the router only gained entries against
+   `fennec.h`'s prototypes and macros, the JS types (`web/fennec.d.ts`,
+   `client.d.ts` and `schema.d.ts`, `integrations/react/index.d.ts`), the
+   flags and exit codes of `fennec`, `fennec-server` and `fennec-shard`, and
+   the `/_metrics` names, types and labels of the server and the router only
+   gained entries against
    `integrations/api-golden/` (the CLI's and the metrics' dumps are held to
    the binaries by `make test`). The SDKs' public names have no dump yet
    (they come in 1.0.x, needing outside tools): diff them by hand against
@@ -1293,7 +1299,9 @@ Before a 1.x tag, check:
    `BREAKS` entry for a release not made yet). `make version V=1.0.0` or
    later refuses until it has been run -- a `1.0.0-rc.N` comes before
    1.0.0 and is written without it; from then a break needs a major
-   version above 1.0 in its `BREAKS` entry.
+   version above 1.0 in its `BREAKS` entry, and a declaration that only grew
+   the minor it goes out in and a reason starting with `grows: `
+   (`docs/design/conventions.md#api-baselines`).
 4. HEAD opens every file written from v0.2.0 on but for the four
    exceptions *The first 1.x release's notes* name: the `compat::` tests
    pass over every release's set (`crates/fennec-core/tests/compat/`, step

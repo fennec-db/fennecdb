@@ -1,0 +1,44 @@
+{
+ "exports": {
+  "FennecProvider": {
+   "kind": "function",
+   "declarations": [
+    "function FennecProvider(props: {db: LiveSource; children?: ReactNode}): ReactNode"
+   ]
+  },
+  "LiveQuery": {
+   "kind": "interface",
+   "head": "interface LiveQuery",
+   "members": {
+    "context": [
+     "readonly context?: unknown"
+    ],
+    "toFennecQL": [
+     "toFennecQL(): [string, unknown[]]"
+    ]
+   }
+  },
+  "LiveSource": {
+   "kind": "interface",
+   "head": "interface LiveSource",
+   "members": {
+    "live": [
+     "live(query: LiveQuery | string | [string, unknown[]], cb: (rows: any[]) => void, opts?: {onError?: (error: unknown) => void; collections?: string[]}): () => void"
+    ]
+   }
+  },
+  "useFennec": {
+   "kind": "function",
+   "declarations": [
+    "function useFennec<DB extends LiveSource = LiveSource>(): DB"
+   ]
+  },
+  "useLiveQuery": {
+   "kind": "function",
+   "declarations": [
+    "function useLiveQuery<Q extends LiveQuery & {rows(): Promise<unknown[]>}>(query: Q, opts?: {collections?: string[]}): Awaited<ReturnType<Q['rows']>> | undefined",
+    "function useLiveQuery<Row = Record<string, unknown>>(query: LiveQuery | string | [string, unknown[]] | null | undefined, opts?: {collections?: string[]}): (Row[] & {facets?: Record<string, {value: unknown; count: number}[]>}) | undefined"
+   ]
+  }
+ }
+}

@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "fennecdb: fennec-shard",
-  "version": "4",
+  "version": "5",
   "description": "fennec-shard's REST API: each tenant's routes below /t/{tenant}, forwarded to its node, and the router's own at the root. Its /_shard/ routes are its admin's, in the sharding reference. A request takes `Authorization: Bearer` with the server's token (--http-token) or a scoped JSON Web Token (--jwt-secret, --jwt-keys), held to the --policy rules; a server started with neither takes requests with no token. Every answer carries X-Request-Id; a refusal is {\"error\": \"...\"} under a status that says what to do about it, and a 429 or a 503 says when to come back in Retry-After and its body's retry_after: a scoped token's caller past --request-rate is answered 429 on every route, before anything of the request runs. A request whose body reads into more than 4194304 values -- each value of its JSON, each token and expression of its statements one -- is refused 413 naming the bound, nothing of it run. A route marked x-fennec-flag is served under those flags. A GET answering HEAD lists a head operation beside it, and every path answers a CORS preflight under --http-cors.",
   "license": {
    "name": "Apache-2.0",
@@ -91,10 +91,10 @@
        }
       },
       "content": {
-       "application/octet-stream": {
+       "application/x-fennec-replication": {
         "schema": {
          "type": "string",
-         "contentMediaType": "application/octet-stream"
+         "contentMediaType": "application/x-fennec-replication"
         }
        }
       }
@@ -135,7 +135,8 @@
       "content": {
        "application/json": {
         "schema": {
-         "type": "object"
+         "type": "object",
+         "additionalProperties": true
         }
        }
       }
@@ -182,7 +183,8 @@
       "content": {
        "application/json": {
         "schema": {
-         "type": "object"
+         "type": "object",
+         "additionalProperties": true
         }
        }
       }
@@ -223,7 +225,8 @@
       "content": {
        "application/json": {
         "schema": {
-         "type": "object"
+         "type": "object",
+         "additionalProperties": true
         }
        }
       }
@@ -456,7 +459,8 @@
        "application/json": {
         "schema": {
          "type": "object",
-         "description": "An OpenAPI 3.1 document"
+         "description": "An OpenAPI 3.1 document",
+         "additionalProperties": true
         }
        }
       }
@@ -2026,7 +2030,8 @@
       "content": {
        "application/json": {
         "schema": {
-         "type": "object"
+         "type": "object",
+         "additionalProperties": true
         }
        }
       }
@@ -2561,10 +2566,10 @@
        }
       },
       "content": {
-       "application/octet-stream": {
+       "application/x-fennec-replication": {
         "schema": {
          "type": "string",
-         "contentMediaType": "application/octet-stream"
+         "contentMediaType": "application/x-fennec-replication"
         }
        }
       }
@@ -2610,7 +2615,8 @@
       "content": {
        "application/json": {
         "schema": {
-         "type": "object"
+         "type": "object",
+         "additionalProperties": true
         }
        }
       }
@@ -2662,7 +2668,8 @@
       "content": {
        "application/json": {
         "schema": {
-         "type": "object"
+         "type": "object",
+         "additionalProperties": true
         }
        }
       }
@@ -2779,7 +2786,8 @@
       "content": {
        "application/json": {
         "schema": {
-         "type": "object"
+         "type": "object",
+         "additionalProperties": true
         }
        }
       }
@@ -2896,6 +2904,9 @@
         }
        }
       }
+     },
+     "202": {
+      "$ref": "#/components/responses/Taken"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -3318,12 +3329,9 @@
     }
    },
    "NoTransform": {
-    "description": "no-transform, beside a row's ETag: a proxy compressing the answer would weaken the tag, which If-Match compares strongly.",
+    "description": "no-transform, beside a row's ETag: a proxy compressing the answer would weaken the tag, which If-Match compares strongly. A later server may name other directives beside it.",
     "schema": {
-     "type": "string",
-     "enum": [
-      "no-transform"
-     ]
+     "type": "string"
     }
    }
   },
@@ -3369,10 +3377,7 @@
      },
      "outcome": {
       "type": "string",
-      "enum": [
-       "unknown"
-      ],
-      "description": "A write whose outcome the server cannot know."
+      "description": "unknown: a write whose outcome the server cannot know. A later server may name others."
      },
      "seq": {
       "type": "integer"
@@ -3391,7 +3396,8 @@
       ],
       "description": "Of a reclaim or a follow of another file (409): the instance the file there carries."
      }
-    }
+    },
+    "additionalProperties": true
    },
    "Document": {
     "type": "object",
@@ -3505,7 +3511,8 @@
       "minimum": -1,
       "description": "How long before the promotion its primary was last heard from, a keep-alive every 2 s included; -1, not since the copy was opened."
      }
-    }
+    },
+    "additionalProperties": true
    },
    "Follow": {
     "type": "object",
@@ -3740,6 +3747,23 @@
      "$ref": "#/components/schemas/Document"
     }
    },
+   "Facets": {
+    "type": "object",
+    "description": "By the field it counts, each facet's values and how many of the rows found hold each. A map of such lists and nothing else: a facet of another shape, a later server's, comes beside facets.",
+    "additionalProperties": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "value": {},
+       "count": {
+        "type": "integer"
+       }
+      },
+      "additionalProperties": true
+     }
+    }
+   },
    "Faceted": {
     "type": "object",
     "properties": {
@@ -3750,21 +3774,10 @@
       "type": "integer"
      },
      "facets": {
-      "type": "object",
-      "additionalProperties": {
-       "type": "array",
-       "items": {
-        "type": "object",
-        "properties": {
-         "value": {},
-         "count": {
-          "type": "integer"
-         }
-        }
-       }
-      }
+      "$ref": "#/components/schemas/Facets"
      }
-    }
+    },
+    "additionalProperties": true
    },
    "Read": {
     "oneOf": [
@@ -3789,6 +3802,10 @@
      "deleted": {
       "type": "integer"
      },
+     "written": {
+      "type": "integer",
+      "description": "Of a PUT of one row."
+     },
      "message": {
       "type": "string"
      }
@@ -3806,18 +3823,58 @@
     ]
    },
    "Answer": {
-    "description": "A statement's answer: its rows, a count, or what a write did.",
+    "description": "A statement's answer, told by its JSON type: a list, its rows, or one object, whatever else it says.",
     "oneOf": [
      {
       "$ref": "#/components/schemas/Rows"
      },
      {
-      "$ref": "#/components/schemas/Faceted"
-     },
-     {
-      "$ref": "#/components/schemas/Outcome"
+      "$ref": "#/components/schemas/AnswerObject"
      }
     ]
+   },
+   "AnswerObject": {
+    "type": "object",
+    "description": "Every answer that is no bare list of rows, told by the members it holds: affected, how many rows a write changed; message, a schema change's or a compact's; rows with facets, a read that asked for both; ok and results, a batch's. A later server may add members.",
+    "properties": {
+     "affected": {
+      "type": "integer"
+     },
+     "message": {
+      "type": "string"
+     },
+     "rows": {
+      "$ref": "#/components/schemas/Rows"
+     },
+     "facets": {
+      "$ref": "#/components/schemas/Facets"
+     },
+     "ok": {
+      "type": "integer",
+      "description": "How many statements the batch ran."
+     },
+     "results": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": true
+      },
+      "description": "Each statement's answer in turn, an object: rows for a read's, with its facets, affected, message, or collections for a listing's."
+     },
+     "count": {
+      "type": "integer"
+     },
+     "inserted": {
+      "type": "integer"
+     },
+     "updated": {
+      "type": "integer"
+     },
+     "deleted": {
+      "type": "integer"
+     }
+    },
+    "additionalProperties": true
    },
    "Params": {
     "type": [
@@ -3990,7 +4047,8 @@
        "type": "string"
       }
      }
-    }
+    },
+    "additionalProperties": true
    },
    "Schemas": {
     "type": "array",
@@ -4003,10 +4061,12 @@
       "fields": {
        "type": "array",
        "items": {
-        "type": "object"
+        "type": "object",
+        "additionalProperties": true
        }
       }
-     }
+     },
+     "additionalProperties": true
     }
    },
    "Description": {
@@ -4077,7 +4137,8 @@
      "collections": {
       "type": "array",
       "items": {
-       "type": "object"
+       "type": "object",
+       "additionalProperties": true
       }
      },
      "fennecql": {
@@ -4086,16 +4147,19 @@
      "schedules": {
       "type": "array",
       "items": {
-       "type": "object"
+       "type": "object",
+       "additionalProperties": true
       }
      },
      "hooks": {
       "type": "array",
       "items": {
-       "type": "object"
+       "type": "object",
+       "additionalProperties": true
       }
      }
-    }
+    },
+    "additionalProperties": true
    },
    "Plan": {
     "type": "object",
@@ -4157,11 +4221,13 @@
         "fix": {
          "type": "string"
         }
-       }
+       },
+       "additionalProperties": true
       },
       "description": "What is not applied as it stands, each with how to resolve it."
      }
-    }
+    },
+    "additionalProperties": true
    },
    "Since": {
     "type": "object",
@@ -4209,7 +4275,8 @@
       "type": "integer",
       "description": "In the list: the writes on disk after it."
      }
-    }
+    },
+    "additionalProperties": true
    },
    "Whoami": {
     "type": "object",
@@ -4229,7 +4296,8 @@
      "kind": {
       "type": "string"
      }
-    }
+    },
+    "additionalProperties": true
    },
    "Quota": {
     "type": "object",
@@ -4301,7 +4369,8 @@
      "params": {},
      "result": {},
      "error": {}
-    }
+    },
+    "additionalProperties": true
    }
   },
   "responses": {
@@ -4394,12 +4463,9 @@
       "$ref": "#/components/headers/RetryAfter"
      },
      "Fennec-Unserved": {
+      "description": "Why the connection was served nothing: ceiling, the server's --max-connections, or no_thread. A later server may name others.",
       "schema": {
-       "type": "string",
-       "enum": [
-        "ceiling",
-        "no_thread"
-       ]
+       "type": "string"
       }
      },
      "Fennec-Unsent": {
@@ -4495,6 +4561,14 @@
         }
        ]
       }
+     }
+    }
+   },
+   "Taken": {
+    "description": "A message that asks for no answer, a notification: taken, and answered with no body.",
+    "headers": {
+     "X-Request-Id": {
+      "$ref": "#/components/headers/RequestId"
      }
     }
    },

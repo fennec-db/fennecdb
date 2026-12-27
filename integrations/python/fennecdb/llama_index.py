@@ -47,7 +47,7 @@ from llama_index.core.vector_stores.utils import (
     node_to_metadata_dict,
 )
 
-from fennecdb import Client, FennecError, _listed, _only, _whole, placeholders
+from fennecdb import Client, FennecError, _listed, _only, _unmade, _whole, placeholders
 
 __all__ = ["FennecVectorStore"]
 
@@ -120,7 +120,9 @@ class FennecVectorStore(BasePydanticVectorStore):
             stray,
         )
         super().__init__(
-            collection=collection,
+            # `$` takes a line break after the name, as one read from a file
+            # has: no part of it, and the server's words quote the name without.
+            collection=collection.removesuffix("\n"),
             url=url,
             token=token,
             metric=metric,
@@ -292,7 +294,7 @@ class FennecVectorStore(BasePydanticVectorStore):
         try:
             return self._client.query(statement, params)
         except FennecError as e:
-            if e.status == 404 and str(e).startswith("collection `"):
+            if _unmade(e, self.collection):
                 return []
             raise
 

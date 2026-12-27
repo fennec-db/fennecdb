@@ -158,6 +158,11 @@ def test_a_write_whose_outcome_is_unknown_says_so():
     with pytest.raises(FennecError) as e:
         fennecdb._answer(500, b'{"error":"sync error: disk full"}')
     assert (e.value.outcome, e.value.seq) == (None, None)
+    # A later server's word is handed on, as a code is; what is no word is none.
+    for said, outcome, seq in (('"partly"', "partly", 9), ("7", None, None), ('""', None, None)):
+        with pytest.raises(FennecError) as e:
+            fennecdb._answer(500, b'{"error":"half of it","outcome":%s,"seq":9}' % said.encode())
+        assert (e.value.status, e.value.outcome, e.value.seq) == (500, outcome, seq)
 
 
 def test_a_require_that_refused_says_its_reason():
@@ -349,6 +354,12 @@ def test_a_schema_is_compared_and_applied_only_when_asked(schema_client):
         moved = [f"alter collection {name} rename field title to name"]
         assert client.schema(v3, moved, migrate=True)["migrations"] == [1]
         assert client.schema(v3, moved, migrate=True)["migrations"] == []
+        # Rows the code's schema cannot hold: the server's words, no plan's.
+        client.query(f"put {name} [{{name: 'a'}}, {{name: 'a'}}]")
+        v4 = v3.replace("name text required", "name text required @unique")
+        with pytest.raises(FennecError, match=f"^`{name}.name` cannot be unique: ") as e:
+            client.schema(v4, moved, migrate=True)
+        assert e.value.status == 409 and not isinstance(e.value, SchemaError)
     finally:
         client.query(f"drop collection if exists {name}")
 

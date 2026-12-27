@@ -32,7 +32,8 @@ class FennecException internal constructor(
     /**
      * The tenant's quota a server refused with ([FennecRemote] to a tenant node): "bytes" and "rows"
      * answer 507, and room is made by deleting; "streams", "held", "requests", "writes" and
-     * "write_bytes" answer 429 with [retryAfter]. Null for any other refusal.
+     * "write_bytes" answer 429 with [retryAfter]. A string later releases may add to; null for any
+     * other refusal.
      */
     val quota: String? = null,
     /**
@@ -173,6 +174,9 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
 
     /** Counted down once the close let the file go, which a second `close()` waits for. */
     private val released = java.util.concurrent.CountDownLatch(1)
+
+    /** The thread a close is running on. */
+    @Volatile private var closer: Thread? = null
 
     /**
      * The library's calls under way, the writes among them -- which a live
@@ -504,9 +508,12 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
      */
     override fun close() {
         if (!closed.compareAndSet(false, true)) {
-            uninterruptibly { released.await() }
+            // One from within the close, of a collector it ended and `Dispatchers.Unconfined` resumed in
+            // its place, waited for itself.
+            if (closer !== Thread.currentThread()) uninterruptibly { released.await() }
             return
         }
+        closer = Thread.currentThread()
         try {
             // No call begins from here; those under way are waited for below.
             val under = calls.getAndAdd(CLOSING)
@@ -515,6 +522,7 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
             if (under != 0L) uninterruptibly { drained.await() }
             FennecNative.answer(FennecNative.close(handle))
         } finally {
+            closer = null
             released.countDown()
         }
     }

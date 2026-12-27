@@ -1,0 +1,412 @@
+{
+ "exports": {
+  "AnyColumn": {
+   "kind": "type",
+   "declarations": [
+    "type AnyColumn = Column<any, boolean, Kind>"
+   ]
+  },
+  "Bm25Options": {
+   "kind": "interface",
+   "head": "interface Bm25Options",
+   "members": {
+    "accents": [
+     "accents?: boolean"
+    ],
+    "b": [
+     "b?: number"
+    ],
+    "chars": [
+     "chars?: boolean"
+    ],
+    "k1": [
+     "k1?: number"
+    ],
+    "prefix": [
+     "prefix?: number"
+    ],
+    "prefix_min": [
+     "prefix_min?: number"
+    ]
+   }
+  },
+  "Col": {
+   "kind": "type",
+   "declarations": [
+    "type Col<T, NN extends boolean, K extends Kind> = Column<T, NN, K> & (K extends 'text' ? {collate(collation: Collation): Col<T, NN, K>; nocase(): Col<T, NN, K>; array(): Col<T[], NN, 'array'>} : K extends 'json' ? {path(keys: string): PathRef} : K extends 'vector' ? {op(opclass: VectorOp): VectorOpRef} : K extends 'sparse' | 'array' ? {} : {array(): Col<T[], NN, 'array'>})"
+   ]
+  },
+  "Column": {
+   "kind": "interface",
+   "head": "interface Column<T = unknown, NN extends boolean = boolean, K extends Kind = Kind>",
+   "members": {
+    "$type": [
+     "$type<U>(): Col<U, NN, K>"
+    ],
+    "_": [
+     "readonly _: {readonly data: T; readonly notNull: NN; readonly kind: K}"
+    ],
+    "asc": [
+     "asc(): PartRef"
+    ],
+    "desc": [
+     "desc(): PartRef"
+    ],
+    "name": [
+     "readonly name: string"
+    ],
+    "notNull": [
+     "notNull(): Col<T, true, K>"
+    ],
+    "toJSON": [
+     "toJSON(): FieldDescription"
+    ],
+    "unique": [
+     "unique(): Col<T, NN, K>"
+    ]
+   }
+  },
+  "ColumnRef": {
+   "kind": "interface",
+   "head": "interface ColumnRef<T extends TableRef = TableRef>",
+   "members": {
+    "name": [
+     "readonly name: string"
+    ],
+    "table": [
+     "readonly table: T"
+    ]
+   }
+  },
+  "Duration": {
+   "kind": "type",
+   "declarations": [
+    "type Duration = `${number}${'ms' | 's' | 'm' | 'h' | 'd'}`"
+   ]
+  },
+  "FORMAT": {
+   "kind": "const",
+   "declarations": [
+    "const FORMAT: 1"
+   ]
+  },
+  "FennecTable": {
+   "kind": "type",
+   "declarations": [
+    "type FennecTable<N extends string = string, C extends Record<string, AnyColumn> = Record<string, AnyColumn>> = C & TableRef<N, FieldsOf<C>> & {readonly $inferSelect: Simplify<Row<FieldsOf<C>>>; readonly $inferInsert: Simplify<InsertRow<FieldsOf<C>>>; toJSON(): CollectionDescription; toFennecQL(): string; readonly $indexes: readonly CompositeDescription[]}"
+   ]
+  },
+  "FieldsOf": {
+   "kind": "type",
+   "declarations": [
+    "type FieldsOf<C> = {[K in keyof C]: C[K] extends Column<infer T, infer NN, any> ? (NN extends true ? T : T | null) : never}"
+   ]
+  },
+  "HnswOptions": {
+   "kind": "interface",
+   "head": "interface HnswOptions",
+   "members": {
+    "ef_construction": [
+     "ef_construction?: number"
+    ],
+    "ef_search": [
+     "ef_search?: number"
+    ],
+    "m": [
+     "m?: number"
+    ],
+    "quant": [
+     "quant?: 'none' | 'int8' | 'bit'"
+    ]
+   }
+  },
+  "IndexBuilder": {
+   "kind": "interface",
+   "head": "interface IndexBuilder",
+   "members": {
+    "on": [
+     "on(target: AnyColumn | PathRef): OrderedIndexDef",
+     "on(first: IndexPart, second: IndexPart, ...more: IndexPart[]): IndexDef"
+    ],
+    "using": [
+     "using(method: 'btree', target: AnyColumn | PathRef): OrderedIndexDef",
+     "using(method: 'btree', first: IndexPart, second: IndexPart, ...more: IndexPart[]): IndexDef",
+     "using(method: 'hash', target: AnyColumn | PathRef): IndexDef",
+     "using(method: 'hnsw', target: VectorOpRef | Column<Vector, boolean, 'vector'>): IndexDef<HnswOptions>",
+     "using(method: 'bm25', target: TextColumn): IndexDef<Bm25Options>",
+     "using(method: 'inverted', target: Column<Sparse, boolean, 'sparse'>): IndexDef",
+     "using(method: 'gist', target: Column<Point, boolean, 'geo'>): IndexDef"
+    ]
+   }
+  },
+  "IndexDef": {
+   "kind": "interface",
+   "head": "interface IndexDef<O = never>",
+   "members": {
+    "method": [
+     "readonly method: string"
+    ],
+    "with": [
+     "with(options: O): IndexDef<O>"
+    ]
+   }
+  },
+  "IndexPart": {
+   "kind": "type",
+   "declarations": [
+    "type IndexPart = AnyColumn | PathRef | PartRef"
+   ]
+  },
+  "OrderedIndexDef": {
+   "kind": "interface",
+   "head": "interface OrderedIndexDef extends IndexDef",
+   "members": {
+    "ttl": [
+     "ttl(duration: Duration): IndexDef"
+    ]
+   }
+  },
+  "PartRef": {
+   "kind": "interface",
+   "head": "interface PartRef",
+   "members": {
+    "asc": [
+     "asc(): PartRef"
+    ],
+    "column": [
+     "readonly column: AnyColumn"
+    ],
+    "desc": [
+     "desc(): PartRef"
+    ],
+    "descending": [
+     "readonly descending: boolean"
+    ],
+    "path": [
+     "readonly path: string | null"
+    ]
+   }
+  },
+  "PathRef": {
+   "kind": "interface",
+   "head": "interface PathRef",
+   "members": {
+    "asc": [
+     "asc(): PartRef"
+    ],
+    "column": [
+     "readonly column: AnyColumn"
+    ],
+    "desc": [
+     "desc(): PartRef"
+    ],
+    "path": [
+     "readonly path: string"
+    ]
+   }
+  },
+  "Relation": {
+   "kind": "interface",
+   "head": "interface Relation<T extends TableRef = TableRef, K extends 'many' | 'one' = 'many' | 'one'> extends RelationRef<T>",
+   "members": {
+    "$kind": [
+     "readonly $kind: K"
+    ]
+   }
+  },
+  "UniqueIndexBuilder": {
+   "kind": "interface",
+   "head": "interface UniqueIndexBuilder",
+   "members": {
+    "on": [
+     "on(target: AnyColumn | PathRef): IndexDef",
+     "on(first: IndexPart, second: IndexPart, ...more: IndexPart[]): IndexDef"
+    ],
+    "using": [
+     "using(method: 'hash' | 'btree', target: AnyColumn | PathRef): IndexDef",
+     "using(method: 'btree', first: IndexPart, second: IndexPart, ...more: IndexPart[]): IndexDef"
+    ]
+   }
+  },
+  "VectorOp": {
+   "kind": "type",
+   "declarations": [
+    "type VectorOp = | 'vector_cosine_ops' | 'vector_l2_ops' | 'vector_ip_ops' | 'halfvec_cosine_ops' | 'halfvec_l2_ops' | 'halfvec_ip_ops'"
+   ]
+  },
+  "VectorOpRef": {
+   "kind": "interface",
+   "head": "interface VectorOpRef",
+   "members": {
+    "column": [
+     "readonly column: AnyColumn"
+    ],
+    "metric": [
+     "readonly metric: 'cosine' | 'l2' | 'dot'"
+    ]
+   }
+  },
+  "boolean": {
+   "kind": "function",
+   "declarations": [
+    "function boolean(): Col<boolean, false, 'bool'>"
+   ]
+  },
+  "bytea": {
+   "kind": "function",
+   "declarations": [
+    "function bytea(): Col<Bytes, false, 'bytes'>"
+   ]
+  },
+  "bytes": {
+   "kind": "function",
+   "declarations": [
+    "function bytes(): Col<Bytes, false, 'bytes'>"
+   ]
+  },
+  "collection": {
+   "kind": "const",
+   "declarations": [
+    "const collection: typeof fennecTable"
+   ]
+  },
+  "defineRelations": {
+   "kind": "function",
+   "declarations": [
+    "function defineRelations<T extends Tables, C extends {[K in keyof T]?: Record<string, Relation>}>(tables: T, relations: (r: RelationHelpers<T>) => C): {[K in keyof C & keyof T as T[K]['$name']]: C[K] & {}}"
+   ]
+  },
+  "describe": {
+   "kind": "function",
+   "declarations": [
+    "function describe(schema: Tables, migrations?: readonly Migration[]): SchemaDescription"
+   ]
+  },
+  "doublePrecision": {
+   "kind": "function",
+   "declarations": [
+    "function doublePrecision(): Col<number, false, 'float'>"
+   ]
+  },
+  "drop": {
+   "kind": "function",
+   "declarations": [
+    "function drop(table: TableOrName, field: string): string"
+   ]
+  },
+  "dropIndex": {
+   "kind": "function",
+   "declarations": [
+    "function dropIndex(table: TableOrName, ...fields: string[]): string"
+   ]
+  },
+  "dropTable": {
+   "kind": "function",
+   "declarations": [
+    "function dropTable(table: TableOrName): string"
+   ]
+  },
+  "fennecTable": {
+   "kind": "function",
+   "declarations": [
+    "function fennecTable<N extends string, C extends Record<string, AnyColumn>>(name: N, columns: C, extra?: (t: C) => IndexDef<any>[]): FennecTable<N, C>"
+   ]
+  },
+  "geo": {
+   "kind": "function",
+   "declarations": [
+    "function geo(): Col<Point, false, 'geo'>"
+   ]
+  },
+  "geometry": {
+   "kind": "function",
+   "declarations": [
+    "function geometry(opts: {type: 'point'; mode?: 'tuple'; srid?: 4326}): Col<Point, false, 'geo'>"
+   ]
+  },
+  "getColumns": {
+   "kind": "function",
+   "declarations": [
+    "function getColumns<C extends Record<string, AnyColumn>>(table: FennecTable<string, C>): C"
+   ]
+  },
+  "halfvec": {
+   "kind": "function",
+   "declarations": [
+    "function halfvec(opts: {dimensions: number}): Col<Vector, false, 'vector'>"
+   ]
+  },
+  "index": {
+   "kind": "function",
+   "declarations": [
+    "function index(name?: string): IndexBuilder"
+   ]
+  },
+  "integer": {
+   "kind": "function",
+   "declarations": [
+    "function integer(): Col<number, false, 'int'>"
+   ]
+  },
+  "json": {
+   "kind": "function",
+   "declarations": [
+    "function json(): Col<Json, false, 'json'>"
+   ]
+  },
+  "jsonb": {
+   "kind": "function",
+   "declarations": [
+    "function jsonb(): Col<Json, false, 'json'>"
+   ]
+  },
+  "rebuild": {
+   "kind": "function",
+   "declarations": [
+    "function rebuild(table: TableOrName, field: string): {rebuild: {collection: string; field: string}}"
+   ]
+  },
+  "rename": {
+   "kind": "function",
+   "declarations": [
+    "function rename(table: TableOrName, from: string, to: string): string"
+   ]
+  },
+  "sparsevec": {
+   "kind": "function",
+   "declarations": [
+    "function sparsevec(opts: {dimensions: number}): Col<Sparse, false, 'sparse'>"
+   ]
+  },
+  "text": {
+   "kind": "function",
+   "declarations": [
+    "function text(): Col<string, false, 'text'>"
+   ]
+  },
+  "timestamp": {
+   "kind": "function",
+   "declarations": [
+    "function timestamp(): Col<Timestamp, false, 'timestamp'>"
+   ]
+  },
+  "toFennecQL": {
+   "kind": "function",
+   "declarations": [
+    "function toFennecQL(schema: Tables): string"
+   ]
+  },
+  "uniqueIndex": {
+   "kind": "function",
+   "declarations": [
+    "function uniqueIndex(name?: string): UniqueIndexBuilder"
+   ]
+  },
+  "vector": {
+   "kind": "function",
+   "declarations": [
+    "function vector(opts: {dimensions: number}): Col<Vector, false, 'vector'>"
+   ]
+  }
+ }
+}

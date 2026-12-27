@@ -20,8 +20,21 @@ are given or refuse it, never pass it over
 a `raw` beside another condition stands in parentheses; an `or` of nothing,
 an option a step does not read, an expression or a condition where a plain
 value goes, and a NaN or an infinity are refused, nothing written; bytes go
-as the list of their numbers, never base64. Go's and .NET's
-SDKs bound a request by its context or token, never the HTTP client's
+as the list of their numbers, never base64. An SDK's public type grows in
+1.x so that what was built on 1.0 goes on, its own tests blind to a break
+([how an SDK's types grow](../docs/design/integrations.md#how-an-sdks-types-grow)):
+in .NET a record by an `init` property, never a positional member
+(`GrowthTests`), and a method or a constructor by an overload whose older
+form loses its defaults; in Python a result tuple keeps its items, what is
+new an attribute beside them (`test_growth.py`); in Kotlin and Swift 1.0's
+declaration stays to the letter, Kotlin's defaults and `@JvmOverloads` with
+it, and the grown one stands beside it, the option without a default and
+before a last lambda, a data class's old `copy` alone hidden
+(`@Deprecated(level = HIDDEN)`: Java source sees no hidden form); in Dart a
+method grows by one beside it, or by an option the changelog names, which
+stops a stand-in that writes the method out; in Go a struct that compares
+gains no slice, map or function (`growth_test.go`). Go's and .NET's SDKs
+bound a request by its context or token, never the HTTP client's
 timeout; Python's, Go's and .NET's clients, and Swift's, Kotlin's and
 Dart's `FennecRemote`, send a request again by `FennecHttp`'s rule
 (web/CLAUDE.md). A replica's transport bounds each request and stream in
@@ -188,7 +201,7 @@ XCFramework holds a framework and a library both; the XCFramework keeps
 that framework for apps that embed it themselves. CI's `flutter-plugin`
 job packs the plugin as `packages.yml` publishes it (`flutter pub publish
 --to-archive`), and `tools/flutter_archive_check.py` holds the archive to
-14.9 MB packed and 27.7 MB unpacked, no Mach-O or slice twice, each under its
+15.4 MB packed and 28.7 MB unpacked, no Mach-O or slice twice, each under its
 platform's directory and built for no newer a system than its pod
 declares; the example is built from that archive for macOS, where its
 integration test opens a file through the dylib the app embeds, and for

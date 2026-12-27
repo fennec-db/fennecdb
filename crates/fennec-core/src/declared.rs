@@ -87,13 +87,17 @@ pub const SYNC_HISTORY: &str = "_sync_history";
 /// Whose a synced replica is: the account of the first token it held, a
 /// start or a token of another refused (`fennec_abi::sync::account`).
 pub const SYNC_ACCOUNT: &str = "_sync_account";
+/// What each shape's collection was made of, and whether the server's schema
+/// was looked at since its last seed, which says nothing of one
+/// (`fennec_abi::sync`).
+pub const SYNC_SCHEMA: &str = "_sync_schema";
 
 /// The collections the database's own code makes, writes and reads, named
 /// once here for every crate that keeps one. Every name starting with `_`
 /// is the database's ([`own`]), these and any added later, so a surface
 /// holding them out asks [`own`] and never this list: it is what the tests
 /// walk and the docs name, and a new one goes here beside its constant.
-pub const OWN: [&str; 11] = [
+pub const OWN: [&str; 12] = [
     MIGRATIONS,
     IDEMPOTENCY,
     CONSUMERS,
@@ -105,6 +109,7 @@ pub const OWN: [&str; 11] = [
     SYNC_SEED,
     SYNC_HISTORY,
     SYNC_ACCOUNT,
+    SYNC_SCHEMA,
 ];
 
 /// A description read: the collections declared, and the migrations.
