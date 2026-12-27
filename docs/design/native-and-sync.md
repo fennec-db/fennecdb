@@ -531,9 +531,9 @@ Any other insert is written whole or refused; its step says so (`whole`) and
 its answer is not read. A step that says neither changed nothing here, or is
 what an earlier write's undo left this one to put back (`rebase`), and is run
 with any step of the write that is: that step alone would leave the row as the
-undone write had it. An insert `if absent` passed over behind a refused delete of its id ran its
-own step alone, and the row the server holds was gone from the device for
-good.
+undone write had it. An insert `if absent` passed over behind a refused
+delete of its id ran its own step alone, and the row the server holds was gone
+from the device for good.
 
 A write an earlier release queued keeps no count and is held to none. An
 earlier release that opens this one's queue reads `c`, `del`, `put` and `kept`

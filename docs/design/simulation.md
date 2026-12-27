@@ -395,14 +395,14 @@ the liveness phase, as a deployment's choices are, not faults:
   issuer's HS256 tokens (`--jwt-secret`, the policy `tasks read,write` or a
   narrower one, below, the subject `app`), each living 30 s, 5 minutes or an
   hour of the server's clock: the issuer mints by it, as `--mint-token` does.
-  Half the time the sync starts with a token, else its first request is refused 401 for
-  having none. Each `token` action asks the issuer, one ask out at a time,
-  answered 1 to 300 ms later with a token; with `token_failed` (0, 5% or
-  20% of asks, and every ask while the app is partitioned); or with a
-  token the server refuses (0, 5% or 20%): signed with another key, or
-  minted expired. A token expires in use, a stream ends at its `exp` with
-  `token_expired`, and a step of the server's clock ahead expires at once
-  the tokens it passes.
+  Half the time the sync starts with a token, else its first request is
+  refused 401 for having none. Each `token` action asks the issuer, one ask
+  out at a time, answered 1 to 300 ms later with a token; with `token_failed`
+  (0, 5% or 20% of asks, and every ask while the app is partitioned); or
+  with a token the server refuses (0, 5% or 20%): signed with another key,
+  or minted expired. A token expires in use, a stream ends at its `exp`
+  with `token_expired`, and a step of the server's clock ahead expires at
+  once the tokens it passes.
 - *The tenant's rates*, held by the real `quota.rs` as a tenant node holds
   each of its requests (`quota::within`, `Database::set_limit` with
   `quota::limit`): none, 2 or 10 rows a second, and none or 2 KiB a
