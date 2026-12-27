@@ -7740,7 +7740,21 @@ mod tests {
             let e = Access::new(SECRET, bad).err().unwrap_or_default();
             assert!(e.contains(&says), "{bad}: {e}");
         }
+        // SQL's quoted column, the same text in every row.
+        for bad in [
+            r#"notes read where lower("owner") = $jwt.sub"#,
+            r#"notes read where "owner" = $jwt.sub"#,
+            r#"notes read where ("owner") = lower($jwt.sub)"#,
+            r#"notes read where owner = $jwt.sub or coalesce("owner", false)"#,
+        ] {
+            let e = Access::new(SECRET, bad).err().unwrap_or_default();
+            assert!(
+                e.contains("`owner`, not \"owner\": double quotes"),
+                "{bad}: {e}"
+            );
+        }
         for good in [
+            r#"notes read where $jwt.role = "admin" or owner = "all""#,
             "notes read where owner = $jwt.sub or $jwt.admin = true",
             "notes read where public or owner = $jwt.sub # > a field alone",
             "#> a line's own comment\nnotes read where public",

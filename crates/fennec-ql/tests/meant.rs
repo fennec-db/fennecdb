@@ -1064,6 +1064,242 @@ fn parse_filter(text: &str) -> Option<Expr> {
     }
 }
 
+/// What a double-quoted `name` is refused with where a column was meant.
+fn no_text(name: &str) -> String {
+    format!(
+        "`{name}`, not \"{name}\": double quotes make text here, the same in every row; \
+         '{name}' for the text"
+    )
+}
+
+/// Each text refused at the double-quoted word named beside it.
+fn quoted(texts: &[(&str, &str)]) {
+    for (text, name) in texts {
+        let (at, words) = refused(text);
+        let word = format!("\"{name}\"");
+        assert_eq!(Some(at), text.find(&word), "{text}: {words}");
+        assert_eq!(words, no_text(name), "{text}");
+    }
+}
+
+/// Each text reads as it does with its double quotes single.
+fn stay(texts: &[&str]) {
+    for text in texts {
+        alike(text, &text.replace('"', "'"));
+    }
+}
+
+/// A double-quoted word is a column to who writes SQL, and text here:
+/// `update users set "fullName" = "firstName" || ' ' || "lastName"` wrote
+/// `firstName lastName` into every row. In SQL's order one is text on the
+/// right of a comparison with a field, in an INSERT's values, in a document
+/// and where nothing else may stand, and is refused everywhere else.
+#[test]
+fn a_double_quoted_word_is_no_text_where_sql_reads_a_column() {
+    quoted(&[
+        // The whole value of a SET, an update's and an upsert's.
+        ("update t set nickname = \"firstName\"", "firstName"),
+        ("update t set a = 1, b = \"c\", d = 2 where id = 1", "c"),
+        (
+            "insert into t (a) values (1) on conflict (a) do update set b = \"c\"",
+            "c",
+        ),
+        // An operand.
+        (
+            "update t set \"fullName\" = \"firstName\" || ' ' || \"lastName\"",
+            "firstName",
+        ),
+        ("update t set a = b || \"c\"", "c"),
+        ("update t set a = b + 2 * \"c\"", "c"),
+        ("update t set a = \"c\" - 1", "c"),
+        ("update t set a = -\"c\"", "c"),
+        ("select a / \"b\" as c from t", "b"),
+        ("select a from t where a = b || \"c\"", "c"),
+        ("select a from t where a in (b, c || \"d\")", "d"),
+        (
+            "insert into t (a) values (1) on conflict (a) do update set b = excluded.b || \"c\"",
+            "c",
+        ),
+        // A call's argument, a `case`'s value.
+        ("update t set a = coalesce(b, \"c\")", "c"),
+        ("update t set a = lower(\"c\") where id = 1", "c"),
+        ("select coalesce(a, \"b\") as c from t", "b"),
+        ("select max(coalesce(a, \"b\")) as c from t", "b"),
+        (
+            "select a, count(*) as n from t group by a, coalesce(b, \"c\")",
+            "c",
+        ),
+        ("select a from t order by coalesce(a, \"b\")", "b"),
+        (
+            "select a, count(*) as n from t group by a having n > coalesce(a, \"b\")",
+            "b",
+        ),
+        (
+            "update t set a = case when b = 1 then \"c\" else d end",
+            "c",
+        ),
+        (
+            "update t set a = case when b = 1 then d else \"c\" end",
+            "c",
+        ),
+        ("select case when a = 1 then \"b\" end as c from t", "b"),
+        // In brackets of its own.
+        ("update t set a = (\"c\")", "c"),
+        ("delete from t where a <> (\"c\")", "c"),
+        ("delete from t where a <> ((\"c\"))", "c"),
+        // An item of a list beside no field, a text beside a parameter, and
+        // one on the left.
+        ("delete from t where $1 not in ('a', \"c\")", "c"),
+        ("delete from t where $1 <> \"c\"", "c"),
+        ("delete from t where \"c\" <> a", "c"),
+        ("delete from t where \"c\" not in (a, b)", "c"),
+        ("delete from t where \"c\" not like a", "c"),
+        (
+            "select t.a from t join u on u.t_id = t.id and u.a = coalesce(t.a, \"c\")",
+            "c",
+        ),
+        // In every query of SQL's order, wherever it stands, its FennecQL's
+        // clauses too.
+        (
+            "delete from t where id in (select t_id from u where a = b || \"c\")",
+            "c",
+        ),
+        (
+            "get t where id in (select t_id from u where a = b || \"c\")",
+            "c",
+        ),
+        (
+            "get t where exists (select 1 from u where u.t_id = t.id and u.a = u.b || \"c\")",
+            "c",
+        ),
+        ("select a from t lookup u on t_id where a = b || \"c\"", "c"),
+        ("update t set {a: 1} where a = b || \"c\"", "c"),
+    ]);
+    stay(&[
+        "select id from t where a = \"b\"",
+        "delete from t where a <> \"b\" and c in (\"d\", \"e\") or c not in (\"f\")",
+        "update t set a = 1 where a like \"b%\" and a not like \"b!%\" escape \"!\"",
+        "select id from t where a between \"b\" and \"c\" and a is distinct from \"d\"",
+        "select id from t where a has \"b\" and c ~ \"d\"",
+        "select id from t where lower(a) = \"b\" and lower(a) in (\"b\", \"c\")",
+        "select a, count(*) as n from t group by a having max(b) = \"c\"",
+        "select count(*) filter (where a = \"b\") as n from t",
+        "select case when a = \"b\" then 1 else 0 end as n from t",
+        "select t.id from t join u on u.t_id = t.id and u.a = \"b\"",
+        "select id from t where tags = [\"a\", \"b\"] or j = {k: \"a\", l: [\"b\"]}",
+        // Where a text alone may stand.
+        "select bucket(at, 1d, \"Europe/Berlin\") as day, count(*) as n from t group by day",
+        "select highlight(b, \"<b>\", \"</b>\") from t match b \"rust\"",
+        "select id from t where a = 1 limit 1 require 1 else \"none\"",
+        "update t set a = 1 where id = 1 require 1 else \"none\"",
+        // A row there is not yet, and FennecQL's own document.
+        "insert into t (a, b) values (\"x\", lower(\"Y\") || \"z\"), ((\"x\"), \"y\")",
+        "insert into t {a: lower(\"X\"), b: \"x\" + \"y\"} on conflict (a) do update set b = 1",
+        "update t set {a: \"x\", b: lower(\"X\") + \"y\"} where id = 1",
+        // A query of FennecQL's order inside one of SQL's.
+        "select id from t where id in (get u where a = case when b = 1 then \"c\" else \"d\" end \
+         select t_id)",
+    ]);
+}
+
+/// In either order a side of a condition, an item of a list or a key that
+/// reads neither a field nor a parameter is one value for every row: `del t
+/// where lower("email") <> 'x'` took them all. Holding a double-quoted text
+/// it is refused, and one alone beside such a side.
+#[test]
+fn a_double_quoted_word_beside_no_field_is_refused() {
+    quoted(&[
+        ("get t where lower(\"email\") = $1", "email"),
+        ("del t where lower(\"email\") <> 'x'", "email"),
+        ("del t where \"email\" <> lower($1)", "email"),
+        ("delete from t where \"email\" <> lower($1)", "email"),
+        ("get t where \"email\" = 'x'", "email"),
+        ("get t where \"email\" = $1", "email"),
+        ("get t where 'x' = \"email\"", "email"),
+        ("get t where \"qty\" = (select max(qty) from u)", "qty"),
+        ("get t where (select max(qty) from u) = \"qty\"", "qty"),
+        (
+            "get t where (select max(qty) from u) = lower(\"qty\")",
+            "qty",
+        ),
+        ("get t where (\"status\") <> 'paid'", "status"),
+        ("get t where ((\"status\")) is null", "status"),
+        ("get t where \"status\" is distinct from $1", "status"),
+        ("get t where \"at\" < now()", "at"),
+        ("get t where now() > \"at\"", "at"),
+        ("get t where \"a\" + \"b\" is not null", "a"),
+        ("get t where a = lower(\"b\")", "b"),
+        ("get t where a = \"b\" + \"c\"", "b"),
+        ("get t where $1 = 'x' + \"b\"", "b"),
+        ("get t where \"id\" in $1", "id"),
+        ("get t where \"id\" = any($1)", "id"),
+        ("get t where \"id\" in (1, lower($1))", "id"),
+        ("get t where \"id\" in (get u select t_id)", "id"),
+        ("get t where lower(\"a\") not in ('b', c)", "a"),
+        ("get t where 'x' in (\"a\", b)", "a"),
+        ("get t where a in ('x', lower(\"b\"))", "b"),
+        ("get t where \"a\" like lower($1)", "a"),
+        ("get t where a not like \"b\" + '%'", "b"),
+        ("get t where a like 'b!%' escape lower(\"c\")", "c"),
+        ("get t where \"a\" ~ lower($1)", "a"),
+        ("get t where a ~ lower(\"b\")", "b"),
+        ("get t where \"a\" has 'x'", "a"),
+        ("get t where a has lower(\"b\")", "b"),
+        ("get t where a between lower(\"b\") and 'x'", "b"),
+        ("get t where a between 'x' and lower(\"b\")", "b"),
+        // A call that is the whole test.
+        ("get t where coalesce(\"isActive\", false)", "isActive"),
+        ("del t where a = \"x\" and coalesce(\"b\", false)", "b"),
+        ("del t where not (coalesce(\"b\", false)) or a = 1", "b"),
+        (
+            "get t select count(*) filter (where coalesce(\"b\", false)) as n",
+            "b",
+        ),
+        // An item of a list, an aggregate's argument, a key.
+        ("get t select lower(\"a\") as b", "a"),
+        ("get t select (\"a\") as b", "a"),
+        ("get t select 'x' + \"a\" as b", "a"),
+        ("get t select max(\"a\") as b", "a"),
+        ("get t select max(lower(\"a\")) as b", "a"),
+        ("get t select count(distinct lower(\"a\")) as b", "a"),
+        ("get t select last(a by \"at\") as b", "at"),
+        (
+            "get t select a, count(*) group a having max(lower(\"b\")) = 'x'",
+            "b",
+        ),
+        ("get t order lower(\"a\")", "a"),
+        ("get t order (\"a\") desc", "a"),
+        ("get t select count(*) as n group lower(\"a\")", "a"),
+        ("get t lookup u on k where lower(\"a\") = b", "a"),
+        ("set t {a: case when lower(\"b\") = 'x' then 1 end}", "b"),
+        ("set t {a: 1} where lower(\"b\") = c", "b"),
+    ]);
+    stay(&[
+        // Beside a side that reads a field or a parameter, on either side of
+        // it, and in brackets.
+        "get t where a = \"b\" or \"b\" <> a or a = (\"b\")",
+        "get t where $1 = \"admin\" or $1 in (\"admin\", \"owner\")",
+        "get t where \"ada\" in (a, b) and tags has \"x\" and len(a) > 1",
+        "get t where lower(a) = \"b\" and a = b + \"c\" and within(loc, $1)",
+        "get t where a = \"x\" and coalesce(b, false) and coalesce($1, \"y\")",
+        // Worked out of a field, whatever stands in it.
+        "get t select first + \" \" + last as full, case when total >= 100 then \"large\"          else \"small\" end as size",
+        "get t select coalesce(a, \"none\") as b, count(*) as n group b",
+        "get t order coalesce(b, \"z\"), a desc",
+        // What a document says it holds.
+        "put t {slug: lower(\"Ada\"), full: \"a\" + \"b\", k: (\"c\"), j: {l: [\"d\"]}}",
+        "set t {slug: lower(\"Ada\"), n: len(\"abc\")} where a = \"b\"",
+        "insert t [{a: lower(\"X\")}] if absent else set {a: \"y\" + \"z\"}",
+        "get t where tags = [\"a\"] and j = {a: \"b\"}",
+        "get t match b \"rust\" + \" wasm\" select snippet(b, 9, \"..\")",
+        // Nothing a double-quoted word stands in.
+        "get t where lower('a') = $1 and now() > 5",
+    ]);
+    // A word holding what single quotes escape is told as they hold it.
+    let (_, words) = refused(r#"get t where lower("it's \\ x") = $1"#);
+    assert!(words.ends_with(r"; 'it''s \\ x' for the text"), "{words}");
+}
+
 /// PostgreSQL's `\%` and `\_` in a pattern, which has no escape here but the
 /// one it names: read as the mark, `like '50\%'` took `500 euros`.
 #[test]
@@ -2038,6 +2274,14 @@ fn a_stored_definition_reads_as_it_did() {
         (
             r#"get t where a = 'it\'s \"new\"\n\t\r\0\/\.' select a"#,
             Some(r#"get t where a = "it's \"new\"\n\t\r\0/." select a"#),
+        ),
+        (
+            "get t where lower(\"b\") <> $1 and coalesce(\"c\", false) select a",
+            Some("get t where lower('b') <> $1 and coalesce('c', false) select a"),
+        ),
+        (
+            "update t set a = \"b\", c = (\"d\") || lower(\"e\") where id = 1",
+            Some("update t set a = 'b', c = 'd' || lower('e') where id = 1"),
         ),
         (
             "get t select a where flags # 4 = 0\n order a",
