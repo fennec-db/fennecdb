@@ -1513,6 +1513,77 @@ test('a tab joining before the leader is seeded is not left hanging', opts, asyn
   }
 });
 
+// Handed the leader's rows as they stood there, a new tab kept what the
+// server then refused, or wrote no row of, for good: the write is the
+// leader's alone to put back. A tab that had the rows right is handed them too.
+test("a tab opened while a write waits is handed the rows as the server sent them", opts, async () => {
+  const s = await server();
+  const wide = 2n ** 53n + 1n;
+  await s.run('create collection notes (key text @unique, body text, n int)');
+  await s.run(`put notes [{key: "a", body: "one", n: ${wide}}, {key: "b", body: "two", n: ${wide}}]`);
+  const locks = fakeLocks();
+  const sent = [];
+  const tabs = [];
+  const tab = async () => {
+    const db = await open(s.url, {
+      leader: 'auto',
+      locks,
+      shapes: [{ collection: 'notes', key: 'key' }],
+      fetch: (u, init) => (init?.method === 'POST' ? new Promise((r) => sent.push(r)) : fetch(u, init)),
+    });
+    tabs.push(db);
+    await db.ready();
+    return db;
+  };
+  const bodies = (db) => db.local.rows(`get notes where n = ${wide} order key`).map((r) => r.body).join();
+  try {
+    const leads = await tab();
+    await tab();
+    const notes = leads.from('notes');
+    // A batch's rows stand here before any of it is sent, and go where it throws.
+    let stop;
+    const held = new Promise((_, no) => (stop = no));
+    const batch = leads.batch(async (b) => {
+      await b.from('notes').where('id', '>', 0).delete();
+      await held;
+    });
+    assert.equal(await notes.count(), 0, 'shown at once');
+    assert.equal(bodies(await tab()), 'one,two', 'a tab opened while a batch is made');
+    stop(new Error('stopped'));
+    await assert.rejects(batch, /stopped/);
+    assert.equal(bodies(leads), 'one,two');
+    // The server makes neither write: it refuses it, counts none, or counts as
+    // many as here, each a row outside the shape.
+    const answers = [
+      () => new Response('{"error":"no"}', { status: 403 }),
+      () => new Response('{"affected":0}'),
+      () => new Response('{"affected":9}', { headers: { 'fennec-seq': `${leads.status()[0].cursor + 1}` } }),
+    ];
+    for (const [i, answer] of answers.entries()) {
+      const writes = [notes.where('id', '>', 0).update({ body: 'mine', n: 5 }), notes.where('id', '>', 0).delete()].map((p) => p.catch(() => {}));
+      assert.equal(await notes.count(), 0, 'shown at once');
+      assert.equal(bodies(await tab()), 'one,two', 'a tab opened while they wait');
+      assert.equal(await notes.count(), 0, "the writer's own as its writes left them");
+      for (const p of writes) {
+        (await until(() => sent.shift(), 'the write sent'))(answer());
+        await p;
+      }
+      assert.equal(bodies(await tab()), 'one,two', 'and one opened as they are answered');
+      // The stream's next change passes them, naming no row of theirs.
+      await s.run(`put notes {key: "z${i}"}`);
+      const rows = await s.run('get notes order key');
+      for (const db of tabs) {
+        await until(async () => await db.from('notes').where('key', `z${i}`).first(), 'the change in every tab');
+        assert.deepEqual(await db.from('notes').order('key').rows(), rows);
+        assert.equal(bodies(db), 'one,two');
+      }
+    }
+  } finally {
+    for (const db of tabs) db.close();
+    s.close();
+  }
+});
+
 // The leader's rows reach every tab, the one that opens too, before it has read
 // the server's collections, as they always do here: with no collection to land
 // in, they told `onError` "not found: collection `tasks`" in every second tab

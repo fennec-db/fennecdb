@@ -4398,6 +4398,26 @@ export class FennecSync {
   }
 
   /**
+   * Runs `fn`, awaiting nothing, over the shapes' rows as their streams last
+   * sent them: what the writes of this replica did, waiting, not told of yet or
+   * of a batch being made, is put back in a block that is let go of. Handed to
+   * a new tab as they stood here, a row the server then refused or filtered
+   * stood so there for good: the write is this tab's alone to put back.
+   */
+  #asSent(fn) {
+    const untold = [...this.#untold].map(([c, told]) => [c, told.keys()]);
+    const steps = [...this.#before(untold), ...this.#queue.flatMap((op) => JSON.parse(op.undo)), ...(this.#batch ?? []).flatMap((a) => a.undo)];
+    if (!steps.length) return fn();
+    block(this.#local, 0);
+    try {
+      this.#undo(steps);
+      fn();
+    } finally {
+      block(this.#local, 2);
+    }
+  }
+
+  /**
    * The temporary rows `gone` of `c` for good. No change ever names such an
    * id, so what a write not answered yet would put back of them is marked
    * here, as `#heard` marks what the server sends: an update of a row just
@@ -5424,20 +5444,23 @@ export class FennecSync {
         // one moment; then the parts of a seed it is being sent, which the
         // new tab takes the rest of as they come. Of the shapes it names,
         // where it does: a tab of an earlier release gets them all.
-        for (const s of this.#shapes.values()) {
-          if (!s.seeded || (msg.c && !msg.c.includes(s.collection))) continue;
-          const get = `get ${s.collection} where id > $1 and id < $2 limit $3`;
-          for (let part = 0, after = -1; ; part++) {
-            const { rows, text } = this.#held(get, [after, TEMP_BASE, HELLO_ROWS]);
-            const more = rows.length === HELLO_ROWS;
-            const head = JSON.stringify({ seq: s.cursor, ...(part && { part }) }).slice(0, -1);
-            const tail = more ? ',"more":true' : s.history ? `,"history":${JSON.stringify(s.history)}` : '';
-            this.#chan.postMessage({ t: 'seed', c: s.collection, data: `${head},"rows":${text}${tail}}` });
-            if (!more) break;
-            after = rows.at(-1).id;
+        const send = () => {
+          for (const s of this.#shapes.values()) {
+            if (!s.seeded || (msg.c && !msg.c.includes(s.collection))) continue;
+            const get = `get ${s.collection} where id > $1 and id < $2 limit $3`;
+            for (let part = 0, after = -1; ; part++) {
+              const { rows, text } = this.#held(get, [after, TEMP_BASE, HELLO_ROWS]);
+              const more = rows.length === HELLO_ROWS;
+              const head = JSON.stringify({ seq: s.cursor, ...(part && { part }) }).slice(0, -1);
+              const tail = more ? ',"more":true' : s.history ? `,"history":${JSON.stringify(s.history)}` : '';
+              this.#chan.postMessage({ t: 'seed', c: s.collection, data: `${head},"rows":${text}${tail}}` });
+              if (!more) break;
+              after = rows.at(-1).id;
+            }
+            for (const data of s.parts?.texts ?? []) this.#chan.postMessage({ t: 'seed', c: s.collection, data });
           }
-          for (const data of s.parts?.texts ?? []) this.#chan.postMessage({ t: 'seed', c: s.collection, data });
-        }
+        };
+        this.#asSent(send);
         this.#chan.postMessage({ t: 'leader' });
       }
       return;

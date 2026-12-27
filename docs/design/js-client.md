@@ -2553,6 +2553,15 @@ leads does so for its own writes alone. Behind a leader of 1.0.0-rc.1, which
 relays none, nothing is put back at the answer, as before, and what the stream
 did not name goes back as it passes the write (`#dropPassed`).
 
+**A tab that opens is handed the rows as the leader's stream last sent them**
+(`#asSent`), not as they stand there: what the leader's writes did, waiting,
+landed and untold or of a batch still being made, is undone in a block over the
+replica, the rows read in it, and the block let go. Handed as they stood, a
+delete the server then refused or filtered away was gone from the new tab for
+good, since the write, and so what puts it back, is the leader's alone; and as
+every tab hears the answer to a hello, a third tab opening made a second one
+wrong that had been right.
+
 **A change is taken in in one task**, its marks and its rows (`#applyChange`):
 the rows' statements were awaited one by one and marked as the server's after,
 and an answer handled in between put back the rows the change was of, a row it
