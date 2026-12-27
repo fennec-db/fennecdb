@@ -182,7 +182,7 @@ binding.</p>
 <tbody>
 <tr><td><code>memory</code>, the module's, 24 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is a 507, 8 MiB short of the end, so that the database opens again in it and is read by each of its indexes; reads and deletes go on. One that does not open in it all the same is compacted in a larger one</td></tr>
 <tr><td><code>data</code>, the live records; a collection counts 1 KiB and 128 bytes a field, a named statement 1 KiB and its text five times</td><td class="n">10 000 000 bytes</td><td>a write that adds is a 507; reads, deletes and drops go on</td></tr>
-<tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it, half the token's own and half its users', one user a tenth of theirs</td><td class="n">2 500 000 bytes: some 15 600 the token's, 9 300 its users', 1 000 one user's</td><td>a write under a key is a 507 for whoever is past their share; without a key it is made</td></tr>
+<tr><td>the <code>Idempotency-Key</code>s kept, each for a day: a quarter of <code>data</code>, beside it, half the token's own and half its users', one user a tenth of theirs</td><td class="n">2 500 000 bytes</td><td>a write under a key is a 507 for whoever is past their share, some 15 600 keys of the token's, 9 300 of its users' and 1 000 of one user's; without a key it is made</td></tr>
 <tr><td><code>answer</code>, a read's, or in a batch all its reads' together</td><td class="n">1 000 000 bytes</td><td>413; what the batch wrote is kept, and the refusal says so</td></tr>
 <tr><td><code>body</code>, a request's</td><td class="n">1 000 000 bytes</td><td>413; <code>front</code> passes on 16 MiB at most, whatever is set</td></tr>
 <tr><td><code>rows</code> examined by one request</td><td class="n">1 000 000</td><td>400</td></tr>
@@ -316,28 +316,30 @@ interface Env {
   TENANT: DurableObjectNamespace;
 }
 
-/** The database `name`: an object reads a URL's path alone, and asks for no token. */
+/** The database `name`, whose object asks for no token. */
 const database = (env: Env, name: string) =&gt;
+  // Any host: an object reads a URL's path alone.
   connect('https://fennec', {
     // A stub each time, since one that threw is broken for good.
     fetch: (url, init) =&gt; env.TENANT.getByName(name).fetch(url, init),
   });
 
-/** A note, made once however often it is sent with its `id`, and the latest of them. */
+/** A note, made once however often `id` is sent, and the latest of them. */
 export async function note(env: Env, name: string, id: string, title: string) {
   const db = database(env, name);
   await db.run('insert notes {title: $1}', [title], { idempotencyKey: id });
   return db.from('notes').order('id', 'desc').limit(20).rows();
 }</pre>
 
-<p>Where the object is reset under a request, the client then does what
-<code>front</code> does otherwise, and knows less. It sends again, three times
-in all, what may run twice: a read of its builder, and a write under an
-<code>Idempotency-Key</code>. Anything else it sends once, a text under
-<code>{ read: true }</code> as well, a word nothing checks. What it throws is the
-runtime's own error (<code>Network connection lost.</code>), with no
-<code>status</code> and no <code>outcome</code>: the request may have run. Send a
-read again, and read a write back, or give it a key before.</p>
+<p>An object may be reset under a request, and no <code>front</code> is there to
+send it again. The client does, three times in all, where it knows that a
+request may run twice: a read of its builder, and a write under an
+<code>Idempotency-Key</code>. Anything else goes once, a text under
+<code>{ read: true }</code> too, a word nothing checks. What the client then
+throws is the runtime's own error, such as <code>Network connection
+lost.</code>, with no <code>status</code> and no <code>outcome</code>: the
+request may have run. Send a read again, and read a write back, or give it a key
+before.</p>
 </details>
 
 <h2 id="worker">A database a Durable Object</h2>

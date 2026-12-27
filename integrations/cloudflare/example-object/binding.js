@@ -4,14 +4,15 @@
 
 import { connect } from '@fennecdb/web/client';
 
-/** The database `name`: an object reads a URL's path alone, and asks for no token. */
+/** The database `name`, whose object asks for no token. */
 export const database = (env, name) =>
+  // Any host: an object reads a URL's path alone.
   connect('https://fennec', {
     // A stub each time, since one that threw is broken for good.
     fetch: (url, init) => env.TENANT.getByName(name).fetch(url, init),
   });
 
-/** A note, made once however often it is sent with its `id`, and the latest of them. */
+/** A note, made once however often `id` is sent, and the latest of them. */
 export async function note(env, name, id, title) {
   const db = database(env, name);
   await db.run('insert notes {title: $1}', [title], { idempotencyKey: id });
