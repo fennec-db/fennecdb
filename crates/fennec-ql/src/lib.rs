@@ -113,28 +113,46 @@ pub fn recorded_definition(
 /// (`web/fennec.js`, `settled`).
 #[cfg(feature = "statements")]
 pub fn parse_listed(text: &str) -> Result<Statement> {
-    let _reading = StoredReading::begin(true);
+    let _reading = ReadAs::stored(true);
     parse_one(text)
 }
 
-/// This thread's texts read as a stored definition's ([`stored`]) while it is
-/// held, or afresh. What the thread's reading was is set back as it is let
-/// go, a panic's unwinding too: a text read afresh after it is refused again,
-/// and one it was read inside of reads on as it did.
+/// A policy's rule as the `get` it is read as, `$1` and on the claims of the
+/// caller's token it names: read the quick way, and answered as written
+/// ([`parse_exact`]). A claim is told from a request's own parameter where SQL's
+/// order would take a double-quoted text beside it for a column
+/// (`Parser::alongside`): `id in (select note from shares where $jwt.role =
+/// "admin")` is that text's.
 #[cfg(feature = "statements")]
-struct StoredReading(bool);
+pub fn parse_claims(text: &str) -> Result<Vec<Statement>> {
+    let _claims = ReadAs::begin(&CLAIMS, true);
+    parse_one(text)?;
+    parse_exact(text)
+}
+
+/// How this thread reads its texts while it is held: as a stored definition's
+/// or afresh ([`stored`]), their parameters a token's claims or a request's
+/// ([`claims`]). What it was is set back as it is let go, a panic's unwinding
+/// too: a text read afresh after it is refused again, and one it was read
+/// inside of reads on as it did.
+#[cfg(feature = "statements")]
+struct ReadAs(&'static std::thread::LocalKey<std::cell::Cell<bool>>, bool);
 
 #[cfg(feature = "statements")]
-impl StoredReading {
-    fn begin(before: bool) -> StoredReading {
-        StoredReading(STORED.with(|s| s.replace(before)))
+impl ReadAs {
+    fn begin(of: &'static std::thread::LocalKey<std::cell::Cell<bool>>, is: bool) -> ReadAs {
+        ReadAs(of, of.with(|was| was.replace(is)))
+    }
+
+    fn stored(before: bool) -> ReadAs {
+        ReadAs::begin(&STORED, before)
     }
 }
 
 #[cfg(feature = "statements")]
-impl Drop for StoredReading {
+impl Drop for ReadAs {
     fn drop(&mut self) {
-        STORED.with(|s| s.set(self.0));
+        self.0.with(|is| is.set(self.1));
     }
 }
 
@@ -142,7 +160,7 @@ impl Drop for StoredReading {
 /// text is read afresh.
 #[cfg(feature = "statements")]
 fn read_back(text: &str, before: bool) -> Result<(u64, fennec_core::named::Definition)> {
-    let _reading = StoredReading::begin(before);
+    let _reading = ReadAs::stored(before);
     // The database's own text, read again at an open, an adoption or a
     // definition: never charged to a request it is read inside of, so no
     // read refuses what a write took (`fennec_core::engine::Values`).
@@ -166,6 +184,31 @@ thread_local! {
     /// ([`stored_definition`]), which reads a number past a float's range as
     /// it read before one was refused ([`stored_float`]).
     pub(crate) static STORED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether this thread is reading a policy's rule ([`parse_claims`]).
+    static CLAIMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the parameters of the text being read are a token's claims
+/// ([`parse_claims`]).
+#[cfg(feature = "statements")]
+pub(crate) fn claims() -> bool {
+    CLAIMS.with(std::cell::Cell::get)
+}
+
+/// `n` steps of a walk beside the parse: back over the text, a list's names,
+/// an operand's tree. A text's items each asked for one of its own, and
+/// 512 KB of them was up to 43 s: the tests hold the steps to the text's
+/// length, and a build counts nothing.
+#[inline(always)]
+pub(crate) fn walked(n: usize) {
+    #[cfg(test)]
+    WALKED.with(|w| w.set(w.get() + n));
+    let _ = n;
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether a stored definition's text is being read ([`stored_definition`]):

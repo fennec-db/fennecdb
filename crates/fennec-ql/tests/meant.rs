@@ -1227,39 +1227,40 @@ fn a_double_quoted_word_beside_no_field_is_refused() {
         ("get t where \"at\" < now()", "at"),
         ("get t where now() > \"at\"", "at"),
         ("get t where \"a\" + \"b\" is not null", "a"),
-        ("get t where a = lower(\"b\")", "b"),
-        ("get t where a = \"b\" + \"c\"", "b"),
+        ("get t where len($1) > len(\"abc\")", "abc"),
+        ("get t where lower(\"a\") is distinct from $1", "a"),
+        ("get t where lower(\"a\") is true", "a"),
         ("get t where $1 = 'x' + \"b\"", "b"),
         ("get t where \"id\" in $1", "id"),
         ("get t where \"id\" = any($1)", "id"),
         ("get t where \"id\" in (1, lower($1))", "id"),
         ("get t where \"id\" in (get u select t_id)", "id"),
-        ("get t where lower(\"a\") not in ('b', c)", "a"),
+        ("get t where lower(\"a\") not in ('b', $1)", "a"),
         // Said still where a query is read after it.
         ("get t where lower(\"a\") = $1 and id in (get u)", "a"),
         (
-            "get t where lower(\"a\") = b or b = (get u select max(c))",
+            "get t where lower(\"a\") = $1 or b = (get u select max(c))",
             "a",
         ),
         (
-            "get t where lower(\"a\") = b or b in (select c from u)",
+            "get t where lower(\"a\") = 'b' or b in (select c from u)",
             "a",
         ),
         (
-            "del t where lower(\"a\") <> b and not exists (select from u where u.t_id = t.id)",
+            "del t where lower(\"a\") <> $1 and not exists (select from u where u.t_id = t.id)",
             "a",
         ),
         ("get t where 'x' in (\"a\", b)", "a"),
-        ("get t where a in ('x', lower(\"b\"))", "b"),
+        ("get t where 'x' in ('y', lower(\"b\"))", "b"),
         ("get t where \"a\" like lower($1)", "a"),
-        ("get t where a not like \"b\" + '%'", "b"),
-        ("get t where a like 'b!%' escape lower(\"c\")", "c"),
+        ("get t where lower(\"a\") not like $1", "a"),
+        ("get t where 'b%' like 'b!%' escape lower(\"c\")", "c"),
         ("get t where \"a\" ~ lower($1)", "a"),
-        ("get t where a ~ lower(\"b\")", "b"),
+        ("get t where $1 ~ lower(\"b\")", "b"),
         ("get t where \"a\" has 'x'", "a"),
-        ("get t where a has lower(\"b\")", "b"),
-        ("get t where a between lower(\"b\") and 'x'", "b"),
-        ("get t where a between 'x' and lower(\"b\")", "b"),
+        ("get t where $1 has lower(\"b\")", "b"),
+        ("get t where $1 between lower(\"b\") and 'x'", "b"),
+        ("get t where $1 between 'x' and lower(\"b\")", "b"),
         (
             "get t where bucket(\"at\", 1d, \"Europe/Berlin\") = 0",
             "at",
@@ -1287,18 +1288,29 @@ fn a_double_quoted_word_beside_no_field_is_refused() {
         ("get t order lower(\"a\")", "a"),
         ("get t order (\"a\") desc", "a"),
         ("get t select count(*) as n group lower(\"a\")", "a"),
-        ("get t lookup u on k where lower(\"a\") = b", "a"),
+        ("get t lookup u on k where lower(\"a\") = $1", "a"),
         ("set t {a: case when lower(\"b\") = 'x' then 1 end}", "b"),
-        ("set t {a: 1} where lower(\"b\") = c", "b"),
+        ("set t {a: 1} where lower(\"b\") = $1", "b"),
     ]);
     stay(&[
         // Beside a side that reads a field or a parameter, on either side of
         // it, and in brackets.
         "get t where a = \"b\" or \"b\" <> a or a = (\"b\")",
         "get t where $1 = \"admin\" or $1 in (\"admin\", \"owner\")",
+        "get t where lower($1) = \"admin\" or coalesce($1, \"\") = \"\" or a = $1",
         "get t where \"ada\" in (a, b) and tags has \"x\" and len(a) > 1",
         "get t where lower(a) = \"b\" and a = b + \"c\" and within(loc, $1)",
         "get t where a = \"x\" and coalesce(b, false) and coalesce($1, \"y\")",
+        // Worked out of texts beside a field, on either side of it.
+        "get t where at >= timestamp(\"2026-01-01\") and at < timestamp(\"2026-02-01\")",
+        "get t where at between timestamp(\"2026-01-01\") and timestamp(\"2026-01-31\")",
+        "get t where tags has lower(\"Rust\") and len(name) > len(\"abc\")",
+        "get t where city = \"a\" + \"b\" or a in ('x', lower(\"B\"))",
+        "get t where a like \"b\" + '%' and a not like 'b!%' escape lower(\"!\")",
+        "get t where a ~ lower(\"B\") and a is distinct from lower(\"C\")",
+        "del t where lower(\"Ada\") = name or lower(\"Ada\") in (name, nick)",
+        "del t where lower(\"Ada\") is not distinct from name and \"a\" + \"b\" like name",
+        "set t {n: 1} where at < timestamp(\"2026-01-01\")",
         // Worked out of a field, whatever stands in it.
         "get t select first + \" \" + last as full, case when total >= 100 then \"large\" \
          else \"small\" end as size",
@@ -1328,9 +1340,113 @@ fn a_double_quoted_word_beside_no_field_is_refused() {
     }
     let words = fennec_ql::parse_group_list("a, lower(\"b\")").unwrap_err();
     assert!(words.to_string().ends_with(&no_text("b")), "{words}");
-    // A word holding what single quotes escape is told as they hold it.
+    // A word holding what single quotes escape is told as they hold it, and one
+    // they cannot hold as a parameter.
     let (_, words) = refused(r#"get t where lower("it's \\ x") = $1"#);
     assert!(words.ends_with(r"; 'it''s \\ x' for the text"), "{words}");
+    for text in [
+        r#"update t set note = note || "\nmore" where id = 1"#,
+        "update t set note = note || \"\nmore\" where id = 1",
+        r#"get t where lower("a\tb") = $1"#,
+    ] {
+        assert_eq!(
+            refused(text).1,
+            "double quotes make text here, the same in every row; a parameter, `$1`, for the text",
+            "{text}"
+        );
+    }
+}
+
+/// In SQL's order a text on the right is one beside a field, which a bound
+/// statement's `new.status` is, and beside a claim, which no one compares with a
+/// column; beside a parameter it stays SQL's quoted column.
+#[cfg(feature = "statements")]
+#[test]
+fn a_place_is_a_field_and_a_claim_keeps_its_text() {
+    let bound = "create statement s after set orders as ";
+    let claims = "create statement s($x text) claims (role text, roles [text]) as ";
+    for (head, body) in [
+        (
+            bound,
+            "update stats set n = n + 1 where id = new.sid and new.status = \"paid\"",
+        ),
+        (
+            bound,
+            "update stats set n = 1 where id = new.sid and old.status <> \"paid\"",
+        ),
+        (
+            bound,
+            "delete from stats where id = new.sid and new.status in (\"paid\", \"done\")",
+        ),
+        (
+            bound,
+            "delete from stats where id = new.sid and lower(new.status) like \"p%\"",
+        ),
+        (
+            bound,
+            "del stats where id = new.sid and lower(\"PAID\") = new.status",
+        ),
+        (
+            claims,
+            "delete from t where id = 1 and $jwt.role = \"admin\"",
+        ),
+        (
+            claims,
+            "delete from t where id = 1 and $jwt.role in (\"admin\", \"staff\")",
+        ),
+        (
+            claims,
+            "delete from t where id = 1 and lower($jwt.role) = \"admin\"",
+        ),
+        (
+            claims,
+            "delete from t where id = 1 and $jwt.roles has \"admin\"",
+        ),
+        (
+            claims,
+            "del t where id = 1 and $jwt.role = \"admin\" and $x = \"a\"",
+        ),
+    ] {
+        stay(&[&format!("{head}{body}")]);
+    }
+    quoted(&[
+        (
+            &format!("{claims}delete from t where id = 1 and $x <> \"c\""),
+            "c",
+        ),
+        (
+            &format!("{claims}delete from t where id = 1 and $1 <> \"c\""),
+            "c",
+        ),
+        (
+            &format!("{claims}delete from t where \"role\" = $jwt.role"),
+            "role",
+        ),
+        (
+            &format!("{claims}del t where id = 1 and $jwt.role = lower(\"c\")"),
+            "c",
+        ),
+        (
+            &format!("{bound}delete from t where \"status\" = new.status"),
+            "status",
+        ),
+        (
+            &format!("{bound}del t where \"status\" = new.status"),
+            "status",
+        ),
+        (
+            &format!("{bound}update t set a = \"b\" where id = new.sid"),
+            "b",
+        ),
+        (
+            &format!("{bound}update t set a = new.b || \"c\" where id = new.sid"),
+            "c",
+        ),
+    ]);
+    // A policy's parameters are claims, in SQL's order too.
+    let shares = "get _ where id in (select note from shares where $1 = \"admin\")";
+    assert!(fennec_ql::parse_claims(shares).is_ok());
+    quoted(&[(shares, "admin")]);
 }
 
 /// PostgreSQL's `\%` and `\_` in a pattern, which has no escape here but the

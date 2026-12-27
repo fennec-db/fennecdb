@@ -1482,19 +1482,12 @@ pub fn parse_one(src: &str) -> Result<Statement> {
     one(parse(src)?)
 }
 
-/// Whether `e` reads a field, or with `params` a parameter: neither, and it
-/// is one value whoever asks and whatever the row. A walk of its own: the
-/// engine's `max_param`, which no other code of the browser module calls, was
-/// 1.9 KB of it.
-fn reads(e: &Expr, params: bool) -> bool {
-    let mut any = match e {
-        Expr::Field(_) => true,
-        Expr::Param(_) | Expr::InParam(..) => params,
-        _ => false,
-    };
-    e.each_child(&mut |c| any = any || reads(c, params));
-    any
-}
+/// What an expression reads, a bit each ([`Parser::reads`]): a field of the
+/// row, a claim of the caller's token, any other parameter. None, and it is
+/// one value whoever asks and whatever the row.
+const FIELD: u8 = 1;
+const CLAIM: u8 = 2;
+const PARAM: u8 = 4;
 
 /// Whether `s`, read whole at the text's end with the end marked
 /// (`Parser::cut`), is another statement with a word more: `describe
@@ -7296,7 +7289,7 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
-        self.side((from, self.i), e, true, true);
+        self.alongside(0, from, e);
     }
 
     /// [`Self::tested`]'s refusal, out of line. A parameter alone holds what
@@ -7442,7 +7435,7 @@ impl<'s> Parser<'s> {
         let Some(op) = op else {
             let right = self.over(1, Self::arith)?;
             if lq {
-                self.side(l, &left, right.same_every_row(), true);
+                self.left(l, &left, std::slice::from_ref(&right));
             }
             if self.quote > r {
                 self.beside(&left, r, &right);
@@ -7460,7 +7453,7 @@ impl<'s> Parser<'s> {
         };
         if op == CmpOp::Eq && self.scalar_ahead() {
             if lq {
-                self.side(l, &left, true, true);
+                self.left(l, &left, &[]);
             }
             return self.scalar(Some(left));
         }
@@ -7469,7 +7462,7 @@ impl<'s> Parser<'s> {
         if matches!(self.peek(), Tok::Ident(w) if w.len() == 3) {
             if let Some((i, all)) = self.any_param(op)? {
                 if lq {
-                    self.side(l, &left, true, true);
+                    self.left(l, &left, &[]);
                 }
                 // 1 or 2 levels.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -7480,7 +7473,7 @@ impl<'s> Parser<'s> {
         }
         let right = self.over(1, Self::arith)?;
         if lq {
-            self.side(l, &left, right.same_every_row(), true);
+            self.left(l, &left, std::slice::from_ref(&right));
         }
         if self.quote > r {
             self.beside(&left, r, &right);
@@ -7532,7 +7525,7 @@ impl<'s> Parser<'s> {
                 let r = self.i;
                 let e = self.under(1, Self::arith)?;
                 if self.quote > r {
-                    self.side((r, self.i), &e, true, true);
+                    self.alongside(0, r, &e);
                 }
                 e
             }
@@ -7732,7 +7725,7 @@ impl<'s> Parser<'s> {
             let r = self.i;
             let right = self.over(1, Self::arith)?;
             if lq {
-                self.side(l, &left, right.same_every_row(), true);
+                self.left(l, &left, std::slice::from_ref(&right));
             }
             if self.quote > r {
                 self.beside(&left, r, &right);
@@ -7754,14 +7747,10 @@ impl<'s> Parser<'s> {
                 self.depth -= neg;
             }
             let e = e?;
-            if let (true, Expr::In(left, _) | Expr::InParam(left, _) | Expr::InSelect(left, _)) =
-                (lq, &e)
-            {
-                let same = match &e {
-                    Expr::In(_, items) => items.iter().all(Expr::same_every_row),
-                    _ => true,
-                };
-                self.side(l, left, same, true);
+            match &e {
+                Expr::In(left, items) if lq => self.left(l, left, items),
+                Expr::InParam(left, _) | Expr::InSelect(left, _) if lq => self.left(l, left, &[]),
+                _ => {}
             }
             e
         } else if self.peek_kw("like") || self.peek_kw("ilike") {
@@ -7789,8 +7778,7 @@ impl<'s> Parser<'s> {
                 }
             }
             if lq {
-                let same = args[1..].iter().all(Expr::same_every_row);
-                self.side(l, &args[0], same, true);
+                self.left(l, &args[0], &args[1..]);
             }
             Expr::Call(name, args)
         } else if self.eat_kw("between") {
@@ -7812,10 +7800,11 @@ impl<'s> Parser<'s> {
             if self.quote > r {
                 self.beside(&left, r, &high);
             }
+            let bounds = [low, high];
             if lq {
-                let same = low.same_every_row() && high.same_every_row();
-                self.side(l, &left, same, true);
+                self.left(l, &left, &bounds);
             }
+            let [low, high] = bounds;
             // The operand twice: a field or a value, copied as one -- a
             // copy of any expression was `Expr`'s whole clone, 2 KB of the
             // browser module.
@@ -7832,18 +7821,18 @@ impl<'s> Parser<'s> {
                 Box::new(Expr::Cmp(CmpOp::Le, Box::new(left), Box::new(high))),
             )
         } else if self.eat_kw("is") {
-            if lq {
-                self.side(l, &left, true, true);
-            }
             let negated = self.eat_kw("not");
             // SQL's `is true` and `is false` are `= true` and `= false`, a
             // null neither; `is distinct from` is `!=`, which a null is of
             // any value but null -- FennecQL's `=` and `!=` take a null as
             // a value, as those do.
-            let e = if self.eat_kw("distinct") {
+            if self.eat_kw("distinct") {
                 self.expect_kw("from")?;
                 let r = self.i;
                 let right = self.over(1, Self::arith)?;
+                if lq {
+                    self.left(l, &left, std::slice::from_ref(&right));
+                }
                 if self.quote > r {
                     self.beside(&left, r, &right);
                 }
@@ -7854,7 +7843,11 @@ impl<'s> Parser<'s> {
                 }
                 let op = if negated { CmpOp::Eq } else { CmpOp::Ne };
                 return Ok(Expr::Cmp(op, Box::new(left), Box::new(right)));
-            } else if self.peek_kw("true") || self.peek_kw("false") {
+            }
+            if lq {
+                self.left(l, &left, &[]);
+            }
+            let e = if self.peek_kw("true") || self.peek_kw("false") {
                 // 1 or 2 levels.
                 #[allow(clippy::arithmetic_side_effects)]
                 self.sink(1 + negated as usize)?;
@@ -7904,6 +7897,9 @@ impl<'s> Parser<'s> {
         }
         self.expect(open)?;
         let mut items = Vec::new();
+        // What `left` reads, asked at the first text and once: by each item,
+        // 87 000 of them beside a call of as many arguments were 43 s.
+        let mut reads = None;
         loop {
             if self.peek() == &close {
                 break;
@@ -7911,7 +7907,12 @@ impl<'s> Parser<'s> {
             let ti = self.i;
             let item = self.expr()?;
             if self.quote > ti {
-                self.beside(&left, ti, &item);
+                let left = match reads {
+                    Some(r) => r,
+                    None => self.reads(&left),
+                };
+                reads = Some(left);
+                self.alongside(left, ti, &item);
             }
             items.push(item);
             if !matches!(self.peek(), Tok::Comma) {
@@ -7998,6 +7999,11 @@ impl<'s> Parser<'s> {
             Tok::Str(s) => s.as_str(),
             _ => "",
         };
+        // A line's end, which single quotes have no escape for: no column, and
+        // shown as it is it would break the words.
+        if name.bytes().any(|b| b < b' ') {
+            return format!("{QUOTED}; a parameter, `$1`,{AS_TEXT}");
+        }
         // As single quotes hold it, a `'` and a `\` each written twice.
         let mut text = String::new();
         for c in name.chars() {
@@ -8040,18 +8046,54 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// What `e` reads, a bit each ([`FIELD`], [`CLAIM`], [`PARAM`]). A walk of
+    /// its own: the engine's `max_param`, which no other code of the browser
+    /// module calls, was 1.9 KB of it.
+    fn reads(&self, e: &Expr) -> u8 {
+        crate::walked(1);
+        let mut all = match e {
+            Expr::Field(_) => FIELD,
+            Expr::Param(i) | Expr::InParam(_, i) => self.given_as(*i),
+            _ => 0,
+        };
+        e.each_child(&mut |c| all |= self.reads(c));
+        all
+    }
+
+    /// What the parameter `i` stands for: in a bound statement's body a place
+    /// of the row written, `new.status`, the field it is; a claim past those a
+    /// definition declares, and in a policy each (`crate::claims`).
+    #[inline(always)]
+    fn given_as(&self, i: usize) -> u8 {
+        #[cfg(feature = "statements")]
+        match self.def.as_deref() {
+            Some(d) if d.bound.is_some() => return FIELD,
+            Some(d) if i >= d.params.len() => return CLAIM,
+            None if crate::claims() => return CLAIM,
+            _ => {}
+        }
+        let _ = i;
+        PARAM
+    }
+
     /// `e`, read from the tokens `from` up to `to`, among them a double-quoted
-    /// text: a side of a condition, an item of a list, a key. One that reads
-    /// neither a field nor a parameter is the same in every row, `lower("email")
-    /// = $1` a delete of all of them or none, and is refused naming the word.
-    /// A text alone, in brackets or none, is judged by what stands beside it:
-    /// `same`, nothing that a row or the caller changes, is refused; else it
-    /// is the text it says, `title = "Rust"`, and `lone` where SQL's order has
-    /// a column there. A stored definition's text reads as it did
-    /// (`crate::stored`).
+    /// text: a side of a condition, an item of a list, a key. One worked out,
+    /// `lower("email")`, that reads neither a field nor a parameter is one value
+    /// for every row, and beside no field (`apart`) so is the test: `del t where
+    /// lower("email") = $1` was all of them or none. It is refused naming the
+    /// word; beside a field it is the text it says, `at >=
+    /// timestamp("2026-01-01")`. A text alone, in brackets or none, is judged by
+    /// what stands beside it: refused where that is one value too (`same`), and
+    /// where SQL's order has a column there (`sql`). A stored definition's text
+    /// reads as it did (`crate::stored`).
     #[cold]
     #[inline(never)]
-    fn side(&mut self, (from, to): (usize, usize), e: &Expr, same: bool, lone: bool) {
+    fn side(
+        &mut self,
+        (from, to): (usize, usize),
+        e: &Expr,
+        (same, apart, sql): (bool, bool, bool),
+    ) {
         let toks = self.toks.get(from..to).unwrap_or_default();
         let text = |t: &Token| matches!(t.tok, Tok::Str(_));
         let Some(first) = toks.iter().position(text).filter(|_| !crate::stored()) else {
@@ -8064,12 +8106,12 @@ impl<'s> Parser<'s> {
         let alone = alone && matches!(e, Expr::Lit(_));
         let one = match alone {
             true => same,
-            false => !reads(e, true),
+            false => apart && self.reads(e) == 0,
         };
         if one && self.apart == 0 {
             self.apart = past;
         }
-        if alone && lone && self.column == 0 {
+        if alone && sql && self.column == 0 {
             self.column = past;
         }
     }
@@ -8080,18 +8122,41 @@ impl<'s> Parser<'s> {
     #[cold]
     #[inline(never)]
     fn item(&mut self, from: usize, e: &Expr) -> Result<()> {
-        self.side((from, self.i), e, true, true);
+        self.alongside(0, from, e);
         self.settled()
     }
 
     /// [`Self::side`] of `right`, read from the token `from` up to here beside
-    /// `left`: a text alone is one where `left` reads a field or a parameter,
-    /// a policy's `$jwt.role = "admin"`, and in SQL's order a field alone.
+    /// `left`.
     #[cold]
     #[inline(never)]
     fn beside(&mut self, left: &Expr, from: usize, right: &Expr) {
-        let to = self.i;
-        self.side((from, to), right, !reads(left, true), !reads(left, false));
+        self.alongside(self.reads(left), from, right);
+    }
+
+    /// [`Self::beside`] what reads `left` ([`Self::reads`]), 0 for nothing
+    /// there: a text alone is the text it says beside a field, a policy's
+    /// `$jwt.role = "admin"` and any other parameter, which in SQL's order it is
+    /// not.
+    #[cold]
+    #[inline(never)]
+    fn alongside(&mut self, left: u8, from: usize, right: &Expr) {
+        let at = (from, self.i);
+        let sql = left & (FIELD | CLAIM) == 0;
+        self.side(at, right, (left == 0, left & FIELD == 0, sql));
+    }
+
+    /// [`Self::side`] of `left`, read from the tokens `at`, before `rights`,
+    /// none of them for a test of it alone, a parameter's list or a query's. A
+    /// text alone there is SQL's quoted column in either order, unless one of
+    /// `rights` reads the row; a place of a bound statement's body is the
+    /// caller's to it.
+    #[cold]
+    #[inline(never)]
+    fn left(&mut self, at: (usize, usize), left: &Expr, rights: &[Expr]) {
+        let same = rights.iter().all(Expr::same_every_row);
+        let apart = same && rights.iter().all(|r| self.reads(r) & FIELD == 0);
+        self.side(at, left, (same, apart, true));
     }
 
     /// Whether a `get`'s clauses stopped at SQL's join: `join` or a word
@@ -8312,7 +8377,7 @@ impl<'s> Parser<'s> {
             }
             let e = e?;
             if self.quote > ti {
-                self.side((ti, self.i), &e, true, true);
+                self.alongside(0, ti, &e);
             }
             args.push(Expr::Call("distinct".into(), vec![e]));
         }
@@ -8350,7 +8415,7 @@ impl<'s> Parser<'s> {
                 let ti = self.i;
                 let e = self.expr()?;
                 if self.quote > ti {
-                    self.side((ti, self.i), &e, true, true);
+                    self.alongside(0, ti, &e);
                 }
                 args.push(e);
             }
@@ -8438,7 +8503,7 @@ impl<'s> Parser<'s> {
     #[inline(never)]
     fn argument(&mut self, name: &str, n: usize, (from, quote): (usize, usize), e: &Expr) {
         if AGGREGATES.contains(&name) {
-            self.side((from, self.i), e, true, true);
+            self.alongside(0, from, e);
         } else if self.alone(from) {
             match name == "bucket" && n > 0 {
                 true => self.quote = quote,

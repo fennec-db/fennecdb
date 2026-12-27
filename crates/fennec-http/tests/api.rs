@@ -685,8 +685,16 @@ fn a_where_of_a_quoted_column_is_refused() {
             assert!(words.contains(named), "{held}: {words}");
         }
     }
-    let one = enc(r#"body = "solid work""#);
-    assert_eq!(get(h.port, &format!("/remarks?where={one}")).status, 200);
+    // Beside a field it is the text it says, worked out or alone.
+    for (one, n) in [
+        (r#"body = "solid""#, 1),
+        (r#"body = lower("SOLID")"#, 1),
+        (r#"body = "so" + "lid" or len(body) < len("dense")"#, 2),
+        (r#"len(body) < len("abc")"#, 0),
+    ] {
+        let r = get(h.port, &format!("/remarks?count&where={}", enc(one)));
+        assert_eq!(r.body, format!("{{\"count\":{n}}}"), "{one}");
+    }
     assert_eq!(get(h.port, "/remarks?count").body, "{\"count\":3}");
 }
 

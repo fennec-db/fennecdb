@@ -977,7 +977,15 @@ fn what_a_tool_refuses_comes_back_for_the_model_to_correct() {
         r#"{"collection":"docs","text":"fox","params":["a"]}"#,
         "`params` holds 1 value, and there is no filter to name $1",
     );
+    // SQL's quoted column is no text of a filter, and a text worked out beside a
+    // field is one.
+    refused(
+        "search",
+        r#"{"collection":"docs","text":"fox","filter":"lower(\"title\") = $1","params":["a"]}"#,
+        "`title`, not \"title\": double quotes make text here",
+    );
     for args in [
+        r#"{"collection":"docs","text":"fox","filter":"title != lower(\"A\")"}"#,
         r#"{"collection":"docs","text":"fox","filter":"year > $2","params":[[],0]}"#,
         r#"{"collection":"docs","text":"fox","params":[[]]}"#,
     ] {

@@ -1916,11 +1916,10 @@ fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
         // Its lists of numbers as written, as a statement over a point, a
         // list or a json field has them (`fennec_ql::parse_for`): read into
         // a vector's `f32`s, `distance(loc, [13, 38]) <= 1000` started, and
-        // every request held to it was refused.
+        // every request held to it was refused. Its parameters are claims,
+        // `$jwt.role = "admin"` a text's in an inner `select` too.
         let text = format!("get _ where {out}");
-        let stmt = fennec_ql::parse_one(&text)
-            .and_then(|_| fennec_ql::parse_exact(&text))
-            .map_err(refused)?;
+        let stmt = fennec_ql::parse_claims(&text).map_err(refused)?;
         let Some(Statement::Select(mut sel)) = stmt.into_iter().next() else {
             unreachable!("a get parses as a select")
         };
@@ -7746,6 +7745,8 @@ mod tests {
             r#"notes read where "owner" = $jwt.sub"#,
             r#"notes read where ("owner") = lower($jwt.sub)"#,
             r#"notes read where owner = $jwt.sub or coalesce("owner", false)"#,
+            r#"notes read where id in (select note from shares where "owner" = $jwt.sub)"#,
+            r#"notes read where id in (select note from shares where $jwt.role = lower("owner"))"#,
         ] {
             let e = Access::new(SECRET, bad).err().unwrap_or_default();
             assert!(
@@ -7761,6 +7762,13 @@ mod tests {
             "notes read where public #- a note\nnotes insert #------",
             "notes read where owner = $jwt.sub # 4 of them\n# flags # 4 = 0",
             "notes read # owner = the user",
+            // A text worked out beside a field is the text it says, and so is one
+            // beside a claim, in SQL's order too.
+            r#"notes read where at >= timestamp("2026-01-01")"#,
+            r#"notes read where owner = lower("ADA") or tags has lower("Rust")"#,
+            r#"notes read where $jwt.role in ("admin", "staff")"#,
+            r#"notes read where id in (select note from shares where $jwt.role = "admin")"#,
+            r#"notes read where id in (get shares where $jwt.role = "admin" select note)"#,
         ] {
             let e = Access::new(SECRET, good).err();
             assert_eq!(e, None, "{good}");
