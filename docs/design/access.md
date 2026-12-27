@@ -189,7 +189,9 @@ refuses the token, and claims are read exact (`json::parse_json`): a list
 of numbers read the quick way was `f32`s, team 123456789 matching
 123456792. A `match` the token reads through a filter is `Match::within`:
 BM25's count, mean length and document frequencies over the rows its
-filter selects (`TextIndex::search_within`), so a score is the one a
+filter selects (`TextIndex::search_within`), but those with no word in the
+field, which no index holds (counted until #1029, three rows scored 0.825 and
+with four more nulls 1.407 where they score 0.652 alone), so a score is the one a
 collection of those rows alone gives -- alice's memo went 9.87 -> 4.79
 once bob wrote 200 holding the word -- 0.16 -> 0.24 ms for 2.5% of 100
 000 rows; the browser module leaves the counting out.

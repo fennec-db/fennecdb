@@ -872,17 +872,25 @@ impl TextIndex {
 
     /// How many documents BM25 counts and their mean length: the index's,
     /// or those of `within` (ascending), each length summed as the index
-    /// sums its own, so a set scores as an index holding it alone would.
+    /// sums its own, so a set scores as an index holding it alone would --
+    /// which holds no document without a word: a scoped token's rows whose
+    /// field is null were counted among its own, and every score of theirs
+    /// went up with their number.
     fn counted(&self, within: Option<&[DocId]>) -> (usize, f32) {
         let Some(w) = within else {
             return (self.lengths.len(), self.avgdl());
         };
-        let total: u64 = w.iter().map(|&d| self.lengths.get(d) as u64).sum();
-        let mean = match w.len() {
+        let (mut n, mut total) = (0usize, 0u64);
+        for &d in w {
+            let length = self.lengths.get(d);
+            n += usize::from(length > 0);
+            total += length as u64;
+        }
+        let mean = match n {
             0 => 1.0,
             n => (total as f32 / n as f32).max(1.0),
         };
-        (w.len(), mean)
+        (n, mean)
     }
 
     /// Every document `query` scores above zero, ascending: the rows a
@@ -2638,6 +2646,43 @@ mod tests {
         let mine: &[DocId] = &[1, 3, 4];
         let hits = ix.search_within("sütlaç", 10, |d| mine.contains(&d), Some(mine));
         assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), [4]);
+    }
+
+    /// A statement's rows score as an index holding them alone would, whatever
+    /// other rows there are: those of them with no word in the field, which that
+    /// index holds none of, count for nothing.
+    #[test]
+    fn a_statements_rows_score_as_though_they_were_all() {
+        let mine: Vec<(DocId, &str)> =
+            vec![(1, "red fox"), (3, "blue"), (4, ""), (6, "a red bear")];
+        let mut all = TextIndex::new(spec());
+        let mut alone = TextIndex::new(spec());
+        for (id, text) in &mine {
+            all.insert(*id, text);
+            alone.insert(*id, text);
+        }
+        all.insert(2, "red red red wolf");
+        all.insert(5, "blue whale in a red sea");
+        // Rows 7 to 11 hold none: a null is given to no index.
+        let within: Vec<DocId> = mine.iter().map(|m| m.0).chain(7..12).collect();
+        let test = |d: DocId| within.contains(&d);
+        for q in ["red", "blue red", "red fox bear"] {
+            let want = alone.search(q, 10, |_| true);
+            assert_eq!(
+                all.search_within(q, 10, test, Some(&within)),
+                want,
+                "{q}: {want:?}"
+            );
+            assert!(!want.is_empty(), "{q}");
+        }
+        let loose = Loose {
+            fuzzy: 1,
+            prefix: true,
+        };
+        assert_eq!(
+            all.search_loose("re", 10, test, Some(&within), loose, FREE),
+            alone.search_loose("re", 10, |_| true, None, loose, FREE)
+        );
     }
 
     #[test]
