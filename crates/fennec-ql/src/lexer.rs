@@ -395,37 +395,52 @@ pub fn json_operator(rest: &str) -> bool {
 ///
 /// What a comment says as often stays one: `# page (the first)`,
 /// `# read/write`, `# topic - the news`, `# 50% of them`.
-pub fn xor_operator(before: &str, rest: &str) -> bool {
-    fn past(b: &[u8], of: impl Fn(&u8) -> bool) -> &[u8] {
-        let n = b.iter().take_while(|c| of(c)).count();
-        b.get(n..).unwrap_or_default()
+pub fn xor_operator(src: &str, i: usize) -> bool {
+    fn blank(c: u8) -> bool {
+        matches!(c, b' ' | b'\t')
     }
-    let blank = |c: &u8| matches!(c, b' ' | b'\t');
-    let word = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_' || !c.is_ascii();
-    let value = |c: u8| word(&c) || matches!(c, b'"' | b'\'' | b')' | b']');
-    let left = before.bytes().rev().find(|c| !blank(c));
-    let right = past(rest.as_bytes().get(1..).unwrap_or_default(), blank);
-    let after = past(right, |c| word(c) || matches!(c, b'$' | b'.'));
-    if !left.is_some_and(value) || after.len() == right.len() {
-        return false;
+    fn word(c: u8) -> bool {
+        c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii()
     }
-    let next = past(after, blank);
-    let spaced = next.len() < after.len();
-    match next {
-        [] | [b'\n' | b'\r' | b',' | b';', ..] => matches!(right, [b'$' | b'0'..=b'9', ..]),
-        [b'=' | b'<' | b'>' | b'+' | b'*' | b'&' | b'|' | b'^' | b'#' | b')' | b']', ..]
-        | [b'!', b'=', ..]
-        | [b':', b':', ..] => true,
-        [b'(' | b'[', ..] => !spaced,
-        [b'/' | b'%', ..] => spaced,
-        [b'-', number @ ..] => matches!(past(number, blank), [b'$' | b'0'..=b'9', ..]),
-        _ => ["where", "and", "or", "order", "limit", "returning"]
-            .iter()
-            .any(|w| {
-                let (head, tail) = next.split_at_checked(w.len()).unwrap_or_default();
-                head.eq_ignore_ascii_case(w.as_bytes()) && !tail.first().is_some_and(word)
-            }),
+    fn operand(c: u8) -> bool {
+        word(c) || matches!(c, b'$' | b'.')
     }
+    /// The first byte from `i` on that is not `of` it.
+    #[inline(never)]
+    fn past(b: &[u8], mut i: usize, of: fn(u8) -> bool) -> usize {
+        while b.get(i).is_some_and(|c| of(*c)) {
+            i = i.wrapping_add(1);
+        }
+        i
+    }
+    let b = src.as_bytes();
+    // Past either end of the text as past its line's.
+    let at = |i: usize| b.get(i).copied().unwrap_or(b'\n');
+    let number = |i: usize| matches!(at(i), b'$' | b'0'..=b'9');
+    let mut left = i.wrapping_sub(1);
+    while blank(at(left)) {
+        left = left.wrapping_sub(1);
+    }
+    let value = word(at(left)) || matches!(at(left), b'"' | b'\'' | b')' | b']');
+    let from = past(b, i.wrapping_add(1), blank);
+    let to = past(b, from, operand);
+    let next = past(b, to, blank);
+    let then = next.wrapping_add(1);
+    value
+        && from < to
+        && match at(next) {
+            b'\n' | b'\r' | b',' | b';' => number(from),
+            b'=' | b'<' | b'>' | b'+' | b'*' | b'&' | b'|' | b'^' | b'#' | b')' | b']' => true,
+            c @ (b'!' | b':') => at(then) == if c == b'!' { b'=' } else { b':' },
+            b'(' | b'[' => next == to,
+            b'/' | b'%' => next > to,
+            b'-' => number(past(b, then, blank)),
+            _ => {
+                let w = b.get(next..past(b, next, word)).unwrap_or_default();
+                let words: [&[u8]; 6] = [b"where", b"and", b"or", b"order", b"limit", b"returning"];
+                words.iter().any(|k| w.eq_ignore_ascii_case(k))
+            }
+        }
 }
 
 /// Where the comment that begins at byte `i`, a `--`'s or a `#`'s, ends: at
@@ -436,11 +451,11 @@ pub fn xor_operator(before: &str, rest: &str) -> bool {
 /// took 1% more instructions.
 #[inline(never)]
 fn comment(src: &str, (chars, counted): (usize, usize), i: usize) -> Result<usize> {
-    let (before, rest) = src.split_at_checked(i).unwrap_or_default();
+    let rest = src.get(i..).unwrap_or_default();
     if rest.as_bytes().first() == Some(&b'#') && !crate::stored() {
         let why = match json_operator(rest) {
             true => Some(crate::parser::JSON_PATH),
-            false => xor_operator(before, rest).then_some(XOR),
+            false => xor_operator(src, i).then_some(XOR),
         };
         if let Some(why) = why {
             return Err(refused(src, chars, counted, i, why));
@@ -453,8 +468,8 @@ fn comment(src: &str, (chars, counted): (usize, usize), i: usize) -> Result<usiz
 }
 
 /// What PostgreSQL's `#` is refused with.
-const XOR: &str = "`#` begins a comment here, and the rest of this line would be one: there is \
-                   no XOR, and a comment that reads as one goes on a line of its own";
+const XOR: &str = "`#` begins a comment, and the rest of this line would be one: there is no \
+                   XOR, and such a comment goes on a line of its own";
 
 /// The character `e` after a `\` at byte `i` of a text between `quote`s, past
 /// what the lexer's loop reads itself: the character it says, and how many
@@ -524,9 +539,8 @@ fn escape(
 }
 
 /// What an escape in single quotes is told beside: how each is written.
-const SINGLE: &str =
-    ", and single quotes hold no other: a quote is `''`, a line's end `\"a\\nb\"`, \
-                      in double quotes, and a parameter holds any text";
+const SINGLE: &str = ", and single quotes hold no other: write `''` for a quote, `\"a\\nb\"` for \
+                      a line's end, or a parameter";
 
 /// What a `\%` or a `\_` is told beside: how a pattern says the mark itself.
 const UNESCAPED: &str = ", and a pattern has no escape but the one it names: `like '50!%' escape \

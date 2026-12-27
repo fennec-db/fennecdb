@@ -467,9 +467,16 @@ pub struct Parser<'s> {
     /// The token after the first double-quoted text of the statement standing
     /// where SQL reads a column ([`Parser::column`]), 0 for none.
     column: usize,
-    /// The two fields of each `a is not distinct from b` read since the
-    /// statement's first join began: the tree holds the `=` they are to a row
-    /// here, a null and a null among them, which no join's key pairs.
+    /// The token after the first refused, whosever order it is in
+    /// ([`Parser::side`]) or in SQL's ([`Parser::columns`]), 0 for none: noted
+    /// where it is read, and said by the first refusal after it, whatever that
+    /// one is of ([`Parser::error`]), or where its statement ends
+    /// ([`Parser::settled`]), since a way out of each of some twenty places was
+    /// 1.5 KB of the browser module.
+    apart: usize,
+    /// The two fields of each `a is not distinct from b` the statement has
+    /// read: the tree holds the `=` they are to a row here, a null and a null
+    /// among them, which no join's key pairs.
     null_safe: Vec<(String, String)>,
     /// Inside a named statement's definition, its `check` and its body:
     /// the names its `$from` and `$jwt.sub` are numbered by. None
@@ -857,6 +864,7 @@ fn statements(
         // Pushed first and its text filled in place, so a statement is moved
         // once, as before named statements: the corpus parses in main's time.
         out.push(p.statement()?);
+        p.settled()?;
         #[cfg(feature = "statements")]
         if let Some(Statement::CreateStatement(d)) = out.last_mut() {
             d.text = definition_text(src, p.toks[first].pos, p.toks[p.i].pos);
@@ -1389,12 +1397,14 @@ fn read_tokens(src: &str, toks: Vec<Token>) -> Reading {
         }
         let (start, first) = (p.pos(), p.i);
         p.cut = false;
-        match p.statement() {
+        match p.statement().and_then(|st| p.settled().map(|_| st)) {
             Ok(s) => {
                 let before = last.replace(((start, first), s, p.cut, false));
                 whole.extend(before.map(|((at, _), ..)| at));
             }
             Err(error) => {
+                // A text noted is refused at its own place.
+                p.i = p.apart.checked_sub(1).unwrap_or(p.i);
                 let mut end = p.at_eof() || p.cut;
                 let begins = (p.i == first).then_some(start);
                 let (at, from) = match (begins, last.take()) {
@@ -1473,7 +1483,9 @@ pub fn parse_one(src: &str) -> Result<Statement> {
 }
 
 /// Whether `e` reads a field, or with `params` a parameter: neither, and it
-/// is one value whoever asks and whatever the row.
+/// is one value whoever asks and whatever the row. A walk of its own: the
+/// engine's `max_param`, which no other code of the browser module calls, was
+/// 1.9 KB of it.
 fn reads(e: &Expr, params: bool) -> bool {
     let mut any = match e {
         Expr::Field(_) => true,
@@ -1802,6 +1814,7 @@ impl<'s> Parser<'s> {
             outer: Around::At(usize::MAX),
             quote: 0,
             column: 0,
+            apart: 0,
             null_safe: Vec::new(),
             def: None,
             noting,
@@ -1858,10 +1871,15 @@ impl<'s> Parser<'s> {
     }
 
     /// What [`Self::err`] answers with, once: generic over its message and
-    /// what it answers, `err` was ten copies of the formatting.
+    /// what it answers, `err` was ten copies of the formatting. A text noted
+    /// before what is refused here ([`Self::side`]) is what is said.
     #[inline(never)]
     fn error(&self, msg: &str) -> Error {
-        Error::Query(format!("position {}: {msg}", self.pos()))
+        let apart = self.apart.checked_sub(1);
+        let quoted = apart.map(|at| self.quoted(at));
+        let at = self.toks[apart.unwrap_or(self.i)].pos;
+        let msg = quoted.as_deref().unwrap_or(msg);
+        Error::Query(format!("position {at}: {msg}"))
     }
 
     fn expect(&mut self, t: Tok) -> Result<()> {
@@ -2117,6 +2135,11 @@ impl<'s> Parser<'s> {
     // ---------------------------------------------------------- statements
 
     fn statement(&mut self) -> Result<Statement> {
+        // What was noted of the statement before is its own.
+        self.column = 0;
+        if !self.null_safe.is_empty() {
+            self.null_safe = Vec::new();
+        }
         let kw = match self.peek() {
             Tok::Ident(s) => s.to_ascii_lowercase(),
             other => return self.err(format!("expected a command, found {}", other.describe())),
@@ -3740,9 +3763,7 @@ impl<'s> Parser<'s> {
         }
         self.expect_kw("update")?;
         self.expect_kw("set")?;
-        self.column = 0;
         let mut set = self.assignments()?;
-        self.columns()?;
         if self.peek_kw("where") {
             return self.err("FennecQL's upsert sets the row it finds held, with no `where`");
         }
@@ -3766,6 +3787,7 @@ impl<'s> Parser<'s> {
     /// SQL's `a = <expr>, b = <expr>` after `set`: an update's pairs, as
     /// `{a: <expr>, b: <expr>}` holds them.
     fn assignments(&mut self) -> Result<Vec<(String, Expr)>> {
+        self.column = 0;
         let mut pairs = Vec::new();
         loop {
             let named = self.i;
@@ -3780,6 +3802,7 @@ impl<'s> Parser<'s> {
             if !matches!(self.peek(), Tok::Comma) {
                 #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
                 self.fields_once(&pairs)?;
+                self.columns();
                 return Ok(pairs);
             }
             self.skip();
@@ -4002,8 +4025,8 @@ impl<'s> Parser<'s> {
                      // is the collection.
         let mut list = SelectList::default();
         // SQL's `select distinct a, b`: each row of the list once, a group
-        // of its items (`distinct`).
-        let mut distinct = false;
+        // of its items (`distinct`). The token after the word, 0 for none.
+        let mut distinct = 0;
         // The word before `distinct`, which the `skip` above stepped past:
         // no `Eof`, the last token, stands before a word. And the token
         // after it, one on.
@@ -4016,7 +4039,7 @@ impl<'s> Parser<'s> {
             );
         if listed {
             self.skip();
-            distinct = true;
+            distinct = self.i;
             // Read as a list of one field named `distinct` before SQL was,
             // which SQL refuses.
             if self.peek_kw("from") {
@@ -4036,14 +4059,14 @@ impl<'s> Parser<'s> {
         // SQL's list, before its `from`, is the statement's `select`.
         let mut seen = 0;
         self.column = 0;
-        let first = self.i;
         if self.peek_kw("from") {
             self.unlisted()?;
         } else {
-            let save = self.i;
+            // What was noted of a statement around this one stays its own.
+            let save = (self.i, self.quote, self.apart);
             match self.projection_before_from()? {
                 Some(l) => (list, sql, seen) = (l, true, Clause::Select as u32),
-                None => (self.i, self.quote, self.column) = (save, 0, 0),
+                None => ((self.i, self.quote, self.apart), self.column) = (save, 0),
             }
         }
         sql |= self.eat_kw("from");
@@ -4065,21 +4088,6 @@ impl<'s> Parser<'s> {
             true => self.tables_after(&collection)?,
             false => None,
         };
-        // SQL's `select distinct *` over one table: each row is its own by its
-        // `id`, so none is dropped, where SQL drops the rows alike.
-        if distinct && from.as_ref().is_none_or(|f| f.tables.len() == 1) {
-            let whole = match &list.project {
-                Some(p) => list.every && p.len() == 1,
-                None => list.aggregate.is_empty() && list.marks.is_empty(),
-            };
-            if whole && !crate::stored() {
-                self.i = first;
-                return self.err(
-                    "every row has an `id`, so `distinct` over whole rows drops none: name the \
-                     fields, `select distinct city from users`",
-                );
-            }
-        }
         let around = match &from {
             Some(f) => Around::Tables(f.tables.clone()),
             None => Around::At(at),
@@ -4270,7 +4278,7 @@ impl<'s> Parser<'s> {
         collection: String,
         list: SelectList,
         from: Option<From>,
-        distinct: bool,
+        distinct: usize,
         sql: bool,
         mut seen: u32,
     ) -> Result<Statement> {
@@ -4350,7 +4358,7 @@ impl<'s> Parser<'s> {
             }
         }
         if sql {
-            self.columns()?;
+            self.columns();
         }
         // SQL's join, where the clauses stop -- `join`, an alias before it,
         // a comma between two collections -- and an alias alone, answered
@@ -4374,12 +4382,19 @@ impl<'s> Parser<'s> {
             }
         }
         // A key that is a field to SQL and names an item of the list here,
-        // asked before a number after `by` is that item's name.
-        if (by.0 || from.is_some()) && !crate::stored() {
+        // asked before a number after `by` is that item's name; and a
+        // `distinct` that drops no row.
+        let (word, distinct) = (distinct, distinct > 0);
+        if (by.0 || distinct || from.is_some()) && !crate::stored() {
             if let Some((key, why)) = crate::join::misread(&sel, from.as_ref(), by.0, distinct) {
                 let read = self.toks.get(..self.i).unwrap_or_default();
-                let named = |t: &Token| matches!(&t.tok, Tok::Ident(w) if *w == key);
-                self.i = read.iter().rposition(named).unwrap_or(self.i);
+                let named = |t: &Token| matches!(&t.tok, Tok::Ident(w) if *w == *key);
+                // Its last place; the word's own, an inner query having its
+                // own `distinct`.
+                self.i = match key {
+                    "distinct" => word,
+                    _ => read.iter().rposition(named).unwrap_or(self.i),
+                };
                 return self.err(why);
             }
         }
@@ -4471,10 +4486,10 @@ impl<'s> Parser<'s> {
             alias: self.table_alias()?,
         }];
         let mut joins = Vec::new();
-        // The columns every join so far pairs by an inner `using`, which SQL
-        // merges into one: of each, the table before holds what the first
-        // does. None before the first join.
-        let mut merged: Option<Vec<String>> = None;
+        // The tokens naming the columns every join so far pairs by an inner
+        // `using`, which SQL merges into one: of each, the table before holds
+        // what the first does. None before the first join.
+        let mut merged = None;
         loop {
             let left = if self.peek_kw("join") || self.peek_kw("inner") {
                 self.eat_kw("inner");
@@ -4487,10 +4502,7 @@ impl<'s> Parser<'s> {
                 self.skip();
                 let collection = self.ident()?;
                 let alias = self.table_alias()?;
-                merged = Some(Vec::new());
-                if joins.is_empty() {
-                    self.null_safe.clear();
-                }
+                merged = Some((0, 0));
                 tables.push(Table { collection, alias });
                 joins.push(Join {
                     left: false,
@@ -4505,13 +4517,10 @@ impl<'s> Parser<'s> {
             } else {
                 break;
             };
-            if joins.is_empty() {
-                self.null_safe.clear();
-            }
             self.expect_kw("join")?;
             let collection = self.ident()?;
             let alias = self.table_alias()?;
-            let mut paired = Vec::new();
+            let mut paired = (0, 0);
             let on = if self.eat_kw("on") {
                 let on = self.expr()?;
                 // `on o.customer_id` where the text ends: its `=` may be on
@@ -4521,18 +4530,19 @@ impl<'s> Parser<'s> {
                 }
                 on
             } else if self.eat_kw("using") {
-                paired = self.names()?;
+                let from = self.i;
                 let this = alias.as_ref().unwrap_or(&collection);
-                self.using(tables.last().unwrap_or(&tables[0]), this, &paired, &merged)?
+                let on = self.using(tables.last().unwrap_or(&tables[0]), this, merged)?;
+                if !left {
+                    paired = (from, self.i);
+                }
+                on
             } else {
                 return Err(self.taught(
                     "a JOIN names the columns it pairs: `join customers c on c.id = \
                      o.customer_id`",
                 ));
             };
-            if left {
-                paired.clear();
-            }
             merged = Some(paired);
             tables.push(Table { collection, alias });
             joins.push(Join { left, on: Some(on) });
@@ -4543,34 +4553,29 @@ impl<'s> Parser<'s> {
         Ok(Some(From { tables, joins }))
     }
 
-    /// `using (a, b)`, its names `paired` read: `prev.a = this.a and prev.b =
-    /// this.b`, each table named as the statement names it. After another
-    /// join SQL pairs the column the joins before it merged, `merged`: the
+    /// `using (a, b)`, the word read: `prev.a = this.a and prev.b = this.b`,
+    /// each table named as the statement names it. After another join SQL pairs
+    /// the column the joins before it merged, one the tokens `merged` name: the
     /// first table's, to SQLite where no `using` named it too, which holds a
     /// value where the table a LEFT JOIN joined has no row. A join hangs off
     /// the table before it, so any other is refused, saying both.
     #[inline(never)]
-    fn using(
-        &mut self,
-        prev: &Table,
-        b: &str,
-        paired: &[String],
-        merged: &Option<Vec<String>>,
-    ) -> Result<Expr> {
+    fn using(&mut self, prev: &Table, b: &str, merged: Option<(usize, usize)>) -> Result<Expr> {
         let a = prev.alias.as_ref().unwrap_or(&prev.collection);
-        let whole = |k: &&String| merged.as_ref().is_none_or(|m| m.contains(k));
-        if let Some(k) = paired.iter().find(|k| !whole(k) && !crate::stored()) {
-            return self.err(format!(
-                "`using` after another join pairs the column the joins merged, the first table's, \
-                 and a join hangs off the table just before it: write `on {a}.{k} = {b}.{k}` where \
-                 that one is meant"
-            ));
-        }
+        let names = self.names()?;
+        let held = merged.map(|(from, to)| self.toks.get(from..to).unwrap_or_default());
         // A chain of `and`s, an equality a name: its names are its levels,
         // as written out they would be, held to the limit before a node
         // past it is made -- 150 000 of them were dropped a frame a level.
         let mut out = AndChain::new(MAX_EXPR_DEPTH);
-        for k in paired {
+        for k in names {
+            let named = |t: &Token| matches!(&t.tok, Tok::Ident(w) | Tok::Str(w) if *w == k);
+            if held.is_some_and(|h| !h.iter().any(named)) && !crate::stored() {
+                return self.err(format!(
+                    "`using` after another join pairs the column the joins merged, the first \
+                     table's: write `on {a}.{k} = {b}.{k}` where the table just before is meant"
+                ));
+            }
             let eq = Expr::Cmp(
                 CmpOp::Eq,
                 Box::new(Expr::Field(format!("{a}.{k}"))),
@@ -4619,31 +4624,38 @@ impl<'s> Parser<'s> {
         if crate::stored() {
             return Ok(());
         }
-        // The token before, and the character the text has before this one.
-        let last = at.checked_sub(1).and_then(|i| self.toks.get(i));
-        let number = matches!(
-            last.map(|t| &t.tok),
-            Some(Tok::Int(_) | Tok::Float(_) | Tok::Param(_) | Tok::Least)
-        );
-        let test = matches!(self.toks.get(at).map(|t| &t.tok),
-            Some(Tok::Ident(w)) if among(w, &["isnull", "notnull"]));
-        let why = if test {
-            "a test is `a is null` or `a is not null`, and a column of this name `a as isnull`"
-        } else if number && self.runs_on(at) {
-            "a number ends before a letter, and this would name the column: write the number \
-             whole, and a span of time in milliseconds, 30 days as `30 * 86400000`"
-        } else {
-            return Ok(());
+        // The token's place, and past it the one before.
+        #[allow(clippy::arithmetic_side_effects)]
+        let why = match (&self.toks[at].tok, &self.toks[at - 1].tok) {
+            (Tok::Ident(w), _) if among(w, &["isnull", "notnull"]) => {
+                "a test is `a is null` or `a is not null`, and a column of this name `a as isnull`"
+            }
+            (_, Tok::Int(_) | Tok::Float(_) | Tok::Param(_) | Tok::Least) if self.runs_on(at) => {
+                "a number ends before a letter: write it whole, and a span of time in \
+                 milliseconds, 30 days as `30 * 86400000`"
+            }
+            _ => return Ok(()),
         };
         self.i = at;
         self.err(why)
     }
 
-    /// Whether the token `at` begins right where the one before it ends.
+    /// Whether the token `at` begins right after a number's last digit, or a
+    /// parameter's: the byte before its character, found by a walk of the
+    /// text's, `Chars::nth` being 457 bytes of the browser module.
     fn runs_on(&self, at: usize) -> bool {
-        let pos = self.toks.get(at).map_or(0, |t| t.pos);
-        let before = pos.checked_sub(1).and_then(|n| self.src.chars().nth(n));
-        before.is_some_and(|c| !c.is_whitespace())
+        let (mut chars, mut last) = (self.toks[at].pos, b' ');
+        for &b in self.src.as_bytes() {
+            // Each but a continuation byte begins one.
+            if b & 0xC0 != 0x80 {
+                let Some(before) = chars.checked_sub(1) else {
+                    break;
+                };
+                chars = before;
+            }
+            last = b;
+        }
+        matches!(last, b'0'..=b'9' | b'_')
     }
 
     /// Whether what is here stands where a select list writes an item's name
@@ -4824,7 +4836,7 @@ impl<'s> Parser<'s> {
                 None => self.expr()?,
             };
             if self.quote > ti {
-                self.side((ti, self.i), &e, true, true)?;
+                self.item(ti, &e)?;
             }
             self.keyed(&e, by, items, "order")?;
             let (field, expr) = match e {
@@ -5185,7 +5197,7 @@ impl<'s> Parser<'s> {
             let ti = self.i;
             let e = self.expr()?;
             if self.quote > ti {
-                self.side((ti, self.i), &e, true, true)?;
+                self.item(ti, &e)?;
             }
             self.keyed(&e, by, items, "group")?;
             out.push(e);
@@ -5322,7 +5334,7 @@ impl<'s> Parser<'s> {
                 };
                 // `select "name"`: SQL's column, text here.
                 if self.quote > ti {
-                    self.side((ti, self.i), &e, true, true)?;
+                    self.item(ti, &e)?;
                 }
                 let name = match matches!(self.peek(), Tok::Ident(_)) {
                     true if self.eat_kw("as") => Some(self.ident()?),
@@ -5387,7 +5399,6 @@ impl<'s> Parser<'s> {
         self.skip(); // set / update
         let at = self.i;
         let collection = self.ident()?;
-        self.column = 0;
         // SQL's `update <name> set a = 1, b = b + 1`, the pairs FennecQL's
         // object holds.
         let sql = self.eat_kw("set");
@@ -5410,7 +5421,6 @@ impl<'s> Parser<'s> {
         let sql = self.eat_kw("from");
         let at = self.i;
         let collection = self.ident()?;
-        self.column = 0;
         let (filter, require, pick) = self.write_clauses(at, sql)?;
         Ok(Statement::Delete {
             collection,
@@ -5461,7 +5471,7 @@ impl<'s> Parser<'s> {
             }
         }
         if sql {
-            self.columns()?;
+            self.columns();
         }
         // `near` ranks a `get`'s rows, scores and all; a write picks its
         // rows by `order`, which takes the distance as a key.
@@ -7255,13 +7265,15 @@ impl<'s> Parser<'s> {
     /// $jwt.admin` showed them all to a token whose `admin` was the text
     /// `false`. A field alone stays (`where ready`), its type its schema's,
     /// and a call; `true`, `false` and `null` say what they are.
-    #[inline(always)]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn tested(&mut self, e: &Expr) -> Result<()> {
         match e {
-            Expr::Lit(_) | Expr::Param(_) | Expr::Arith(..) => self.no_test(e),
+            Expr::Lit(_) | Expr::Param(_) | Expr::Arith(..) => return self.no_test(e),
             Expr::Call(..) if self.quote > 0 => self.no_call(e),
-            _ => Ok(()),
+            _ => {}
         }
+        Ok(())
     }
 
     /// A call alone where a test stands, a double-quoted text read before
@@ -7270,10 +7282,7 @@ impl<'s> Parser<'s> {
     /// every row.
     #[cold]
     #[inline(never)]
-    fn no_call(&mut self, e: &Expr) -> Result<()> {
-        if reads(e, true) {
-            return Ok(());
-        }
+    fn no_call(&mut self, e: &Expr) {
         // Its tokens, back from the `)` it ends at to the `(` that closes.
         let (mut from, mut open) = (self.i, 0usize);
         while let Some(at) = from.checked_sub(1) {
@@ -7287,7 +7296,7 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
-        self.side((from, self.i), e, true, true)
+        self.side((from, self.i), e, true, true);
     }
 
     /// [`Self::tested`]'s refusal, out of line. A parameter alone holds what
@@ -7433,10 +7442,10 @@ impl<'s> Parser<'s> {
         let Some(op) = op else {
             let right = self.over(1, Self::arith)?;
             if lq {
-                self.side(l, &left, right.same_every_row(), true)?;
+                self.side(l, &left, right.same_every_row(), true);
             }
             if self.quote > r {
-                self.beside(&left, r, &right)?;
+                self.beside(&left, r, &right);
             }
             // PostgreSQL's `~` is a regular expression, FennecQL's text
             // contained: `email ~ '@example\.org$'` ran, matched nothing,
@@ -7451,7 +7460,7 @@ impl<'s> Parser<'s> {
         };
         if op == CmpOp::Eq && self.scalar_ahead() {
             if lq {
-                self.side(l, &left, true, true)?;
+                self.side(l, &left, true, true);
             }
             return self.scalar(Some(left));
         }
@@ -7460,7 +7469,7 @@ impl<'s> Parser<'s> {
         if matches!(self.peek(), Tok::Ident(w) if w.len() == 3) {
             if let Some((i, all)) = self.any_param(op)? {
                 if lq {
-                    self.side(l, &left, true, true)?;
+                    self.side(l, &left, true, true);
                 }
                 // 1 or 2 levels.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -7471,10 +7480,10 @@ impl<'s> Parser<'s> {
         }
         let right = self.over(1, Self::arith)?;
         if lq {
-            self.side(l, &left, right.same_every_row(), true)?;
+            self.side(l, &left, right.same_every_row(), true);
         }
         if self.quote > r {
-            self.beside(&left, r, &right)?;
+            self.beside(&left, r, &right);
         }
         Ok(Expr::Cmp(op, Box::new(left), Box::new(right)))
     }
@@ -7523,7 +7532,7 @@ impl<'s> Parser<'s> {
                 let r = self.i;
                 let e = self.under(1, Self::arith)?;
                 if self.quote > r {
-                    self.side((r, self.i), &e, true, true)?;
+                    self.side((r, self.i), &e, true, true);
                 }
                 e
             }
@@ -7561,9 +7570,9 @@ impl<'s> Parser<'s> {
         {
             self.subqueries += 1;
         }
-        let (column, null_safe) = (self.column, std::mem::take(&mut self.null_safe));
+        let column = self.column;
         let inner = self.get();
-        (self.column, self.null_safe) = (column, null_safe);
+        self.column = column;
         // The one taken above.
         #[allow(clippy::arithmetic_side_effects)]
         {
@@ -7615,7 +7624,6 @@ impl<'s> Parser<'s> {
         };
         let outer = std::mem::replace(&mut self.outer, Around::Tables(vec![inner]));
         let column = std::mem::take(&mut self.column);
-        let null_safe = std::mem::take(&mut self.null_safe);
         // Below `MAX_SUBQUERY_DEPTH`, `deeper`'s test.
         #[allow(clippy::arithmetic_side_effects)]
         {
@@ -7634,7 +7642,7 @@ impl<'s> Parser<'s> {
             unreachable!("set just before")
         };
         let filter = filter?;
-        self.columns()?;
+        self.columns();
         self.column = column;
         // Whether a row exists asks no page: a `limit` of 1 or more changes
         // nothing, and one of 0 -- or a parameter bound to it -- asks of
@@ -7673,8 +7681,7 @@ impl<'s> Parser<'s> {
         // Its `where` laid out again as the list's query: as deep as it
         // reads, held to the levels left under where it stands.
         let room = (MAX_EXPR_DEPTH + 1).saturating_sub(self.depth);
-        let read = std::mem::replace(&mut self.null_safe, null_safe);
-        match crate::join::correlate(&inner, &around, filter, room, &read) {
+        match crate::join::correlate(&inner, &around, filter, room, &self.null_safe) {
             Ok(e) => {
                 // A level and a tree `room` levels deep at most, `correlate`'s.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -7725,10 +7732,10 @@ impl<'s> Parser<'s> {
             let r = self.i;
             let right = self.over(1, Self::arith)?;
             if lq {
-                self.side(l, &left, right.same_every_row(), true)?;
+                self.side(l, &left, right.same_every_row(), true);
             }
             if self.quote > r {
-                self.beside(&left, r, &right)?;
+                self.beside(&left, r, &right);
             }
             Expr::Has(Box::new(left), Box::new(right))
         } else if self.eat_kw("in") {
@@ -7754,7 +7761,7 @@ impl<'s> Parser<'s> {
                     Expr::In(_, items) => items.iter().all(Expr::same_every_row),
                     _ => true,
                 };
-                self.side(l, left, same, true)?;
+                self.side(l, left, same, true);
             }
             e
         } else if self.peek_kw("like") || self.peek_kw("ilike") {
@@ -7770,7 +7777,7 @@ impl<'s> Parser<'s> {
             #[allow(clippy::arithmetic_side_effects)]
             let mut args = vec![left, self.over(1 + neg, Self::arith)?];
             if self.quote > r {
-                self.beside(&args[0], r, &args[1])?;
+                self.beside(&args[0], r, &args[1]);
             }
             if self.eat_kw("escape") {
                 r = self.i;
@@ -7778,16 +7785,12 @@ impl<'s> Parser<'s> {
                 #[allow(clippy::arithmetic_side_effects)]
                 args.push(self.under(1 + neg, Self::arith)?);
                 if self.quote > r {
-                    self.beside(&args[0], r, &args[2])?;
+                    self.beside(&args[0], r, &args[2]);
                 }
             }
             if lq {
-                self.side(
-                    l,
-                    &args[0],
-                    args[1..].iter().all(Expr::same_every_row),
-                    true,
-                )?;
+                let same = args[1..].iter().all(Expr::same_every_row);
+                self.side(l, &args[0], same, true);
             }
             Expr::Call(name, args)
         } else if self.eat_kw("between") {
@@ -7799,7 +7802,7 @@ impl<'s> Parser<'s> {
             #[allow(clippy::arithmetic_side_effects)]
             let low = self.over(2 + neg, Self::arith)?;
             if self.quote > r {
-                self.beside(&left, r, &low)?;
+                self.beside(&left, r, &low);
             }
             self.expect_kw("and")?;
             r = self.i;
@@ -7807,15 +7810,11 @@ impl<'s> Parser<'s> {
             #[allow(clippy::arithmetic_side_effects)]
             let high = self.under(2 + neg, Self::arith)?;
             if self.quote > r {
-                self.beside(&left, r, &high)?;
+                self.beside(&left, r, &high);
             }
             if lq {
-                self.side(
-                    l,
-                    &left,
-                    low.same_every_row() && high.same_every_row(),
-                    true,
-                )?;
+                let same = low.same_every_row() && high.same_every_row();
+                self.side(l, &left, same, true);
             }
             // The operand twice: a field or a value, copied as one -- a
             // copy of any expression was `Expr`'s whole clone, 2 KB of the
@@ -7834,7 +7833,7 @@ impl<'s> Parser<'s> {
             )
         } else if self.eat_kw("is") {
             if lq {
-                self.side(l, &left, true, true)?;
+                self.side(l, &left, true, true);
             }
             let negated = self.eat_kw("not");
             // SQL's `is true` and `is false` are `= true` and `= false`, a
@@ -7846,7 +7845,7 @@ impl<'s> Parser<'s> {
                 let r = self.i;
                 let right = self.over(1, Self::arith)?;
                 if self.quote > r {
-                    self.beside(&left, r, &right)?;
+                    self.beside(&left, r, &right);
                 }
                 if let (true, Expr::Field(a), Expr::Field(b)) = (negated, &left, &right) {
                     if !crate::stored() {
@@ -7912,7 +7911,7 @@ impl<'s> Parser<'s> {
             let ti = self.i;
             let item = self.expr()?;
             if self.quote > ti {
-                self.beside(&left, ti, &item)?;
+                self.beside(&left, ti, &item);
             }
             items.push(item);
             if !matches!(self.peek(), Tok::Comma) {
@@ -7988,14 +7987,13 @@ impl<'s> Parser<'s> {
         self.err(ANY)
     }
 
-    /// Refuses the double-quoted text at `at` (SQL's quoted column), which
-    /// stands where only a field could make the answer depend on the row, or
-    /// where who writes SQL's order writes one ([`Self::column`]): naming
-    /// both, the column and the text.
+    /// What the double-quoted text at `at` is refused with (SQL's quoted
+    /// column), which stands where only a field could make the answer depend
+    /// on the row, or where who writes SQL's order writes one
+    /// ([`Self::column`]): naming both, the column and the text.
     #[cold]
     #[inline(never)]
-    fn quoted(&mut self, at: usize) -> Error {
-        self.i = at;
+    fn quoted(&self, at: usize) -> String {
         let name = match &self.toks[at].tok {
             Tok::Str(s) => s.as_str(),
             _ => "",
@@ -8008,9 +8006,7 @@ impl<'s> Parser<'s> {
             }
             text.push(c);
         }
-        self.error(&format!(
-            "`{name}`, not \"{name}\": {QUOTED}; '{text}'{AS_TEXT}"
-        ))
+        format!("`{name}`, not \"{name}\": {QUOTED}; '{text}'{AS_TEXT}")
     }
 
     /// The double-quoted text just read stands where SQL's order has a
@@ -8027,14 +8023,20 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// Refuses, in a statement of SQL's order, the text noted.
+    /// The text noted, in a statement of SQL's order, is refused.
+    fn columns(&mut self) {
+        if self.apart == 0 {
+            self.apart = self.column;
+        }
+    }
+
+    /// Refuses the text noted, whatever the order, or by [`Self::columns`].
     #[inline(always)]
-    fn columns(&mut self) -> Result<()> {
-        match self.column {
+    fn settled(&self) -> Result<()> {
+        match self.apart {
             0 => Ok(()),
-            // The token before it, the text's.
-            #[allow(clippy::arithmetic_side_effects)]
-            at => Err(self.quoted(at - 1)),
+            // Its own words ([`Self::error`]).
+            _ => self.err(""),
         }
     }
 
@@ -8049,28 +8051,37 @@ impl<'s> Parser<'s> {
     /// (`crate::stored`).
     #[cold]
     #[inline(never)]
-    fn side(&mut self, (from, to): (usize, usize), e: &Expr, same: bool, lone: bool) -> Result<()> {
+    fn side(&mut self, (from, to): (usize, usize), e: &Expr, same: bool, lone: bool) {
         let toks = self.toks.get(from..to).unwrap_or_default();
         let text = |t: &Token| matches!(t.tok, Tok::Str(_));
         let Some(first) = toks.iter().position(text).filter(|_| !crate::stored()) else {
-            return Ok(());
+            return;
         };
         // Places among the tokens: brackets around it are as many before the
         // text as after it.
         #[allow(clippy::arithmetic_side_effects)]
-        let (at, alone) = (from + first, toks.len() == 2 * first + 1);
+        let (past, alone) = (from + first + 1, toks.len() == 2 * first + 1);
         let alone = alone && matches!(e, Expr::Lit(_));
-        if (alone && same) || (!alone && !reads(e, true)) {
-            return Err(self.quoted(at));
+        let one = match alone {
+            true => same,
+            false => !reads(e, true),
+        };
+        if one && self.apart == 0 {
+            self.apart = past;
         }
         if alone && lone && self.column == 0 {
-            // Past the text, the place it is noted by.
-            #[allow(clippy::arithmetic_side_effects)]
-            {
-                self.column = at + 1;
-            }
+            self.column = past;
         }
-        Ok(())
+    }
+
+    /// [`Self::side`] of an item of a list or a key, `e` read from the token
+    /// `from` up to here: beside nothing, and refused at once, as a list that is
+    /// refused is not read again as a collection's name.
+    #[cold]
+    #[inline(never)]
+    fn item(&mut self, from: usize, e: &Expr) -> Result<()> {
+        self.side((from, self.i), e, true, true);
+        self.settled()
     }
 
     /// [`Self::side`] of `right`, read from the token `from` up to here beside
@@ -8078,9 +8089,9 @@ impl<'s> Parser<'s> {
     /// a policy's `$jwt.role = "admin"`, and in SQL's order a field alone.
     #[cold]
     #[inline(never)]
-    fn beside(&mut self, left: &Expr, from: usize, right: &Expr) -> Result<()> {
+    fn beside(&mut self, left: &Expr, from: usize, right: &Expr) {
         let to = self.i;
-        self.side((from, to), right, !reads(left, true), !reads(left, false))
+        self.side((from, to), right, !reads(left, true), !reads(left, false));
     }
 
     /// Whether a `get`'s clauses stopped at SQL's join: `join` or a word
@@ -8151,9 +8162,11 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `left` with what `op`, next, takes after it. Out of the loop above,
-    /// which every operand runs and most leave at its first look.
-    #[inline(never)]
+    /// `left` with what `op`, next, takes after it. Natively out of the loop
+    /// above, which every operand runs and most leave at its first look; in the
+    /// browser module, where a call is more bytes than its body, in it.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn applied(&mut self, op: ArithOp, left: Expr, product: bool) -> Result<Expr> {
         // A double-quoted text the operator follows, and one that ends its
         // other side.
@@ -8299,7 +8312,7 @@ impl<'s> Parser<'s> {
             }
             let e = e?;
             if self.quote > ti {
-                self.side((ti, self.i), &e, true, true)?;
+                self.side((ti, self.i), &e, true, true);
             }
             args.push(Expr::Call("distinct".into(), vec![e]));
         }
@@ -8328,7 +8341,7 @@ impl<'s> Parser<'s> {
                     let (ti, quote) = (self.i, self.quote);
                     let e = self.expr()?;
                     if self.quote > ti {
-                        self.argument(&name, args.len(), (ti, quote), &e)?;
+                        self.argument(&name, args.len(), (ti, quote), &e);
                     }
                     args.push(e);
                 }
@@ -8337,7 +8350,7 @@ impl<'s> Parser<'s> {
                 let ti = self.i;
                 let e = self.expr()?;
                 if self.quote > ti {
-                    self.side((ti, self.i), &e, true, true)?;
+                    self.side((ti, self.i), &e, true, true);
                 }
                 args.push(e);
             }
@@ -8423,23 +8436,15 @@ impl<'s> Parser<'s> {
     /// "Europe/Berlin")`, the rows of today, reads no field on its right.
     #[cold]
     #[inline(never)]
-    fn argument(
-        &mut self,
-        name: &str,
-        n: usize,
-        (from, quote): (usize, usize),
-        e: &Expr,
-    ) -> Result<()> {
+    fn argument(&mut self, name: &str, n: usize, (from, quote): (usize, usize), e: &Expr) {
         if AGGREGATES.contains(&name) {
-            return self.side((from, self.i), e, true, true);
-        }
-        if self.alone(from) {
+            self.side((from, self.i), e, true, true);
+        } else if self.alone(from) {
             match name == "bucket" && n > 0 {
                 true => self.quote = quote,
                 false => self.column(),
             }
         }
-        Ok(())
     }
 
     /// `case when <cond> then <value> ... [else <value>] end`, `case` read:

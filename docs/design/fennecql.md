@@ -410,13 +410,16 @@ PostgreSQL. Two rules, both of `Parser::side`:
   test, and what `set` gives a field.
 
 A `select`'s list is read before the `from` that says whose order it is in, so
-the second rule notes the text (`Parser::column`, its place) and `get_clauses`,
-`write_clauses`, `on_conflict` and `exists` refuse it once they know
-(`columns`); each query has its own note, an inner FennecQL `get` in a SQL
-statement among them. What the parser pays is one place kept, where the last
-such text ended (`Parser::quote`): an expression that holds one begins before
-it, and a text without one asks a comparison of two numbers where an operand
-ends. *Rejected*: reading `"name"` as the column in SQL's order, which would
+the second rule notes the text (`Parser::column`, its place), and the note is a
+refusal once a query, a write's clauses, an upsert's pairs or an `exists` is
+known to be in SQL's order (`columns`); each query has its own, an inner
+FennecQL `get` in a SQL statement among them. The first rule's is noted beside
+it (`Parser::apart`), and both are said where the statement ends, or before
+what else would be said of the text (`settled`): twenty places ask, and a way
+out of each was weight in the browser module. What the parser pays is one
+place kept, where the last such text ended (`Parser::quote`): an expression
+that holds one begins before it, and a text without one asks a comparison of
+two numbers where an operand ends. *Rejected*: reading `"name"` as the column in SQL's order, which would
 make `title = "Rust"` a comparison of two fields and a 1.x may still take
 where it is refused; and refusing `title = "Rust"` too, which the docs of
 three SDKs, and every shell session, write.

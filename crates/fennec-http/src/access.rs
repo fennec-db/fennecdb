@@ -2264,7 +2264,7 @@ fn uncommented(line: &str) -> &str {
     let begins = |at: usize| {
         let (before, rest) = line.split_at(at);
         let filter = || before.split_whitespace().any(|w| w == "where");
-        let operator = json_operator(rest) || xor_operator(before, rest) && filter();
+        let operator = json_operator(rest) || xor_operator(line, at) && filter();
         !operator || before.trim().is_empty()
     };
     match unquoted(line).find(|(at, c)| *c == '#' && begins(*at)) {
@@ -7698,7 +7698,7 @@ mod tests {
         let alone = |v: &str| format!("a value alone is no test: write `<a> = {v}`");
         let claim = |c: &str| format!("{}, or `$jwt.{c} = true`", alone(&format!("$jwt.{c}")));
         let path = "a json field's member is read by a path: `meta.source`".to_string();
-        let xor = "`#` begins a comment here".to_string();
+        let xor = "`#` begins a comment, and".to_string();
         for (bad, says) in [
             (
                 "notes read where owner = $jwt.sub or $jwt.admin",

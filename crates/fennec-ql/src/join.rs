@@ -22,7 +22,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use fennec_core::query::{
-    label_of, CmpOp, Count, Expr, Flat, FlatColumn, JoinNames, Lookup, Select, Sort,
+    label_of, CmpOp, Column, Count, Expr, Flat, FlatColumn, JoinNames, Lookup, Select, Sort,
 };
 use fennec_core::query::{MAX_LOOKUP_DEPTH, TOO_DEEP};
 use fennec_core::value::Value;
@@ -580,14 +580,26 @@ fn named<'a>(from: &From, items: &'a [Item], f: &str) -> Option<&'a Item> {
 /// else; and, `by` written, one the list gives to what reads that very field,
 /// `select upper(status) as status, count(*) .. group by status`. SQL groups
 /// both by the field, and here a name of the list stands first, as
-/// FennecQL's `group s` says it. `distinct`: the list's items are the groups.
+/// FennecQL's `group s` says it. `distinct`: the list's items are the groups;
+/// over one table's whole rows the word itself is told, `select distinct *`.
 #[inline(never)]
-pub(crate) fn misread(
-    sel: &Select,
+pub(crate) fn misread<'a>(
+    sel: &'a Select,
     from: Option<&From>,
     by: bool,
     distinct: bool,
-) -> Option<(String, String)> {
+) -> Option<(&'a str, String)> {
+    // Each row is its own by its `id`, so one table's whole rows are none of
+    // them another's double, where SQL drops the rows alike.
+    let whole = match sel.project.as_deref() {
+        Some(p) => matches!(p, [t] if t.ends_with(".*")),
+        None => sel.aggregate.is_empty() && sel.marks.is_empty(),
+    };
+    if distinct && whole && from.is_none_or(|f| f.tables.len() == 1) {
+        let why = "every row has an `id`, so `distinct` over whole rows drops none: name the \
+                   fields, `select distinct city from users`";
+        return Some(("distinct", why.into()));
+    }
     let list = match sel.aggregate.is_empty() {
         true => &sel.computed,
         false => &sel.aggregate,
@@ -599,71 +611,67 @@ pub(crate) fn misread(
     fn bare<'a>(from: Option<&From>, f: &'a str) -> &'a str {
         from.map_or(f, |from| from.owner(f).1)
     }
-    // The item `f` names, its place and what it works out, where that is not
-    // the field itself.
-    let item = |f: &str| {
+    let mut told = None;
+    // Whether the keys asked are those after `by`, else `having`'s names and
+    // an order's.
+    let after = std::cell::Cell::new(by);
+    let mut ask = |f: &'a str| {
         let name = bare(from, f);
-        let i = list.iter().position(|c| c.name == name)?;
-        let e = &list.get(i)?.expr;
-        let own = matches!(e, Expr::Field(g) if bare(from, g) == name);
-        (!own).then_some((i, e))
-    };
-    let mut other = None;
-    let mut ask = |f: &str| {
-        if other.is_none() && bare(from, f) != f && item(f).is_some() {
-            other = Some(f.to_string());
+        let qualified = name.len() < f.len();
+        if told.is_some() || !(qualified || after.get()) {
+            return;
         }
-    };
-    // With no table named before a field, none is written with one.
-    if from.is_some() {
-        for g in &sel.group {
-            if let Expr::Field(f) = g {
-                ask(f);
-            }
-        }
-        if let Some(h) = &sel.having {
-            outside(h, &mut ask);
-        }
-        for s in &sel.order {
-            if s.expr.is_none() {
-                ask(&s.field);
-            }
-        }
-    }
-    if let Some(f) = other {
-        let why = format!(
-            "`{f}` is the field, and `{}` names another item of the list: give the item another \
-             name",
-            bare(from, &f)
-        );
-        return Some((f, why));
-    }
-    for g in sel.group.iter().filter(|_| by) {
-        let Expr::Field(f) = g else { continue };
-        let Some((i, e)) = item(f) else { continue };
-        let mut read = Vec::new();
-        e.referenced_fields(&mut read);
-        // The field, or a path into it.
-        let own = |r: &String| {
-            let rest = bare(from, r).as_bytes().strip_prefix(f.as_bytes());
-            matches!(rest, Some([] | [b'.', ..]))
+        // The item it names, where that is not the field itself.
+        let named = list.iter().zip(1usize..).find(|(c, _)| c.name == name);
+        let Some((Column { expr: e, .. }, i)) = named else {
+            return;
         };
-        if !e.has_aggregate() && read.iter().any(own) {
-            let why = format!(
+        if matches!(e, Expr::Field(g) if bare(from, g) == name) {
+            return;
+        }
+        let why = if qualified {
+            format!(
+                "`{f}` is the field, and `{name}` names another item of the list: give the item \
+                 another name"
+            )
+        } else {
+            let mut read = Vec::new();
+            e.referenced_fields(&mut read);
+            // The field, or a path into it.
+            let own = |r: &String| {
+                let rest = bare(from, r).as_bytes().strip_prefix(f.as_bytes());
+                matches!(rest, Some([] | [b'.', ..]))
+            };
+            if e.has_aggregate() || !read.iter().any(own) {
+                return;
+            }
+            format!(
                 "`group by {f}` is the field to SQL, and here the list's `{f}`: write `group by \
-                 {}` for the item, or give it another name to group by the field",
-                // An item's place in the list, from 1.
-                i.saturating_add(1)
-            );
-            return Some((f.clone(), why));
+                 {i}` for the item, or give it another name to group by the field"
+            )
+        };
+        told = Some((f, why));
+    };
+    for g in &sel.group {
+        if let Expr::Field(f) = g {
+            ask(f);
         }
     }
-    None
+    after.set(false);
+    if let Some(h) = &sel.having {
+        outside(h, &mut ask);
+    }
+    for s in &sel.order {
+        if s.expr.is_none() {
+            ask(&s.field);
+        }
+    }
+    told
 }
 
 /// Hands `ask` each field `e` reads outside an aggregate, whose argument is
 /// its rows'.
-fn outside(e: &Expr, ask: &mut dyn FnMut(&str)) {
+fn outside<'a>(e: &'a Expr, ask: &mut dyn FnMut(&'a str)) {
     match e {
         Expr::Field(f) => ask(f),
         e if e.aggregate_name().is_some() => {}
@@ -823,7 +831,7 @@ fn driving(
         from.strip(&mut i.expr, key);
         let field = matches!(&i.expr, Expr::Field(f) if *f == i.name);
         match (folds, field) {
-            (true, _) => sel.aggregate.push(fennec_core::query::Column {
+            (true, _) => sel.aggregate.push(Column {
                 expr: i.expr,
                 name: i.name,
             }),
@@ -832,7 +840,7 @@ fn driving(
                 sel.project
                     .get_or_insert_with(Vec::new)
                     .push(i.name.clone());
-                sel.computed.push(fennec_core::query::Column {
+                sel.computed.push(Column {
                     expr: i.expr,
                     name: i.name,
                 });
@@ -982,7 +990,7 @@ fn flat(
                 if let Some(p) = &mut projects[0] {
                     p.push(i.name.clone());
                 }
-                sel.computed.push(fennec_core::query::Column {
+                sel.computed.push(Column {
                     expr: e,
                     name: i.name.clone(),
                 });

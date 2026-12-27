@@ -372,7 +372,10 @@ const REFUSED: &[(&str, &str)] = &[
     ("SELECT id, 0x1F FROM t", "a number ends before a letter"),
     ("SELECT a ISNULL FROM t", "a test is `a is null`"),
     ("UPDATE t SET a = \"b\"", "`b`, not \"b\""),
-    (r"SELECT a FROM t WHERE a = 'it\'s'", "a quote is `''`"),
+    (
+        r"SELECT a FROM t WHERE a = 'it\'s'",
+        "write `''` for a quote",
+    ),
     // An insert that cannot say which field a value is
     ("insert into t values (1)", "an insert names its fields"),
     (

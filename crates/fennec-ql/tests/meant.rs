@@ -647,8 +647,8 @@ fn a_hash_between_two_values_is_no_comment() {
         assert_eq!(Some(at), text.chars().position(|c| c == '#'), "{text}");
         assert_eq!(
             words,
-            "`#` begins a comment here, and the rest of this line would be one: there is no XOR, \
-             and a comment that reads as one goes on a line of its own",
+            "`#` begins a comment, and the rest of this line would be one: there is no XOR, and \
+             such a comment goes on a line of its own",
             "{text}"
         );
     }
@@ -947,9 +947,8 @@ fn unknown(letter: char, hint: &str) -> String {
 }
 
 /// The words single quotes add: how each other escape is written.
-const SINGLE: &str =
-    ", and single quotes hold no other: a quote is `''`, a line's end `\"a\\nb\"`, \
-                      in double quotes, and a parameter holds any text";
+const SINGLE: &str = ", and single quotes hold no other: write `''` for a quote, `\"a\\nb\"` for \
+                      a line's end, or a parameter";
 
 /// SQL's single quotes hold no escape, so a program quotes its values for
 /// them by doubling the `'`. `\'` was a quote here, and `'\'`, a backslash to
@@ -1236,6 +1235,20 @@ fn a_double_quoted_word_beside_no_field_is_refused() {
         ("get t where \"id\" in (1, lower($1))", "id"),
         ("get t where \"id\" in (get u select t_id)", "id"),
         ("get t where lower(\"a\") not in ('b', c)", "a"),
+        // Said still where a query is read after it.
+        ("get t where lower(\"a\") = $1 and id in (get u)", "a"),
+        (
+            "get t where lower(\"a\") = b or b = (get u select max(c))",
+            "a",
+        ),
+        (
+            "get t where lower(\"a\") = b or b in (select c from u)",
+            "a",
+        ),
+        (
+            "del t where lower(\"a\") <> b and not exists (select from u where u.t_id = t.id)",
+            "a",
+        ),
         ("get t where 'x' in (\"a\", b)", "a"),
         ("get t where a in ('x', lower(\"b\"))", "b"),
         ("get t where \"a\" like lower($1)", "a"),
@@ -1303,6 +1316,18 @@ fn a_double_quoted_word_beside_no_field_is_refused() {
         // Nothing a double-quoted word stands in.
         "get t where lower('a') = $1 and now() > 5",
     ]);
+    // A list on its own, a query string's `select=` or `group=`, ends no
+    // statement.
+    for list in [
+        "a, case when lower(\"b\") = 'x' then 1 end as c",
+        "count(*) filter (where lower(\"b\") = 'x' and a in (get u)) as n",
+        "coalesce(a, 1) as c, lower(\"b\") as d",
+    ] {
+        let words = fennec_ql::parse_select_list(list).unwrap_err().to_string();
+        assert!(words.ends_with(&no_text("b")), "{list}: {words}");
+    }
+    let words = fennec_ql::parse_group_list("a, lower(\"b\")").unwrap_err();
+    assert!(words.to_string().ends_with(&no_text("b")), "{words}");
     // A word holding what single quotes escape is told as they hold it.
     let (_, words) = refused(r#"get t where lower("it's \\ x") = $1"#);
     assert!(words.ends_with(r"; 'it''s \\ x' for the text"), "{words}");
@@ -1857,9 +1882,8 @@ fn a_key_that_is_a_field_to_sql_is_no_other_item() {
 fn a_using_after_another_join_pairs_the_same_column() {
     let on = |a: &str, b: &str| {
         format!(
-            "`using` after another join pairs the column the joins merged, the first table's, and \
-             a join hangs off the table just before it: write `on {a} = {b}` where that one is \
-             meant"
+            "`using` after another join pairs the column the joins merged, the first table's: \
+             write `on {a} = {b}` where the table just before is meant"
         )
     };
     for (joins, a, b) in [
@@ -1971,14 +1995,12 @@ fn a_list_of_whole_rows_drops_none_and_an_empty_one_is_no_list() {
         "select distinct x.* from t x where x.a = 1",
         "select distinct t.* from t t",
         "get u where id in (select distinct * from t)",
+        "select distinct * from t where a in (select distinct b from u)",
     ] {
         let (at, words) = refused(text);
         assert_eq!(words, ROWS, "{text}");
-        assert_eq!(
-            at,
-            text.to_lowercase().find("distinct ").unwrap() + 9,
-            "{text}"
-        );
+        let word = text.to_lowercase().find("distinct ").unwrap();
+        assert_eq!(at, word + 9, "{text}");
     }
     for text in [
         "select from t",
@@ -2011,9 +2033,8 @@ fn a_list_of_whole_rows_drops_none_and_an_empty_one_is_no_list() {
 /// named `d`, and PostgreSQL's test, `a isnull` the field `a` named so.
 #[test]
 fn an_items_name_is_no_part_of_a_number_and_no_test() {
-    const RUNS: &str = "a number ends before a letter, and this would name the column: write the \
-                        number whole, and a span of time in milliseconds, 30 days as `30 * \
-                        86400000`";
+    const RUNS: &str = "a number ends before a letter: write it whole, and a span of time in \
+                        milliseconds, 30 days as `30 * 86400000`";
     const TEST: &str = "a test is `a is null` or `a is not null`, and a column of this name `a as \
                         isnull`";
     for (text, name, why) in [
