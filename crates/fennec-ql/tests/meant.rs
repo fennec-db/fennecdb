@@ -605,6 +605,106 @@ fn a_hash_arrow_is_no_comment() {
     }
 }
 
+/// PostgreSQL's `#` between two values is its XOR, and began a comment here:
+/// `where flags # 4 = 0` was `where flags`, and an update by it every row's.
+#[test]
+fn a_hash_between_two_values_is_no_comment() {
+    for text in [
+        "del docs where flags # 4 = 0",
+        "update t set flags = flags # 4 where id = 1",
+        "update t set flags = flags # 4, name = 'x' where id = 1",
+        "update t set flags = flags # 4\nwhere id = 1",
+        "update t set flags = flags # $1\r\nwhere id = 1",
+        "update t set flags = flags # 4",
+        "update t set flags = flags # 4; get t",
+        "select id, flags # 4\nfrom t",
+        "get t where flags#4=0",
+        "get t where flags\t#\t$1 <> 0",
+        "get t where t.flags # t.mask != 0",
+        "get t where şifre # ğ = 0",
+        "get t where (flags # 4) = 0",
+        "get t where (flags + 1) # 4 > 0",
+        "get t where j has 'x' # 4 < 0",
+        "get t where flags # mask and id = 1",
+        "get t where flags # mask OR id = 1",
+        "del t where flags # mask order id limit 1",
+        "del t where flags # 4 LIMIT 1",
+        "del t where flags # mask Returning *",
+        "get t where flags # 4 + 1 = 0",
+        "get t where flags # 4 - 1 = 0",
+        "get t where flags # mask - $1 = 0",
+        "get t where flags # 4 * 2 = 0",
+        "get t where flags # 4 / 2 = 0",
+        "get t where flags # 4 % 2 = 0",
+        "get t where flags # 4 & 1 = 0",
+        "get t where flags # 4 | 1 = 0",
+        "get t where flags # 4 # 1 = 0",
+        "get t where flags # 4::int = 0",
+        "get t where flags # abs(mask) = 0",
+        "get t where flags # masks[1] = 0",
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(Some(at), text.chars().position(|c| c == '#'), "{text}");
+        assert_eq!(
+            words,
+            "`#` begins a comment here, and the rest of this line would be one: there is no XOR, \
+             and a comment that reads as one goes on a line of its own",
+            "{text}"
+        );
+    }
+    assert_eq!(rows_after("del docs where a # 4 = 0"), 3);
+    // Words after a value, and a value after none, are the comment they
+    // look like.
+    for note in [
+        "# the first",
+        "# 4 of them",
+        "# 50% of them",
+        "# 1.5 MB",
+        "# and it is the last",
+        "# and b = 1",
+        "# order by b",
+        "# yes, all of them",
+        "# yes",
+        "# important!",
+        "# note: b = 1",
+        "# page (the first)",
+        "# read/write",
+        "# b - the other",
+        "# b -> c",
+        "# (b = 1)",
+        "# > 1",
+        "# -1",
+        "# 'x' = b",
+        "#",
+        "## 4 = 0",
+    ] {
+        for text in [
+            format!("get docs where a = 1 {note}\n limit 2"),
+            format!("get docs where a = 1 {note}\r\n limit 2"),
+            format!("get docs where {note}\n a = 1 limit 2"),
+        ] {
+            alike(&text, "get docs where a = 1 limit 2");
+        }
+    }
+    for text in [
+        "get docs where a = 1\n# 4 = 0\n limit 2",
+        "get docs where a = 1\n  # b = 0\n limit 2",
+        "# b = 0\nget docs where a = 1 limit 2",
+        "get docs where a = # 4 = 0\n 1 limit 2",
+        "get docs where a = 1 -- # 4 = 0\n limit 2",
+    ] {
+        alike(text, "get docs where a = 1 limit 2");
+    }
+    alike(
+        "get docs where a in [1, # 4,\n 2]",
+        "get docs where a in [1, 2]",
+    );
+    alike(
+        "get docs where b = 'a # 4 = 0'",
+        "get docs where b = \"a # 4 = 0\"",
+    );
+}
+
 /// A column's type is the words before its rules, and only a type's: read
 /// as SQLite reads any declaration, a misspelt `unique` was a part of the
 /// type, and the rule was lost while the answer said `created`.
@@ -1938,6 +2038,10 @@ fn a_stored_definition_reads_as_it_did() {
         (
             r#"get t where a = 'it\'s \"new\"\n\t\r\0\/\.' select a"#,
             Some(r#"get t where a = "it's \"new\"\n\t\r\0/." select a"#),
+        ),
+        (
+            "get t select a where flags # 4 = 0\n order a",
+            Some("get t select a where flags\n order a"),
         ),
         (
             "get t select a where j #>> '{k}' = 'x'\n order a",

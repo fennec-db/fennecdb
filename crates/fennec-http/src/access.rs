@@ -2256,10 +2256,17 @@ fn claim_name(rest: &str) -> std::result::Result<(String, usize), String> {
 /// or a `#-` past a line's first word is PostgreSQL's operator
 /// (`lexer::json_operator`), left for the filter's parser to refuse: cut
 /// there, `notes read where meta #>> '{owner}' = $jwt.sub` granted every row
-/// with a `meta`.
+/// with a `meta`. So is a `#` that is its XOR in a filter
+/// (`lexer::xor_operator`), where `where flags # 4 = 0` granted every row with
+/// a flag.
 fn uncommented(line: &str) -> &str {
-    let begins =
-        |at: usize| !fennec_ql::lexer::json_operator(&line[at..]) || line[..at].trim().is_empty();
+    use fennec_ql::lexer::{json_operator, xor_operator};
+    let begins = |at: usize| {
+        let (before, rest) = line.split_at(at);
+        let filter = || before.split_whitespace().any(|w| w == "where");
+        let operator = json_operator(rest) || xor_operator(before, rest) && filter();
+        !operator || before.trim().is_empty()
+    };
     match unquoted(line).find(|(at, c)| *c == '#' && begins(*at)) {
         Some((at, _)) => &line[..at],
         None => line,
@@ -7683,13 +7690,15 @@ mod tests {
     }
 
     /// A claim alone held for every row wherever a token carried it, the
-    /// text `false` among them, and a `#>>` was the policy's own comment.
+    /// text `false` among them, and a `#>>` and a `flags # 4` were the policy's
+    /// own comments.
     /// Refused where the policy is read, in the words it was written in.
     #[test]
     fn a_value_alone_or_a_hash_arrow_is_no_filter() {
         let alone = |v: &str| format!("a value alone is no test: write `<a> = {v}`");
         let claim = |c: &str| format!("{}, or `$jwt.{c} = true`", alone(&format!("$jwt.{c}")));
         let path = "a json field's member is read by a path: `meta.source`".to_string();
+        let xor = "`#` begins a comment here".to_string();
         for (bad, says) in [
             (
                 "notes read where owner = $jwt.sub or $jwt.admin",
@@ -7711,6 +7720,11 @@ mod tests {
             ),
             ("notes read where meta#>'{owner}' = $jwt.sub", path.clone()),
             ("notes read where meta #- '{owner}' = $jwt.sub", path),
+            ("notes read where flags # 4 = 0", xor.clone()),
+            (
+                "notes read where owner = $jwt.sub and flags#$jwt.mask <> 0 for ops",
+                xor,
+            ),
             // A claim in the quotes it is read whole by, as it was written.
             (
                 r#"notes read where $jwt."https://example.com/admin" or a = 1"#,
@@ -7731,6 +7745,8 @@ mod tests {
             "notes read where public or owner = $jwt.sub # > a field alone",
             "#> a line's own comment\nnotes read where public",
             "notes read where public #- a note\nnotes insert #------",
+            "notes read where owner = $jwt.sub # 4 of them\n# flags # 4 = 0",
+            "notes read # owner = the user",
         ] {
             let e = Access::new(SECRET, good).err();
             assert_eq!(e, None, "{good}");

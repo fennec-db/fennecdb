@@ -385,6 +385,67 @@ pub fn json_operator(rest: &str) -> bool {
     }
 }
 
+/// Whether the `#` that `rest` starts with, `before` the text before it, is
+/// PostgreSQL's XOR and no comment: after a value on its line, and before a
+/// number, a `$n` or a name that an operator follows, a bracket or a word a
+/// clause goes on with. The comment it begins here left `where flags # 4 = 0`
+/// a `where flags`, and `set flags = flags # 4 where id = 1` every row's. A
+/// number or a `$n` is one as well where its line ends or a list goes on, as
+/// no comment does after its first word.
+///
+/// What a comment says as often stays one: `# page (the first)`,
+/// `# read/write`, `# topic - the news`, `# 50% of them`.
+pub fn xor_operator(before: &str, rest: &str) -> bool {
+    fn past(b: &[u8], of: impl Fn(&u8) -> bool) -> &[u8] {
+        let n = b.iter().take_while(|c| of(c)).count();
+        b.get(n..).unwrap_or_default()
+    }
+    let blank = |c: &u8| matches!(c, b' ' | b'\t');
+    let word = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_' || !c.is_ascii();
+    let value = |c: u8| word(&c) || matches!(c, b'"' | b'\'' | b')' | b']');
+    let left = before.bytes().rev().find(|c| !blank(c));
+    let right = past(rest.as_bytes().get(1..).unwrap_or_default(), blank);
+    let after = past(right, |c| word(c) || matches!(c, b'$' | b'.'));
+    if !left.is_some_and(value) || after.len() == right.len() {
+        return false;
+    }
+    let next = past(after, blank);
+    let spaced = next.len() < after.len();
+    match next {
+        [] | [b'\n' | b'\r' | b',' | b';', ..] => matches!(right, [b'$' | b'0'..=b'9', ..]),
+        [b'=' | b'<' | b'>' | b'+' | b'*' | b'&' | b'|' | b'^' | b'#' | b')' | b']', ..]
+        | [b'!', b'=', ..]
+        | [b':', b':', ..] => true,
+        [b'(' | b'[', ..] => !spaced,
+        [b'/' | b'%', ..] => spaced,
+        [b'-', number @ ..] => matches!(past(number, blank), [b'$' | b'0'..=b'9', ..]),
+        _ => ["where", "and", "or", "order", "limit", "returning"]
+            .iter()
+            .any(|w| {
+                let (head, tail) = next.split_at_checked(w.len()).unwrap_or_default();
+                head.eq_ignore_ascii_case(w.as_bytes()) && !tail.first().is_some_and(word)
+            }),
+    }
+}
+
+/// What the `#` at byte `i` is refused with where it begins no comment
+/// ([`json_operator`], [`xor_operator`]); a stored definition's text reads as
+/// it did (`crate::stored`). Out of the lexer's loop, which every text runs.
+#[cold]
+#[inline(never)]
+fn no_comment(src: &str, i: usize) -> Option<&'static str> {
+    let (before, rest) = src.split_at_checked(i).unwrap_or_default();
+    match crate::stored() {
+        true => None,
+        false if json_operator(rest) => Some(crate::parser::JSON_PATH),
+        false => xor_operator(before, rest).then_some(XOR),
+    }
+}
+
+/// What PostgreSQL's `#` is refused with.
+const XOR: &str = "`#` begins a comment here, and the rest of this line would be one: there is \
+                   no XOR, and a comment that reads as one goes on a line of its own";
+
 /// The character `e` after a `\` at byte `i` of a text between `quote`s, past
 /// what the lexer's loop reads itself: the character it says, and how many
 /// bytes from it on it takes.
@@ -1324,10 +1385,12 @@ fn lex_with(
         }
         // comment: -- to end of line, # is accepted too
         if c == '#' || (c == '-' && after_is(b, i, b'-')) {
-            // PostgreSQL's `j #> '{k}'`, `#>>` and `#-`: a comment, they left
-            // `del docs where j`, every row.
-            if c == '#' && json_operator(src.get(i..).unwrap_or_default()) && !crate::stored() {
-                return Err(refused(src, chars, counted, i, crate::parser::JSON_PATH));
+            // PostgreSQL's `j #> '{k}'`, `#>>`, `#-` and `flags # 4`: a
+            // comment, they left `del docs where j`, every row.
+            if c == '#' {
+                if let Some(why) = no_comment(src, i) {
+                    return Err(refused(src, chars, counted, i, why));
+                }
             }
             while i < b.len() && b[i] != b'\n' {
                 // Under the length the loop's test holds it to.
@@ -2149,6 +2212,37 @@ mod tests {
         assert_eq!(t[7].tok, Tok::Param(1));
     }
 
+    /// Whether a `#` between `before` and `line` is an XOR, by the words of
+    /// its line: what [`xor_operator`] reads off its bytes.
+    fn xors(before: &[char], line: &str) -> bool {
+        let blank = [' ', '\t'];
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii();
+        let left = before.iter().rev().find(|c| !blank.contains(c));
+        if !left.is_some_and(|&c| word(c) || "\"')]".contains(c)) {
+            return false;
+        }
+        let line = line.trim_start_matches(blank);
+        let of = |c: char| !(word(c) || c == '$' || c == '.');
+        let (operand, after) = line.split_at(line.find(of).unwrap_or(line.len()));
+        let next = after.trim_start_matches(blank);
+        let number = operand.starts_with(|c: char| c == '$' || c.is_ascii_digit());
+        let begins = |marks: &[&str]| marks.iter().any(|m| next.starts_with(m));
+        let first = next.split(|c: char| !word(c)).next().unwrap();
+        !operand.is_empty()
+            && (number && (next.is_empty() || begins(&["\r", ",", ";"]))
+                || begins(&[
+                    "=", "<", ">", "+", "*", "&", "|", "^", "#", ")", "]", "!=", "::",
+                ])
+                || begins(&["(", "["]) && next == after
+                || begins(&["/", "%"]) && next != after
+                || next.strip_prefix('-').is_some_and(|n| {
+                    let n = n.trim_start_matches(blank);
+                    n.starts_with(|c: char| c == '$' || c.is_ascii_digit())
+                })
+                || ["where", "and", "or", "order", "limit", "returning"]
+                    .contains(&&*first.to_ascii_lowercase()))
+    }
+
     /// The tokenizer as it was, over a `Vec<char>`: what the byte walk is
     /// held to.
     fn tokenize_chars(src: &str) -> Result<Vec<Token>> {
@@ -2177,6 +2271,10 @@ mod tests {
                 if deletes || line.starts_with("#>") {
                     let why = crate::parser::JSON_PATH;
                     return Err(Error::Query(format!("position {i}: {why}")));
+                }
+                // Its XOR, refused since a comment lost what followed that.
+                if c == '#' && xors(&b[..i], &line[1..]) {
+                    return Err(Error::Query(format!("position {i}: {XOR}")));
                 }
                 while i < b.len() && b[i] != '\n' {
                     i += 1;
@@ -2671,6 +2769,15 @@ mod tests {
             "'x\\n'",
             "'\\'",
             "'\\u00e9'",
+            "# 4 =",
+            "# 4",
+            "#4,",
+            "# $1\n",
+            "# x and",
+            "# x\tOR ",
+            "# x - 1",
+            "# x (",
+            "# x(",
             "#>",
             "#>>",
             "#-",
