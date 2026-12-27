@@ -1896,6 +1896,72 @@ fn a_bound_bodys_insert_reads_the_id_of_the_row_written() {
     }
 }
 
+/// Any other field of the row forgotten so was taken as the statement was
+/// defined, and then every write to the collection it is bound to was
+/// refused, in words that say nothing of the `new.` it wants.
+#[cfg(feature = "statements")]
+#[test]
+fn a_bound_bodys_insert_reads_no_bare_field() {
+    // `~` stands before the name, at the refusal's place.
+    for (text, name, row) in [
+        ("after insert m as insert log {w: ~p}", "p", "new"),
+        ("after insert or set m as insert log {w: ~p}", "p", "new"),
+        ("after set m as insert log {w: ~p}", "p", "new"),
+        ("after del m as insert log {w: ~p}", "p", "old"),
+        (
+            "after insert m as insert into log (w) values (~p)",
+            "p",
+            "new",
+        ),
+        ("after insert m as insert log {a: 1}, {w: ~p}", "p", "new"),
+        ("after insert m as insert log [{a: 1}, {w: ~p}]", "p", "new"),
+        (
+            "after insert m as insert log {w: new.p || ' ' || ~q}",
+            "q",
+            "new",
+        ),
+        ("after insert m as insert log {w: lower(~p)}", "p", "new"),
+        (
+            "after insert m as insert log {w: ~meta.lang}",
+            "meta.lang",
+            "new",
+        ),
+        (
+            "after insert m as insert log {w: case when ~n = 1 then 'a' end}",
+            "n",
+            "new",
+        ),
+        ("after insert m as insert log {w: ~q} if absent", "q", "new"),
+        (
+            "after insert m as begin set log {w: p} where k = 1; insert log {w: ~p} end",
+            "p",
+            "new",
+        ),
+    ] {
+        let text = format!("create statement s {text}");
+        let at = text.find('~').expect("a mark");
+        let text = text.replace('~', "");
+        let why = format!(
+            "`{name}`: a row being made has no field to read -- write `{row}.{name}`, or \
+             `'{name}'` for the text"
+        );
+        assert_eq!(refused(&text), (at, why), "{text}");
+        // One stored before opens, and reads as it did.
+        fennec_ql::stored_definition(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+    }
+    // The row a `set` writes over is read, and what an inner `get` reads;
+    // a constant, `now()` and the row's own values are no field's name.
+    for body in [
+        "insert log {k: new.p} if absent",
+        "set log {w: p} where k = new.k",
+        "begin insert log {k: new.p}; set log {w: p} where k in (get m where p = 1 select k) end",
+        "insert log {w: 'p', at: now(), ok: true, n: null}",
+        "insert log {w: NEW.p, x: new.meta.lang}",
+    ] {
+        read(&format!("create statement s after insert m as {body}"));
+    }
+}
+
 /// A stored definition's text reads as it did when it was defined, whatever
 /// is refused of one written now: else the database it is in would open with
 /// the statement broken, and a bound one's collection take no write.

@@ -340,6 +340,15 @@ a definition stored with one would have begun to refuse the writes it is
 bound to. An `else set` and a `do update set` write a row that is there, whose
 `id` they read, and no `call`'s argument reads a field at all.
 
+In a bound body every other name there is refused as it is read too, saying
+`new.p` or `old.p`: `create statement b after insert t as insert log {w: p}`
+was taken, and then every insert into `t` was refused by it, "field `p`
+cannot be accessed in this context", before whoever wrote next rather than
+whoever forgot the `new.`. An `insert` that stands alone is refused as it
+runs, to its writer, and so is one in the body of a called, a scheduled or a
+hook's statement, at each run: none of those refuses another's write, and
+they stay the engine's to refuse.
+
 A stored definition's text reads as it did when it was defined, refusals and
 the four changed readings alike (`crate::stored`): [the section
 above](#written-once) says why. One defined since reads as any text does now,
