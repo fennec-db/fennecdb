@@ -4640,7 +4640,7 @@ export class FennecSync {
    * than half a seed.
    */
   #emptyShape(s) {
-    this.#local.run(...from(s.collection).where('id', '<', TEMP_BASE).toDelete());
+    this.#local.run(`del ${s.collection} where id < $1 or id >= $2`, [TEMP_BASE, 2 * TEMP_BASE]);
     Object.assign(s, { cursor: 0, seeded: false });
     this.#local.run(PUT_SHAPE, [s.row, s.collection, s.fingerprint, 0, false]);
   }
@@ -5485,7 +5485,9 @@ export class FennecSync {
         else this.stored().then(() => tell(), (e) => tell(e?.message || none));
       } else if (msg.t === 'hello') {
         // Hand the new tab what we have, its own rows not among it: a
-        // temporary id is this replica's alone.
+        // temporary id is this replica's alone. A server's go on past them,
+        // from 2^53: read up to them, a second tab over ids made by the clock
+        // held none of the rows till each changed.
         // In parts as a stream's seed comes, read in this task so they are
         // one moment; then the parts of a seed it is being sent, which the
         // new tab takes the rest of as they come. Of the shapes it names,
@@ -5500,9 +5502,9 @@ export class FennecSync {
         const mine = named.filter((s) => s.seeded && !told(s));
         const send = () => {
           for (const s of mine) {
-            const get = `get ${s.collection} where id > $1 and id < $2 limit $3`;
+            const get = `get ${s.collection} where id > $1 and (id < $2 or id >= $3) limit $4`;
             for (let part = 0, after = -1; ; part++) {
-              const { rows, text } = this.#held(get, [after, TEMP_BASE, HELLO_ROWS]);
+              const { rows, text } = this.#held(get, [after, TEMP_BASE, 2 * TEMP_BASE, HELLO_ROWS]);
               const more = rows.length === HELLO_ROWS;
               const head = JSON.stringify({ seq: s.cursor, ...(part && { part }) }).slice(0, -1);
               const tail = more ? ',"more":true' : s.history ? `,"history":${JSON.stringify(s.history)}` : '';

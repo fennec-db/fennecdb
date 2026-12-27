@@ -1645,6 +1645,34 @@ test('a tab joining before the leader is seeded is not left hanging', opts, asyn
   }
 });
 
+// Ids made by the clock, a snowflake's, are past the temporary ones: read up to
+// those alone, a second tab held none of the rows till each of them changed.
+test("a tab that opens is handed a server's rows under ids past the temporary ones", opts, async () => {
+  const s = await server();
+  await s.run('create collection notes (key text @unique, body text)');
+  // More than the leader hands on in one part, each a number of its own.
+  const rows = Array.from({ length: 2_100 }, (_, i) => `{id: ${2n ** 60n + BigInt(i) * 4096n}, key: "w${i}"}`);
+  await s.run(`put notes [{id: 1, key: "a"}, ${rows}]`);
+  const locks = fakeLocks();
+  const tabs = [];
+  const tab = async () => {
+    tabs.push(await open(s.url, { leader: 'auto', locks, shapes: [{ collection: 'notes', key: 'key' }], fetch: (u, init) => (init?.method === 'POST' ? new Promise(() => {}) : fetch(u, init)) }));
+    await tabs.at(-1).ready();
+    return tabs.at(-1).local.rows('get notes');
+  };
+  try {
+    const first = await tab();
+    assert.equal(first.length, rows.length + 1);
+    // A row of its own, under a temporary id, is no other tab's.
+    tabs[0].from('notes').insert({ key: 'mine' }).catch(() => {});
+    assert.equal(await tabs[0].from('notes').count(), rows.length + 2);
+    assert.deepEqual(await tab(), first);
+  } finally {
+    for (const db of tabs) db.close();
+    s.close();
+  }
+});
+
 // Handed the leader's rows as they stood there, a new tab kept what the
 // server then refused, or wrote no row of, for good: the write is the
 // leader's alone to put back. A tab that had the rows right is handed them too.
