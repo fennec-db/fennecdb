@@ -1900,6 +1900,55 @@ fn a_using_after_another_join_pairs_the_same_column() {
     }
 }
 
+/// A join's key pairs no null with a null, and `is not distinct from` does:
+/// read as the key it was the `=` beside it, the rows it is written for left
+/// out.
+#[test]
+fn a_join_pairs_no_null_with_a_null() {
+    const WHY: &str = "`is not distinct from` pairs a null with a null, which no key does: write \
+                       `=`, and ask for the rows whose key is null apart";
+    for text in [
+        "select a.n, b.n from a join b on b.k is not distinct from a.k",
+        "select a.n, b.n from a left join b on a.k is not distinct from b.k and b.n > 1",
+        "select a.n, b.n from a join b on b.m = a.m and b.k is not distinct from a.k",
+        "select a.n, b.n from a, b where a.k is not distinct from b.k",
+        "select a.n, b.n, c.n from a join b on b.k = a.k join c on c.k is not distinct from b.k",
+        "select a.n from a where exists (select 1 from b where b.k is not distinct from a.k)",
+        "get a where not exists (select 1 from b where a.k is not distinct from b.k and b.n = 1)",
+        "delete from a where id in (select a.id from a join b on a.k is not distinct from b.k)",
+    ] {
+        assert_eq!(refused(text).1, WHY, "{text}");
+    }
+    // Anywhere but as a key it is the `=` of a row, a null and a null among
+    // them, whatever a join beside it pairs by.
+    for (text, same) in [
+        (
+            "select a.n from a where a.k is not distinct from a.m",
+            "select a.n from a where a.k = a.m",
+        ),
+        (
+            "select a.n, b.n from a join b on b.k = a.k and b.m is not distinct from b.n",
+            "select a.n, b.n from a join b on b.k = a.k and b.m = b.n",
+        ),
+        (
+            "select a.n, b.n from a, b where a.k = b.k and a.n is not distinct from a.m and b.n is \
+             not distinct from $1",
+            "select a.n, b.n from a, b where a.k = b.k and a.n = a.m and b.n = $1",
+        ),
+        (
+            "select a.n from a where exists (select 1 from b where b.k = a.k and b.n is not \
+             distinct from b.m)",
+            "select a.n from a where exists (select 1 from b where b.k = a.k and b.n = b.m)",
+        ),
+        (
+            "get t where a.k is not distinct from b.k; select a.n, b.n from a join b on a.k = b.k",
+            "get t where a.k = b.k; select a.n, b.n from a join b on a.k = b.k",
+        ),
+    ] {
+        alike(text, same);
+    }
+}
+
 /// SQL pages the one row an aggregate answers, and FennecQL's clauses pick
 /// the rows it folds: `select count(*) from docs limit 1` counted one.
 #[test]
@@ -2503,6 +2552,14 @@ fn a_stored_definition_reads_as_it_did() {
         (
             "select t.a from t left join u using (k) left join v using (k)",
             Some("select t.a from t left join u on t.k = u.k left join v on u.k = v.k"),
+        ),
+        (
+            "select t.a, u.b from t join u on u.k is not distinct from t.k",
+            Some("select t.a, u.b from t join u on u.k = t.k"),
+        ),
+        (
+            "select t.a from t where exists (select 1 from u where u.k is not distinct from t.k)",
+            Some("select t.a from t where exists (select 1 from u where u.k = t.k)"),
         ),
         (
             "get t where lower(\"b\") <> $1 and coalesce(\"c\", false) select a",

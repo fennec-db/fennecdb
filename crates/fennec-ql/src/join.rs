@@ -57,6 +57,16 @@ const CLAUSES: &str = "a join takes SQL's clauses; `near`, `match`, `facet` and 
 const KEY: &str = "a join pairs a column of each table in `on` by `=`: `join customers c on \
                    c.id = o.customer_id`";
 
+/// What a key written `is not distinct from` is refused with.
+const NULLS: &str = "`is not distinct from` pairs a null with a null, which no key does: write \
+                     `=`, and ask for the rows whose key is null apart";
+
+/// Whether the equality `a = b` was written `a is not distinct from b`, one of
+/// `null_safe`.
+fn pairs_nulls(a: &str, b: &str, null_safe: &[(String, String)]) -> bool {
+    null_safe.iter().any(|(x, y)| x == a && y == b)
+}
+
 /// What an aggregate or `distinct` reading both tables is refused with.
 const FOLDED: &str = "an aggregate or `distinct` over a join reads one table's columns, the \
                       other's rows a filter; another collection's row beside a group is a \
@@ -262,12 +272,15 @@ struct Item {
 /// which the caller makes a group of; here it says a row answered twice is
 /// answered once. `room`: how deep a tree the statement lays out again
 /// may be, the levels left under where its `get` stands ([`joined`]).
+/// `null_safe`: its equalities that pair a null with a null
+/// ([`pairs_nulls`]), none of which is a key.
 #[inline(never)]
 pub(crate) fn relate(
     mut sel: Select,
     mut from: From,
     distinct: bool,
     room: usize,
+    null_safe: &[(String, String)],
 ) -> Result<Select, &'static str> {
     let n = from.tables.len();
     if n == 1 {
@@ -322,6 +335,12 @@ pub(crate) fn relate(
         };
         for t in on {
             if let Some(((child, cb), (parent, pb))) = from.key(&t, j)? {
+                if let Expr::Cmp(_, a, b) = &t {
+                    if matches!((&**a, &**b), (Expr::Field(a), Expr::Field(b)) if pairs_nulls(a, b, null_safe))
+                    {
+                        return Err(NULLS);
+                    }
+                }
                 names.push((j, child.clone(), cb));
                 // `j` past 0: the table before it.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -1033,6 +1052,7 @@ pub(crate) fn correlate(
     around: &From,
     filter: Option<Expr>,
     room: usize,
+    null_safe: &[(String, String)],
 ) -> Result<Expr, &'static str> {
     const ONE: &str = "an `exists` reads the row around it by one equality, `where \
                        o.customer_id = c.id`";
@@ -1048,6 +1068,9 @@ pub(crate) fn correlate(
         }
         let pair = match &t {
             Expr::Cmp(CmpOp::Eq, a, b) => match (&**a, &**b) {
+                (Expr::Field(a), Expr::Field(b)) if pairs_nulls(a, b, null_safe) => {
+                    return Err(NULLS)
+                }
                 (Expr::Field(a), Expr::Field(b)) if outside(b) && !outside(a) => Some((a, b)),
                 (Expr::Field(a), Expr::Field(b)) if outside(a) && !outside(b) => Some((b, a)),
                 _ => None,

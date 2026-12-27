@@ -465,6 +465,10 @@ pub struct Parser {
     /// The token after the first double-quoted text of the statement standing
     /// where SQL reads a column ([`Parser::column`]), 0 for none.
     column: usize,
+    /// The two fields of each `a is not distinct from b` read since the
+    /// statement's first join began: the tree holds the `=` they are to a row
+    /// here, a null and a null among them, which no join's key pairs.
+    null_safe: Vec<(String, String)>,
     /// Inside a named statement's definition, its `check` and its body:
     /// the names its `$from` and `$jwt.sub` are numbered by. None
     /// anywhere else, where a name after `$` is refused.
@@ -1795,6 +1799,7 @@ impl Parser {
             outer: Around::At(usize::MAX),
             quote: 0,
             column: 0,
+            null_safe: Vec::new(),
             def: None,
             noting,
         }
@@ -4372,7 +4377,7 @@ impl Parser {
             // tree of 1 005 levels the parser took.
             let joins = from.tables.len() > 1;
             let room = MAX_EXPR_DEPTH.saturating_sub(self.depth);
-            sel = match crate::join::relate(sel, from, distinct, room) {
+            sel = match crate::join::relate(sel, from, distinct, room, &self.null_safe) {
                 Ok(s) => s,
                 Err(e) => return self.err(e),
             };
@@ -4449,6 +4454,9 @@ impl Parser {
                 let collection = self.ident()?;
                 let alias = self.table_alias()?;
                 merged = Some(Vec::new());
+                if joins.is_empty() {
+                    self.null_safe.clear();
+                }
                 tables.push(Table { collection, alias });
                 joins.push(Join {
                     left: false,
@@ -4463,6 +4471,9 @@ impl Parser {
             } else {
                 break;
             };
+            if joins.is_empty() {
+                self.null_safe.clear();
+            }
             self.expect_kw("join")?;
             let collection = self.ident()?;
             let alias = self.table_alias()?;
@@ -7472,7 +7483,9 @@ impl Parser {
         {
             self.subqueries += 1;
         }
+        let null_safe = std::mem::take(&mut self.null_safe);
         let inner = self.get();
+        self.null_safe = null_safe;
         // The one taken above.
         #[allow(clippy::arithmetic_side_effects)]
         {
@@ -7524,6 +7537,7 @@ impl Parser {
         };
         let outer = std::mem::replace(&mut self.outer, Around::Tables(vec![inner]));
         let column = std::mem::take(&mut self.column);
+        let null_safe = std::mem::take(&mut self.null_safe);
         // Below `MAX_SUBQUERY_DEPTH`, `deeper`'s test.
         #[allow(clippy::arithmetic_side_effects)]
         {
@@ -7581,7 +7595,8 @@ impl Parser {
         // Its `where` laid out again as the list's query: as deep as it
         // reads, held to the levels left under where it stands.
         let room = (MAX_EXPR_DEPTH + 1).saturating_sub(self.depth);
-        match crate::join::correlate(&inner, &around, filter, room) {
+        let read = std::mem::replace(&mut self.null_safe, null_safe);
+        match crate::join::correlate(&inner, &around, filter, room, &read) {
             Ok(e) => {
                 // A level and a tree `room` levels deep at most, `correlate`'s.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -7754,6 +7769,11 @@ impl Parser {
                 let right = self.over(1, Self::arith)?;
                 if self.quote > r {
                     self.beside(&left, r, &right)?;
+                }
+                if let (true, Expr::Field(a), Expr::Field(b)) = (negated, &left, &right) {
+                    if !crate::stored() {
+                        self.null_safe.push((a.clone(), b.clone()));
+                    }
                 }
                 let op = if negated { CmpOp::Eq } else { CmpOp::Ne };
                 return Ok(Expr::Cmp(op, Box::new(left), Box::new(right)));
