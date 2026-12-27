@@ -476,6 +476,13 @@ impl Expr {
         matches!(self, Expr::Field(_))
     }
 
+    /// Whether how its texts compare is there to ask of it ([`order_of`]): a
+    /// field's by its name, or one said as it was bound.
+    #[inline(always)]
+    fn says_order(&self) -> bool {
+        matches!(self, Expr::Field(_) | Expr::By(..))
+    }
+
     /// It with how its texts compare said in it ([`Expr::bind_orders`]), to
     /// be evaluated over rows of `schema` read by their fields' names --
     /// after one of `beside`, a row's beside another: `new.` for an upsert's
@@ -536,7 +543,6 @@ impl Expr {
     /// out of a field, a `greatest`, an item of an `in` list whose left has
     /// none.
     fn asks_orders(&self, of: &dyn Fn(&Expr) -> TextOrder, asks: &mut bool) -> bool {
-        let said = |e: &Expr| matches!(e, Expr::Field(_) | Expr::By(..));
         match self {
             Expr::Field(_) => !of(self).is_bytes(),
             Expr::By(_, by) => !by.is_bytes(),
@@ -546,7 +552,7 @@ impl Expr {
                 let mut own = false;
                 for (i, a) in args.iter().enumerate() {
                     let has = a.asks_orders(of, asks);
-                    *asks |= like && has && !said(a);
+                    *asks |= like && has && !a.says_order();
                     own |= has && answers(name, i, n);
                 }
                 *asks |= own && matches!(name.as_str(), "greatest" | "least");
@@ -554,7 +560,7 @@ impl Expr {
             }
             Expr::In(a, items) => {
                 let own = a.asks_orders(of, asks);
-                *asks |= own && !said(a);
+                *asks |= own && !a.says_order();
                 // The left's own decides for the list, or each item's.
                 let told = own || matches!(**a, Expr::By(..));
                 for i in items {
@@ -574,7 +580,7 @@ impl Expr {
                 );
                 self.each_child(&mut |c| {
                     let has = c.asks_orders(of, asks);
-                    *asks |= compares && has && !said(c);
+                    *asks |= compares && has && !c.says_order();
                 });
                 false
             }
@@ -2080,7 +2086,12 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
         Expr::IsNull(a) => Value::Bool(eval(a, row, ctx)?.is_null()),
         Expr::Cmp(op, a, b) => {
             let (l, r) = (eval(a, row, ctx)?, eval(b, row, ctx)?);
-            let order = || between(&*row, a, b);
+            // Asked where a side may say one: of a slot beside a constant,
+            // as a list's and an aggregate's are, there is nothing to ask.
+            let order = || match a.says_order() || b.says_order() {
+                true => between(&*row, a, b),
+                false => TextOrder::BYTES,
+            };
             // A `nocase` field's text equals any text that folds to it.
             if let (CmpOp::Eq | CmpOp::Ne, Value::Text(x), Value::Text(y)) = (op, &l, &r) {
                 if let Some(f) = order().fold {
@@ -2132,11 +2143,10 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
         Expr::In(a, items) => {
             let l = eval(a, row, ctx)?;
             // A `nocase` field's text is any of the texts that fold to it.
-            let fold = match (&**a, &l) {
-                (Expr::By(_, by), _) if by.is_bytes() => {
-                    return in_each(&l, items, row, ctx);
-                }
-                (a, Value::Text(_)) => order_of(&*row, a).fold,
+            let fold = match (&l, &**a) {
+                (Value::Text(_), Expr::Field(name)) => row.text_order(name).fold,
+                (_, Expr::By(_, by)) if by.is_bytes() => return in_each(&l, items, row, ctx),
+                (_, Expr::By(_, by)) => by.fold,
                 _ => None,
             };
             let (mut found, mut asked) = (false, 0);
@@ -2212,8 +2222,12 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
         Expr::Arith(op, a, b) => arith(*op, &eval(a, row, ctx)?, &eval(b, row, ctx)?)?,
         Expr::By(e, by) => match &**e {
             // What compares a value asks its order of it ([`order_of`]);
-            // these compare what they are given themselves.
-            Expr::Call(name, args) if matches!(name.as_str(), "greatest" | "least") => {
+            // these compare what they are given themselves -- the engine's
+            // own two: one a program put in their place is called as over
+            // any field.
+            Expr::Call(name, args)
+                if matches!(name.as_str(), "greatest" | "least") && !ctx.registry.replaced() =>
+            {
                 return chosen(args, name == "greatest", *by, row, ctx);
             }
             e => eval(e, row, ctx)?,
@@ -2235,7 +2249,7 @@ fn chosen(
     for a in args {
         vals.push(eval(a, row, ctx)?);
     }
-    crate::plugin::chosen(ctx.registry, &vals, larger, by)
+    crate::plugin::chosen(&vals, larger, by)
 }
 
 /// `l in (<items>)` where `l` is no field and an item is one with an order
@@ -2340,7 +2354,7 @@ fn order_of(row: &dyn RowAccess, e: &Expr) -> TextOrder {
 
 /// The order `a` and `b`, the two sides of a comparison, compare by: that of
 /// the first that has one of its own.
-#[inline(always)]
+#[inline(never)]
 fn between(row: &dyn RowAccess, a: &Expr, b: &Expr) -> TextOrder {
     match order_of(row, a) {
         o if o.is_bytes() => order_of(row, b),

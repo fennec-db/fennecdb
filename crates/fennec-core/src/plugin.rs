@@ -215,6 +215,11 @@ impl Registry {
         self.entry(name).map(|(_, f, _)| f)
     }
 
+    /// Whether a program put a function of its own in a builtin's place.
+    pub(crate) fn replaced(&self) -> bool {
+        self.replaced
+    }
+
     fn entry(&self, name: &str) -> Option<&Entry> {
         self.functions
             .iter()
@@ -312,17 +317,9 @@ pub(crate) fn run(f: &Arc<dyn ScalarFn>, args: &[Value]) -> Result<Value> {
 
 /// `greatest` or `least` of `args`, whose texts compare by `by`, an order of
 /// their own ([`crate::query::Expr::By`]): the largest of a `nocase` field's
-/// is so by its fold, and of a collated one's by its collation. One a
-/// program registered in its place answers as it does over any field.
-pub(crate) fn chosen(
-    registry: &Registry,
-    args: &[Value],
-    larger: bool,
-    by: TextOrder,
-) -> Result<Value> {
-    if registry.replaced {
-        return registry.call(if larger { "greatest" } else { "least" }, args);
-    }
+/// is so by its fold, and of a collated one's by its collation. Called where
+/// no program has put another in its place ([`Registry::replaced`]).
+pub(crate) fn chosen(args: &[Value], larger: bool, by: TextOrder) -> Result<Value> {
     #[cfg(feature = "statements")]
     if crate::engine::is_long(args) {
         crate::engine::handed(args)?;

@@ -763,9 +763,9 @@ impl Database {
         let mut out = Ok(());
         // Each body with how the values it is handed compare said in it,
         // made as its first row runs it: once a statement, whatever it
-        // wrote.
+        // wrote. None, as no condition is, where no field has an order.
         let mut said: Vec<Option<Option<Vec<Cow<'_, Statement>>>>> = Vec::new();
-        said.resize_with(w.bound.len(), || None);
+        said.resize_with(w.conditions.len(), || None);
         'rows: for row in &w.rows {
             for (i, def) in w.bound.iter().enumerate() {
                 if row.passed & (1 << i) == 0 {
@@ -788,9 +788,12 @@ impl Database {
                         doc.as_ref().map_or(Value::Null, |d| value_at(d, &p.field))
                     })
                     .collect();
-                let said = said[i].get_or_insert_with(|| body_said(w.schema.as_deref()?, def));
+                let said = said.get_mut(i).and_then(|b| {
+                    let made = || body_said(w.schema.as_deref()?, def);
+                    b.get_or_insert_with(made).as_ref()
+                });
                 for (n, s) in def.body.iter().enumerate() {
-                    let s = said.as_ref().map_or(s, |b| &*b[n]);
+                    let s = said.map_or(s, |b| &*b[n]);
                     if let Err(e) = self.run_one(s, &values) {
                         self.refused(&def.name, &e);
                         out = Err(e);

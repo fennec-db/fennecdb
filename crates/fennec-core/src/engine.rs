@@ -21691,13 +21691,13 @@ impl<'q> Filter<'q> {
         paths: &mut Paths<'q>,
         taking: Option<&mut Taking>,
     ) -> Test<'q> {
-        match Filter::tested(c, e, ctx, used, paths, taking) {
-            Test::Eval(e) => match e.ordered(&c.schema, &[]) {
-                Some(e) => Test::Bound(Box::new(e)),
-                None => Test::Eval(e),
-            },
-            t => t,
+        let mut t = Filter::tested(c, e, ctx, used, paths, taking);
+        if let Test::Eval(e) = t {
+            if let Some(e) = e.ordered(&c.schema, &[]) {
+                t = Test::Bound(Box::new(e));
+            }
         }
+        t
     }
 
     // The browser module keeps no lists: `taking` holds nothing there, and
@@ -22452,29 +22452,26 @@ impl<'q> Filter<'q> {
                 Filter::beside(t, id, get(*s))?;
                 self.test(t, id, vals, idv, ctx)?
             }
-            Test::Eval(e) => self.evaluated(e, id, ctx)?,
+            Test::Eval(e) => {
+                let (store, schema) = (&self.c.store, &self.c.schema);
+                #[cfg(feature = "statements")]
+                if self.told {
+                    let mut row = StoreRow::<true> { store, schema, id };
+                    return Ok(truthy(&eval(e, &mut row, ctx)?));
+                }
+                let mut row = StoreRow::<false> { store, schema, id };
+                truthy(&eval(e, &mut row, ctx)?)
+            }
             Test::Bound(e) => self.said(e, id, ctx)?,
         })
     }
 
-    /// Whether `e`, no test of its own, holds over row `id`.
-    #[inline(always)]
-    fn evaluated(&self, e: &Expr, id: DocId, ctx: &EvalCtx) -> Result<bool> {
-        let (store, schema) = (&self.c.store, &self.c.schema);
-        #[cfg(feature = "statements")]
-        if self.told {
-            let mut row = StoreRow::<true> { store, schema, id };
-            return Ok(truthy(&eval(e, &mut row, ctx)?));
-        }
-        let mut row = StoreRow::<false> { store, schema, id };
-        Ok(truthy(&eval(e, &mut row, ctx)?))
-    }
-
-    /// [`Self::evaluated`] of a [`Test::Bound`], out of line, so that the
-    /// test every scan runs stays the size it was.
+    /// A [`Test::Bound`]'s copy asked as a [`Test::Eval`] is. Out of line:
+    /// the two arms' body in `test`, which every scan runs, had it keep a
+    /// register more, and an int beside a constant took 0.7% more.
     #[inline(never)]
     fn said(&self, e: &Expr, id: DocId, ctx: &EvalCtx) -> Result<bool> {
-        self.evaluated(e, id, ctx)
+        self.test(&Test::Eval(e), id, &[], &Value::Null, ctx)
     }
 }
 
