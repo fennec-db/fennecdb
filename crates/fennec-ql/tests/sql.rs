@@ -188,7 +188,6 @@ const SAME: &[(&str, &str)] = &[
         "SELECT city, country FROM users GROUP BY city, country",
         "get users select city, country group city, country",
     ),
-    ("SELECT DISTINCT * FROM t", "get t"),
     (
         "SELECT DISTINCT city, count(*) FROM users GROUP BY city",
         "get users select city, count(*) group city",
@@ -359,6 +358,8 @@ fn sql_spellings_parse_to_the_fennecql_they_mean() {
 
 /// Each text refused, and what the refusal says.
 const REFUSED: &[(&str, &str)] = &[
+    ("SELECT DISTINCT * FROM t", "every row has an `id`"),
+    ("SELECT FROM t", "a `select` with nothing in its list"),
     ("SELECT a FROM t WHERE flags # 4 = 0", "there is no XOR"),
     (
         "SELECT upper(s) AS s, count(*) AS n FROM t GROUP BY s",

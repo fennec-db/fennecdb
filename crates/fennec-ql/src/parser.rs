@@ -4033,7 +4033,10 @@ impl Parser {
         // SQL's list, before its `from`, is the statement's `select`.
         let mut seen = 0;
         let column = std::mem::take(&mut self.column);
-        if !self.peek_kw("from") {
+        let first = self.i;
+        if self.peek_kw("from") {
+            self.unlisted()?;
+        } else {
             let save = self.i;
             match self.projection_before_from()? {
                 Some(l) => (list, sql, seen) = (l, true, Clause::Select as u32),
@@ -4059,6 +4062,21 @@ impl Parser {
             true => self.tables_after(&collection)?,
             false => None,
         };
+        // SQL's `select distinct *` over one table: each row is its own by its
+        // `id`, so none is dropped, where SQL drops the rows alike.
+        if distinct && from.as_ref().is_none_or(|f| f.tables.len() == 1) {
+            let whole = match &list.project {
+                Some(p) => list.every && p.len() == 1,
+                None => list.aggregate.is_empty() && list.marks.is_empty(),
+            };
+            if whole && !crate::stored() {
+                self.i = first;
+                return self.err(
+                    "every row has an `id`, so `distinct` over whole rows drops none: name the \
+                     fields, `select distinct city from users`",
+                );
+            }
+        }
         let around = match &from {
             Some(f) => Around::Tables(f.tables.clone()),
             None => Around::At(at),
@@ -4068,6 +4086,20 @@ impl Parser {
         self.outer = outer;
         self.column = column;
         sel
+    }
+
+    /// SQL's `select from t`, a list with nothing in it, its `from` next: every
+    /// column was answered, where PostgreSQL answers none. `get from t` names
+    /// no list. In an `exists`, whose list nothing reads, it is PostgreSQL's
+    /// own idiom ([`Self::exists`]).
+    #[cold]
+    #[inline(never)]
+    fn unlisted(&self) -> Result<()> {
+        match self.before() {
+            Some(Tok::Ident(w)) if w.eq_ignore_ascii_case("select") && !crate::stored() => self
+                .err("a `select` with nothing in its list: name the fields, or `*` for every one"),
+            _ => Ok(()),
+        }
     }
 
     /// The vector a `near` or a `rerank` is given and the text a `match` is:
@@ -4604,9 +4636,9 @@ impl Parser {
     }
 
     /// SQL's `select distinct`: each row once -- a group of the list's
-    /// items, which then answers each set of their values once; over `*`,
-    /// whose every row is its own by its `id`, the rows as they are; over
-    /// an aggregating list, its rows, already one a group where the list
+    /// items, which then answers each set of their values once; over a join's
+    /// `p.*`, whose every row is its own by its `id`, the rows as they are;
+    /// over an aggregating list, its rows, already one a group where the list
     /// holds every key.
     #[inline(never)]
     fn distinct(&self, sel: &mut Select) -> Result<()> {
@@ -9189,6 +9221,9 @@ mod tests {
                 "select c.id,",
                 "select c.id, count(o.id)",
                 "select c.id, count(o.id) as n",
+                // Read as every column of a collection `city`, as `select
+                // city` is, whose rows `distinct` drops none of.
+                "select distinct city",
                 "select status s,",
                 "select status s, count(*)",
                 "select status s, count(*) n",

@@ -1949,6 +1949,55 @@ fn a_join_pairs_no_null_with_a_null() {
     }
 }
 
+/// `select distinct *` over one table dropped no row, each having an `id`,
+/// where SQL drops the rows alike; and a list with nothing in it answered
+/// every column.
+#[test]
+fn a_list_of_whole_rows_drops_none_and_an_empty_one_is_no_list() {
+    const ROWS: &str = "every row has an `id`, so `distinct` over whole rows drops none: name \
+                        the fields, `select distinct city from users`";
+    for text in [
+        "select distinct * from t",
+        "SELECT DISTINCT * FROM t WHERE a = 1 ORDER BY a LIMIT 3",
+        "select distinct * from t as x",
+        "select distinct x.* from t x where x.a = 1",
+        "select distinct t.* from t t",
+        "get u where id in (select distinct * from t)",
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(words, ROWS, "{text}");
+        assert_eq!(
+            at,
+            text.to_lowercase().find("distinct ").unwrap() + 9,
+            "{text}"
+        );
+    }
+    for text in [
+        "select from t",
+        "SELECT FROM t WHERE a = 1",
+        "get u where id in (select from t)",
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(
+            words, "a `select` with nothing in its list: name the fields, or `*` for every one",
+            "{text}"
+        );
+        assert_eq!(Some(at), text.to_lowercase().find("from"), "{text}");
+    }
+    // Over a join each parent is answered once; an `exists` reads no list; and
+    // `get from t` names none.
+    for text in [
+        "select distinct o.* from orders o join lines l on l.order_id = o.id",
+        "select distinct o.a, o.id from orders o",
+        "select o.id from orders o where exists (select from lines l where l.order_id = o.id)",
+        "select o.id from orders o where not exists (select distinct * from lines l where \
+         l.order_id = o.id)",
+    ] {
+        read(text);
+    }
+    alike("get from t where a = 1", "get t where a = 1");
+}
+
 /// SQL pages the one row an aggregate answers, and FennecQL's clauses pick
 /// the rows it folds: `select count(*) from docs limit 1` counted one.
 #[test]
@@ -2164,7 +2213,7 @@ fn a_star_is_a_joins_tables() {
     }
     fennec_ql::parse_select_list("lower(a) as x, j.*").unwrap_err();
     alike("select o.* from t o", "get t");
-    alike("select distinct o.* from t o", "select distinct * from t");
+    read("select distinct o.* from t o join p on p.o_id = o.id");
     read("select o.* from t o join u on u.id = o.a");
     read("select o.*, u.name as who from t o join u on u.id = o.a");
     read("get t select j, j.k, a as \"every*\"");
