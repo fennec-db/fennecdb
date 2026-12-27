@@ -671,8 +671,10 @@ fn an_image_by_bytes_lets_the_writes_go_on() {
     let within = Duration::from_secs(20);
     f.wait("the first image", within, || images(&archive).len() == 1);
     streams.held.store(true, Ordering::SeqCst);
-    // A mebibyte and a fifth of writes: an image is due by their bytes.
-    for k in 0..12 {
+    // An image is due by the bytes of the last of these, the one past a
+    // mebibyte: with one more behind it, an image taken of the write that
+    // crossed it was one change short of `due`, under load.
+    for k in 0..11 {
         live.put(k * 10 + 1, 10, 10_000);
     }
     let due = live.seq();
