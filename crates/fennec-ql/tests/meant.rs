@@ -1683,6 +1683,119 @@ fn a_key_naming_an_item_of_the_list_is_the_item() {
     }
 }
 
+/// A key that names an item of the list and is a field to SQL: `select
+/// upper(status) as status, count(*) .. group by status` groups by the field
+/// there, and here by the item, two rows of `Paid` and `PAID` one. A name its
+/// table qualifies is no item at all, and was one: `group by z.s`, `order by
+/// z.a` and `having z.total > 100` read the item the list calls so.
+#[test]
+fn a_key_that_is_a_field_to_sql_is_no_other_item() {
+    for (text, key, n) in [
+        (
+            "select upper(status) as status, count(*) as n from t group by status",
+            "status",
+            1,
+        ),
+        (
+            "select count(*) as n, len(a) as a from t group by b, a order by a",
+            "a",
+            2,
+        ),
+        (
+            "get t select bucket(at, 1h) as at, count(*) group by at",
+            "at",
+            1,
+        ),
+        ("select j.k as j, count(*) as n from t group by j", "j", 1),
+        (
+            "select lower(z.a) as a, count(*) as n from t z group by a",
+            "a",
+            1,
+        ),
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(
+            Some(at),
+            text.rfind(&format!(" {key}")).map(|i| i + 1),
+            "{text}"
+        );
+        assert_eq!(
+            words,
+            format!(
+                "`group by {key}` is the field to SQL, and here the list's `{key}`: write \
+                 `group by {n}` for the item, or give it another name to group by the field"
+            ),
+            "{text}"
+        );
+    }
+    for (text, key, name) in [
+        (
+            "select lower(z.s) as s, count(*) as n from t z group by z.s",
+            "z.s",
+            "s",
+        ),
+        (
+            "select z.b as s, count(*) as n from t z group by z.b, z.s",
+            "z.s",
+            "s",
+        ),
+        (
+            "select z.s, max(z.b) as a from t as z group by z.s order by z.a",
+            "z.a",
+            "a",
+        ),
+        (
+            "select z.s, sum(z.total) as total from t z group by z.s having z.total > 100",
+            "z.total",
+            "total",
+        ),
+        (
+            "select t.s, sum(t.a) as a from t t group by t.s having n > 1 and lower(t.a) = 'x'",
+            "t.a",
+            "a",
+        ),
+        (
+            "select distinct lower(z.a) as a from t z order by z.a",
+            "z.a",
+            "a",
+        ),
+        (
+            "select o.k, count(*) as at from o join p on p.id = o.p_id group by o.k order by o.at",
+            "o.at",
+            "at",
+        ),
+    ] {
+        let (at, words) = refused(text);
+        assert_eq!(Some(at), text.rfind(key), "{text}: {words}");
+        assert_eq!(
+            words,
+            format!(
+                "`{key}` is the field, and `{name}` names another item of the list: give the item \
+                 another name"
+            ),
+            "{text}"
+        );
+    }
+    // What the words say to write, and the names that are what they say:
+    // FennecQL's `group s`, an item of the field itself, a `having` by the
+    // list's own name, a key over rows.
+    for text in [
+        "select upper(status) as status, count(*) as n from t group by 1",
+        "select upper(status) as s, count(*) as n from t group by status",
+        "get t select upper(status) as status, count(*) as n group status",
+        "select status, count(*) as n from t group by status order by status",
+        "select z.status as status, count(*) as n from t z group by z.status order by z.status",
+        "select z.status, count(*) as n from t z group by status having z.status != 'x'",
+        "select s, sum(total) as total from t group by s having total > 100 order by total",
+        "select z.s, sum(z.total) as total from t z group by z.s having sum(z.total) > 100",
+        "select lower(b) as a, count(*) as n from t group by a",
+        "select z.a + 1 as a from t z order by z.a, a",
+        "select p.k, count(*) as n from o join p on p.o_id = o.id group by p.k",
+    ] {
+        read(text);
+    }
+}
+
 /// SQL pages the one row an aggregate answers, and FennecQL's clauses pick
 /// the rows it folds: `select count(*) from docs limit 1` counted one.
 #[test]
@@ -2274,6 +2387,14 @@ fn a_stored_definition_reads_as_it_did() {
         (
             r#"get t where a = 'it\'s \"new\"\n\t\r\0\/\.' select a"#,
             Some(r#"get t where a = "it's \"new\"\n\t\r\0/." select a"#),
+        ),
+        (
+            "select upper(a) as a, count(*) as n from t group by a",
+            Some("get t select upper(a) as a, count(*) as n group a"),
+        ),
+        (
+            "select lower(z.a) as a, count(*) as n from t z group by z.a having z.a > 'b' order by z.a",
+            Some("get t select lower(a) as a, count(*) as n group a having a > 'b' order a"),
         ),
         (
             "get t where lower(\"b\") <> $1 and coalesce(\"c\", false) select a",

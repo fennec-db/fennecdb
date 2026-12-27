@@ -359,6 +359,17 @@ fn sql_spellings_parse_to_the_fennecql_they_mean() {
 
 /// Each text refused, and what the refusal says.
 const REFUSED: &[(&str, &str)] = &[
+    ("SELECT a FROM t WHERE flags # 4 = 0", "there is no XOR"),
+    (
+        "SELECT upper(s) AS s, count(*) AS n FROM t GROUP BY s",
+        "write `group by 1` for the item",
+    ),
+    (
+        "SELECT max(z.a) AS a FROM t z GROUP BY z.b HAVING z.a > 1",
+        "give the item another name",
+    ),
+    ("UPDATE t SET a = \"b\"", "`b`, not \"b\""),
+    (r"SELECT a FROM t WHERE a = 'it\'s'", "a quote is `''`"),
     // An insert that cannot say which field a value is
     ("insert into t values (1)", "an insert names its fields"),
     (

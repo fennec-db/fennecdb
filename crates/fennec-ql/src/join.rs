@@ -555,6 +555,100 @@ fn named<'a>(from: &From, items: &'a [Item], f: &str) -> Option<&'a Item> {
         .find(|i| i.star.is_none() && (i.name == f || from.label(&i.name) == f))
 }
 
+/// The key of `sel`, as written, that is a field to SQL and an item of the
+/// list here, and what to write: one its table qualifies, `z.s`, of a group,
+/// `having` or an order over groups, where the list gives `s` to something
+/// else; and, `by` written, one the list gives to what reads that very field,
+/// `select upper(status) as status, count(*) .. group by status`. SQL groups
+/// both by the field, and here a name of the list stands first, as
+/// FennecQL's `group s` says it. `distinct`: the list's items are the groups.
+#[inline(never)]
+pub(crate) fn misread(
+    sel: &Select,
+    from: Option<&From>,
+    by: bool,
+    distinct: bool,
+) -> Option<(String, String)> {
+    let list = match sel.aggregate.is_empty() {
+        true => &sel.computed,
+        false => &sel.aggregate,
+    };
+    if list.is_empty() || !(distinct || !sel.group.is_empty() || !sel.aggregate.is_empty()) {
+        return None;
+    }
+    // `f` as its table's, with no table before it.
+    fn bare<'a>(from: Option<&From>, f: &'a str) -> &'a str {
+        from.map_or(f, |from| from.owner(f).1)
+    }
+    // The item `f` names, its place and what it works out, where that is not
+    // the field itself.
+    let item = |f: &str| {
+        let name = bare(from, f);
+        let i = list.iter().position(|c| c.name == name)?;
+        let e = &list.get(i)?.expr;
+        let own = matches!(e, Expr::Field(g) if bare(from, g) == name);
+        (!own).then_some((i, e))
+    };
+    let mut other = None;
+    let mut ask = |f: &str| {
+        if other.is_none() && bare(from, f) != f && item(f).is_some() {
+            other = Some(f.to_string());
+        }
+    };
+    for g in &sel.group {
+        if let Expr::Field(f) = g {
+            ask(f);
+        }
+    }
+    if let Some(h) = &sel.having {
+        outside(h, &mut ask);
+    }
+    for s in &sel.order {
+        if s.expr.is_none() {
+            ask(&s.field);
+        }
+    }
+    if let Some(f) = other {
+        let why = format!(
+            "`{f}` is the field, and `{}` names another item of the list: give the item another \
+             name",
+            bare(from, &f)
+        );
+        return Some((f, why));
+    }
+    for g in sel.group.iter().filter(|_| by) {
+        let Expr::Field(f) = g else { continue };
+        let Some((i, e)) = item(f) else { continue };
+        let mut read = Vec::new();
+        e.referenced_fields(&mut read);
+        // The field, or a path into it.
+        let own = |r: &String| {
+            let rest = bare(from, r).as_bytes().strip_prefix(f.as_bytes());
+            matches!(rest, Some([] | [b'.', ..]))
+        };
+        if !e.has_aggregate() && read.iter().any(own) {
+            let why = format!(
+                "`group by {f}` is the field to SQL, and here the list's `{f}`: write `group by \
+                 {}` for the item, or give it another name to group by the field",
+                // An item's place in the list, from 1.
+                i.saturating_add(1)
+            );
+            return Some((f.clone(), why));
+        }
+    }
+    None
+}
+
+/// Hands `ask` each field `e` reads outside an aggregate, whose argument is
+/// its rows'.
+fn outside(e: &Expr, ask: &mut dyn FnMut(&str)) {
+    match e {
+        Expr::Field(f) => ask(f),
+        e if e.aggregate_name().is_some() => {}
+        e => e.each_child(&mut |c| outside(c, ask)),
+    }
+}
+
 /// The keys of an order over rows that name an item, as the item reads:
 /// its field, or what it works out.
 #[inline(never)]

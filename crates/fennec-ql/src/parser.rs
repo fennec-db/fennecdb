@@ -4331,6 +4331,16 @@ impl Parser {
                 return Err(self.alias(&w.to_ascii_lowercase()));
             }
         }
+        // A key that is a field to SQL and names an item of the list here,
+        // asked before a number after `by` is that item's name.
+        if (by.0 || from.is_some()) && !crate::stored() {
+            if let Some((key, why)) = crate::join::misread(&sel, from.as_ref(), by.0, distinct) {
+                let read = self.toks.get(..self.i).unwrap_or_default();
+                let named = |t: &Token| matches!(&t.tok, Tok::Ident(w) if *w == key);
+                self.i = read.iter().rposition(named).unwrap_or(self.i);
+                return self.err(why);
+            }
+        }
         let paged = sel.limit.is_some() || !sel.offset.is_zero();
         let folded = !sel.aggregate.is_empty() && sel.group.is_empty() && sel.order.is_empty();
         // A stored definition's `get ... order by 1` keeps its key.
