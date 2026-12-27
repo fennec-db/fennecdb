@@ -1382,7 +1382,7 @@ impl<'a> Mirror<'a> {
             self.rows,
             &mut bytes,
         )?;
-        let keep = match &self.opts.filter {
+        let keep = match &self.source.plan.filter {
             None => true,
             Some(f) => {
                 let ctx = EvalCtx {

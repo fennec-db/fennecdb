@@ -375,6 +375,66 @@ fn a_collated_field_orders_and_compares_in_its_collation() {
     }
 }
 
+/// A comparison worked out in a list, an aggregate, `having`, a key or an
+/// `order` goes by the field's collation as a `where`'s does, and so does a
+/// text worked out of the field without changing it.
+#[test]
+fn an_expression_over_a_collated_field_compares_in_its_collation() {
+    let mut db = Database::new();
+    exec(
+        &mut db,
+        "create collection w (name text collate tr, plain text)",
+        &[],
+    );
+    for name in icu() {
+        exec(
+            &mut db,
+            "put w {name: $1, plain: $1}",
+            &[Value::Text(name.into())],
+        );
+    }
+    // `Çağan` stands before `D` in Turkish, and after `z` by its bytes.
+    let one = |sql: &str| match &query(&db, sql).rows[0].values[..] {
+        [Value::Int(n)] => *n,
+        other => panic!("{sql}: {other:?}"),
+    };
+    let before_d = one("select count(*) from w where name < 'D'");
+    assert!(before_d > one("select count(*) from w where plain < 'D'"));
+    for sql in [
+        "select count(*) filter (where name < 'D') as n from w",
+        "select sum(case when name < 'D' then 1 else 0 end) as n from w",
+        "select count(*) from w where coalesce(name, '') < 'D'",
+        "select count(*) filter (where coalesce(name, plain) < 'D') as n from w",
+        "select count(*) from w where 'D' > greatest(name, 'A')",
+    ] {
+        assert_eq!(one(sql), before_d, "{sql}");
+    }
+    let names = |sql: &str| texts(&query(&db, sql).rows, 0);
+    let want = names("select name from w where name < 'D' order by name");
+    for sql in [
+        "select name from w group by name having name < 'D' order by name",
+        "select coalesce(name, '') as k from w where name < 'D' group by k order by k",
+        "select name from w where name < 'D' order by coalesce(name, '')",
+        "select min(name) as least from w where name < 'D' group by id order by least",
+        "select coalesce(max(name), '') as m from w where name < 'D' group by id order by m",
+    ] {
+        assert_eq!(names(sql), want, "{sql}");
+    }
+    // The first and the last of all, by a text worked out of it.
+    let ends = "select min(coalesce(name, '')) as a, max(coalesce(name, '')) as z from w";
+    let ends = query(&db, ends);
+    let all = icu();
+    assert_eq!(texts(&ends.rows, 0), all[..1]);
+    assert_eq!(texts(&ends.rows, 1), all[all.len() - 1..]);
+    // The collation a query names is over the field's own, as beside a bare
+    // field.
+    let und = "select name from w order by coalesce(name, '') collate und, id";
+    assert_eq!(
+        names(und),
+        names("select name from w order by name collate und, id")
+    );
+}
+
 /// A `@sorted` index over a collated field is walked for its order -- named
 /// or not -- and answers a range; byte order is its bytes' no longer.
 #[test]

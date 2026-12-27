@@ -109,6 +109,67 @@ point's out-of-line arm of `Filter::test` and `compare` stopped asking the
 order of a text `=` (an arm of their own and that question were 5 and 7%
 of a count by numbers and by a text over 20 000 rows).
 
+### Where it is worked out
+
+**How an expression's texts compare is said in it as it is bound, once a
+query** (`Expr::bind_orders`, `Expr::By`). `eval` asks a row how a field
+compares by the field's name, which is all a `where` needs; but a select
+list, an aggregate, `having`, a key and an `order` read their fields into
+slots (`aggregate::Reader::lift`), and a bound statement's body is handed
+`new.status` as a value, and a parameter has no schema to ask. So
+`count(*) filter (where status = 'paid')` counted 1 where `where status =
+'paid'` found 2, `having name < 'D'` left out `Çağan`, and `delete from o
+where id not in (select max(id) from o group by status having status =
+'PAID')` took a row PostgreSQL and SQLite keep. A finder drawing SQL beside
+both found it; no test of ours had asked a list what it asks a `where`.
+
+One walk says it for all of them. It goes up the tree with the order each
+part's texts have -- a field's its own, a comparison's none -- and puts each
+side of a comparison that has one under it: `Expr::By(e, order)`, a node no
+parser makes, so no text, no stored definition and no digest holds one, and
+it stands only in the copy a binder makes for one query. An order goes with
+a value nothing changed: through `coalesce`, `case`, `greatest` and `least`,
+which answer one of the values they are given (`answers`), the first that has
+an order deciding, as the first side of a comparison does. So
+`coalesce(email, '') = 'ada@x.com'` folds, which went by the bytes in a
+`where` too, and so do its groups, its distinct values and its order; a
+`greatest` chooses by the fold; and `'ada@x.com' in (email, alt)` is an `=`
+with each item, by that item's own. `lower(..)`, `+` and any other function
+make a text of their own and have none, as PostgreSQL's `citext` has it: its
+`||` and its `lower` answer `text`. That is how the bytes are asked for,
+`email || '' = 'Ada@x.com'`.
+
+Who binds: `Reader::lift` (the lists, the arguments, the keys, an `order`'s
+expressions), `Folding` (`having`, and a column worked out of keys and
+aggregates, whose texts compare as the field they were picked from),
+`Filter::bind` for what no test of its own answers (`Test::Bound`), a
+`set`'s values (`Calc::Bound`), the change ring's filter, a binding's
+condition (`Woken::conditions`) and its body (`bound::body_said`, made once a
+statement that wakes it, as its first row runs), a scoped token's rules over
+a written row and an importer's `--where` (`Expr::ordered`, over rows read by
+name). A field a row reads by its name is left as it is, and so is a
+parameter beside one: `where owner = new.owner` in a body goes by the row's
+`owner`, plain or `nocase`, as beside any parameter, and through its index.
+
+The list an inner `get` answers holds values and not the field they are of, so
+it is compared as what stands on its left, a constant's by the bytes, as a
+policy's lists are ([access.md](access.md)); the page says so.
+
+A collection no field of which is `nocase` or collated is asked that once a
+query and nothing more: `Reader::ordered` and `Schema::orders_texts` stand
+before every walk and every copy, and `eval` meets no `By`.
+`tests/nocase.rs` holds a thousand statements -- twelve comparisons of eight
+texts worked out of a `nocase` field in ten places, and thirteen forms over
+the texts themselves -- to the same statements over the folds in a plain
+field, row for row.
+
+*Rejected.* The order as a second list beside the slots, looked up by `eval`
+as a parameter is read: every context would carry it, a plain query's too. An
+order worked out by `eval` from what stands under a side, a row at a time:
+each comparison of every query would ask whether its sides are calls. A rule a
+place, `having`'s, the list's and the body's: they were three misses of one
+rule already.
+
 ## MaxScore
 
 **`match` prunes with MaxScore.** The exhaustive merge is not selective --

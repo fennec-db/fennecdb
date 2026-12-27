@@ -163,7 +163,7 @@ fn load(
         seen += 1;
         let mut bytes = fields + read;
         let mut doc = built(&plan, &types, values, seen, &mut bytes)?;
-        if let Some(f) = &opts.filter {
+        if let Some(f) = &plan.filter {
             if !keep(f, &mut doc, &plan.schema, &ctx, seen)? {
                 skipped += 1;
                 continue;

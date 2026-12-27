@@ -371,9 +371,10 @@ refused (`collate::refuse`), a write before it changes anything, and
 again.
 
 **[`nocase` text compares by its case fold wherever it
-compares.](../../docs/design/text.md#nocase)** Every such place goes through
-`Field::text_order`; the fold is `str.casefold()`'s, Turkish's under
-`collate tr`, and a field made `nocase` or no longer is a `rebuild`.
+compares.](../../docs/design/text.md#nocase)** By `Field::text_order`, told an
+expression as it is bound (`Expr::bind_orders`); the fold is
+`str.casefold()`'s, Turkish's under `collate tr`, and a change of it a
+`rebuild`.
 
 **[`match` prunes with MaxScore.](../../docs/design/text.md#maxscore)** Scores
 add in `f64`; `pruning_never_changes_the_answer` holds it to an

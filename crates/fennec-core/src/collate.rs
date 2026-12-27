@@ -234,6 +234,17 @@ impl TextOrder {
         self.coll.is_none() && self.fold.is_none()
     }
 
+    /// This order, or `other` where it is the bytes': what two sides of a
+    /// comparison compare by, and what a value picked among several does --
+    /// the first that has an order of its own.
+    #[inline]
+    pub fn or(self, other: TextOrder) -> TextOrder {
+        match self.is_bytes() {
+            true => other,
+            false => self,
+        }
+    }
+
     /// `a` against `b` in this order.
     pub fn compare(self, a: &str, b: &str) -> Ordering {
         match (self.fold, self.coll) {

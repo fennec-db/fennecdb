@@ -2081,6 +2081,9 @@ fn claims_held(e: &Expr, cond: bool, claims: &[String]) -> std::result::Result<(
             operand(a)?;
             operand(b)
         }
+        // None in a rule, which holds what a parser made: the engine says
+        // how texts compare over a copy, as it runs one ([`over`]).
+        Expr::By(a, _) => claims_held(a, cond, claims),
         Expr::IsNull(a) => operand(a),
         Expr::In(x, items) => {
             operand(x)?;
@@ -2740,6 +2743,8 @@ fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
         Expr::Or(x, y) => Expr::Or(b(x), b(y)),
         Expr::Not(x) => Expr::Not(Box::new(bind_held(x, values, !pass))),
         Expr::IsNull(x) => Expr::IsNull(b(x)),
+        // None in a rule, as in [`claims_held`].
+        Expr::By(x, by) => Expr::By(b(x), *by),
         Expr::Cmp(op, x, y) => {
             let (left, right) = (b(x), b(y));
             let held = match (&**x, &**y) {
@@ -4800,13 +4805,13 @@ impl Scope {
             };
             if r.transition {
                 // `new.` reads the row after, a bare name the row before.
-                if failed.admits(over(f, schema, &mut Pair(old, doc, schema), &ctx)) {
+                if failed.admits(over(f, schema, &[NEW], &mut Pair(old, doc, schema), &ctx)) {
                     return Ok(());
                 }
                 continue;
             }
-            before = before || failed.admits(over(f, schema, &mut Written(old, schema), &ctx));
-            after = after || failed.admits(over(f, schema, &mut Written(doc, schema), &ctx));
+            before = before || failed.admits(over(f, schema, &[], &mut Written(old, schema), &ctx));
+            after = after || failed.admits(over(f, schema, &[], &mut Written(doc, schema), &ctx));
             if before && after {
                 return Ok(());
             }
@@ -4864,7 +4869,7 @@ impl Scope {
         };
         let mut failed = Unanswered(None);
         for f in granting().filter_map(Bound::using) {
-            if failed.admits(over(f, schema, &mut Written(doc, schema), &ctx)) {
+            if failed.admits(over(f, schema, &[], &mut Written(doc, schema), &ctx)) {
                 return Ok(true);
             }
         }
@@ -4942,12 +4947,30 @@ fn read(doc: &Document, schema: &Schema, name: &str) -> Result<Value> {
 /// numbers beside a vector field is the `f32`s it writes
 /// (`value::compared_vector`). A rule's is kept as written ([`rule`]), and a
 /// vector is equal to no list: `v != [0, 0]` let in the rows it was to keep
-/// out.
-fn over(f: &Expr, schema: &Schema, at: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value> {
-    match vectored(f, schema) {
+/// out. A value worked out of a `nocase` or a collated field compares as the
+/// field does (`Expr::ordered`): `coalesce(owner, '') = $jwt.email` shows a
+/// row whose owner is that address in other letters, and so writes one.
+/// `beside` is what a row beside it is read by, a transition's `new.`.
+fn over(
+    f: &Expr,
+    schema: &Schema,
+    beside: &[&str],
+    at: &mut dyn RowAccess,
+    ctx: &EvalCtx,
+) -> Result<Value> {
+    match read_over(f, schema, beside) {
         Some(f) => eval(&f, at, ctx),
         None => eval(f, at, ctx),
     }
+}
+
+/// `f` as [`over`] asks it of a row of `schema`, for a caller that asks it
+/// of many and reads it once; `None` where that is as it is written, as
+/// nearly every rule's is.
+fn read_over(f: &Expr, schema: &Schema, beside: &[&str]) -> Option<Expr> {
+    let read = vectored(f, schema);
+    let said = read.as_ref().unwrap_or(f).ordered(schema, beside);
+    said.or(read)
 }
 
 /// `e` with each such list its vector; `None` where it holds none, as nearly

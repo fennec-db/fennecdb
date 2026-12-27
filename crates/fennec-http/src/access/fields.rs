@@ -83,7 +83,7 @@
 //! off after -- and its plain `get`s are not written straight from the
 //! stored bytes where a column is masked (`query_json`).
 
-use super::{denied, order_of, over, Bound, Scope, READ};
+use super::{denied, order_of, read_over, Bound, Scope, READ};
 use fennec_core::prelude::*;
 use fennec_core::query::{
     eval, param_list, too_deep, truthy, EvalCtx, Lookup, Pick, RowAccess, MAX_EXPR_DEPTH,
@@ -319,6 +319,13 @@ impl<'a> View<'a> {
             collection: collection.to_string(),
             rules,
         })
+    }
+
+    /// Each rule's filter as it is asked of rows of `schema`, read once for
+    /// all of them ([`read_over`]): `None` where it is as it is written.
+    fn over(&self, schema: Option<&Schema>) -> Vec<Option<Expr>> {
+        let read = |r: &&Bound| read_over(r.filter()?, schema?, &[]);
+        self.rules.iter().map(read).collect()
     }
 
     fn grants(r: &Bound, f: &str) -> bool {
@@ -906,12 +913,13 @@ enum Col {
 /// `at` shows, into `shows`: those a rule admitting it lists. `true` where
 /// one admitting it lists none, showing every field. A rule that would
 /// show nothing more is not asked, and a filter that fails on the row
-/// admits nothing. One answer for a masked row ([`Scope::shown_rows`]) and
+/// admits nothing. `read` is each rule's filter as the rows' schema reads it
+/// ([`View::over`]). One answer for a masked row ([`Scope::shown_rows`]) and
 /// a stored one ([`Scope::stored_rows`]), which must show the same.
 #[inline]
 fn admitted(
     v: &View,
-    schema: Option<&Schema>,
+    read: &[Option<Expr>],
     maybe: &[String],
     at: &mut dyn RowAccess,
     shows: &mut [bool],
@@ -922,7 +930,7 @@ fn admitted(
         clock: None,
     };
     shows.fill(false);
-    for r in &v.rules {
+    for (r, read) in v.rules.iter().zip(read) {
         let more = match &r.read_fields {
             None => true,
             Some(list) => maybe
@@ -933,13 +941,9 @@ fn admitted(
         if !more {
             continue;
         }
-        let admits = r.filter().is_none_or(|f| {
-            let is = match schema {
-                Some(s) => over(f, s, at, &ctx),
-                None => eval(f, at, &ctx),
-            };
-            is.is_ok_and(|v| truthy(&v))
-        });
+        let admits = (read.as_ref())
+            .or(r.filter())
+            .is_none_or(|f| eval(f, at, &ctx).is_ok_and(|v| truthy(&v)));
         if !admits {
             continue;
         }
@@ -1121,6 +1125,8 @@ impl Scope {
             true => None,
             false => View::of(self, &at.collection),
         };
+        let read = v.as_ref().map(|v| v.over(Some(&c.schema)));
+        let read = read.unwrap_or_default();
         let mut shows = vec![false; at.maybe.len()];
         let mut bytes: Vec<&[u8]> = Vec::with_capacity(at.places.len());
         for row in rows {
@@ -1132,7 +1138,7 @@ impl Scope {
                     schema: &c.schema,
                     id: row.id,
                 };
-                if !admitted(v, Some(&c.schema), &at.maybe, &mut stored, &mut shows) {
+                if !admitted(v, &read, &at.maybe, &mut stored, &mut shows) {
                     for (b, col) in bytes.iter_mut().zip(&at.cols) {
                         if col.is_some_and(|k| !shows[k]) {
                             *b = &[fennec_core::codec::TAG_NULL];
@@ -1190,6 +1196,7 @@ impl Scope {
             })
             .collect();
         if !maybe.is_empty() {
+            let read = v.over(schema);
             let mut shows = vec![false; maybe.len()];
             for row in rows.iter_mut() {
                 let mut at = Answered {
@@ -1198,7 +1205,7 @@ impl Scope {
                     id: row.id,
                     schema,
                 };
-                if admitted(&v, schema, &maybe, &mut at, &mut shows) {
+                if admitted(&v, &read, &maybe, &mut at, &mut shows) {
                     continue;
                 }
                 for (j, c) in cols.iter().enumerate() {

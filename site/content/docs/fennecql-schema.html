@@ -606,7 +606,26 @@ get users select name order name asc limit 20   -- in Turkish order, case aside
     fields; <code>order</code>, <code>group</code>,
     <code>count(distinct …)</code>, <code>facet</code>, <code>min</code>
     and <code>max</code>; a <code>lookup</code> on it; a scoped token's
-    rules over it.</li>
+    rules over it. A comparison folds it wherever it stands: a
+    <code>where</code>, a select list, an aggregate and its
+    <code>filter</code>, <code>having</code>, <code>order</code>, what a
+    <code>set</code> writes, the body of a statement bound to its
+    writes.</li>
+  <li><b>So does what answers its text unchanged:</b>
+    <code>coalesce(email, '')</code>, a <code>case</code>'s values,
+    <code>greatest</code> and <code>least</code>, and each item of
+    <code>'ada@x.com' in (email, alt)</code>. A text made of it is a plain
+    one, <code>lower(email)</code> as <code>email || ''</code>, so
+    <code>email || '' = 'Ada@x.com'</code> asks for the text as it was
+    written.</li>
+  <li><b>Beside another field</b>, the first of the two that is
+    <code>nocase</code> decides, so it folds a plain one it is compared
+    with; in a bound statement's body, <code>new.email</code> beside a field
+    of the rows a statement reads is compared as that field is. The list an
+    inner <code>get</code> answers is compared as what stands on its left:
+    <code>email in (get bans select email)</code> folds by the row's
+    <code>email</code>, and <code>$1 in (get bans select email)</code> goes by
+    the bytes.</li>
   <li><b>It is kept as written.</b> A row reads back as it was put. A group
     or a facet value is one fold, shown as the first row holding it — in id
     order — wrote it.</li>

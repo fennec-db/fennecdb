@@ -6,6 +6,7 @@
 use crate::{Column, IdSource, Options};
 use fennec_core::engine::kinds_held_over;
 use fennec_core::error::{Error, Result};
+use fennec_core::query::Expr;
 use fennec_core::schema::{Field, IndexKind, Schema};
 use fennec_core::value::{DataType, VecPrec};
 
@@ -31,6 +32,11 @@ pub struct Plan {
     pub targets: Vec<Target>,
     /// Indexes to build once the load finishes.
     pub indexes: Vec<(String, IndexKind)>,
+    /// `--where`, as each row is asked it: with how its texts compare said
+    /// in it where a value is worked out of a `nocase` field
+    /// (`Expr::ordered`), so that `coalesce(email, '') = 'ada@x.com'` keeps
+    /// the rows a `get` finds by it.
+    pub filter: Option<Expr>,
     pub warnings: Vec<String>,
 }
 
@@ -140,10 +146,13 @@ fn planned(columns: &[Column], left_out: &[(String, String)], opts: &Options) ->
     if let Some(f) = &opts.filter {
         kinds_held_over(&schema, f)?;
     }
+    let filter = opts.filter.clone();
+    let filter = filter.map(|f| f.ordered(&schema, &[]).unwrap_or(f));
     Ok(Plan {
         schema,
         targets,
         indexes: opts.indexes.clone(),
+        filter,
         warnings,
     })
 }

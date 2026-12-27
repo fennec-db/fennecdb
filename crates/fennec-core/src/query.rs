@@ -185,6 +185,15 @@ pub enum Expr {
     /// meets one written out, and `eval` reads the parameter's list
     /// ([`param_list`]). Last, so no variant before it was renumbered.
     InParam(Box<Expr>, usize),
+    /// The expression, whose texts compare by this order: a `nocase` or a
+    /// collated field's value where nothing but its value is left of it --
+    /// lifted out of its row into a slot, handed to a bound statement's body
+    /// -- or what is worked out of one without changing it (`coalesce(status,
+    /// '')`). Said where an expression is bound to its collection
+    /// ([`Expr::bind_orders`]), once a query, over a copy: no parser makes
+    /// one, so no text and no stored definition holds one, and a statement
+    /// none of whose fields has an order of its own meets none.
+    By(Box<Expr>, TextOrder),
 }
 
 impl Expr {
@@ -209,6 +218,7 @@ impl Expr {
             Expr::Call(f, args) if !MEASURES.contains(&f.as_str()) => {
                 args.iter().map(|a| a.given(params)).sum()
             }
+            Expr::By(e, _) => e.given(params),
             _ => 0,
         }
     }
@@ -245,7 +255,7 @@ impl Expr {
             | Expr::Like(a, b)
             | Expr::Has(a, b)
             | Expr::Arith(_, a, b) => d(a).max(d(b)),
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) => d(a),
+            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) | Expr::By(a, _) => d(a),
             Expr::In(a, items) => items.iter().fold(d(a), |m, i| m.max(d(i))),
             Expr::InSelect(a, sel) => {
                 let mut m = d(a);
@@ -269,7 +279,7 @@ impl Expr {
                 a.referenced_fields(out);
                 b.referenced_fields(out);
             }
-            Expr::Not(a) | Expr::IsNull(a) => a.referenced_fields(out),
+            Expr::Not(a) | Expr::IsNull(a) | Expr::By(a, _) => a.referenced_fields(out),
             Expr::Cmp(_, a, b) | Expr::Like(a, b) | Expr::Has(a, b) | Expr::Arith(_, a, b) => {
                 a.referenced_fields(out);
                 b.referenced_fields(out);
@@ -307,7 +317,11 @@ impl Expr {
                 f(a);
                 f(b);
             }
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InSelect(a, _) | Expr::InParam(a, _) => f(a),
+            Expr::Not(a)
+            | Expr::IsNull(a)
+            | Expr::InSelect(a, _)
+            | Expr::InParam(a, _)
+            | Expr::By(a, _) => f(a),
             Expr::In(a, items) => {
                 f(a);
                 items.iter().for_each(f);
@@ -329,7 +343,11 @@ impl Expr {
                 f(a);
                 f(b);
             }
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InSelect(a, _) | Expr::InParam(a, _) => f(a),
+            Expr::Not(a)
+            | Expr::IsNull(a)
+            | Expr::InSelect(a, _)
+            | Expr::InParam(a, _)
+            | Expr::By(a, _) => f(a),
             Expr::In(a, items) => {
                 f(a);
                 items.iter_mut().for_each(f);
@@ -353,6 +371,190 @@ impl Expr {
             }
         });
         r
+    }
+
+    /// Says in it how its texts compare, and answers how its own do: each
+    /// side of a comparison that has an order of its own is put under it
+    /// ([`Expr::By`]), and so are a `greatest` and a `least`, which choose
+    /// by one. `of` says how a field's texts compare, or a parameter's that
+    /// stands for one -- the slot it was lifted into, `new.status` in a
+    /// bound statement's body.
+    ///
+    /// An order is a field's, and goes with its value where nothing changes
+    /// it: through `coalesce`, `case`, `greatest` and `least`, which answer
+    /// one of the values they are given ([`answers`]), the first of them
+    /// that has an order deciding, as the first side of a comparison that
+    /// has one does. What makes a text of its own -- `lower(..)`, `+` -- has
+    /// none, so `status + '' = 'Paid'` asks for the bytes.
+    ///
+    /// A field standing in it by its name is left as it is, its row saying
+    /// how it compares ([`RowAccess::text_order`]), and so is a parameter
+    /// beside one: `where status = new.status` goes by the row's `status`,
+    /// as it does beside any parameter, and a plan reads it as one.
+    ///
+    /// One walk for every binder: how texts compare was asked of a bare
+    /// field alone, and only where its row was at hand, so a select list,
+    /// an aggregate, a `having` and a bound body compared a `nocase` field
+    /// by the bytes where a `where` folded it.
+    pub(crate) fn bind_orders(&mut self, of: &dyn Fn(&Expr) -> TextOrder) -> TextOrder {
+        // A side of a comparison, `beside` a field read by its name or not.
+        fn side(e: &mut Expr, beside: bool, of: &dyn Fn(&Expr) -> TextOrder) -> TextOrder {
+            let by = e.bind_orders(of);
+            match e {
+                Expr::Field(_) => by,
+                Expr::Param(_) if beside => TextOrder::BYTES,
+                _ => {
+                    e.say_order(by);
+                    by
+                }
+            }
+        }
+        match self {
+            Expr::Field(_) | Expr::Param(_) => return of(self),
+            Expr::By(e, by) => {
+                e.bind_orders(of);
+                return *by;
+            }
+            Expr::Cmp(_, a, b) | Expr::Like(a, b) | Expr::Has(a, b) => {
+                let beside = a.is_field() || b.is_field();
+                side(a, beside, of);
+                side(b, beside, of);
+            }
+            Expr::In(a, items) => {
+                let beside = a.is_field();
+                let own = side(a, false, of);
+                let mut each = TextOrder::BYTES;
+                for i in items {
+                    each = each.or(side(i, beside, of));
+                }
+                // `'ada@x.com' in (email, alt)` is an `=` with each of them,
+                // by the order of that one: said by the bytes' over the left.
+                if own.is_bytes() && !each.is_bytes() {
+                    let left = std::mem::replace(&mut **a, Expr::Lit(Value::Null));
+                    **a = Expr::By(Box::new(left), TextOrder::BYTES);
+                }
+            }
+            Expr::InParam(a, _) | Expr::InSelect(a, _) => {
+                side(a, false, of);
+            }
+            Expr::Call(name, args) => {
+                let n = args.len();
+                let like = matches!(name.as_str(), "like" | "ilike");
+                let beside = args.iter().any(Expr::is_field);
+                let mut own = TextOrder::BYTES;
+                for (i, a) in args.iter_mut().enumerate() {
+                    let by = match like {
+                        true => side(a, beside, of),
+                        false => a.bind_orders(of),
+                    };
+                    if answers(name, i, n) {
+                        own = own.or(by);
+                    }
+                }
+                if matches!(name.as_str(), "greatest" | "least") {
+                    self.say_order(own);
+                }
+                return own;
+            }
+            _ => self.each_child_mut(&mut |c| {
+                c.bind_orders(of);
+            }),
+        }
+        TextOrder::BYTES
+    }
+
+    /// Put under `by`, where that is an order of its own and it is under
+    /// none yet.
+    pub(crate) fn say_order(&mut self, by: TextOrder) {
+        if !by.is_bytes() && !matches!(self, Expr::By(..)) {
+            let e = std::mem::replace(self, Expr::Lit(Value::Null));
+            *self = Expr::By(Box::new(e), by);
+        }
+    }
+
+    fn is_field(&self) -> bool {
+        matches!(self, Expr::Field(_))
+    }
+
+    /// It with how its texts compare said in it ([`Expr::bind_orders`]), to
+    /// be evaluated over rows of `schema` read by their fields' names --
+    /// after one of `beside`, a row's beside another: `new.` for an upsert's
+    /// document, `new.` and `old.` for a write's pair; none where a row
+    /// stands alone, whose `new.status` is a path into a json field of that
+    /// name. `None` where its rows say it themselves, each field with an
+    /// order of its own alone on its side of a comparison, as nearly every
+    /// filter's is: it is then evaluated as it is, and nothing is copied. A
+    /// collection no field of which has an order of its own is asked that
+    /// alone, and the expression not read.
+    pub fn ordered(&self, schema: &Schema, beside: &[&str]) -> Option<Expr> {
+        if !schema.orders_texts() {
+            return None;
+        }
+        let of = |e: &Expr| match e {
+            Expr::Field(name) => {
+                let of = beside.iter().find_map(|row| name.strip_prefix(row));
+                let field = schema.field(of.unwrap_or(name));
+                field.map_or(TextOrder::BYTES, |f| f.text_order())
+            }
+            _ => TextOrder::BYTES,
+        };
+        let mut asks = false;
+        self.asks_orders(&of, &mut asks);
+        asks.then(|| {
+            let mut e = self.clone();
+            e.bind_orders(&of);
+            e
+        })
+    }
+
+    /// Whether its own texts have an order of a field's, and in `asks`
+    /// whether something in it compares by one no row says: a side worked
+    /// out of a field, a `greatest`, an item of an `in` list whose left has
+    /// none.
+    fn asks_orders(&self, of: &dyn Fn(&Expr) -> TextOrder, asks: &mut bool) -> bool {
+        let said = |e: &Expr| matches!(e, Expr::Field(_) | Expr::By(..));
+        match self {
+            Expr::Field(_) => !of(self).is_bytes(),
+            Expr::By(_, by) => !by.is_bytes(),
+            Expr::Call(name, args) => {
+                let n = args.len();
+                let like = matches!(name.as_str(), "like" | "ilike");
+                let mut own = false;
+                for (i, a) in args.iter().enumerate() {
+                    let has = a.asks_orders(of, asks);
+                    *asks |= like && has && !said(a);
+                    own |= has && answers(name, i, n);
+                }
+                *asks |= own && matches!(name.as_str(), "greatest" | "least");
+                own
+            }
+            Expr::In(a, items) => {
+                let own = a.asks_orders(of, asks);
+                *asks |= own && !said(a);
+                // The left's own decides for the list, or each item's.
+                let told = own || matches!(**a, Expr::By(..));
+                for i in items {
+                    let has = i.asks_orders(of, asks);
+                    *asks |= has && !told;
+                }
+                false
+            }
+            _ => {
+                let compares = matches!(
+                    self,
+                    Expr::Cmp(..)
+                        | Expr::Like(..)
+                        | Expr::Has(..)
+                        | Expr::InParam(..)
+                        | Expr::InSelect(..)
+                );
+                self.each_child(&mut |c| {
+                    let has = c.asks_orders(of, asks);
+                    *asks |= compares && has && !said(c);
+                });
+                false
+            }
+        }
     }
 
     /// The aggregate it calls at its top, if it is one ([`AGGREGATES`]), by
@@ -399,7 +601,9 @@ impl Expr {
             | Expr::Like(a, b)
             | Expr::Has(a, b)
             | Expr::Arith(_, a, b) => a.has_subquery() || b.has_subquery(),
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) => a.has_subquery(),
+            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) | Expr::By(a, _) => {
+                a.has_subquery()
+            }
             Expr::In(a, items) => a.has_subquery() || items.iter().any(Expr::has_subquery),
             Expr::Call(_, args) => args.iter().any(Expr::has_subquery),
         }
@@ -440,9 +644,11 @@ impl Expr {
             | Expr::Like(a, b)
             | Expr::Has(a, b)
             | Expr::Arith(_, a, b) => a.calls_now() || b.calls_now(),
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InSelect(a, _) | Expr::InParam(a, _) => {
-                a.calls_now()
-            }
+            Expr::Not(a)
+            | Expr::IsNull(a)
+            | Expr::InSelect(a, _)
+            | Expr::InParam(a, _)
+            | Expr::By(a, _) => a.calls_now(),
             Expr::In(a, items) => a.calls_now() || items.iter().any(Expr::calls_now),
         }
     }
@@ -497,9 +703,11 @@ impl Expr {
             | Expr::Like(a, b)
             | Expr::Has(a, b)
             | Expr::Arith(_, a, b) => a.asks_expired() || b.asks_expired(),
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InSelect(a, _) | Expr::InParam(a, _) => {
-                a.asks_expired()
-            }
+            Expr::Not(a)
+            | Expr::IsNull(a)
+            | Expr::InSelect(a, _)
+            | Expr::InParam(a, _)
+            | Expr::By(a, _) => a.asks_expired(),
             Expr::In(a, items) => a.asks_expired() || items.iter().any(Expr::asks_expired),
         }
     }
@@ -522,9 +730,11 @@ impl Expr {
             | Expr::Like(a, b)
             | Expr::Has(a, b)
             | Expr::Arith(_, a, b) => a.answer_expired(past) | b.answer_expired(past),
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InSelect(a, _) | Expr::InParam(a, _) => {
-                a.answer_expired(past)
-            }
+            Expr::Not(a)
+            | Expr::IsNull(a)
+            | Expr::InSelect(a, _)
+            | Expr::InParam(a, _)
+            | Expr::By(a, _) => a.answer_expired(past),
             Expr::In(a, items) => items.iter_mut().fold(a.answer_expired(past), |any, i| {
                 i.answer_expired(past) | any
             }),
@@ -546,7 +756,9 @@ impl Expr {
                 a.each_subquery_mut(f)?;
                 b.each_subquery_mut(f)
             }
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) => a.each_subquery_mut(f),
+            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) | Expr::By(a, _) => {
+                a.each_subquery_mut(f)
+            }
             Expr::In(a, items) => {
                 a.each_subquery_mut(f)?;
                 for i in items {
@@ -573,7 +785,7 @@ impl Expr {
             Expr::Param(i) => *i + 1,
             Expr::Field(_) | Expr::Lit(_) => 0,
             Expr::And(a, b) | Expr::Or(a, b) => a.max_param().max(b.max_param()),
-            Expr::Not(a) | Expr::IsNull(a) => a.max_param(),
+            Expr::Not(a) | Expr::IsNull(a) | Expr::By(a, _) => a.max_param(),
             Expr::Cmp(_, a, b) | Expr::Like(a, b) | Expr::Has(a, b) | Expr::Arith(_, a, b) => {
                 a.max_param().max(b.max_param())
             }
@@ -1069,14 +1281,16 @@ pub(crate) fn like_told(row: DocId, hay: &str, needle: &str) -> Result<bool> {
     found_told(row, h.as_bytes(), n.as_bytes())
 }
 
-/// `a ~ needle` over a row, `hay` what `a` was: by the two's folds where it is
-/// a `nocase` field, `straße ~ SS`, and told what it takes under a budget. Out
-/// of line, as what `eval` asks a budget at all is: held in its frame, a
-/// `case` over a row took 2.7% more instructions, which runs none of it.
+/// `a ~ b` over a row, `hay` and `needle` what they were: by the two's folds
+/// where one is a `nocase` field's, `straße ~ SS`, and told what it takes
+/// under a budget. Out of line, as what `eval` asks a budget at all is: held
+/// in its frame, a `case` over a row took 2.7% more instructions, which runs
+/// none of it.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
-fn holds(row: &dyn RowAccess, a: &Expr, hay: &str, needle: &str) -> Result<bool> {
-    let fold = folded(row, a).map(|f| (crate::case::fold(hay, f), crate::case::fold(needle, f)));
+fn holds(row: &dyn RowAccess, a: &Expr, b: &Expr, hay: &str, needle: &str) -> Result<bool> {
+    let fold = between(row, a, b).fold;
+    let fold = fold.map(|f| (crate::case::fold(hay, f), crate::case::fold(needle, f)));
     let (h, n) = match &fold {
         Some((h, n)) => (&**h, &**n),
         None => (hay, needle),
@@ -1246,7 +1460,7 @@ fn sql_like(
     row: &mut dyn RowAccess,
     ctx: &EvalCtx,
 ) -> Result<Value> {
-    let fold = folded(&*row, x);
+    let fold = between(&*row, x, p).fold;
     #[cfg(feature = "nocase")]
     let fold = fold.or(ci.then_some(crate::case::CaseFold::Unicode));
     #[cfg(not(feature = "nocase"))]
@@ -1580,6 +1794,127 @@ impl Select {
         }
     }
 
+    /// [`Select::each_tree`] over the trees to change: the `get` a bound
+    /// statement's body guards with, told how the values it is handed
+    /// compare (`engine/bound.rs`). Taken apart with no `..`, as it is.
+    #[cfg(all(feature = "statements", not(target_arch = "wasm32")))]
+    pub(crate) fn each_tree_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        fn level(
+            filter: &mut Option<Expr>,
+            columns: &mut [Column],
+            group: &mut [Expr],
+            having: &mut Option<Expr>,
+            order: &mut [Sort],
+            f: &mut dyn FnMut(&mut Expr),
+        ) {
+            for e in [filter, having].into_iter().flatten().chain(group) {
+                f(e);
+            }
+            for Column { expr, name: _ } in columns {
+                f(expr);
+            }
+            for Sort {
+                expr,
+                field: _,
+                asc: _,
+                collate: _,
+            } in order
+            {
+                expr.iter_mut().for_each(&mut *f);
+            }
+        }
+        let Select {
+            near,
+            matcher,
+            rerank,
+            marks,
+            facets,
+            filter,
+            aggregate,
+            group,
+            having,
+            order,
+            computed,
+            lookup,
+            collection: _,
+            project: _,
+            limit: _,
+            offset: _,
+            count: _,
+            fuse: _,
+            require: _,
+            flat: _,
+        } = self;
+        if let Some(Near {
+            vector,
+            field: _,
+            ef: _,
+            exact: _,
+            metric: _,
+        }) = near
+        {
+            f(vector);
+        }
+        if let Some(Match {
+            query,
+            field: _,
+            within: _,
+            fuzzy: _,
+            prefix: _,
+        }) = matcher
+        {
+            f(query);
+        }
+        if let Some(Rerank {
+            vector,
+            field: _,
+            candidates: _,
+        }) = rerank
+        {
+            f(vector);
+        }
+        for Mark {
+            args,
+            field: _,
+            snippet: _,
+        } in marks
+        {
+            args.iter_mut().for_each(&mut *f);
+        }
+        for Facet {
+            rest,
+            field: _,
+            top: _,
+            ranges: _,
+            disjunctive: _,
+        } in facets
+        {
+            rest.iter_mut().flatten().for_each(&mut *f);
+        }
+        level(filter, aggregate, group, having, order, f);
+        level(&mut None, computed, &mut [], &mut None, &mut [], f);
+        let mut at = lookup.as_mut();
+        while let Some(Lookup {
+            filter,
+            aggregate,
+            group,
+            having,
+            order,
+            next,
+            collection: _,
+            on: _,
+            parent: _,
+            project: _,
+            limit: _,
+            offset: _,
+            required: _,
+        }) = at
+        {
+            level(filter, aggregate, group, having, order, f);
+            at = next.as_deref_mut();
+        }
+    }
+
     /// [`Expr::lists_held`] for every expression it evaluates over its
     /// rows, a `lookup` level's and a facet's filter among them. `near`'s,
     /// `match`'s and `rerank`'s, answered once whatever the rows, are left
@@ -1721,15 +2056,7 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
         Expr::IsNull(a) => Value::Bool(eval(a, row, ctx)?.is_null()),
         Expr::Cmp(op, a, b) => {
             let (l, r) = (eval(a, row, ctx)?, eval(b, row, ctx)?);
-            let field = |e: &Expr| match e {
-                Expr::Field(name) => row.text_order(name),
-                _ => TextOrder::BYTES,
-            };
-            // The first side that is a field with an order of its own.
-            let order = || match field(a) {
-                o if o.is_bytes() => field(b),
-                o => o,
-            };
+            let order = || between(&*row, a, b);
             // A `nocase` field's text equals any text that folds to it.
             if let (CmpOp::Eq | CmpOp::Ne, Value::Text(x), Value::Text(y)) = (op, &l, &r) {
                 if let Some(f) = order().fold {
@@ -1744,10 +2071,10 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             let r = eval(b, row, ctx)?;
             match (l.as_text(), r.as_text()) {
                 #[cfg(not(target_arch = "wasm32"))]
-                (Some(hay), Some(needle)) => Value::Bool(holds(&*row, a, hay, needle)?),
+                (Some(hay), Some(needle)) => Value::Bool(holds(&*row, a, b, hay, needle)?),
                 // A `nocase` field's fold holds the needle's: `straße ~ SS`.
                 #[cfg(target_arch = "wasm32")]
-                (Some(hay), Some(needle)) => Value::Bool(match folded(&*row, a) {
+                (Some(hay), Some(needle)) => Value::Bool(match between(&*row, a, b).fold {
                     Some(f) => {
                         like_match(&crate::case::fold(hay, f), &crate::case::fold(needle, f))
                     }
@@ -1770,7 +2097,10 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                     if items.len() >= FEW {
                         told(&*row, 2 * items.len())?;
                     }
-                    Value::Bool(items.iter().any(|i| i.cmp_read(&r) == Ordering::Equal))
+                    // `$1 has status`: an item is a `nocase` field's text
+                    // where it folds to it, as `status in $1` reads it.
+                    let fold = order_of(&*row, b).fold;
+                    Value::Bool(items.iter().any(|i| in_same(fold, i, &r)))
                 }
                 _ => Value::Bool(false),
             }
@@ -1778,8 +2108,11 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
         Expr::In(a, items) => {
             let l = eval(a, row, ctx)?;
             // A `nocase` field's text is any of the texts that fold to it.
-            let fold = match &l {
-                Value::Text(_) => folded(&*row, a),
+            let fold = match (&**a, &l) {
+                (Expr::By(_, by), _) if by.is_bytes() => {
+                    return in_each(&l, items, row, ctx);
+                }
+                (a, Value::Text(_)) => order_of(&*row, a).fold,
                 _ => None,
             };
             let (mut found, mut asked) = (false, 0);
@@ -1800,7 +2133,7 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             let list = param_list(ctx.params, *i)?;
             let l = eval(a, row, ctx)?;
             let fold = match &l {
-                Value::Text(_) => folded(&*row, a),
+                Value::Text(_) => order_of(&*row, a).fold,
                 _ => None,
             };
             let at = list.iter().position(|v| in_same(fold, v, &l));
@@ -1853,7 +2186,51 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             ctx.registry.call(name, &vals)?
         }
         Expr::Arith(op, a, b) => arith(*op, &eval(a, row, ctx)?, &eval(b, row, ctx)?)?,
+        Expr::By(e, by) => match &**e {
+            // What compares a value asks its order of it ([`order_of`]);
+            // these compare what they are given themselves.
+            Expr::Call(name, args) if matches!(name.as_str(), "greatest" | "least") => {
+                return chosen(args, name == "greatest", *by, row, ctx);
+            }
+            e => eval(e, row, ctx)?,
+        },
     })
+}
+
+/// `greatest` or `least` over texts with an order of their own. Out of line,
+/// as every arm of `eval` no plain statement takes.
+#[inline(never)]
+fn chosen(
+    args: &[Expr],
+    larger: bool,
+    by: TextOrder,
+    row: &mut dyn RowAccess,
+    ctx: &EvalCtx,
+) -> Result<Value> {
+    let mut vals = Vec::with_capacity(args.len());
+    for a in args {
+        vals.push(eval(a, row, ctx)?);
+    }
+    crate::plugin::chosen(ctx.registry, &vals, larger, by)
+}
+
+/// `l in (<items>)` where `l` is no field and an item is one with an order
+/// of its own: an `=` with each, by its item's -- `'ada@x.com' in (email,
+/// alt)` finds the row of `Ada@x.com` where `email` is `nocase`, and is
+/// compared with a plain `alt` by the bytes.
+#[inline(never)]
+fn in_each(l: &Value, items: &[Expr], row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value> {
+    let (mut found, mut asked) = (false, 0);
+    for it in items {
+        asked += 1;
+        let v = eval(it, row, ctx)?;
+        if in_same(order_of(&*row, it).fold, &v, l) {
+            found = true;
+            break;
+        }
+    }
+    compared(&*row, 8 * asked)?;
+    Ok(Value::Bool(found))
 }
 
 /// A `case` of more pairs than its expression was weighed with, under a
@@ -1892,6 +2269,19 @@ pub(crate) fn read_time(w: &mut Value) {
     }
 }
 
+/// Whether the `i`th of the `n` arguments of a call of `name` is one of the
+/// values it answers as they are, whose texts' order its answer then has
+/// ([`Expr::bind_orders`]): each of `coalesce`'s, `greatest`'s and
+/// `least`'s, and a `case`'s values, which it holds in turn with its
+/// conditions, the `else` last.
+fn answers(name: &str, i: usize, n: usize) -> bool {
+    match name {
+        "coalesce" | "greatest" | "least" => true,
+        "case" => i % 2 == 1 || i + 1 == n,
+        _ => false,
+    }
+}
+
 /// Whether `v`, an item of an `in` list, is `l`: by the fold `l`'s field
 /// compares by, else as any two values compare (`Value::cmp_read`).
 fn in_same(fold: Option<crate::case::CaseFold>, v: &Value, l: &Value) -> bool {
@@ -1901,11 +2291,25 @@ fn in_same(fold: Option<crate::case::CaseFold>, v: &Value, l: &Value) -> bool {
     }
 }
 
-/// The fold `e` compares by, when it is a `nocase` field of the row's.
-fn folded(row: &dyn RowAccess, e: &Expr) -> Option<crate::case::CaseFold> {
+/// How the texts of `e`, a side of a comparison, compare: a field's as its
+/// row says, which reads it by its name, and any other's by what was said of
+/// it as it was bound ([`Expr::By`]).
+#[inline(always)]
+fn order_of(row: &dyn RowAccess, e: &Expr) -> TextOrder {
     match e {
-        Expr::Field(name) => row.text_order(name).fold,
-        _ => None,
+        Expr::Field(name) => row.text_order(name),
+        Expr::By(_, by) => *by,
+        _ => TextOrder::BYTES,
+    }
+}
+
+/// The order `a` and `b`, the two sides of a comparison, compare by: that of
+/// the first that has one of its own.
+#[inline(always)]
+fn between(row: &dyn RowAccess, a: &Expr, b: &Expr) -> TextOrder {
+    match order_of(row, a) {
+        o if o.is_bytes() => order_of(row, b),
+        o => o,
     }
 }
 
@@ -4883,7 +5287,9 @@ impl Expr {
             | Expr::Like(a, b)
             | Expr::Has(a, b)
             | Expr::Arith(_, a, b) => a.reads_vectors() || b.reads_vectors(),
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) => a.reads_vectors(),
+            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) | Expr::By(a, _) => {
+                a.reads_vectors()
+            }
             Expr::In(a, items) => a.reads_vectors() || items.iter().any(Expr::reads_vectors),
             Expr::InSelect(a, sel) => a.reads_vectors() || sel.reads_vectors(),
             Expr::Call(_, args) => args.iter().any(Expr::reads_vectors),

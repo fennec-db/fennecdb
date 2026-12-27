@@ -384,7 +384,16 @@ refused: write <code>LIKE '50!%' ESCAPE '!'</code>, or
 its escape is refused.</p>
 
 <p>A <code>nocase</code> field compares by its case fold wherever it is
-compared, <code>LIKE</code> too, as PostgreSQL's <code>citext</code> does.
+compared — a <code>WHERE</code>, a select list, an aggregate's
+<code>FILTER</code>, <code>HAVING</code>, <code>ORDER BY</code> —
+<code>LIKE</code> too, as PostgreSQL's <code>citext</code> does, and so does
+<code>COALESCE(email, '')</code>. <code>lower(email)</code> and
+<code>email || ''</code> are plain texts, as there: <code>WHERE email || ''
+= 'Ada@example.com'</code> compares the text as it was written. What a
+subquery lists is compared as what stands on the left of its
+<code>IN</code>: <code>email IN (SELECT email FROM bans)</code> folds, and
+<code>$1 IN (SELECT email FROM bans)</code> goes by the bytes, where
+<code>citext</code> folds it too.
 <code>ILIKE</code> compares the case folds — Unicode's full fold, the one
 <a href="/docs/fennecql-schema#nocase"><code>nocase</code></a> uses — so
 <code>'Straße' ILIKE 'STRASSE'</code>, and <code>_</code> stands for one
@@ -437,7 +446,9 @@ refused.</p>
   <li><b>Text compares by its bytes</b>, as <code>COLLATE "C"</code> does.
     A field declared <code>collate tr</code> or <code>und</code> orders by
     that collation, and its <code>=</code> and <code>LIKE</code> compare
-    bytes — see <a href="/docs/fennecql-schema#collation">Collation</a>.</li>
+    bytes — see <a href="/docs/fennecql-schema#collation">Collation</a>.
+    A text made of it orders by the bytes again, where PostgreSQL's keeps
+    the column's collation: <code>ORDER BY lower(name) COLLATE tr</code>.</li>
   <li><b>Division between integers is whole</b>, toward zero:
     <code>7 / 2</code> is <code>3</code>, as in PostgreSQL and SQLite
     (MySQL's is <code>3.5</code>); an integer and a float make a

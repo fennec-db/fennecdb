@@ -8193,6 +8193,8 @@ impl Database {
                 Some(&shape)
             }
         };
+        let bound = filter.and_then(|f| f.ordered(&c.schema, &[]));
+        let filter = bound.as_ref().or(filter);
         changed_rows(
             c,
             ids,
@@ -16983,8 +16985,10 @@ impl Database {
     /// [`order_ids`] does with keys read, each key worked out of each row,
     /// every field and path the keys read decoded in one pass a row
     /// ([`aggregate::Reader`], as a computed column's are). A field among
-    /// them orders as it does alone, in its collation and by its fold; an
-    /// expression's text in the one `collate` names, its bytes' otherwise.
+    /// them orders as it does alone, in its collation and by its fold, and
+    /// so does the text of an expression that answers a field's as it is
+    /// (`coalesce(name, '')`); any other's in the one `collate` names, its
+    /// bytes' otherwise.
     /// Out of line, so an order of fields alone keeps the code it had.
     #[inline(never)]
     fn order_ids_by(
@@ -17015,8 +17019,13 @@ impl Database {
         }
         let mut rd = aggregate::Reader::new(c, &exprs, params)?;
         let mut slots = Vec::with_capacity(exprs.len());
-        for e in &exprs {
-            slots.push(rd.bind(e)?);
+        for ((e, s), key) in exprs.iter().zip(sorts).zip(&mut keys) {
+            let slot = rd.bind(e)?;
+            if s.expr.is_some() {
+                let own = rd.text_order(slot);
+                (key.2.coll, key.2.fold) = (key.2.coll.or(own.coll), own.fold);
+            }
+            slots.push(slot);
         }
         self.weighed(ids.len(), || {
             let held = match is_cut(ids.len(), k) {
@@ -19987,6 +19996,9 @@ enum Calc<'q> {
     /// Boxed: in line it made every pair's value half as long again.
     Call(Box<(Arc<dyn crate::plugin::ScalarFn>, Vec<Calc<'q>>)>),
     Eval(&'q Expr),
+    /// [`Calc::Eval`] of a copy that says how its texts compare, as a
+    /// filter's is ([`Test::Bound`]).
+    Bound(Box<Expr>),
 }
 
 /// What `new.` names in an upsert's `else set`: the document put, where
@@ -20110,6 +20122,7 @@ impl<'q> Calc<'q> {
             Calc::Arith(_, a, b) => a.given(params, new) + b.given(params, new),
             Calc::Call(c) => c.1.iter().map(|a| a.given(params, new)).sum(),
             Calc::Eval(e) => e.given(params) + new.map_or(0, |d| d.held(SLOT)),
+            Calc::Bound(e) => e.given(params) + new.map_or(0, |d| d.held(SLOT)),
         }
     }
 
@@ -20157,6 +20170,12 @@ impl<'q> Calc<'q> {
                 for f in &fields {
                     read_held(schema, f, upsert)?;
                 }
+                // A `greatest` over a `nocase` field among them, which would
+                // choose by the bytes called as any function is.
+                if let Some(said) = e.ordered(schema, if upsert { &[NEW] } else { &[] }) {
+                    calls_held(e, ctx.registry)?;
+                    return Ok(Calc::Bound(Box::new(said)));
+                }
                 match e {
                     // Found here rather than at each row.
                     Expr::Call(name, args) if !is_own(name, args) => {
@@ -20197,11 +20216,23 @@ impl<'q> Calc<'q> {
                 }
                 crate::plugin::run(f, &of)?
             }
-            Calc::Eval(e) => match new {
-                Some(new) => eval(e, &mut Upserting(DocRow(row, schema), new), ctx)?,
-                None => eval(e, &mut DocRow(row, schema), ctx)?,
-            },
+            Calc::Eval(e) => Calc::over(e, schema, row, ctx, new)?,
+            Calc::Bound(e) => Calc::over(e, schema, row, ctx, new)?,
         })
+    }
+
+    /// `e` over the row as it was, and an upsert's document as `new.`.
+    fn over(
+        e: &Expr,
+        schema: &Schema,
+        row: &Document,
+        ctx: &EvalCtx,
+        new: Option<&Document>,
+    ) -> Result<Value> {
+        match new {
+            Some(new) => eval(e, &mut Upserting(DocRow(row, schema), new), ctx),
+            None => eval(e, &mut DocRow(row, schema), ctx),
+        }
     }
 }
 
@@ -21341,6 +21372,10 @@ enum Test<'q> {
     #[cfg(feature = "statements")]
     Told(Slot, Box<Test<'q>>),
     Eval(&'q Expr),
+    /// [`Test::Eval`] of an expression that works a value out of a `nocase`
+    /// or a collated field and compares it, how its texts compare said in a
+    /// copy of its own ([`Expr::ordered`]).
+    Bound(Box<Expr>),
 }
 
 impl Test<'_> {
@@ -21354,7 +21389,7 @@ impl Test<'_> {
     /// fails over no row.
     fn rank(&self) -> u8 {
         match self {
-            Test::Eval(_) => 2,
+            Test::Eval(_) | Test::Bound(_) => 2,
             Test::And(a, b) | Test::Or(a, b) => 1 | a.rank() | b.rank(),
             Test::Not(a) => a.rank(),
             _ => 0,
@@ -21644,10 +21679,30 @@ impl<'q> Filter<'q> {
         }
     }
 
+    /// `e` bound, and what no test of its own answers left to `eval`, told
+    /// how its texts compare where its row, read by its fields' names, does
+    /// not say.
+    fn bind(
+        c: &Collection,
+        e: &'q Expr,
+        ctx: &EvalCtx,
+        used: &mut Vec<usize>,
+        paths: &mut Paths<'q>,
+        taking: Option<&mut Taking>,
+    ) -> Test<'q> {
+        match Filter::tested(c, e, ctx, used, paths, taking) {
+            Test::Eval(e) => match e.ordered(&c.schema, &[]) {
+                Some(e) => Test::Bound(Box::new(e)),
+                None => Test::Eval(e),
+            },
+            t => t,
+        }
+    }
+
     // The browser module keeps no lists: `taking` holds nothing there, and
     // is handed down alone.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::only_used_in_recursion))]
-    fn bind(
+    fn tested(
         c: &Collection,
         e: &'q Expr,
         ctx: &EvalCtx,
@@ -22396,17 +22451,29 @@ impl<'q> Filter<'q> {
                 Filter::beside(t, id, get(*s))?;
                 self.test(t, id, vals, idv, ctx)?
             }
-            Test::Eval(e) => {
-                let (store, schema) = (&self.c.store, &self.c.schema);
-                #[cfg(feature = "statements")]
-                if self.told {
-                    let mut row = StoreRow::<true> { store, schema, id };
-                    return Ok(truthy(&eval(e, &mut row, ctx)?));
-                }
-                let mut row = StoreRow::<false> { store, schema, id };
-                truthy(&eval(e, &mut row, ctx)?)
-            }
+            Test::Eval(e) => self.evaluated(e, id, ctx)?,
+            Test::Bound(e) => self.said(e, id, ctx)?,
         })
+    }
+
+    /// Whether `e`, no test of its own, holds over row `id`.
+    #[inline(always)]
+    fn evaluated(&self, e: &Expr, id: DocId, ctx: &EvalCtx) -> Result<bool> {
+        let (store, schema) = (&self.c.store, &self.c.schema);
+        #[cfg(feature = "statements")]
+        if self.told {
+            let mut row = StoreRow::<true> { store, schema, id };
+            return Ok(truthy(&eval(e, &mut row, ctx)?));
+        }
+        let mut row = StoreRow::<false> { store, schema, id };
+        Ok(truthy(&eval(e, &mut row, ctx)?))
+    }
+
+    /// [`Self::evaluated`] of a [`Test::Bound`], out of line, so that the
+    /// test every scan runs stays the size it was.
+    #[inline(never)]
+    fn said(&self, e: &Expr, id: DocId, ctx: &EvalCtx) -> Result<bool> {
+        self.evaluated(e, id, ctx)
     }
 }
 

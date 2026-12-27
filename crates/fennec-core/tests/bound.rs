@@ -255,6 +255,54 @@ fn a_condition_over_a_nocase_field_wakes_where_a_get_finds() {
     assert_eq!(rows(&mut db, "get log select n"), [[int(1)]]);
 }
 
+/// A body is handed `new.f` and `old.f` as values, and compares each as its
+/// field does wherever it stands: in what it inserts and sets, in a filter,
+/// in an inner `get`'s, in a guard. It went by the bytes under a condition
+/// that folds: `case when new.status = 'PAID' then ..` took the other branch
+/// of the row its `where` had woken it for.
+#[cfg(feature = "nocase")]
+#[test]
+fn a_body_compares_a_nocase_value_as_its_condition_does() {
+    let mut db = database();
+    run(
+        &mut db,
+        "create collection o (status text nocase, was text nocase, n int);
+         create collection seen (kind text, listed bool, top text, n int);
+         create collection tally (kind text @hash, n int);
+         insert tally [{kind: 'paid', n: 0}, {kind: 'PAID', n: 0}];
+         create statement paid after insert or set o where coalesce(new.status, '') = 'PAID'
+         scans as begin
+           get tally select kind where new.status = 'PAID' and new.status = new.was
+             require 2 else 'the guard went by the bytes';
+           insert seen {kind: case when new.status = 'PAID' then 'folded' else 'bytes' end,
+             listed: 'PAID' in (new.status, 'x'), top: greatest(new.status, 'OPEN'), n: new.n};
+           set seen {n: case when coalesce(new.status, '') = 'PAID' then n + 100 else n end}
+             where n = new.n and kind in (get tally select 'folded' as k
+               where case when 'PAID' = new.status then true else false end);
+           set tally {n: n + 1} where kind = new.status
+         end",
+    )
+    .unwrap();
+    run(&mut db, "insert o {status: 'paid', was: 'Paid', n: 1}").unwrap();
+    run(&mut db, "insert o {status: 'open', was: 'open', n: 2}").unwrap();
+    run(
+        &mut db,
+        "set o {status: 'pAID', was: 'paid', n: 3} where n = 2",
+    )
+    .unwrap();
+    let folded = |top: &str, n: i64| vec![text("folded"), Value::Bool(true), text(top), int(n)];
+    assert_eq!(
+        rows(&mut db, "get seen select kind, listed, top, n order n"),
+        [folded("paid", 101), folded("pAID", 103)]
+    );
+    // Beside a field of the rows it reads, by that field, as any parameter
+    // is: a plain one by its bytes, and through its index.
+    assert_eq!(
+        rows(&mut db, "get tally select kind, n order kind"),
+        [[text("PAID"), int(0)], [text("paid"), int(1)]]
+    );
+}
+
 /// A binding's condition and its body are held to the kinds of the fields
 /// they compare as it is defined, `new.f` and `old.f` by the
 /// field's own type, beside a literal in what its body writes too:
