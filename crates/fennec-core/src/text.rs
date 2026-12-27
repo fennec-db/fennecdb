@@ -630,10 +630,39 @@ pub struct TextIndex {
     /// derived index is ([`crate::fuzzy`]). An index no `match` reads
     /// loosely never makes it.
     words: Lazy<Dictionary>,
-    /// The most terms a document has held: the longest a document can be,
-    /// below which a word's own term outscores its variants (`Reach`).
-    /// Only ever raised, as `Postings::max_tf` is.
-    longest: u32,
+    /// The longest document, below what a word adds to which its variants are
+    /// scaled (`Reach`): looked for by the first `match` that scales by it,
+    /// kept up by the writes from then on, and let go of with the last
+    /// document as long, for the next such `match` to look again. Only ever
+    /// raised, it left a row of 5 000 words, written and deleted, dividing
+    /// every variant's score by ten and more until the index was built again.
+    longest: Lazy<Longest>,
+}
+
+/// The most terms a document holds, and how many documents hold as many.
+#[cfg(feature = "text")]
+#[derive(Default)]
+struct Longest {
+    terms: u32,
+    docs: u64,
+}
+
+#[cfg(feature = "text")]
+impl Longest {
+    fn of(lengths: &DocMap) -> Longest {
+        let mut it = Longest::default();
+        lengths.each(&mut |n| it.add(n));
+        it
+    }
+
+    /// One document of `n` terms more.
+    fn add(&mut self, n: u32) {
+        match n.cmp(&self.terms) {
+            Ordering::Greater => *self = Longest { terms: n, docs: 1 },
+            Ordering::Equal => self.docs += 1,
+            Ordering::Less => {}
+        }
+    }
 }
 
 #[cfg(feature = "text")]
@@ -645,7 +674,7 @@ impl TextIndex {
             lengths: DocMap::default(),
             total_terms: 0,
             words: Lazy::new(),
-            longest: 0,
+            longest: Lazy::new(),
         }
     }
 
@@ -727,11 +756,25 @@ impl TextIndex {
             self.postings.miss();
             return;
         }
-        self.longest = self.longest.max(n);
-        if let Some(old) = self.lengths.insert(doc, n) {
+        let old = self.lengths.insert(doc, n);
+        if let Some(longest) = self.longest.get_mut() {
+            longest.add(n);
+        }
+        if let Some(old) = old {
             self.total_terms -= old as u64;
+            self.shorter(old);
         }
         self.total_terms += n as u64;
+    }
+
+    /// A document of `n` terms has gone, or holds another number now.
+    fn shorter(&mut self, n: u32) {
+        if let Some(l) = self.longest.get_mut().filter(|l| l.terms == n) {
+            l.docs -= 1;
+            if l.docs == 0 {
+                self.longest = Lazy::new();
+            }
+        }
     }
 
     /// Removes a document. `text` must be what was indexed -- every caller
@@ -753,6 +796,7 @@ impl TextIndex {
         });
         if let Some(n) = self.lengths.remove(doc) {
             self.total_terms -= n as u64;
+            self.shorter(n);
         }
     }
 
@@ -794,6 +838,7 @@ impl TextIndex {
     #[cfg(panic = "unwind")]
     pub(crate) fn forget_words(&mut self) {
         self.words = Lazy::new();
+        self.longest = Lazy::new();
     }
 
     /// Gives back the growth slack of every postings list, of the table
@@ -815,7 +860,7 @@ impl TextIndex {
         self.lengths.clear();
         self.total_terms = 0;
         self.words = Lazy::new();
-        self.longest = 0;
+        self.longest = Lazy::new();
     }
 
     fn avgdl(&self) -> f32 {
@@ -1370,6 +1415,7 @@ impl TextIndex {
                      index, and a word reaches {MAX_EXPANSIONS} at most: refused rather than cut"
                 )));
             }
+            let own = self.postings.get(read);
             let mut found = Vec::new();
             for &(t, d) in &near {
                 // A word read as written has its fold, its other
@@ -1378,13 +1424,16 @@ impl TextIndex {
                 if (t == w && read == w) || qtf.contains_key(t) {
                     continue;
                 }
-                if let Some(list) = self.postings.get(t) {
+                // Scaled beside a word the index holds (`loose_cursors`), a
+                // variant's score is made of its greatest count: the one
+                // there is, never the bound a plain `match` prunes by.
+                if let Some(list) = self.postings.held(t, own.is_some()) {
                     found.push((t, d, list));
                 }
             }
             out.push(Reach {
                 count: *count,
-                own: self.postings.get(read),
+                own,
                 found,
             });
         }
@@ -1440,8 +1489,12 @@ impl TextIndex {
         }
         let (k1, b) = (self.spec.k1(), self.spec.b());
         let mut next = unions.iter().map(List::view);
+        let mut longest = 0;
         for r in reach {
             let mark = cursors.len();
+            let own = r
+                .own
+                .and_then(|l| self.cursor(l, r.count as f32, n, within));
             for (d, scale) in NEAR_WEIGHT.iter().enumerate() {
                 let lists = r.of(d as u8);
                 let list = match lists.len() {
@@ -1452,18 +1505,27 @@ impl TextIndex {
                         None => continue,
                     },
                 };
+                // Among the rows counted alone, where not every one is.
+                #[cfg(not(target_arch = "wasm32"))]
+                let list = match (within, &own) {
+                    (Some(w), Some(_)) => Postings {
+                        max_tf: most_in(list, w),
+                        ..list
+                    },
+                    _ => list,
+                };
                 cursors.extend(self.cursor(list, r.count as f32 * scale, n, within));
             }
-            let Some(own) = r
-                .own
-                .and_then(|l| self.cursor(l, r.count as f32, n, within))
-            else {
+            let Some(own) = own else {
                 continue;
             };
             // The least the word's own term adds to a document holding it:
             // once, in the longest document there is. A hundredth below it
             // survives the scores' rounding to `f32`.
-            let longest = self.longest.max(1) as f32;
+            if longest == 0 {
+                longest = self.longest(within).max(1);
+            }
+            let longest = longest as f32;
             let floor =
                 0.99 * own.weight * (k1 + 1.0) / (1.0 + k1 * (1.0 - b + b * longest / avgdl));
             let most: f32 = cursors[mark..].iter().map(|c| c.ceiling).sum();
@@ -1475,6 +1537,20 @@ impl TextIndex {
             }
         }
         cursors
+    }
+
+    /// The most terms a document holds, of the index's or of `within`.
+    fn longest(&self, within: Option<&[DocId]>) -> u32 {
+        match within {
+            // The browser module counts over the collection, as `counted`.
+            Some(w) if cfg!(not(target_arch = "wasm32")) => {
+                w.iter().map(|&d| self.lengths.get(d)).max().unwrap_or(0)
+            }
+            _ => {
+                let look = || Longest::of(&self.lengths);
+                self.longest.get_or_init(look).terms
+            }
+        }
     }
 
     /// The words `query` reaches read loosely besides its own terms: what
@@ -1866,7 +1942,7 @@ fn union(lists: &[Postings]) -> List {
 #[cfg(feature = "text")]
 fn merged(a: Postings, b: Postings) -> List {
     let mut out = List::with_capacity(a.len() + b.len());
-    let (mut i, mut j) = (0, 0);
+    let (mut i, mut j, mut most) = (0, 0, 0);
     loop {
         let (doc, tf) = match (a.docs.get(i), b.docs.get(j)) {
             (Some(&x), Some(&y)) if x == y => {
@@ -1890,8 +1966,9 @@ fn merged(a: Postings, b: Postings) -> List {
         };
         out.docs.push(doc);
         out.tfs.push(tf);
-        out.max_tf = out.max_tf.max(tf);
+        most = most.max(tf);
     }
+    out.raise(most);
     out
 }
 
@@ -1899,9 +1976,13 @@ fn merged(a: Postings, b: Postings) -> List {
 /// `ln(1 + ...)` form: always positive, so a term occurring in every
 /// document contributes ~0 rather than pushing the score negative the way
 /// the unsmoothed form does.
+///
+/// By [`crate::num::ln`], never `f32::ln`: the platform's differs in its
+/// last bit from one target to another, and a page and its server then
+/// scored one row two ways. It is the one step of a score that did.
 fn idf(n: usize, df: usize) -> f32 {
     let (n, df) = (n as f32, df as f32);
-    (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+    crate::num::ln(1.0 + (n - df + 0.5) / (df + 0.5))
 }
 
 /// How many of `docs` are in `within`, both ascending: the shorter walked,
@@ -1924,6 +2005,31 @@ fn held_by(docs: &[DocId], within: &[DocId]) -> usize {
         }
     }
     n
+}
+
+/// The greatest count of a term among the documents of `within`.
+#[cfg(all(feature = "text", not(target_arch = "wasm32")))]
+fn most_in(list: Postings, within: &[DocId]) -> u32 {
+    let (mut most, mut at) = (0, 0);
+    if list.docs.len() <= within.len() {
+        // Only a count above the greatest so far is asked whose it is.
+        for (d, &tf) in list.docs.iter().zip(list.tfs) {
+            if tf > most {
+                at += within[at..].partition_point(|x| x < d);
+                if within.get(at) == Some(d) {
+                    most = tf;
+                }
+            }
+        }
+    } else {
+        for d in within {
+            at += list.docs[at..].partition_point(|x| x < d);
+            if list.docs.get(at) == Some(d) {
+                most = most.max(list.tfs[at]);
+            }
+        }
+    }
+    most
 }
 
 /// Highest score first, ties to the lower id. A function rather than a
@@ -3166,6 +3272,84 @@ mod tests {
         assert!(hits[0].1 > hits[1].1);
     }
 
+    /// A word weighs one number on every target: `idf`'s bits, each pair of
+    /// `n` rows and `df` holding the word one that Linux's `ln`, macOS's or
+    /// both gave other bits than the browser module's for. Then what they
+    /// decide: two words typed, one row holding the first as typed and the
+    /// second a letter off, another the other way round, so that the two
+    /// tie but for rounding. The first row was 2 in a page and 1 at a
+    /// server on Linux or macOS.
+    #[test]
+    fn a_word_weighs_the_same_on_every_target() {
+        for (n, df, bits) in [
+            (3, 2, 0x3ef0_a452),
+            (6, 5, 0x3e76_f32e),
+            (10, 4, 0x3f64_d140),
+            (12, 2, 0x3fd3_073e),
+            (17, 17, 0x3ce6_c6bb),
+            (18, 6, 0x3f89_4c2a),
+            (44, 20, 0x3f49_46de),
+            (65, 41, 0x3eed_8c54),
+            (12_000, 83, 0x409e_f906),
+            (1_000_000, 19, 0x412d_8584),
+            (16_777_216, 2, 0x417b_8204),
+        ] {
+            assert_eq!(idf(n, df).to_bits(), bits, "{df} of {n} rows");
+        }
+        let mut ix = TextIndex::new(spec());
+        for (id, text) in (1..).zip([
+            "river stones",
+            "rivers stone",
+            "river other",
+            "stone other",
+            "river other",
+            "stone other",
+            "river other",
+            "stone other",
+            "stones other",
+            "stones other",
+        ]) {
+            ix.insert(id, text);
+        }
+        let hits = ix.search_loose("river stone", 2, |_| true, None, fuzzy(), FREE);
+        assert_eq!(hits.unwrap(), [(2, 1.6110363), (1, 1.6110361)]);
+    }
+
+    /// A word fewer rows hold never weighs less than one more hold, none
+    /// weighs less than 0, and one weighs 0 only where every one of 2^23
+    /// rows or more holds it, or all but every one: every `n` up to 600
+    /// whole, and larger ones by a seed.
+    #[test]
+    fn a_rarer_word_never_weighs_less() {
+        for n in 1..=600 {
+            let mut was = f32::INFINITY;
+            for df in 1..=n {
+                let w = idf(n, df);
+                assert!(0.0 < w && w <= was, "{df} of {n} rows weigh {w}");
+                was = w;
+            }
+        }
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut nothing = 0;
+        for i in 0..200_000 {
+            let n = (1 << (9 + rng.upto(22))) + rng.upto(1 << 20);
+            // Any number of them, or nearly all.
+            let df = match i % 2 {
+                0 => 1 + rng.upto(n - 1),
+                _ => n - 1 - rng.upto(8),
+            };
+            let (w, more) = (idf(n, df), idf(n, df + 1));
+            assert!(0.0 <= more && more <= w, "{df} of {n} rows weigh {w}");
+            if w == 0.0 {
+                assert!(n >= 1 << 23 && n - df <= n >> 22, "{df} of {n} rows");
+                nothing += 1;
+            }
+        }
+        assert!(nothing > 1_000, "{nothing}");
+        assert_eq!(idf(1 << 23, 1 << 23), 0.0);
+        assert!(idf((1 << 23) - 1, (1 << 23) - 1) > 0.0);
+    }
+
     #[test]
     fn a_term_in_every_document_separates_nothing() {
         let mut ix = TextIndex::new(spec());
@@ -3657,6 +3841,138 @@ mod tests {
         assert!(ix
             .search_loose("pre1", 5, |_| true, None, prefix, FREE)
             .is_ok());
+    }
+
+    /// A loose score is made of the rows there are and of nothing else. An
+    /// index that lived through writes -- rows of hundreds of words, and of
+    /// one word dozens of times, among them, written over and deleted --
+    /// answers to the bit what one built from the rows as they stand does;
+    /// held to some of them (`within`), what one of those alone does. Both
+    /// numbers a word's variants are scaled by were only ever raised.
+    #[test]
+    fn a_loose_score_is_the_one_a_fresh_index_gives() {
+        let (mut answered, mut held) = (0, 0);
+        for seed in 1..=32u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let words = 6 + rng.upto(40);
+            let vocab = near_words(&mut rng, words);
+            let text = |rng: &mut Rng| {
+                let (n, often) = match rng.upto(12) {
+                    0 => (150 + rng.upto(300), 1),
+                    1 => (1 + rng.upto(3), 5 + rng.upto(60)),
+                    _ => (1 + rng.upto(8), 1 + rng.upto(2)),
+                };
+                (0..n)
+                    .map(|_| format!("{} ", vocab[rng.upto(vocab.len())]).repeat(often))
+                    .collect::<String>()
+            };
+            // One in sixteen with lists of hundreds of rows.
+            let many = seed % 16 == 0;
+            let rows = if many { 1_200 } else { 2 + rng.upto(40) } as DocId;
+            let mut ix = TextIndex::new(spec());
+            let mut docs = std::collections::BTreeMap::new();
+            for id in 1..=rows {
+                let t = text(&mut rng);
+                ix.insert(id, &t);
+                docs.insert(id, t);
+            }
+            for round in 0..if many { 2 } else { 16 } {
+                for _ in 0..rng.upto(5) {
+                    // The longest as often as any other.
+                    let longest = docs.iter().max_by_key(|(_, t)| t.len());
+                    let id = match (longest, rng.upto(3)) {
+                        (Some((&id, _)), 0) => id,
+                        _ => 1 + rng.upto(rows as usize + 5) as DocId,
+                    };
+                    if let Some(old) = docs.remove(&id) {
+                        ix.remove(id, &old);
+                    }
+                    if rng.upto(2) == 0 {
+                        let t = text(&mut rng);
+                        ix.insert(id, &t);
+                        docs.insert(id, t);
+                    }
+                }
+                let some: Option<Vec<DocId>> = (rng.upto(3) == 0).then(|| {
+                    let mut ids: Vec<DocId> = docs.keys().copied().collect();
+                    ids.retain(|_| rng.upto(3) == 0);
+                    ids
+                });
+                let mut fresh = TextIndex::new(spec());
+                for (&id, t) in &docs {
+                    if some.as_ref().is_none_or(|s| s.binary_search(&id).is_ok()) {
+                        fresh.insert(id, t);
+                    }
+                }
+                for _ in 0..6 {
+                    let q: Vec<String> = (0..1 + rng.upto(3))
+                        .map(|_| {
+                            let w = vocab[rng.upto(vocab.len())].clone();
+                            match rng.upto(4) {
+                                0 => misspelt(&mut rng, &w),
+                                1 => w.chars().take(4).collect(),
+                                _ => w,
+                            }
+                        })
+                        .collect();
+                    let loose = Loose {
+                        fuzzy: [0, 1, 2][rng.upto(3)],
+                        prefix: rng.upto(2) == 0,
+                    };
+                    let bits = |ix: &TextIndex, some: Option<&[DocId]>| {
+                        let mine = |d| some.is_none_or(|s| s.binary_search(&d).is_ok());
+                        ix.search_loose(&q.join(" "), 20, mine, some, loose, FREE)
+                            .unwrap()
+                            .into_iter()
+                            .map(|(d, s)| (d, s.to_bits(), s))
+                            .collect::<Vec<_>>()
+                    };
+                    let (got, want) = (bits(&ix, some.as_deref()), bits(&fresh, None));
+                    assert_eq!(got, want, "seed {seed} round {round} {q:?} {loose:?}");
+                    answered += usize::from(!got.is_empty());
+                    held += usize::from(!got.is_empty() && some.is_some());
+                }
+                // Known, the longest is the one there is, and so many.
+                if let Some(l) = ix.longest.get() {
+                    let real = Longest::of(&ix.lengths);
+                    assert_eq!((l.terms, l.docs), (real.terms, real.docs));
+                }
+            }
+        }
+        assert!(answered > 1_500 && held > 400, "{answered} {held}");
+    }
+
+    /// The longest document is looked for by the first loose `match` that
+    /// needs it and by no write, kept up by the writes, and looked for again
+    /// only once the last one as long as it has gone.
+    #[test]
+    fn the_longest_document_is_looked_for_once_the_last_as_long_has_gone() {
+        let mut ix = TextIndex::new(spec());
+        let near = |ix: &TextIndex| {
+            ix.search_loose("harbor", 5, |_| true, None, fuzzy(), FREE)
+                .unwrap();
+        };
+        ix.insert(1, "harbor lights");
+        ix.insert(2, "harbour");
+        assert!(ix.longest.get().is_none(), "no write looks");
+        near(&ix);
+        let known = |ix: &TextIndex| ix.longest.get().map(|l| (l.terms, l.docs));
+        assert_eq!(known(&ix), Some((2, 1)));
+        ix.insert(3, "one two three four");
+        ix.insert(4, "one two three four");
+        assert_eq!(known(&ix), Some((4, 2)));
+        // Written over, a row counts as it is now.
+        ix.remove(4, "one two three four");
+        ix.insert(4, "one two three four five");
+        assert_eq!(known(&ix), Some((5, 1)));
+        ix.remove(2, "harbour");
+        assert_eq!(known(&ix), Some((5, 1)));
+        ix.remove(4, "one two three four five");
+        assert_eq!(known(&ix), None);
+        ix.insert(5, "harbour");
+        assert_eq!(known(&ix), None);
+        near(&ix);
+        assert_eq!(known(&ix), Some((4, 1)));
     }
 
     /// The sorted words, once a loose `match` has made them, are kept up

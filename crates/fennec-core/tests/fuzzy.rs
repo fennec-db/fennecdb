@@ -288,6 +288,55 @@ fn the_words_follow_the_writes() {
 /// once every one had gone was asked of a chunk holding none, and panicked:
 /// a `fuzzy` search, a `del` of the last row and an `insert` closed a
 /// server's connection.
+/// A row written and deleted leaves no trace in what a loose `match`
+/// scores: until the index was built again its length and its count of a
+/// spelling scaled every variant, so that a server started again, or a
+/// replica that never held the row, ranked the same rows otherwise.
+#[test]
+fn a_row_deleted_leaves_no_trace_in_the_scores() {
+    let mut db = Database::new();
+    exec(&mut db, "create collection n (n int, body text @text)", &[]);
+    for (i, b) in [
+        "the old harbor",
+        "a harbour wall",
+        "harbors",
+        "harborside, not harbour",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let row = [Value::Int(i as i64), Value::Text(b.to_string())];
+        exec(&mut db, "put n {n: $1, body: $2}", &row);
+    }
+    let scored = |db: &Database| {
+        ["fuzzy", "prefix", "fuzzy prefix"].map(|how| {
+            let r = rows(
+                db,
+                &format!("get n select n match body 'harbor' {how} limit 9"),
+                &[],
+            );
+            r.rows
+                .iter()
+                .map(|r| (format!("{:?}", r.values), r.score.unwrap().to_bits()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = scored(&db);
+    assert_eq!(before.each_ref().map(Vec::len), [4, 3, 4]);
+    let long = "harbour ".repeat(40) + &"word ".repeat(5_000);
+    let row = [Value::Int(9), Value::Text(long)];
+    exec(&mut db, "put n {n: $1, body: $2}", &row);
+    assert_ne!(scored(&db), before);
+    exec(&mut db, "del n where n = 9", &[]);
+    assert_eq!(scored(&db), before);
+    // As the row written over with a short one, and in a block put back.
+    exec(&mut db, "put n {n: $1, body: $2}", &row);
+    scored(&db);
+    exec(&mut db, "set n {body: ''} where n = 9", &[]);
+    exec(&mut db, "del n where n = 9", &[]);
+    assert_eq!(scored(&db), before);
+}
+
 #[test]
 fn the_words_empty_and_fill_again() {
     let text = |s: &str| [Value::Text(s.into())];

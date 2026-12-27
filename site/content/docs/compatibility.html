@@ -441,6 +441,16 @@ as a break:</p>
     or a node's, its log saying the writes were synced. Now the last line says
     they are not on disk, and the code is a failure's
     (<a href="server.html#exit-codes">Exit codes</a>).</li>
+  <li><b>A <code>match</code>'s <code>_score</code> no longer depends on the
+    platform.</b> Up to 1.0.0-rc.1 its last digits were the platform's own
+    wherever the engine ran native: in the server, in the shell and in an app
+    that embeds it (Swift, Kotlin, .NET, Dart, C, Rust), on Linux, macOS or
+    Windows. Every build gives a page's and a Durable Object's now, which stay
+    as they were. A <code>_score</code> from a native one may move in its last
+    digits: compare one you stored with some room. Rarely, two rows that tied
+    but for those digits change places: <code>limit</code> may then keep the
+    other, and a <code>fuse</code> score, made of ranks, moves by a whole
+    rank.</li>
   <li><b>A policy holds what it says, or stops the start.</b> A claim
     inside a text (<code>owner = "$jwt.sub"</code>),
     <code>read,read(title)</code>, <code>ledger,docs append-only</code>,

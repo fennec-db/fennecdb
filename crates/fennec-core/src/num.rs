@@ -1,5 +1,6 @@
 //! Decimal text to `f64`, without the twelve-kilobyte table -- and floats
-//! back to text without the standard library's twenty (`f64_into`, below).
+//! back to text without the standard library's twenty (`f64_into`, below) --
+//! and one logarithm, the same bits on every target (`ln`).
 //!
 //! `str::parse::<f64>()` is Eisel-Lemire, and Eisel-Lemire is fast because it
 //! reads a 751-entry table of 128-bit powers of five. Measured in the wasm
@@ -1501,6 +1502,51 @@ pub fn hides_rounding(list: &str, v: &[f32]) -> bool {
     n != v.len()
 }
 
+// ---------------------------------------------------------- and one logarithm
+
+/// `ln(x)` of a normal number above 0, the same bits on every target.
+///
+/// `f32::ln` is the platform's `logf`, and each rounds the last bit its own
+/// way: of the `f32`s from 1 to 2^33 the browser module gave 1.8% other bits
+/// than Linux's libraries did, and macOS's gave others again, on Apple
+/// silicon than on x86-64 (docs/design/text.md#one-ln-on-every-target). So
+/// a word's idf was one number in a page and another at its server, and two
+/// rows a `fuzzy` match scored alike but for rounding were answered in one
+/// order there and the other here. An answer or a file that takes a
+/// logarithm takes this one.
+///
+/// Its bits are the ones the module always gave: the steps are FreeBSD's
+/// `e_logf.c`, `f32`s added, multiplied and divided one at a time, each
+/// rounded as IEEE 754 has it on every target -- so never `mul_add`, which
+/// rounds once where they round twice. Over every `f32` from 1 up it is
+/// 0.84 of an ulp off the logarithm at most, never less than at the one
+/// before, and 0 at 1 alone. A zero, a subnormal, a negative number, an
+/// infinity and a `NaN` are no caller's, and give no logarithm.
+//
+// The steps and their constants come from a file whose notice reads:
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Developed at SunPro, a Sun Microsystems, Inc. business. Permission to
+// use, copy, modify, and distribute this software is freely granted,
+// provided that this notice is preserved.
+pub fn ln(x: f32) -> f32 {
+    debug_assert!(x.is_normal() && x > 0.0);
+    // sqrt(1/2), and what takes its exponent to 1's.
+    const ROOT: u32 = 0x3f35_04f3;
+    const UP: u32 = 0x3f80_0000 - ROOT;
+    // `x` is `2^k * (1 + f)`, `1 + f` from sqrt(1/2) to sqrt(2).
+    let bits = x.to_bits().wrapping_add(UP);
+    let k = (bits >> 23) as f32 - 127.0;
+    let f = f32::from_bits((bits & 0x007f_ffff).wrapping_add(ROOT)) - 1.0;
+    // `ln(1 + f)` is `ln(1 + s) - ln(1 - s)`, a series in `s * s`.
+    let s = f / (2.0 + f);
+    let z = s * s;
+    let w = z * z;
+    let r = z * (0.6666666 + w * 0.28498787) + w * (0.40000972 + w * 0.24279079);
+    let half = 0.5 * f * f;
+    // `ln(2)` in two parts, `k` times the first exact.
+    s * (half + r) + k * 9.058001e-6 - half + f + k * 0.6931381
+}
+
 // The tests count their inputs freely: no bytes of theirs come from outside.
 #[cfg(test)]
 #[allow(clippy::arithmetic_side_effects)]
@@ -2437,5 +2483,109 @@ mod tests {
             Err(Unread::TooSmall)
         );
         assert_eq!(convert(false, b"", b"0", i64::MIN), Ok(0.0));
+    }
+
+    /// `ln`'s bits, a number and its logarithm each: the browser module's,
+    /// where Linux's `logf` or macOS's gives others for thirty-two of the
+    /// forty-seven. So `ln` made the platform's again fails here on whichever
+    /// target runs this, and so does its series with a `mul_add` at any of
+    /// the seven places where one changes a bit of any `f32` from 1 up, or
+    /// at several; at the other two, `w * 0.24279079` and `k * 0.6931381`,
+    /// it changes none.
+    #[test]
+    fn ln_gives_the_same_bits_on_every_target() {
+        for (x, y) in [
+            // What `idf` hands it, from 3 rows to 2^32: Linux's and
+            // macOS's `logf` are an ulp off each of these.
+            (0x3fcc_cccd, 0x3ef0_a452),
+            (0x3fa2_e8ba, 0x3e76_f32e),
+            (0x3f89_d89e, 0x3d97_c5f2),
+            (0x3fd1_745d, 0x3efc_25e0),
+            (0x401c_71c7, 0x3f64_d140),
+            (0x40a6_6666, 0x3fd3_073e),
+            (0x3f90_b216, 0x3dfb_16ea),
+            (0x401d_89d8, 0x3f66_99f2),
+            (0x40ad_b6db, 0x3fd8_88d6),
+            (0x40b1_c71c, 0x3fdb_7e84),
+            (0x4061_e1e2, 0x3fa1_6cc0),
+            (0x4343_2362, 0x40a8_c238),
+            (0x430f_b97c, 0x409e_f906),
+            (0x425c_b543, 0x4080_5666),
+            (0x4748_521a, 0x412d_8584),
+            (0x463d_64e6, 0x4116_7184),
+            (0x4acc_cccd, 0x417b_8204),
+            (0x4a3a_f00d, 0x416e_f516),
+            (0x4c10_5a38, 0x418b_975c),
+            (0x4f2a_aaab, 0x41ae_33b4),
+            // Linux's alone, then macOS's alone.
+            (0x3f83_a83b, 0x3ce6_c6bb),
+            (0x403b_13b1, 0x3f89_4c2a),
+            (0x3f82_53c8, 0x3c93_9b82),
+            (0x400c_7ce1, 0x3f49_46de),
+            (0x3f81_51d0, 0x3c28_0aa3),
+            (0x3fcb_90f6, 0x3eed_8c54),
+            // An `m` of 47, the least by which a graph's node was on
+            // another level, and the number farthest from its logarithm.
+            (0x423c_0000, 0x4076_68d2),
+            (0x3fb3_e619, 0x3eae_443c),
+            // Each an ulp off with one of the series' products fused into
+            // its sum. The last three, by which a word in 1 060 of 1 473
+            // rows, in 293 of 424 and in 704 of 5 487 weighs, alone notice
+            // `w * 0.28498787`, `w` by the second inner sum and
+            // `k * 9.058001e-6`.
+            (0x3fbc_e4a9, 0x3ec7_3ede),
+            (0x404d_a3ac, 0x3f95_6826),
+            (0x3fa3_f94f, 0x3e7d_9efb),
+            (0x3fb1_e896, 0x3ea8_920f),
+            (0x3fb9_5967, 0x3ebd_8c5c),
+            (0x40f9_470a, 0x4003_6195),
+            // 1, the next, and each side of sqrt(2), where the steps turn.
+            (0x3f80_0000, 0),
+            (0x3f80_0001, 0x33ff_ffff),
+            (0x3fb5_04f2, 0x3eb1_7214),
+            (0x3fb5_04f3, 0x3eb1_7217),
+            // 2, 16, 32 767 and the last.
+            (0x4000_0000, 0x3f31_7218),
+            (0x4180_0000, 0x4031_7218),
+            (0x46ff_fe00, 0x4126_5ad6),
+            (0x7f7f_ffff, 0x42b1_7218),
+            // What a level is drawn from: 0's stand-in, 1, 356 962, 2^20
+            // and 2^24 - 1 of 2^24.
+            (0x0080_0000, 0xc2ae_ac50),
+            (0x3380_0000, 0xc185_1592),
+            (0x3cae_4c40, 0xc076_68d2),
+            (0x3d80_0000, 0xc031_7218),
+            (0x3f7f_ffff, 0xb380_0000),
+        ] {
+            let x = f32::from_bits(x);
+            assert_eq!(super::ln(x).to_bits(), y, "ln({x})");
+        }
+    }
+
+    /// `ln` never goes down as its number goes up and past 1 is above 0:
+    /// what keeps a rarer word from weighing less than a commoner one, and
+    /// any from weighing nothing. And it is the logarithm, to an ulp. Asked
+    /// of one `f32` in 1 021 from 1 to the last and of 4 000 about each
+    /// place its steps turn; each of the 2^30 was, once
+    /// (docs/design/text.md#one-ln-on-every-target).
+    #[test]
+    fn ln_never_goes_down_and_is_the_logarithm_to_an_ulp() {
+        let one = 1f32.to_bits();
+        let mut at: Vec<u32> = (one..f32::INFINITY.to_bits()).step_by(1021).collect();
+        for k in 0..127 {
+            let turn = std::f32::consts::SQRT_2.to_bits() + (k << 23);
+            at.extend(turn - 2_000..turn + 2_000);
+        }
+        at.sort_unstable();
+        let mut was = 0.0;
+        for bits in at {
+            let x = f32::from_bits(bits);
+            let y = super::ln(x);
+            assert!(y >= was && (y > 0.0) == (bits > one), "ln({x}) is {y}");
+            let ulp = f32::from_bits(y.to_bits() + 1) - y;
+            let off = (y as f64 - (x as f64).ln()).abs();
+            assert!(off < ulp as f64, "ln({x}) is {y}");
+            was = y;
+        }
     }
 }

@@ -101,6 +101,59 @@ fn a_filtered_match_within_scores_as_its_rows_alone_would() {
     assert_eq!(scores(&db, all, true), scores(&db, all, false));
 }
 
+/// So is one read loosely, whose variants are scaled by the longest
+/// document and by the greatest count of a word: of the rows it selects, not
+/// of a stranger's row of 3 000 words, nor of one holding a spelling 200
+/// times, which divided every variant's score by eight.
+#[test]
+fn a_filtered_loose_match_within_scores_as_its_rows_alone_would() {
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection memos (n int, owner text @hash, body text @text); \
+         create collection alone (n int, owner text @hash, body text @text)",
+    );
+    let words = [
+        "harbor",
+        "harbour",
+        "harbors",
+        "harborside",
+        "lighthouse",
+        "lighthouses",
+        "lighthose",
+    ];
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    for n in 0..400 {
+        let body: Vec<&str> = (0..1 + rng.below(9))
+            .map(|_| words[rng.below(words.len() as u64) as usize])
+            .collect();
+        let who = if n % 2 == 0 { "alice" } else { "bob" };
+        let doc = format!("{{n: {n}, owner: \"{who}\", body: \"{}\"}}", body.join(" "));
+        run(&mut db, &format!("put memos {doc}"));
+        if who == "alice" {
+            run(&mut db, &format!("put alone {doc}"));
+        }
+    }
+    let long = "harbour ".repeat(200) + &"word ".repeat(3_000);
+    run(
+        &mut db,
+        &format!("put memos {{n: 400, owner: \"bob\", body: \"{long}\"}}"),
+    );
+    for q in [
+        "\"harbor\" fuzzy",
+        "\"harbor\" prefix",
+        "\"harbor lighthouse\" fuzzy",
+        "\"lighthouse harbor\" fuzzy prefix",
+    ] {
+        let mine = format!("get memos select n where owner = \"alice\" match body {q} limit 100");
+        let alone = format!("get alone select n match body {q} limit 100");
+        let within = scores(&db, &mine, true);
+        assert_eq!(within, scores(&db, &alone, false), "{q}");
+        assert_eq!(within.len(), 100, "{q}");
+        assert_ne!(within, scores(&db, &mine, false), "{q}");
+    }
+}
+
 /// Under `@text(accents)` whether a word typed with accents reads its
 /// spelling is decided by the rows the filter selects, as BM25's counts
 /// are: alice's `match`, held to her rows, answers the same rows, scores,

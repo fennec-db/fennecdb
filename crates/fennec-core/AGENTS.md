@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-core's invariants, for code in `crates/fennec-core/`. The engine's prepared blocks and pinned reads and the storage rules of its handover, maintenance beside the database, compaction and a replaced file's release (`fs/release.rs`) are in [src/engine/AGENTS.md](src/engine/AGENTS.md); the text index's words -- the tokenizer's fold and the table of words -- in [src/text/AGENTS.md](src/text/AGENTS.md): read it before changing `text.rs` or `text/`. The durability of a file's writes -- writes behind the lock, the sync log, a file's mode and the times kept beside it -- is in [src/fs/AGENTS.md](src/fs/AGENTS.md): read it before changing `fs.rs`, `fs/`, `synclog.rs` or `times.rs`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-core's invariants, for code in `crates/fennec-core/`. The engine's prepared blocks and pinned reads and the storage rules of its handover, maintenance beside the database, compaction and a replaced file's release (`fs/release.rs`) are in [src/engine/AGENTS.md](src/engine/AGENTS.md); the text index's words -- the tokenizer's fold, the table of words and its sorted copy -- in [src/text/AGENTS.md](src/text/AGENTS.md): read it before changing `text.rs`, `fuzzy.rs` or `text/`. The durability of a file's writes -- writes behind the lock, the sync log, a file's mode and the times kept beside it -- is in [src/fs/AGENTS.md](src/fs/AGENTS.md): read it before changing `fs.rs`, `fs/`, `synclog.rs` or `times.rs`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -379,6 +379,12 @@ compares.](../../docs/design/text.md#nocase)** Every such place goes through
 add in `f64`; `pruning_never_changes_the_answer` holds it to an
 exhaustive merge.
 
+**[One `ln` on every
+target.](../../docs/design/text.md#one-ln-on-every-target)** A word's idf and
+a graph's levels take `num::ln`, the browser module's bits, never the
+platform's `ln`, whose last bit differs by target; never a `mul_add` in it
+(`ln_gives_the_same_bits_on_every_target`).
+
 **[Beside `order`, `count` or an aggregate, `match` is a filter: the rows
 its ranking scores above zero.](../../docs/design/text.md#match-as-a-filter)**
 `Select::match_ranks` tells the two apart. The set is `TextIndex::scored`,
@@ -396,13 +402,6 @@ refused.
 
 **[The text index is derived and never
 persisted.](../../docs/design/text.md#text-index-is-derived)**
-
-**[`fuzzy` and `prefix` walk a sorted copy of the
-words.](../../docs/design/text.md#fuzzy-and-prefix)** Every write keeps it up
-once built, never in the file, no chunk of it empty -- through its last word
-out and the next in (`Dictionary::sound`) -- and a panic's put-back lets it
-go (`forget_words`); a word reaching more than `MAX_EXPANSIONS` (10 000)
-words is refused, never cut.
 
 **[`rerank` deliberately uses no index.](../../docs/design/text.md#rerank)** It
 reorders `match`'s candidates by exact distance over stored vectors.
