@@ -7853,8 +7853,14 @@ impl Parser {
         // `depth` to `depth + minus - 1`, the primary under the last: a
         // field there is a leaf, a node refused where it stands.
         let mut minus = 0;
+        let mut least = false;
         while matches!(self.peek(), Tok::Minus) {
             self.skip();
+            // The `-` that is the least int's own ([`Tok::Least`]).
+            least = matches!(self.peek(), Tok::Least);
+            if least {
+                break;
+            }
             // A count of the tokens, each `-` one.
             #[allow(clippy::arithmetic_side_effects)]
             {
@@ -7872,7 +7878,13 @@ impl Parser {
         {
             self.depth += minus;
         }
-        let e = self.primary();
+        let e = match least {
+            true => {
+                self.skip();
+                Ok(Expr::Lit(Value::Int(i64::MIN)))
+            }
+            false => self.primary(),
+        };
         // The levels taken above.
         #[allow(clippy::arithmetic_side_effects)]
         {
@@ -8270,6 +8282,9 @@ impl Parser {
                 self.hooked_field(o, true)
             }
             Tok::Every(o) => Err(self.star(&o)),
+            // `n - 9223372036854775808`: no `-` of its own before it, so the
+            // number itself, which no int is.
+            Tok::Least => self.err(format!("invalid integer `{}`", crate::lexer::LEAST)),
             other => self.err(format!("expected a value, found {}", other.describe())),
         }
     }

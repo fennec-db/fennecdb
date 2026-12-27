@@ -1624,6 +1624,95 @@ fn a_mark_takes_no_other_name() {
     }
 }
 
+/// A `-` after a name is a token of its own, and `has`, `between` and
+/// `then` are names: the least int after one was "invalid integer
+/// `9223372036854775808`", the number its `-` was taken off, where after
+/// `=`, or in a list, it was read.
+#[test]
+fn the_least_int_is_read_after_any_word() {
+    const LEAST: &str = "-9223372036854775808";
+    let mut db = Database::new();
+    for s in parse_exact(
+        "create collection t (n int, l [int]);
+         insert t {n: -9223372036854775808, l: [-9223372036854775808, 1]}, {n: 5, l: [5]}",
+    )
+    .unwrap()
+    {
+        db.execute(&s).unwrap();
+    }
+    let mut ids = |text: &str| match db.execute(&parse_one(text).unwrap()) {
+        Ok(Response::Rows(r)) => r.rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+        r => panic!("{text}: {r:?}"),
+    };
+    for (cond, want) in [
+        ("n = ?", vec![1]),
+        ("l has ?", vec![1]),
+        ("n between ? and 4", vec![1]),
+        ("n not between ? and 4", vec![2]),
+        ("n between ? and ?", vec![1]),
+        ("n in (?, 5)", vec![1, 2]),
+        ("n = 5 or ? = n", vec![1, 2]),
+        ("not ? = n", vec![2]),
+        ("n = case when n < 0 then ? else 5 end", vec![1, 2]),
+        ("n = 5 + ? + -5", vec![1]),
+        // Below any int there is, and above it.
+        ("n < ?", vec![]),
+        ("n >= ?", vec![1, 2]),
+    ] {
+        // With a space after the `-` too, as any other number takes one.
+        for least in [LEAST, "- 9223372036854775808", "-9_223_372_036_854_775_808"] {
+            let text = format!("get t where {} order id", cond.replace('?', least));
+            assert_eq!(ids(&text), want, "{text}");
+        }
+        // The value is the one a parameter holds, as any literal's is.
+        let text = |v: &str| format!("get t where {} order id", cond.replace('?', v));
+        assert_eq!(ids(&text("-9223372036854775807 - 1")), want, "{cond}");
+    }
+    alike(
+        &format!("get t select {LEAST} as k order case when n = 1 then {LEAST} else 2 end"),
+        "get t select (-9223372036854775808) as k \
+         order case when n = 1 then (-9223372036854775808) else 2 end",
+    );
+    // What stays refused, in the words it was: the number with no `-` of its
+    // own, and any past it.
+    for (text, at, number) in [
+        (
+            "get t where n = 9223372036854775808",
+            16,
+            "9223372036854775808",
+        ),
+        (
+            "get t where n - 9223372036854775808 = 1",
+            16,
+            "9223372036854775808",
+        ),
+        (
+            "get t where n -9223372036854775808 = 1",
+            15,
+            "9223372036854775808",
+        ),
+        (
+            "get t where l has -9223372036854775809",
+            19,
+            "9223372036854775809",
+        ),
+        (
+            "get t where n = -9223372036854775809",
+            16,
+            "-9223372036854775809",
+        ),
+    ] {
+        let words = format!("invalid integer `{number}`");
+        assert_eq!(refused(text), (at, words), "{text}");
+    }
+    for text in [
+        "get t limit -9223372036854775808",
+        "get t match b 'x' fuzzy -9223372036854775808",
+    ] {
+        parse(text).expect_err(text);
+    }
+}
+
 /// A stored definition's text reads as it did when it was defined, whatever
 /// is refused of one written now: else the database it is in would open with
 /// the statement broken, and a bound one's collection take no write.

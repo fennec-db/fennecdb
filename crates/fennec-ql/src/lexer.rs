@@ -85,7 +85,7 @@ pub enum Tok {
     /// `"` was no token at all, so no text that lexed reads otherwise.
     /// Without named statements it is that error still. A `String`, as
     /// [`Tok::Ident`]'s: a list of keys made every token's copy and drop
-    /// an arm longer, the lexer's loop 0.9 KB. Last but the one after it,
+    /// an arm longer, the lexer's loop 0.9 KB. Last but the two after it,
     /// so no other token's discriminant moves.
     #[cfg(feature = "statements")]
     Keys(String),
@@ -95,6 +95,13 @@ pub enum Tok {
     /// of nulls, a document's `{j.*: 0}` a member `*`. A stored definition's
     /// text reads as it did (`crate::stored`).
     Every(String),
+    /// `9223372036854775808` after a `-`: one past the most an int is, and
+    /// under that `-` the least one. A `-` after a name is a token of its
+    /// own, and `has` and `between` are names, so `between
+    /// -9223372036854775808 and 5` was refused where `=
+    /// -9223372036854775808` was read (`Parser::operand` puts the two
+    /// together).
+    Least,
 }
 
 impl Tok {
@@ -143,9 +150,13 @@ impl Tok {
             Tok::Distance(op) => format!("`{op}`"),
             Tok::Semi => "`;`".into(),
             Tok::Eof => "end of input".into(),
+            Tok::Least => LEAST.into(),
         }
     }
 }
+
+/// What [`Tok::Least`] is written as.
+pub(crate) const LEAST: &str = "9223372036854775808";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
@@ -495,7 +506,8 @@ fn subtracts(last: Option<&Token>) -> bool {
             | Tok::Param(_)
             | Tok::Vector(_)
             | Tok::RParen
-            | Tok::RBracket,
+            | Tok::RBracket
+            | Tok::Least,
         ) => true,
         #[cfg(not(target_arch = "wasm32"))]
         Some(Tok::Values(_)) => true,
@@ -1766,9 +1778,16 @@ fn lex_with(
                 if is_float {
                     Tok::Float(float_token(text, start)?)
                 } else {
-                    Tok::Int(fennec_core::num::parse_i64(text).ok_or_else(|| {
-                        Error::Query(format!("position {start}: invalid integer `{text}`"))
-                    })?)
+                    let least = |t: &Token| matches!(t.tok, Tok::Minus) && text == LEAST;
+                    match fennec_core::num::parse_i64(text) {
+                        Some(n) => Tok::Int(n),
+                        None if out.last().is_some_and(least) => Tok::Least,
+                        None => {
+                            return Err(Error::Query(format!(
+                                "position {start}: invalid integer `{text}`"
+                            )))
+                        }
+                    }
                 }
             }
             c if c.is_alphabetic() || c == '_' => 'name: {
@@ -1951,6 +1970,24 @@ mod tests {
         );
         // A comment is still a comment.
         assert_eq!(toks("n -- 1"), [n(), Tok::Eof]);
+        // The least int's digits are one past the most an int is: a token
+        // of their own after a `-`, and no int anywhere else.
+        let least = [n(), Tok::Minus, Tok::Least, Tok::Minus, Tok::Int(1)];
+        assert_eq!(toks("n -9223372036854775808 -1")[..5], least);
+        assert_eq!(toks("n - 9_223_372_036_854_775_808 - 1")[..5], least);
+        assert_eq!(toks("= -9223372036854775808")[1], Tok::Int(i64::MIN));
+        for (text, at) in [
+            ("9223372036854775808", 0),
+            ("n 9223372036854775808", 2),
+            ("n - 9223372036854775809", 4),
+            ("= -9223372036854775809", 2),
+        ] {
+            let e = tokenize(text).unwrap_err().to_string();
+            assert!(
+                e.starts_with(&format!("query error: position {at}: invalid integer `")),
+                "{text}: {e}"
+            );
+        }
     }
 
     /// `$` and a letter is a name, a path of names among them; `$` and a
@@ -2394,9 +2431,16 @@ mod tests {
                     if is_float {
                         Tok::Float(float_token(&text, s)?)
                     } else {
-                        Tok::Int(text.parse().map_err(|_| {
-                            Error::Query(format!("position {s}: invalid integer `{text}`"))
-                        })?)
+                        let last = out.last().map(|t: &Token| &t.tok);
+                        match text.parse() {
+                            Ok(n) => Tok::Int(n),
+                            Err(_) if text == LEAST && last == Some(&Tok::Minus) => Tok::Least,
+                            Err(_) => {
+                                return Err(Error::Query(format!(
+                                    "position {s}: invalid integer `{text}`"
+                                )))
+                            }
+                        }
                     }
                 }
                 c if c.is_alphabetic() || c == '_' => {
@@ -2567,6 +2611,9 @@ mod tests {
             "/",
             "n-1",
             "-x",
+            // After a space, so that no `$` before it makes a parameter.
+            " 9223372036854775808",
+            " -9223372036854775808",
             "--c\n",
             "-- c",
             "#c\n",
