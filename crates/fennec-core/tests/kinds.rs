@@ -2212,6 +2212,150 @@ fn said_of(said: &Error, c: &str) -> Error {
     }
 }
 
+/// `in (get ...)` of two kinds is an `in` of such values, whatever the inner
+/// `get` finds: refused where its column's type and what is looked for in it
+/// share none, but beside another in an `or`. `not id in (get b select name)`
+/// took every row. What is worked out, a path and a json field may be of any
+/// kind, and a collection that is not there is refused for that.
+#[test]
+fn an_inner_get_answers_values_of_its_column_s_kind() {
+    fennec_ql::install();
+    let made = "create collection a (n int, t text, at timestamp, j json, xs [int]);
+                create collection b (name text, aid int @hash, x float, at timestamp, y bytes, \
+                                     tags [text], j json)";
+    let mut empty = Database::new();
+    run(&mut empty, made);
+    let mut db = Database::new();
+    run(&mut db, made);
+    run(
+        &mut db,
+        "put a [{n: 1, t: '1', at: '2026-01-01', j: 1}, {n: 2, t: 'b', at: '2025-01-01', j: 'b'}];
+         put b [{name: '1', aid: 1, x: 2.0, at: '2026-01-01', j: 1}, {name: 'y', aid: 9, j: 'y'}]",
+    );
+    let not = |a: &str, ty: &str, b: &str, and: &str| {
+        format!("{a} is {ty}, and `{b}` is {and}: `=` between them holds for every row or for none")
+    };
+    let id = not("`id`", "int", "b.name", "text");
+    // What each finds, were it run: none, or every row that is left it.
+    for (text, why, found) in [
+        ("get a where id in (get b select name)", &id, 0),
+        ("get a where not id in (get b select name)", &id, 2),
+        (
+            "select id from a where id not in (select name from b)",
+            &id,
+            2,
+        ),
+        (
+            "get a where id in (get b select name where x > 1 order x limit 1)",
+            &id,
+            0,
+        ),
+        (
+            "get a where t = '1' and not id in (get b select name)",
+            &id,
+            1,
+        ),
+        (
+            "get a where not (id in (get b select name) or t = '9')",
+            &id,
+            2,
+        ),
+        // A JOIN that names no column of the other table, and one of its key.
+        (
+            "select a.id from a join b on b.name = a.id",
+            &not("`name`", "text", "a.id", "int"),
+            0,
+        ),
+        (
+            "select id from a where exists (select 1 from b where b.name = a.id)",
+            &id,
+            0,
+        ),
+        (
+            "select id from a where not exists (select 1 from b where b.name = a.id)",
+            &id,
+            2,
+        ),
+        (
+            "get a where t in (get b select id)",
+            &not("`t`", "text", "b.id", "int"),
+            0,
+        ),
+        (
+            "get a where t in (get b select x)",
+            &not("`t`", "text", "b.x", "float"),
+            0,
+        ),
+        (
+            "get a where n + 1 in (get b select name)",
+            &not("`n + 1`", "a number", "b.name", "text"),
+            0,
+        ),
+        (
+            "get a where t in (get b select tags)",
+            &not("`t`", "text", "b.tags", "[text]"),
+            0,
+        ),
+        // Its own rows are held to their kinds as any are.
+        (
+            "get a where '5' in (get b select aid)",
+            &"`b.aid` is int, and '5' is text: `=` between them holds for every row or for none"
+                .to_string(),
+            0,
+        ),
+    ] {
+        for db in [&empty, &db] {
+            assert_eq!(
+                held(db, text, &[]),
+                Err(Error::Query(why.clone())),
+                "{text}"
+            );
+        }
+        assert_eq!(ids(&db, text, &[]).len(), found, "{text}");
+    }
+    let del = "del a where not id in (get b select name)";
+    assert_eq!(held(&empty, del, &[]), Err(Error::Query(id.clone())));
+    for (text, want) in [
+        ("get a where id in (get b select aid)", &[1][..]),
+        ("get a where id in (get b select x)", &[2]),
+        ("get a where t in (get b select name)", &[1]),
+        (
+            "get a where at in (get b select at) and at in (get b select at where name = '1')",
+            &[1],
+        ),
+        ("get a where t in (get b select y)", &[]),
+        ("get a where xs in (get b select tags)", &[]),
+        // An alternative.
+        ("get a where id in (get b select name) or t = '1'", &[1]),
+        (
+            "get a where id in (get b select name) or t in (get b select name)",
+            &[1],
+        ),
+        // Of any kind, or of one not known.
+        ("get a where not id in (get b select j)", &[2]),
+        ("get a where not j in (get b select name)", &[1, 2]),
+        ("get a where not id in (get b select j.k)", &[1, 2]),
+        (
+            "get a where not id in (get b select max(name) as m)",
+            &[1, 2],
+        ),
+        (
+            "get a where not id in (get b select name + 'x' as name)",
+            &[1, 2],
+        ),
+        ("select a.id from a join b on b.aid = a.id", &[1]),
+    ] {
+        for db in [&empty, &db] {
+            assert_eq!(held(db, text, &[]), Ok(()), "{text}");
+        }
+        assert_eq!(ids(&db, text, &[]), want, "{text}");
+    }
+    assert_eq!(
+        held(&db, "get a where id in (get nowhere select name)", &[]),
+        Ok(())
+    );
+}
+
 /// `has` looks into a list for a value of its items' kind, `~`, `like` and
 /// `ilike` into a text for another: over a field that holds none, or for a
 /// value none is, `has` and `~` are true of no row, and refused as `=` is.
@@ -2792,10 +2936,12 @@ fn a_verdict_kept_is_the_one_asked_anew() {
         "get w where $2 = 5 and n = $1",
         "get w where n in [5, $1]",
         "get w where not n in [5, $1]",
-        // By the fields there are, and a function a collection of `@ttl` has.
+        // By the fields there are, a function a collection of `@ttl` has, and
+        // another column's type.
         "get w where n = 5 and zip = $1",
         "get w where zip in ()",
         "del w where expired()",
+        "get w where not n in (get w select t)",
     ]
     .iter()
     .map(|t| fennec_ql::parse_one(t).unwrap())

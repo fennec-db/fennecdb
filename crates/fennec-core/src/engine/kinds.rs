@@ -926,9 +926,16 @@ impl<'a, 't> Asked<'a, 't> {
                 self.called(over, name, args.len());
                 return true;
             }
-            Expr::InSelect(_, sel) => {
+            Expr::InSelect(a, sel) => {
                 self.select(sel);
-                return true;
+                self.met(ROW);
+                let Some((_, ty)) = self.column(sel) else {
+                    return true;
+                };
+                return match self.given(a) {
+                    Some(_) => self.beside(e, of_type(ty), a, 0, true),
+                    None => self.beside(a, self.kinds(over, a), e, of_type(ty), true),
+                };
             }
             Expr::In(a, items) => {
                 // Its kinds once, however many it lists.
@@ -1044,6 +1051,24 @@ impl<'a, 't> Asked<'a, 't> {
             false if over.below => super::in_level(why, over.collection),
             false => why,
         });
+    }
+
+    /// The field an inner `get` answers as it stands, or its `id`, and its type:
+    /// none for what is worked out, for a path, and where there is no such
+    /// collection.
+    fn column<'e>(&self, sel: &'e Select) -> Option<(&'e str, &'a DataType)> {
+        let schema = (self.of)(&sel.collection)?;
+        let [name] = sel.project.as_deref()? else {
+            return None;
+        };
+        if !(sel.aggregate.is_empty() && sel.computed.is_empty() && sel.marks.is_empty()) {
+            return None;
+        }
+        let ty = match name == "id" {
+            true => &DataType::Int,
+            false => &schema.field(name)?.ty,
+        };
+        Some((name, ty))
     }
 
     /// Notes what a refusal says: `side` can be nothing of what stands
@@ -1465,6 +1490,7 @@ impl<'a, 't> Asked<'a, 't> {
         let ty = match e {
             Expr::Field(name) => self.field(over, name).filter(|ty| of_type(ty) == of),
             Expr::Param(i) | Expr::InParam(_, i) => self.declared(*i),
+            Expr::InSelect(_, sel) => self.column(sel).map(|(_, ty)| ty),
             _ => None,
         };
         let value = match e {
@@ -1507,6 +1533,11 @@ impl<'a, 't> Asked<'a, 't> {
                 out.push_str(op.symbol());
                 out.push(' ');
                 self.said_in(b, out);
+            }
+            Expr::InSelect(_, sel) => {
+                out.push_str(&sel.collection);
+                out.push('.');
+                out.push_str(self.column(sel).map_or("...", |(name, _)| name));
             }
             Expr::Call(name, _) if name == "case" => out.push_str("case ... end"),
             Expr::Call(name, _) => {
