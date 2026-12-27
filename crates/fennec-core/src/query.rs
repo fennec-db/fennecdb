@@ -645,6 +645,12 @@ impl Expr {
 
     /// Whether an `in (get ...)` is anywhere in it.
     pub fn has_subquery(&self) -> bool {
+        // A leaf is passed over where it stands, more than half of a tree's
+        // nodes: every statement is asked, some more than once.
+        let of = |e: &Expr| match e {
+            Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => false,
+            e => e.has_subquery(),
+        };
         match self {
             Expr::InSelect(..) => true,
             Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => false,
@@ -653,12 +659,10 @@ impl Expr {
             | Expr::Cmp(_, a, b)
             | Expr::Like(a, b)
             | Expr::Has(a, b)
-            | Expr::Arith(_, a, b) => a.has_subquery() || b.has_subquery(),
-            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) | Expr::By(a, _) => {
-                a.has_subquery()
-            }
-            Expr::In(a, items) => a.has_subquery() || items.iter().any(Expr::has_subquery),
-            Expr::Call(_, args) => args.iter().any(Expr::has_subquery),
+            | Expr::Arith(_, a, b) => of(a) || of(b),
+            Expr::Not(a) | Expr::IsNull(a) | Expr::InParam(a, _) | Expr::By(a, _) => of(a),
+            Expr::In(a, items) => of(a) || items.iter().any(of),
+            Expr::Call(_, args) => args.iter().any(of),
         }
     }
 
@@ -2118,12 +2122,13 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                 true => between(&*row, a, b),
                 false => TextOrder::BYTES,
             };
-            // A `nocase` field's text equals any text that folds to it.
+            // The same text is equal under any fold, and another only where a
+            // `nocase` field's folds to it, asked then: a rule's `owner =
+            // $jwt.sub` holds of nearly every row it is asked of.
             if let (CmpOp::Eq | CmpOp::Ne, Value::Text(x), Value::Text(y)) = (op, &l, &r) {
-                if let Some(f) = order().fold {
-                    let eq = crate::case::eq_folded(x, y, f);
-                    return Ok(Value::Bool(eq == (*op == CmpOp::Eq)));
-                }
+                let folded = |f| crate::case::eq_folded(x, y, f);
+                let eq = x == y || order().fold.is_some_and(folded);
+                return Ok(Value::Bool(eq == (*op == CmpOp::Eq)));
             }
             Value::Bool(compare(*op, &l, &r, &order))
         }

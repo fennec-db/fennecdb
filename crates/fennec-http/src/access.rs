@@ -5105,11 +5105,16 @@ fn vectored(e: &Expr, schema: &Schema) -> Option<Expr> {
             (x.is_some() || y.is_some()).then(|| of(or(x, a), or(y, b)))
         };
     let below = |a: &Expr, b: &Expr| [vectored(a, schema), vectored(b, schema)];
+    // Asked before anything is made: every row a scoped token writes is asked of
+    // its rules, and nearly none compares a list.
+    let list = |e: &Expr| matches!(e, Expr::Lit(Value::List(_)));
     match e {
         Expr::And(a, b) => either(&Expr::And, a, b, below(a, b)),
         Expr::Or(a, b) => either(&Expr::Or, a, b, below(a, b)),
         Expr::Not(a) => vectored(a, schema).map(|a| Expr::Not(Box::new(a))),
-        Expr::Cmp(op, a, b) => either(&|a, b| Expr::Cmp(*op, a, b), a, b, [read(b, a), read(a, b)]),
+        Expr::Cmp(op, a, b) if list(a) || list(b) => {
+            either(&|a, b| Expr::Cmp(*op, a, b), a, b, [read(b, a), read(a, b)])
+        }
         Expr::In(x, items) if items.iter().any(|i| read(x, i).is_some()) => {
             let read = |i: &Expr| read(x, i).unwrap_or_else(|| i.clone());
             Some(Expr::In(x.clone(), items.iter().map(read).collect()))
