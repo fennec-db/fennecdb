@@ -14,6 +14,13 @@ new route or optional field, a flag, a statement. It never changes or removes
 what was there. A feature is deprecated in a minor, kept for the rest of 1.x
 and removed only in 2.0. 0.x releases promise nothing.</p>
 
+<p id="refused-over-no-rows"><b>What every row refuses may be refused over
+none.</b> A statement that any row would refuse, whatever the row holds, may
+be refused over an empty collection too, in any 1.x, before a row is read: a
+<code>200</code> over no rows is no promise of one. So a <a
+href="fennecql-schema.html#compared">field beside a value of another kind</a>
+is refused already. What some row may answer is not refused so.</p>
+
 <table>
 <thead><tr><th>Surface</th><th>What holds</th><th>Checked by</th></tr></thead>
 <tbody>

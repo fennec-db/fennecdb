@@ -8,6 +8,8 @@ This file holds no invariant of the code on its own: each row's rule lives in th
 
 *Grows* is an addition no existing caller, file or peer can meet as a change: a record kind or type tag a file takes only once a feature uses it, a route, an optional field, a flag, a statement. *Breaks* is anything else: a record or tag removed or reread, a statement that read one way and reads another, a route, field, flag, exit code, metric name or exported symbol removed or changed in type, a release asset renamed. A deprecation is not a removal: a surface is deprecated in a minor, kept through the rest of 1.x, and removed only in 2.0.
 
+One refusal may come sooner. A statement that any row would refuse, whatever the row holds, may be refused over no rows too, in any 1.x, before a row is read: nothing of it was worked out over an empty collection, so a 200 there is no promise of one, and the first row written ends it. A field of a declared type beside a value never of its kind is refused so already ([indexes.md](indexes.md#between-kinds)); what else fails on every row, and is asked only as one is met today, may follow in a minor, whose notes name it. A statement some row may answer is not refused by it, and no text stops being read: this is of the run, the row of FennecQL below of the reading.
+
 A feature whose first use moves the file format -- it writes a new kind or tag -- is named in that release's notes, because an older binary refuses the file (see [the upgrade order](#upgrade-order)).
 
 ## The frozen surfaces
