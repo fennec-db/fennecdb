@@ -2929,9 +2929,16 @@ export class FennecSync {
    * their stream names them or passes the write without (`#dropPassed`):
    * `{id, undo, until, at, next}`, the undo of the first write over the row,
    * so that what it read of it is what the stream last sent, the change of
-   * the last, and its turn (`lineUp`). The native core's `untold`.
+   * the last, and its turn (`lineUp`). The native core's `untold`. Read by
+   * `#untold`, which adds those of the `#last` such write.
    */
-  #untold = new Map();
+  #owed = new Map();
+  /**
+   * That write, `{undo, until, rows}`: the next change is mostly its own, naming
+   * its rows as it had them (`#heard`), and none is held then. Each held at
+   * once, a batch of 20 cost a page a fifteenth more.
+   */
+  #last = null;
   /** Rows of inserts under temporary ids: `{collection, key, temp, op, until}`. */
   #temps = [];
   #nextTemp = TEMP_BASE;
@@ -4294,7 +4301,7 @@ export class FennecSync {
         // stays as it is till it does.
         if (made && step.took === null) some.get(c)?.delete(id);
         if (!run(step, id)) under(owed, c).add(id);
-        else if (some.get(c)?.has(id)) this.#untold.get(c)?.delete(id);
+        else if (some.get(c)?.has(id)) this.#untold().get(c)?.delete(id);
       }
     }
     const over = steps.map((s) => stepFor(s, (id) => run(s, id)));
@@ -4307,18 +4314,26 @@ export class FennecSync {
 
   /**
    * The `rows` of a landed write, by collection, its stream tells of by
-   * `until`, `undo` what puts them back: each held with the first write's over
-   * it.
+   * `until`, `undo` what puts them back.
    */
   #owe({ undo }, until, rows) {
+    this.#untold();
+    this.#last = { undo, until, rows };
+  }
+
+  /** `#owed`, the `#last` write's rows among them: each held with the first write's over it. */
+  #untold() {
+    const { undo, until, rows } = this.#last ?? { rows: [] };
+    this.#last = null;
     for (const [c, ids] of rows) {
-      const told = under(this.#untold, c, Map);
+      const told = under(this.#owed, c, Map);
       for (const id of ids) {
         const was = told.get(id);
         if (was?.at <= until) was.until = until;
         else told.set(id, lineUp(told, { id, undo: was?.undo ?? undo, until, at: 0, next: null }));
       }
     }
+    return this.#owed;
   }
 
   /**
@@ -4328,9 +4343,10 @@ export class FennecSync {
    */
   #before(rows) {
     const by = new Map();
+    const untold = this.#untold();
     for (const [c, ids] of rows) {
       for (const id of ids) {
-        const was = this.#untold.get(c)?.get(id);
+        const was = untold.get(c)?.get(id);
         if (was) under(under(by, was.undo, Map), c).add(id);
       }
     }
@@ -4381,7 +4397,7 @@ export class FennecSync {
    */
   #dropPassed(collection, cursor) {
     this.#dropTemps(collection, this.#temps.filter((t) => t.collection === collection && t.op === 0 && t.until <= cursor));
-    const told = this.#untold.get(collection);
+    const told = this.#untold().get(collection);
     const ids = [];
     // To the first it has not passed: each looked at, 3 000 writes told of
     // after the last of them had landed cost a sixth more.
@@ -4404,7 +4420,7 @@ export class FennecSync {
    * stood so there for good: the write is this tab's alone to put back.
    */
   #asSent(fn) {
-    const untold = [...this.#untold].map(([c, told]) => [c, told.keys()]);
+    const untold = [...this.#untold()].map(([c, told]) => [c, told.keys()]);
     const steps = [...this.#before(untold), ...this.#queue.flatMap((op) => JSON.parse(op.undo)), ...(this.#batch ?? []).flatMap((a) => a.undo)];
     if (!steps.length) return fn();
     block(this.#local, 0);
@@ -4641,8 +4657,8 @@ export class FennecSync {
     // them.
     for (;;) {
       try {
-        this.#heard(s.collection, [...puts.map((r) => r.id), ...dels]);
         this.#reconcile(s, puts);
+        this.#heard(s.collection, [...puts.map((r) => r.id), ...dels]);
         this.#deleteLocal(s.collection, dels);
         this.#writeRows(s, rows, !!msg.data);
         break;
@@ -4670,7 +4686,8 @@ export class FennecSync {
    * a write the server took changed here waits for no word more (`#untold`).
    */
   #heard(c, ids, keep) {
-    const told = this.#untold.get(c);
+    if (ids && this.#last && areRows(ids, this.#last.rows, c)) this.#last = null;
+    const told = this.#untold().get(c);
     for (const id of ids ?? told?.keys() ?? []) if (!keep?.has(id)) told?.delete(id);
     for (const op of this.#queue) {
       op.touched ??= touchedIn(JSON.parse(op.undo));
@@ -5734,6 +5751,13 @@ function lineUp(told, row) {
   to.next = row;
   if (!row.next) told.last = row;
   return row;
+}
+
+/** Whether `ids` are a landed write's `rows`, all of `c`, as it had them. */
+function areRows(ids, rows, c) {
+  let at = 0;
+  for (const [of, its] of rows) for (const id of its) if (of !== c || id !== ids[at++]) return false;
+  return at === ids.length;
 }
 
 /** The `count` of each step of an undo that keeps one (`#enqueue`). */

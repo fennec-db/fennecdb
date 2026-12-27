@@ -1158,7 +1158,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 207 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 208 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a restart,
 over what an earlier release left in the file too, a seed past the horizon, a

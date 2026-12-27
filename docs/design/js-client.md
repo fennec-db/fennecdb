@@ -2556,6 +2556,14 @@ leads does so for its own writes alone. Behind a leader of 1.0.0-rc.1, which
 relays none, nothing is put back at the answer, as before, and what the stream
 did not name goes back as it passes the write (`#dropPassed`).
 
+The rows a landed write changed wait for their stream's word, and the last write
+to land waits as it is, its undo and its rows (`#last`), put among the others a
+row at a time only once something asks after them (`#untold`). Its own change
+mostly comes next, naming the rows as the write had them, and then none ever is.
+Put there as it landed, an object a row, a batch of 20 with its answer and its
+change cost a warm page 7.6% more instructions than before any was held; now
+1.9%.
+
 **A tab that opens is handed the rows as the leader's stream last sent them**
 (`#asSent`), not as they stand there: what the leader's writes did, waiting,
 landed and untold or of a batch still being made, is undone in a block over the

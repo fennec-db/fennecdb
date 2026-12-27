@@ -1251,6 +1251,26 @@
       ]
     },
     {
+      "name": "another shape's change that names the same ids says nothing of the rows a write changed here",
+      "covers": "sync.html#unwritten: an id is its collection's own; taken for this one's, a row the server did not write stood for good",
+      "collections": [
+        {"name": "tasks", "fields": [{"name": "key", "type": "text", "index": "unique", "required": false}, {"name": "title", "type": "text", "index": null, "required": false}, {"name": "status", "type": "text", "index": "hash", "required": false}, {"name": "priority", "type": "int", "index": null, "required": false}]},
+        {"name": "notes", "fields": [{"name": "key", "type": "text", "index": "unique", "required": false}, {"name": "body", "type": "text", "index": null, "required": false}]}
+      ],
+      "shapes": [{"collection": "tasks", "key": "key", "where": {"status": "open"}}, {"collection": "notes", "key": "key"}],
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "seed", "shape": 1, "seq": 3, "rows": [{"id": 1, "key": "n", "body": "one"}, {"id": 2, "key": "m", "body": "two"}]},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "x"}, "where": {"status": "open"}}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 2}, "expect": {"pending": 0}},
+        {"do": "change", "shape": 1, "seq": 5, "puts": [{"id": 1, "key": "n", "body": "new"}, {"id": 2, "key": "m", "body": "new"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1, "title": "x"}, {"id": 2, "title": "x"}], "notes": [{"id": 1, "body": "new"}, {"id": 2, "body": "new"}]}}},
+        {"do": "change", "seq": 5, "puts": [], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}], "notes": [{"id": 1, "body": "new"}, {"id": 2, "body": "new"}]}}}
+      ]
+    },
+    {
       "name": "a row goes back as its stream passes its own write, behind one whose answer named no change",
       "covers": "sync.html#unwritten: no stream says it passed the first, whose row waits for a change that names it, and holds back none of a write behind it",
       "steps": [
