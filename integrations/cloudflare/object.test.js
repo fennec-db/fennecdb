@@ -688,6 +688,29 @@ test('a write the storage may have taken is unknown, and those behind it are not
   });
 });
 
+// As a Worker asks over the binding, with no `front` to say anything for the
+// object: what it says itself is what the client goes by.
+test('the official client sends a write again that a 503 says was not kept, and hears of one that may be', { skip }, async () => {
+  const { connect } = await import('../../web/client.js');
+  await quietly(() => over(Tenant, async ({ actor, rows, begun }) => {
+    await begun(NOTES);
+    const answered = [];
+    const db = connect('https://fennec', {
+      fetch: async (url, init) => {
+        const res = await actor.call((o) => o.fetch(new Request(url, init)));
+        answered.push(res.status);
+        return res;
+      },
+    });
+    actor.faults.commit = 1;
+    await db.run('put notes {n: 1}');
+    actor.faults.sync = 1;
+    await assert.rejects(db.run('put notes {n: 2}'), (e) => e.status === 500 && e.outcome === 'unknown');
+    assert.deepEqual(answered, [503, 200, 500]);
+    assert.deepEqual(await rows('get notes select n order n'), [{ n: 1 }, { n: 2 }]);
+  }));
+});
+
 test('a write into a database taken in from a copy is unknown past its commit as any other', { skip }, async () => {
   const { takeFrom } = await import('./index.js');
   const bucket = await copied('create collection notes (n int)', 'put notes [{n: 1}, {n: 2}]');

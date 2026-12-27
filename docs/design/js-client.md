@@ -2258,10 +2258,12 @@ official client whose `fetch` is a stub's, a new one each time
 (`example-object/binding.js`). What goes again is then the client's rule alone
 ([below](#retries)), and it knows a read by its builder where `front` knows one by
 its text's first word: `run('get ..')` is sent once, whatever its caller says of
-it. What it throws is what the stub threw, with no status and no outcome, for
-`unknown` is `front`'s word: so the README tells whoever catches one that the
-request may have run. `object.worker.test.js` resets the object under each first
-try of the README's own example.
+it. Of an object that was reset it throws what the stub threw, with no status and
+no outcome: an object calls a write `unknown` itself where its storage failed past
+the commit, but one that is gone says nothing, and only `front` says it in its
+place. So the README tells whoever catches such an error that the request may have
+run. `object.worker.test.js` resets the object under each first try of the README's
+own example, and `object.test.js` has the storage fail under the client.
 
 *A memory its database outgrew.* A write is held to what opens again in the
 memory it was written in (`opens_again`), the bytes stored among it. While only

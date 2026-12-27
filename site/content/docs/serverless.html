@@ -319,7 +319,7 @@ interface Env {
 
 /** The database `name`, whose object asks for no token. */
 const database = (env: Env, name: string) =&gt;
-  // Any host: an object reads a URL's path alone.
+  // Any host: an object does not look at it.
   connect('https://fennec', {
     // A stub each time, since one that threw is broken for good.
     fetch: (url, init) =&gt; env.TENANT.getByName(name).fetch(url, init),
@@ -335,12 +335,13 @@ export async function note(env: Env, name: string, id: string, title: string) {
 <p>An object may be reset under a request, and no <code>front</code> is there to
 send it again. The client does, three times in all, where it knows that a
 request may run twice: a read of its builder, and a write under an
-<code>Idempotency-Key</code>. Anything else goes once, a text under
-<code>{ read: true }</code> too, a word nothing checks. What the client then
-throws is the runtime's own error, such as <code>Network connection
+<code>Idempotency-Key</code>. Nothing else goes again after a reset, not even a
+text under <code>{ read: true }</code>, a word nothing checks. What the client
+then throws is the runtime's own error, such as <code>Network connection
 lost.</code>, with no <code>status</code> and no <code>outcome</code>: the
 request may have run. Send a read again, and read a write back, or give it a key
-before.</p>
+before. A 503 is the object's own answer, said only where it kept nothing of the
+request: the client sends that again whatever it was.</p>
 </details>
 
 <h2 id="worker">A database a Durable Object</h2>

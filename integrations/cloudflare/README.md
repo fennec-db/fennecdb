@@ -305,7 +305,7 @@ import { connect } from '@fennecdb/web/client';
 
 /** The database `name`, whose object asks for no token. */
 export const database = (env, name) =>
-  // Any host: an object reads a URL's path alone.
+  // Any host: an object does not look at it.
   connect('https://fennec', {
     // A stub each time, since one that threw is broken for good.
     fetch: (url, init) => env.TENANT.getByName(name).fetch(url, init),
@@ -322,10 +322,12 @@ export async function note(env, name, id, title) {
 An object may be reset under a request, and no `front` is there to send it
 again. The client does, three times in all, where it knows that a request may
 run twice: a read of its builder, and a write under an `Idempotency-Key`.
-Anything else goes once, a text under `{ read: true }` too, a word nothing
-checks. What the client then throws is the runtime's own error, such as `Network
-connection lost.`, with no `status` and no `outcome`: the request may have run.
-Send a read again, and read a write back, or give it a key before.
+Nothing else goes again after a reset, not even a text under `{ read: true }`, a
+word nothing checks. What the client then throws is the runtime's own error,
+such as `Network connection lost.`, with no `status` and no `outcome`: the
+request may have run. Send a read again, and read a write back, or give it a key
+before. A 503 is the object's own answer, said only where it kept nothing of the
+request: the client sends that again whatever it was.
 
 ### A method of its own
 

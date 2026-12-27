@@ -6,7 +6,7 @@ import { connect } from '@fennecdb/web/client';
 
 /** The database `name`, whose object asks for no token. */
 export const database = (env, name) =>
-  // Any host: an object reads a URL's path alone.
+  // Any host: an object does not look at it.
   connect('https://fennec', {
     // A stub each time, since one that threw is broken for good.
     fetch: (url, init) => env.TENANT.getByName(name).fetch(url, init),
