@@ -383,7 +383,8 @@ exhaustive merge.
 target.](../../docs/design/text.md#one-ln-on-every-target)** A word's idf and
 a graph's levels take `num::ln`, the browser module's bits, never the
 platform's `ln`, whose last bit differs by target, so that a page and its
-server score a row alike; never a `mul_add` in it.
+server score a row alike; never a `mul_add` in it
+(`ln_gives_the_same_bits_on_every_target`).
 
 **[Beside `order`, `count` or an aggregate, `match` is a filter: the rows
 its ranking scores above zero.](../../docs/design/text.md#match-as-a-filter)**

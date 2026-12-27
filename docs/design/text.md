@@ -162,17 +162,17 @@ file its native build and its page answered four statements with the scores
 published server's does, and macOS's, in its last digit
 ([compatibility.md](compatibility.md#changed-on-purpose-before-10)). No version
 of a library or a system decides these bits, where macOS alone has two kinds.
-They are the shortest too: `f32`s alone and no table, 55 instructions on
-arm64, one of them a divide, and no branch. Arm's, which would have left the
-published servers' scores as they were, is a table of sixteen pairs of `f64`s
-and their arithmetic in every page. The value rounded once would have moved
-everyone's for an ulp that finds no better row. The module holds the one
-logarithm and is 108 bytes smaller (928 665 to 928 557, and 319 997 to 319 576
-in brotli): the platform's had the cases of 0, a subnormal, a negative number,
-an infinity and a `NaN`, none of them a caller's.
+They are the smallest too: `f32`s alone and no table, where Arm's, which would
+have left the published servers' scores as they were, is a table of sixteen
+pairs of `f64`s and their arithmetic in every page. The value rounded once
+would have moved everyone's for an ulp that finds no better row. The module
+holds the one logarithm and is 108 bytes smaller (928 665 to 928 557, and
+319 997 to 319 576 in brotli): the platform's had the cases of 0, a subnormal,
+a negative number, an infinity and a `NaN`, none of them a caller's.
 
 *What it costs.* A `match` takes one logarithm a word, six for two words read
-`fuzzy`, none a row.
+`fuzzy`, and none a row; a vector put takes one. On arm64 it is 55
+instructions, one of them a divide, where musl's was 41 and no divide.
 
 *A graph's levels.* A node's is the whole part of `-ln(r) / ln(m)`, `r` one of
 2^24 numbers (`random_level`). Of every `m` a schema takes and every `r` near a
