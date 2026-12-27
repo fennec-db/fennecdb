@@ -381,9 +381,8 @@ it — <code>$1</code> inside is the query's <code>$1</code>. Its column is a
 field, or one aggregate (<code>get orders select max(total)</code>); a
 <code>null</code> in it is left out of the list, since it would otherwise find
 the rows whose field is null, and <code>not … in</code> would lose every row.
-<code>not</code> is FennecQL's own <code>not</code>, written before:
-<code>not customer in (get …)</code>; <code>customer not in</code> is not
-FennecQL.</p>
+<code>not customer in (get …)</code> and <code>customer not in (get
+…)</code> are the same test.</p>
 
 <p>The values become the list an <code>in [..]</code> is answered with, and
 the same rule holds: a list reaches the <code>@hash</code> index only when

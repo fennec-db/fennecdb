@@ -420,7 +420,8 @@ export class FennecHttp {
       }
     }
     const body = text ? parsed(text) : null;
-    if (body === undefined) throw new FennecError(`server did not return JSON (${res.status}): ${text.slice(0, 200)}`);
+    // A proxy's page, or a host's before its server is up: told by its status.
+    if (body === undefined) throw Object.assign(new FennecError(`server did not return JSON (${res.status}): ${text.slice(0, 200)}`), { status: res.status });
     // An apply's 409 is its plan where it names a difference. Naming none, as
     // over two rows of one `@unique` value, it is a refusal as any other's.
     if (!res.ok && !(also.includes(res.status) && body?.refusals?.length)) {

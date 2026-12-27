@@ -2366,7 +2366,7 @@ test("an answer past the module's memory is refused, what the statement wrote st
     process.stdout.write(JSON.stringify({ capped, n, read, small, gone, last: count() }));
   `);
   assert.equal(r.capped, true);
-  assert.equal(r.read, "quota: the module's memory has no room for the answer: what the statement wrote stands");
+  assert.equal(r.read, "quota: the module's memory has no room for the answer: ask for fewer rows or fields; what the statement wrote stands");
   assert.deepEqual([r.small, r.gone, r.last], [null, null, r.n + 9]);
 });
 
@@ -2756,7 +2756,7 @@ for (const [kind, create, row, read, param] of [
     const said = JSON.stringify(r);
     assert.equal(r.capped, true, said);
     assert.equal(r.filled, true, said);
-    assert.equal(r.refused, "quota: the module's memory has no room for the answer: what the statement wrote stands", said);
+    assert.equal(r.refused, "quota: the module's memory has no room for the answer: ask for fewer rows or fields; what the statement wrote stands", said);
     assert.deepEqual([r.kept, r.same], [1, true], said);
     assert.notEqual(r.want, '[]', said);
   });
@@ -2815,7 +2815,7 @@ for (const [kind, create, row, read, param, most] of [
     const said = JSON.stringify(r);
     assert.equal(r.capped, true, said);
     assert.notEqual(r.want, '[]', said);
-    const answer = "quota: the module's memory has no room for the answer: what the statement wrote stands";
+    const answer = "quota: the module's memory has no room for the answer: ask for fewer rows or fields; what the statement wrote stands";
     for (const { keep, first, again } of r.got) {
       assert.ok(first === null || first === answer, `${keep} pages free: ${first}`);
       assert.equal(again, 'same', `${keep} pages free`);
@@ -2907,7 +2907,7 @@ test("an image whose load has no room in the module's memory is refused, never t
       seen.add('refused');
       continue;
     }
-    if (r.key !== null) assert.equal(r.key, "quota: the module's memory has no room for the answer: what the statement wrote stands", said);
+    if (r.key !== null) assert.equal(r.key, "quota: the module's memory has no room for the answer: ask for fewer rows or fields; what the statement wrote stands", said);
     else assert.equal(r.keyed, 1, said);
     if (r.write !== null) assert.match(r.write, noRoom, said);
     assert.equal(r.schemas.includes('after'), r.write === null, said);

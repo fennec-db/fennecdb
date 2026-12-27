@@ -202,8 +202,9 @@ def unwrapped(c):
 
 def made(c, stmt):
     """Whether the case's statement is the page's: its text (`unwrapped`),
-    each `$k` there the parameter written in or a `$m` of the page's, one
-    for one."""
+    each `$k` there the parameter written in or a `$m` of the page's. One
+    `$m` may stand at several of the case's places, all of one value: a
+    builder binds a value anew at each."""
     parts = re.split(r"(\$\d+)", unwrapped(c))
     at, theirs, ours = 0, {}, {}
     for p in parts:
@@ -215,7 +216,8 @@ def made(c, stmt):
         k = int(p[1:])
         m = re.match(r"\$\d+", stmt[at:])
         if m:
-            if theirs.setdefault(k, m.group()) != m.group() or ours.setdefault(m.group(), k) != k:
+            held = json.dumps(c["params"][k - 1])
+            if theirs.setdefault(k, m.group()) != m.group() or ours.setdefault(m.group(), held) != held:
                 return False
             at += m.end()
             continue
@@ -2163,6 +2165,9 @@ def selftest():
     either = raw("n = ? or b", "get d where a = $1 and (n = $2 or b)")
     assert made(either, "get d where a = 1 and (n = 2 or b)") and not made(either, "get d where a = 1 and n = 2 or b"), \
         "round an `or` they are the statement's"
+    after = {"steps": [], "text": "get d where a >= $1 and (a > $2 or id > $3)", "params": ["x", "x", 7]}
+    assert made(after, "get d where a >= $1 and (a > $1 or id > $2)"), "a value bound twice is one place of the page's"
+    assert not made(after, "get d where a >= $1 and (a > $1 or id > $1)"), "two values are two places"
     assert tokens('f("pub lished")', ".go") != tokens('f("published")', ".go"), "a string's space"
     assert tokens("f( a ,\n  b, )", ".dart") == tokens("f(a, b)", ".dart"), "a formatter's comma and spaces"
     assert tokens("// the site's\nx('a b')", ".kt") != tokens("// the site's\nx('ab')", ".kt"), "a comment's quote"

@@ -733,7 +733,7 @@ const people = ['from', 'people'];
 c('docs: people in the root collation', people, ['order', 'name', 'asc', { collate: 'und' }], ['limit', 20], ['rows']);
 c('docs: people in Turkish order', people, ['order', 'city', 'desc', { collate: 'tr' }], ['order', 'name', 'asc', { collate: 'tr' }], ['rows']);
 c('docs: people counted by city in order', people, ['select', 'city', 'count(*)'], ['group', 'city'], ['order', 'city', 'asc', { collate: 'und' }], ['rows']);
-c('docs: the page of people after a name', people, ['where', 'name', '>', 'Ada'], ['order', 'name'], ['limit', 20], ['rows']);
+c('docs: the page of people after a row', people, ['where', 'name', '>=', 'Ada'], ['where', { $or: [{ name: { gt: 'Ada' } }, { id: { gt: 7 } }] }], ['order', 'name'], ['limit', 20], ['rows']);
 const users = ['from', 'users'];
 c('docs: a user', users, ['insert', { email: 'Alice@Example.com', name: 'İsmail' }]);
 c('docs: a user by an email in any case', users, ['where', 'email', 'alice@example.COM'], ['rows']);

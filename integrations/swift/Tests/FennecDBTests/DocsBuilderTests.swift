@@ -611,14 +611,15 @@ import Testing
         try await db.sends("get people select city, count(*) group city order city collate und asc", "[]")
     }
 
-    @Test("docs: the page of people after a name") func thePageOfPeopleAfterAName() async throws {
+    @Test("docs: the page of people after a row") func thePageOfPeopleAfterARow() async throws {
         let db = Recording()
         _ = try await db.from("people")
-            .where("name", ">", "Ada")
+            .where("name", ">=", "Ada")
+            .where(.or(.cmp("name", "gt", "Ada"), .cmp("id", "gt", 7)))
             .order("name")
             .limit(20)
             .rows()
-        try await db.sends("get people where name > $1 order name asc limit $2", "[\"Ada\", 20]")
+        try await db.sends("get people where name >= $1 and (name > $2 or id > $3) order name asc limit $4", "[\"Ada\", \"Ada\", 7, 20]")
     }
 
     @Test("docs: a user") func aUser() async throws {

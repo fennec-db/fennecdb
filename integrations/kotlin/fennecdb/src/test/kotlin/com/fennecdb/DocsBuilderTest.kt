@@ -724,16 +724,17 @@ class DocsBuilderTest {
         db.sends("get people select city, count(*) group city order city collate und asc", "[]")
     }
 
-    /** docs: the page of people after a name */
+    /** docs: the page of people after a row */
     @Test
-    fun thePageOfPeopleAfterAName() = runBlocking {
+    fun thePageOfPeopleAfterARow() = runBlocking {
         val db = Recording()
         db.from("people")
-            .where("name", ">", "Ada")
+            .where("name", ">=", "Ada")
+            .where(Cond.or(Cond.cmp("name", "gt", "Ada"), Cond.cmp("id", "gt", 7)))
             .order("name")
             .limit(20)
             .rows()
-        db.sends("get people where name > \$1 order name asc limit \$2", "[\"Ada\", 20]")
+        db.sends("get people where name >= \$1 and (name > \$2 or id > \$3) order name asc limit \$4", "[\"Ada\", \"Ada\", 7, 20]")
     }
 
     /** docs: a user */

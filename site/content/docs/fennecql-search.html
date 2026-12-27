@@ -75,6 +75,11 @@ get articles match body $1 rerank embed $2 candidates 500 limit 10
 <ul>
   <li><b><code>match</code> needs a <code>@text</code> index</b> and adds a
     <code>_score</code> column.</li>
+  <li><b>One of the words is enough.</b> <code>match body "rust
+    borrowing"</code> finds every row that holds either; one that holds both,
+    or the rarer of them, ranks above. For the rows that hold a word for
+    certain, narrow them beside it: <code>where body ~ "rust" match body "rust
+    borrowing"</code>.</li>
   <li><b><code>rerank</code> needs no vector index.</b> It reads the vectors
     of the matched rows directly.</li>
   <li><b>Reranking cannot find what the words missed.</b> For that, use <a

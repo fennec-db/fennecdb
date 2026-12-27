@@ -332,7 +332,9 @@ pub fn refused() -> Error {
 #[inline(never)]
 pub fn no_room_for_answer() -> Error {
     Error::Quota(
-        "the module's memory has no room for the answer: what the statement wrote stands".into(),
+        "the module's memory has no room for the answer: ask for fewer rows or fields; \
+         what the statement wrote stands"
+            .into(),
     )
 }
 

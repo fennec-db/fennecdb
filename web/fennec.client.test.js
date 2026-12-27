@@ -916,6 +916,19 @@ test('a refusal naming no wait is never sent again', async () => {
   }
 });
 
+// What stands before a server answers a page of its own: a proxy's, or a
+// host's for an address it does not serve yet.
+test('an answer that is no JSON is refused with its status', async () => {
+  for (const status of [404, 502, 200]) {
+    const page = new Response('<h1>There is nothing here yet</h1>', { status, headers: { 'content-type': 'text/html' } });
+    const server = planned(page);
+    const err = await client.connect('http://db.test', { fetch: server.fetch }).from('docs').rows().catch((e) => e);
+    assert.ok(err instanceof client.FennecError);
+    assert.equal(err.message, `server did not return JSON (${status}): <h1>There is nothing here yet</h1>`);
+    assert.equal(err.status, status);
+  }
+});
+
 // A 401 for a token past its `exp` names its code, `errorCode` as every
 // SDK names it; any other 401 names none, and a code the client does not
 // know -- a later server's -- is passed on as it came.

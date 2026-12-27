@@ -751,16 +751,17 @@ public sealed class DocsBuilderTests
         Sends(sent, "get people select city, count(*) group city order city collate und asc", "[]");
     }
 
-    [Fact(DisplayName = "docs: the page of people after a name")]
-    public async Task ThePageOfPeopleAfterAName()
+    [Fact(DisplayName = "docs: the page of people after a row")]
+    public async Task ThePageOfPeopleAfterARow()
     {
         using var db = Db(out var sent);
         await db.From("people")
-            .Where("name", ">", "Ada")
+            .Where("name", ">=", "Ada")
+            .Where(Cond.Or(Cond.Cmp("name", "gt", "Ada"), Cond.Cmp("id", "gt", 7)))
             .Order("name")
             .Limit(20)
             .RowsAsync();
-        Sends(sent, "get people where name > $1 order name asc limit $2", "[\"Ada\", 20]");
+        Sends(sent, "get people where name >= $1 and (name > $2 or id > $3) order name asc limit $4", "[\"Ada\", \"Ada\", 7, 20]");
     }
 
     [Fact(DisplayName = "docs: a user")]
