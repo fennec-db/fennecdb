@@ -28,6 +28,17 @@ use fennec_core::query::{Again, MAX_LOOKUP_DEPTH, TOO_DEEP};
 use fennec_core::value::Value;
 use std::sync::Arc;
 
+/// An aggregate's label in its parts: `count(distinct o.s)` is `count`,
+/// `distinct ` and `o.s`.
+fn folded(label: &str) -> Option<(&str, &str, &str)> {
+    let (call, rest) = label.split_once('(')?;
+    let inner = rest.strip_suffix(')').unwrap_or(rest);
+    Some(match inner.strip_prefix("distinct ") {
+        Some(field) => (call, "distinct ", field),
+        None => (call, "", inner),
+    })
+}
+
 /// What a join's statement is refused with, and the word of it that is why.
 pub(crate) enum Refused {
     Says(&'static str),
@@ -177,15 +188,8 @@ impl From {
     /// A field or an aggregate of one, `name` its label as written, as the
     /// table that is read has it ([`From::read`]).
     fn label_of(&self, name: &str, key: Key) -> String {
-        match name.split_once('(') {
-            Some((call, rest)) => {
-                let inner = rest.strip_suffix(')').unwrap_or(rest);
-                let (head, field) = match inner.strip_prefix("distinct ") {
-                    Some(f) => ("distinct ", f),
-                    None => ("", inner),
-                };
-                format!("{call}({head}{})", self.read(field, key))
-            }
+        match folded(name) {
+            Some((call, head, field)) => format!("{call}({head}{})", self.read(field, key)),
             None => self.read(name, key).to_string(),
         }
     }
@@ -939,21 +943,17 @@ impl<'a> Items<'a> {
 #[cold]
 #[inline(never)]
 fn taken(from: &From, f: &str, name: &str) -> Refused {
-    let read = if f.contains('(') {
-        "is an aggregate the list does not hold"
-    } else if f == name {
-        "is a key of the groups too"
-    } else if from.owner(f).1 == name {
-        "is the field"
-    } else {
-        "is read by the key it is joined on"
+    // An aggregate is told at the field it is of.
+    let (word, read) = match folded(f) {
+        Some((_, _, field)) => (field, "is an aggregate the list does not hold"),
+        None if f == name => (f, "is a key of the groups too"),
+        None if from.owner(f).1 == name => (f, "is the field"),
+        None => (f, "is read by the key it is joined on"),
     };
     let why = format!(
         "`{f}` {read}, and `{name}` names another item of the list: give the item another name"
     );
-    // An aggregate is told at the field it is of.
-    let word = f.rsplit(['(', ' ']).next().unwrap_or(f);
-    Refused::At(word.trim_end_matches(')').to_string(), why)
+    Refused::At(word.to_string(), why)
 }
 
 /// An order's keys over groups by the names of the items they are: a field
