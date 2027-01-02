@@ -982,8 +982,8 @@ fn check_holds_the_typed_values_and_now_is_the_taking() {
     );
 }
 
-/// An event's value is held to the kind it is compared with by order, as a
-/// call's argument is: `n < $s`, an int beside a text, took every row. It is
+/// An event's value is held to the kind it is compared with, as a call's
+/// argument is: `n < $s`, an int beside a text, took every row. It is
 /// asked before a row is read, of a statement stored before its definition
 /// was asked too -- its body, its `check` and its hook's condition, that one
 /// before it is asked of the event -- and nothing of the event is written,
@@ -1034,10 +1034,22 @@ fn an_event_is_refused_a_comparison_between_kinds() {
             format!("statement `kd`, its `where`: `len(...)` is a number, and 'x' {every}"),
         ),
     ];
-    for (i, (text, why)) in stored.iter().enumerate() {
+    let stored = (stored.iter().enumerate()).flat_map(|(i, (text, why))| {
+        ["<", "=", "!="].map(|op| {
+            let text = text.replace(" < ", &format!(" {op} "));
+            let why = why.replace("`<`", &format!("`{op}`"));
+            // A `check` that holds for no event is refused for that first.
+            let why = match (i, op) {
+                (2, "=") => "statement `kd`: its `check` does not hold for this event".into(),
+                _ => why,
+            };
+            (i, text, why)
+        })
+    });
+    for (i, text, why) in stored {
         let mut hook = Vec::new();
         encode_str(&mut hook, "gh");
-        let record = hooked_record("kd", text, &hook, db.change_seq() + 1);
+        let record = hooked_record("kd", &text, &hook, db.change_seq() + 1);
         let mut db = opened(&with_record(&db.snapshot(), &record));
         db.set_clock(Some(t0()));
         db.allow_hooks();
@@ -1045,7 +1057,7 @@ fn an_event_is_refused_a_comparison_between_kinds() {
         assert!(kd.tree.is_some() && kd.broken.is_none(), "{text}");
         // The first compares a text with a time, and is a definition's to
         // take: what it holds is the event's to say.
-        assert_eq!(db.misordered().len(), usize::from(i > 0), "{text}");
+        assert_eq!(db.miskinded().len(), usize::from(i > 0), "{text}");
         let seq = db.change_seq();
         for _ in 0..2 {
             let err = db.take_event(&e).unwrap_err();
@@ -1082,7 +1094,7 @@ fn an_event_passed_over_before_a_comparison_between_kinds_is_not_refused() {
     let mut db = opened(&with_record(&db.snapshot(), &record));
     db.set_clock(Some(t0()));
     db.allow_hooks();
-    assert_eq!(db.misordered().len(), 1, "{:?}", db.misordered());
+    assert_eq!(db.miskinded().len(), 1, "{:?}", db.miskinded());
     let body = |n: i64| fennec_core::json::parse_json(&format!(r#"{{"s": "5", "n": {n}}}"#));
     let (over, met) = (body(9).unwrap(), body(10).unwrap());
     let event = |body, key| Event {

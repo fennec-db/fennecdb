@@ -158,9 +158,19 @@ impl World {
         self.tap.file.lock().unwrap().len()
     }
 
-    pub(crate) fn parse(&self, text: &str) -> Result<Statement, Halt> {
+    fn read_text(&self, text: &str) -> Result<Statement, Halt> {
         fennec_ql::parse_one_for(&self.db, text)
             .or_else(|e| diverged("parse", format!("{text}: {e}")))
+    }
+
+    pub(crate) fn parse(&self, text: &str) -> Result<Statement, Halt> {
+        let stmt = self.read_text(text)?;
+        // Each literal is of the kind its field holds, so nothing of it is
+        // refused as compared with another's, and each field is there.
+        match self.db.kinds_held(&stmt, &[]) {
+            Ok(()) => Ok(stmt),
+            Err(e) => diverged("kinds", format!("{text}: {e}")),
+        }
     }
 
     pub(crate) fn exec(
@@ -270,9 +280,19 @@ impl World {
 
     pub(crate) fn block(&mut self, sts: &[St]) -> Result<(), Halt> {
         let texts: Vec<String> = sts.iter().map(St::text).collect();
-        let parsed = texts
-            .iter()
-            .map(|t| self.parse(t))
+        // A server asks a batch's line its kinds once those before it ran: here
+        // what follows a change of fields is read alone, and asked in `begin`,
+        // which runs its statements one by one.
+        let mut altered = false;
+        let parsed = (sts.iter().zip(&texts))
+            .map(|(st, text)| {
+                let of = match altered {
+                    true => self.read_text(text),
+                    false => self.parse(text),
+                };
+                altered |= matches!(st, St::Add { .. } | St::Drop { .. } | St::Rename { .. });
+                of
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut next = self.m.clone();
         let mut wants = Vec::new();

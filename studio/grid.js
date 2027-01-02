@@ -359,7 +359,9 @@ export class Grid {
       const b = this.queue.shift();
       const epoch = this.epoch;
       const before = this.blocks.get(b - 1);
-      const after = !this.order && Array.isArray(before) && before.length === BLOCK ? before[BLOCK - 1].id : null;
+      const last = !this.order && Array.isArray(before) && before.length === BLOCK ? before[BLOCK - 1].id : null;
+      // Past 2^53 the id is rounded: by it the next block missed rows, so it goes by its offset.
+      const after = last < 2 ** 53 ? last : null;
       const p = this.source(b, BLOCK, after)
         .then((rows) => {
           if (epoch !== this.epoch) return;

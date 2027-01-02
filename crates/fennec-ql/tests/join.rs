@@ -615,6 +615,105 @@ fn a_join_is_its_lookup_flattened() {
     assert_eq!(st.max_param(), 2);
 }
 
+/// A column worked out of the first table's row under the name of a field the
+/// list answers beside it, `t.n + 1 as n, t.n as was`, is another column, in
+/// either order, and the order and the page read it as SQL does. The row held
+/// one column of the name, so both answered the sum, and written the other way
+/// round the list was refused as naming two.
+#[test]
+fn a_worked_out_column_and_the_field_of_its_name_are_two() {
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection t (n int, s text); create collection u (tid int @hash, v int); \
+         put t [{n: 5, s: 'x'}, {n: 8, s: 'y'}, {n: 1, s: 'z'}]; \
+         put u [{tid: 1, v: 10}, {tid: 2, v: 20}, {tid: 1, v: 30}]",
+    );
+    let inner = "join u on u.tid = t.id";
+    for (list, tail, names, rows) in [
+        (
+            "t.n + 1 as n, t.n as was, u.v",
+            inner,
+            "n was v",
+            "6 5 10|6 5 30|9 8 20",
+        ),
+        (
+            "t.n as was, t.n + 1 as n, u.v",
+            inner,
+            "was n v",
+            "5 6 10|5 6 30|8 9 20",
+        ),
+        (
+            "t.n as was, n + 1 as n, u.v",
+            inner,
+            "was n v",
+            "5 6 10|5 6 30|8 9 20",
+        ),
+        (
+            "upper(t.s) as s, t.s as raw, u.v",
+            inner,
+            "s raw v",
+            "X x 10|X x 30|Y y 20",
+        ),
+        (
+            "t.n + 1 as id, t.id as tid, u.v",
+            inner,
+            "id tid v",
+            "6 1 10|6 1 30|9 2 20",
+        ),
+        (
+            "t.n + 1 as n, t.n as was, upper(t.s) as s, t.s as raw, u.v",
+            inner,
+            "n was s raw v",
+            "6 5 X x 10|6 5 X x 30|9 8 Y y 20",
+        ),
+        (
+            "t.n + 1 as n, t.n as was, u.v",
+            "left join u on u.tid = t.id",
+            "n was v",
+            "6 5 10|6 5 30|9 8 20|2 1 null",
+        ),
+        // SQL's `order by n` is the list's `n`, and `t.n` the field.
+        (
+            "-t.n as n, t.n as was, u.v",
+            "join u on u.tid = t.id order by n limit 2",
+            "n was v",
+            "-8 8 20|-5 5 10",
+        ),
+        (
+            "-t.n as n, t.n as was, u.v",
+            "join u on u.tid = t.id order by t.n limit 2 offset 1",
+            "n was v",
+            "-5 5 30|-8 8 20",
+        ),
+    ] {
+        let q = format!("select {list} from t {tail}");
+        let (columns, found) = answer(&db, &q);
+        let shown = |v: &Value| match v {
+            Value::Int(n) => n.to_string(),
+            Value::Text(s) => s.clone(),
+            Value::Null => "null".into(),
+            v => panic!("{v:?}"),
+        };
+        let found: Vec<String> = (found.iter())
+            .map(|r| r.iter().map(shown).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            (columns.join(" ").as_str(), found.join("|").as_str()),
+            (names, rows),
+            "{q}"
+        );
+    }
+    // Two columns of one name in the answer are refused, as ever.
+    let two = parse_one("select t.n + 1 as n, t.n, u.v from t join u on u.tid = t.id").unwrap();
+    let e = db.query(&two, &[]).unwrap_err().to_string();
+    assert!(e.contains("the join answers two columns named `n`"), "{e}");
+    // And two worked out, by the name they were given.
+    let two = "select t.n, t.n + 1 as n, t.n + 2 as n, u.v from t join u on u.tid = t.id";
+    let e = parse_one(two).unwrap_err().to_string();
+    assert!(e.contains("`n` names two columns of the list"), "{e}");
+}
+
 /// A JSON writer's answer is the flat rows, and a FennecQL `lookup`'s still
 /// nests its children.
 #[test]

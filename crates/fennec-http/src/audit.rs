@@ -149,6 +149,9 @@ thread_local! {
     // words, for the request's `bound` line, and the bound statements it
     // defined, replaced or dropped, for its `schema` lines ([`bound`]).
     static HELD_BOUND: RefCell<Held> = const { RefCell::new((None, Vec::new())) };
+    // The statement a scoped token's call of could not run and the engine's
+    // words, for the request's line in the server's log ([`not_run`]).
+    static NOT_RUN: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
 /// [`HELD_BOUND`]: a refusal's binding and words, and the bound statements
@@ -173,6 +176,9 @@ const HOOKED: u8 = 4;
 /// and on a node with no `--admin-token`, whose `/_admin/` still marks the
 /// 404 it answers, the mark would be the next request's on the connection.
 const ADMIN: u8 = 8;
+/// [`BOUND`]: [`NOT_RUN`] holds the request's ([`not_run`]). Let go by
+/// [`http`], as [`ADMIN`] is.
+const UNRUN: u8 = 16;
 
 /// [`VERIFIED`]: a token other than a JWT was verified -- the server's, the
 /// admin's, a replication or a scrape's.
@@ -321,6 +327,64 @@ pub fn told_bound() {
     if LOG.get().is_some() {
         BOUND.with(|b| b.set(b.get() | TOLD));
     }
+}
+
+/// A scoped token's call of `statement` that could not run, its caller told
+/// so and no more (`access::told_call`): `e`, the engine's words, which name
+/// the collections, the fields and the values the body met, held for the
+/// request's line in the server's log, which [`http`] writes once the answer
+/// is, outside the lock the call ran under. Nothing said why before: an app
+/// whose `call since {from: 'last week'}` was refused asked whoever runs the
+/// server, who had nothing to look at, where a webhook event refused for the
+/// same is a line (`hooks::noted`).
+#[cold]
+pub fn not_run(statement: &str, e: &fennec_core::error::Error) {
+    NOT_RUN.with(|n| *n.borrow_mut() = Some((statement.to_string(), e.to_string())));
+    BOUND.with(|b| b.set(b.get() | UNRUN));
+}
+
+/// The request's line of a call that could not run ([`not_run`]): the
+/// statement and why, under the request's id, which the caller has; on a
+/// node, of which tenant, by the target, since a route cuts it off the path.
+/// The words are a caller's too where they name a value it handed, so they
+/// are written as one line and no longer than [`WORDS`].
+#[cold]
+#[inline(never)]
+fn not_run_line(req: &crate::http::Request) {
+    let Some((statement, why)) = NOT_RUN.with(|n| n.borrow_mut().take()) else {
+        return;
+    };
+    let path = crate::http::percent_decode(req.target.split('?').next().unwrap_or(""));
+    let mut segs = path.split('/').filter(|s| !s.is_empty());
+    let tenant = (segs.next() == Some("t")).then(|| segs.next()).flatten();
+    crate::log!(
+        "{}statement `{statement}` could not run for a scoped token: {}",
+        crate::calls::in_tenant(tenant),
+        in_a_line(&why)
+    );
+}
+
+/// The most characters of a refusal's words a line of the log holds: an
+/// `invalid timestamp` names the whole text it was handed, a request's body.
+const WORDS: usize = 1000;
+
+/// `words` as a line of the log holds them: a control character written as
+/// its escape -- a line break of a caller's began a line of its own, saying
+/// what it liked -- and cut past [`WORDS`]. A hook's line holds an event's
+/// refusal so too (`hooks::noted`), whose words whoever sent the event chose.
+pub(crate) fn in_a_line(words: &str) -> String {
+    let mut out = String::with_capacity(words.len().min(WORDS));
+    for (n, c) in words.chars().enumerate() {
+        match c {
+            _ if n == WORDS => {
+                out.push_str("...");
+                break;
+            }
+            c if c.is_control() => out.extend(c.escape_default()),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// What the statements bound to the writes of the request this thread
@@ -949,7 +1013,7 @@ pub fn http(req: &crate::http::Request, status: u16, peer: Option<std::net::Sock
     // The request's own marks let go of here, its line written: a server
     // with no router's mark starts no request's flags again (`begin`), and
     // one request's route would be the next's on the connection.
-    let flags = BOUND.with(|b| b.replace(b.get() & !(HOOKED | ADMIN)));
+    let flags = BOUND.with(|b| b.replace(b.get() & !(HOOKED | ADMIN | UNRUN)));
     if status == 401 && flags & HOOKED != 0 {
         hook_line(req, named().or(ip));
         return;
@@ -990,7 +1054,9 @@ pub fn http(req: &crate::http::Request, status: u16, peer: Option<std::net::Sock
             ],
         );
     }
-    if flags & HELD != 0 {
+    // Each lets go of what it held, so the one not held writes nothing.
+    if flags & (HELD | UNRUN) != 0 {
+        not_run_line(req);
         bound_line(req, path, status);
     }
     // The route that answered judges, not the target's text: the routers

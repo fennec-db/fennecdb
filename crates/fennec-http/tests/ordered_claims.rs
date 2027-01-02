@@ -9,7 +9,7 @@
 //! value are refused at startup. Several are the review of #408's (r1, r2,
 //! r3, r6, r8, r9, r10).
 
-use fennec_core::prelude::{Database, Statement};
+use fennec_core::prelude::{Database, Statement, Value};
 use fennec_http::access::Access;
 use fennec_http::{Config, Server};
 use std::io::{Read, Write};
@@ -822,7 +822,8 @@ fn a_rule_ordering_by_a_value_of_another_kind_gives_no_row() {
 /// `level != $jwt.c`, the claim `"3"`, let every row through, the 3s among
 /// them. In a `!=`, in an `=` under a `not` and of a list's values. A value
 /// the rule writes itself is compared as it is written, which the start logs
-/// (fennec-server's `tests/calls.rs`).
+/// (fennec-server's `tests/calls.rs`), where the same comparison sent in a
+/// statement is refused.
 #[test]
 fn a_rule_denying_by_a_claim_of_another_kind_gives_no_value() {
     let rows = "[{level: 1, at: \"2020-05-01\", tier: \"a\", gone: false, meta: {level: 1}}, \
@@ -867,12 +868,24 @@ fn a_rule_denying_by_a_claim_of_another_kind_gives_no_value() {
     let counted = |token: &str, sql: &str| n.query(token, sql).1;
     for (i, (rule, value, given, lets_in)) in rules.into_iter().enumerate() {
         let said = format!("{rule} {value}");
-        let written = rule.replace('@', value);
+        let written = format!("get w{i} where {} count", rule.replace('@', value));
+        let own = {
+            let db = n.db.read().unwrap();
+            let r = db.query(&fennec_ql::parse_one(&written).unwrap(), &[]);
+            r.unwrap().rows().unwrap().rows[0].values[0].clone()
+        };
+        let Value::Int(own) = own else {
+            panic!("{own:?}")
+        };
         assert_eq!(
             counted(&t, &format!("get w{i} count")),
-            counted(ROOT, &format!("get w{i} where {written} count")),
+            format!(r#"[{{"count":{own}}}]"#),
             "{said}"
         );
+        if !said.starts_with("meta") {
+            let status = if lets_in { 200 } else { 400 };
+            assert_eq!(n.query(ROOT, &written).0, status, "{said}");
+        }
         let count = counted(&t, &format!("get c{i} count"));
         assert_eq!(count, format!(r#"[{{"count":{given}}}]"#), "{said}");
         let (status, body) = n.query(&t, &format!("del c{i} where id > 0"));

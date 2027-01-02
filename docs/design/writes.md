@@ -117,8 +117,10 @@ an event's or a schedule's log says, is told what is wrong with it. None of
 it is a kept statement's to pay for: the
 look for a function, and a constant's reading by its field, moved from the
 row to the statement. A
-filter's name is still asked at the first row it reads (indexes.md,
-*Bound filters*), which a stream and a policy rest on. A `set` by id costs
+filter's name is still asked by the engine at the first row it reads (indexes.md,
+*Bound filters*), which a stream and a policy rest on, and one a `where` compares
+by each way a statement comes in, before a row is
+([indexes.md](indexes.md#between-kinds)). A `set` by id costs
 97 instructions more for it through `Database::execute` (7 468 -> 7 565).
 The row is read once (it was read twice, for the values and for the indexes
 it took out), and the registry is taken out of the database for the
@@ -135,7 +137,8 @@ record holds the document written, never the expression: replicas,
 replica's optimistic apply works the same text out over its own row while
 the server works it out again -- two replicas' offline increments both land
 (the scenario file holds it). `put ... if absent` (`Statement::Put`'s
-`if_absent`, which sets `insert`) passes over a document whose id or
+`if_absent`, beside which its `insert` is the word a refusal says and
+nothing else: neither writes over a row) passes over a document whose id or
 `@unique` value a live row holds and counts what it wrote -- `SET NX`
 without a 409 that aborts a `/batch` or an exception to catch. A row past
 its `@ttl` is out of a write's way as of every read: an insert naming its
@@ -307,7 +310,10 @@ set` reads the row (`Hook::before_upsert`, which `set_row` calls for an
 upsert's row before `updated`): asked after, an expression failing over
 the row -- `1 / (case when body >= "m" then 0 else 1 end)` -- answered 400
 where it failed and 403 where it did not, by a row the token may not read
-(access.md, *The rules are asked before the caller's terms*). `put <c> $n` (`docs_param`)
+(access.md, *The rules are asked before the caller's terms*). A `set` that
+writes a path into a field reads the field to write it, and its row is handed
+over before it does, for the same reason (`Hook::before_path`; access.md, *Field
+lists*). `put <c> $n` (`docs_param`)
 writes the parameter's object, or each of its list of objects, a member a
 field (`documents_in`, `Database::document_of`): an object is read exact
 from the start, as a body's json field is, and a list of numbers in it
@@ -401,8 +407,10 @@ key names a column -- and anything else is `Sort::expr`, `field` empty.
 `page_ids` hands a key list holding one to `order_ids_by` (out of line,
 so an order of fields keeps its path): the computed columns' `Reader`
 decodes every field and path the keys read in one pass a row, a field key
-keeps its collation and fold, an expression's text orders by its bytes
-or the `collate` named, and ties go in id order, as the scan leaves them
+keeps its collation and fold, as does an expression that answers a field's
+text unchanged ([text.md](text.md#where-it-is-worked-out)), any other's text
+orders by its bytes or the `collate` named, and ties go in id order, as the
+scan leaves them
 (`tests/order_expr.rs` holds 7 keys x 4 filters x 5 pages x both ways to
 the rows read with the key as a column and sorted in the test).
 `distance(<field>, <point>)` ascending with a `limit` over a field with

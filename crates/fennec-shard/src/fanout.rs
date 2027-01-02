@@ -385,8 +385,17 @@ impl Router {
             body.push_str(&format!(",\"tenants\":{asked},\"failed\":"));
             failures_into(&mut body, &failures);
             let ms = arrived.elapsed().as_millis();
-            body.push_str(&format!(",\"not_asked\":{unasked},\"ms\":{ms}}}"));
-            return Response::json(status_of(&failures), body);
+            body.push_str(&format!(",\"not_asked\":{unasked},\"ms\":{ms}"));
+            // Come back, where every tenant that failed says so: when, as
+            // every 503 does ([`Response::retry_after`]), a second as a
+            // node's own are.
+            let status = status_of(&failures);
+            if status == 503 {
+                body.push_str(",\"retry_after\":1}");
+                return Response::json(status, body).header("Retry-After", "1");
+            }
+            body.push('}');
+            return Response::json(status, body);
         }
         let rows = match merged(&ask, &reads) {
             Ok(rows) => rows,

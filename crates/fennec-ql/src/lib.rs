@@ -17,6 +17,7 @@ mod lines;
 pub mod parser;
 pub mod sqltypes;
 
+pub use join::by_item;
 pub use lines::{held, to_spare, unnamed, Line};
 #[cfg(not(target_arch = "wasm32"))]
 pub use parser::{named, parse_one_listing, parse_one_naming, read_listed, Listing};
@@ -81,7 +82,9 @@ pub fn stored_definition(text: &str) -> Result<(u64, fennec_core::named::Definit
 /// stored before 1.0's last look at the language reads
 /// ([`stored_definition`]), or, where that is another tree, as one defined
 /// since does. The two part where a text says something else now -- JSON's
-/// `\u00e9`, a `get`'s `order by 1`, a subquery's `distinct` beside a page
+/// `\u00e9`, a `get`'s `order by 1`, a key of `order` named as a column of
+/// the list, `order by 1` of one that renames a field, a subquery's
+/// `distinct` beside a page
 /// -- and one reading for both marked every definition made with one broken
 /// as it was made, its calls refused and, bound, its collection's writes. A
 /// record of neither is what it was, broken in the first reading's words.
@@ -111,28 +114,46 @@ pub fn recorded_definition(
 /// (`web/fennec.js`, `settled`).
 #[cfg(feature = "statements")]
 pub fn parse_listed(text: &str) -> Result<Statement> {
-    let _reading = StoredReading::begin(true);
+    let _reading = ReadAs::stored(true);
     parse_one(text)
 }
 
-/// This thread's texts read as a stored definition's ([`stored`]) while it is
-/// held, or afresh. What the thread's reading was is set back as it is let
-/// go, a panic's unwinding too: a text read afresh after it is refused again,
-/// and one it was read inside of reads on as it did.
+/// A policy's rule as the `get` it is read as, `$1` and on the claims of the
+/// caller's token it names: read the quick way, and answered as written
+/// ([`parse_exact`]). A claim is told from a request's own parameter where SQL's
+/// order would take a double-quoted text beside it for a column
+/// (`Parser::alongside`): `id in (select note from shares where $jwt.role =
+/// "admin")` is that text's.
 #[cfg(feature = "statements")]
-struct StoredReading(bool);
+pub fn parse_claims(text: &str) -> Result<Vec<Statement>> {
+    let _claims = ReadAs::begin(&CLAIMS, true);
+    parse_one(text)?;
+    parse_exact(text)
+}
+
+/// How this thread reads its texts while it is held: as a stored definition's
+/// or afresh ([`stored`]), their parameters a token's claims or a request's
+/// ([`claims`]). What it was is set back as it is let go, a panic's unwinding
+/// too: a text read afresh after it is refused again, and one it was read
+/// inside of reads on as it did.
+#[cfg(feature = "statements")]
+struct ReadAs(&'static std::thread::LocalKey<std::cell::Cell<bool>>, bool);
 
 #[cfg(feature = "statements")]
-impl StoredReading {
-    fn begin(before: bool) -> StoredReading {
-        StoredReading(STORED.with(|s| s.replace(before)))
+impl ReadAs {
+    fn begin(of: &'static std::thread::LocalKey<std::cell::Cell<bool>>, is: bool) -> ReadAs {
+        ReadAs(of, of.with(|was| was.replace(is)))
+    }
+
+    fn stored(before: bool) -> ReadAs {
+        ReadAs::begin(&STORED, before)
     }
 }
 
 #[cfg(feature = "statements")]
-impl Drop for StoredReading {
+impl Drop for ReadAs {
     fn drop(&mut self) {
-        STORED.with(|s| s.set(self.0));
+        self.0.with(|is| is.set(self.1));
     }
 }
 
@@ -140,7 +161,7 @@ impl Drop for StoredReading {
 /// text is read afresh.
 #[cfg(feature = "statements")]
 fn read_back(text: &str, before: bool) -> Result<(u64, fennec_core::named::Definition)> {
-    let _reading = StoredReading::begin(before);
+    let _reading = ReadAs::stored(before);
     // The database's own text, read again at an open, an adoption or a
     // definition: never charged to a request it is read inside of, so no
     // read refuses what a write took (`fennec_core::engine::Values`).
@@ -164,6 +185,31 @@ thread_local! {
     /// ([`stored_definition`]), which reads a number past a float's range as
     /// it read before one was refused ([`stored_float`]).
     pub(crate) static STORED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether this thread is reading a policy's rule ([`parse_claims`]).
+    static CLAIMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the parameters of the text being read are a token's claims
+/// ([`parse_claims`]).
+#[cfg(feature = "statements")]
+pub(crate) fn claims() -> bool {
+    CLAIMS.with(std::cell::Cell::get)
+}
+
+/// `n` steps of a walk beside the parse: back over the text, a list's names,
+/// an operand's tree. A text's items each asked for one of its own, and
+/// 512 KB of them was up to 43 s: the tests hold the steps to the text's
+/// length, and a build counts nothing.
+#[inline(always)]
+pub(crate) fn walked(n: usize) {
+    #[cfg(test)]
+    WALKED.with(|w| w.set(w.get() + n));
+    let _ = n;
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether a stored definition's text is being read ([`stored_definition`]):
@@ -236,7 +282,32 @@ pub fn schema_text(src: &str) -> Result<Vec<Schema>> {
         src,
         #[cfg(feature = "statements")]
         &mut Vec::new(),
+        #[cfg(feature = "statements")]
+        NONE_HELD,
     )
+}
+
+/// Whether the database a description is read for holds the named statement of
+/// a name under a digest: [`schema_held`]'s and [`bound_held`]'s.
+#[cfg(feature = "statements")]
+pub type Held<'a> = &'a dyn Fn(&str, u64) -> bool;
+
+/// No database's: every text of a description is read afresh.
+#[cfg(feature = "statements")]
+pub const NONE_HELD: Held<'static> = &|_, _| false;
+
+/// `text` as the definition a database holds, where it holds that very one: a
+/// text refused now stays, where it was defined before, the statement it was
+/// ([`stored_definition`]). The server's own `GET /_schema` and the schema an
+/// app has declared since then both say it, and sent back they were refused
+/// whole. Held under its digest, it is planned as nothing to do; a text no
+/// database holds would be defined anew, and is refused.
+#[cfg(feature = "statements")]
+fn held_definition(text: &str, held: Held) -> Option<fennec_core::named::Definition> {
+    let _reading = ReadAs::stored(true);
+    let def = definition(text).ok()?;
+    let digest = def.digest().ok()?;
+    held(&def.name, digest).then_some(def)
 }
 
 /// A schema text's collections and the named statements it declares after
@@ -247,7 +318,7 @@ pub fn schema_text(src: &str) -> Result<Vec<Schema>> {
 #[cfg(feature = "statements")]
 pub fn schema_statements(src: &str) -> Result<(Vec<Schema>, Vec<fennec_core::named::Definition>)> {
     let mut statements = Vec::new();
-    let schemas = schema_read(src, &mut statements)?;
+    let schemas = schema_read(src, &mut statements, NONE_HELD)?;
     Ok((schemas, statements))
 }
 
@@ -259,7 +330,17 @@ pub fn schema_into(d: &mut fennec_core::declared::Declared, text: &str) -> Resul
         text,
         #[cfg(feature = "statements")]
         &mut d.statements,
+        #[cfg(feature = "statements")]
+        NONE_HELD,
     )?;
+    Ok(())
+}
+
+/// [`schema_into`], a definition refused now taken where the description's
+/// database holds it (`held_definition`).
+#[cfg(feature = "statements")]
+pub fn schema_held(d: &mut fennec_core::declared::Declared, text: &str, held: Held) -> Result<()> {
+    d.collections = schema_read(text, &mut d.statements, held)?;
     Ok(())
 }
 
@@ -284,21 +365,29 @@ pub fn schema_into(d: &mut fennec_core::declared::Declared, text: &str) -> Resul
 /// it refuses one written in FennecQL.
 #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub fn bound_into(d: &mut fennec_core::declared::Declared) -> Result<()> {
-    use fennec_core::declared::bad;
+    #[cfg(feature = "statements")]
+    return bound_held(d, NONE_HELD);
     #[cfg(not(feature = "statements"))]
-    if let Some(name) = (d.bound.first().map(|b| &b.1))
+    match (d.bound.first().map(|b| &b.1))
         .or(d.scheduled.first().map(|s| &s.0))
         .or(d.hooked.first().map(|s| &s.0))
     {
-        return Err(bad(
+        Some(name) => Err(fennec_core::declared::bad(
             name,
             "is a named statement, which this build does not read",
-        ));
+        )),
+        None => Ok(()),
     }
-    #[cfg(feature = "statements")]
+}
+
+/// [`bound_into`], a definition refused now taken where the description's
+/// database holds it (`held_definition`).
+#[cfg(feature = "statements")]
+pub fn bound_held(d: &mut fennec_core::declared::Declared, held: Held) -> Result<()> {
+    use fennec_core::declared::bad;
     for (collection, name, events, text) in std::mem::take(&mut d.bound) {
         {
-            let def = declared_def(&name, &text)?;
+            let def = declared_def(&name, &text, held)?;
             let binds = def.after.as_ref().map(|b| b.collection.as_str());
             if def.name != name || binds != Some(collection.as_str()) {
                 return Err(bad(
@@ -329,9 +418,8 @@ pub fn bound_into(d: &mut fennec_core::declared::Declared) -> Result<()> {
             held_to(d, def)?;
         }
     }
-    #[cfg(feature = "statements")]
     for (name, schedule, text) in std::mem::take(&mut d.scheduled) {
-        let def = declared_def(&name, &text)?;
+        let def = declared_def(&name, &text, held)?;
         if def.name != name || def.schedule.is_none() {
             return Err(bad(
                 &name,
@@ -354,9 +442,8 @@ pub fn bound_into(d: &mut fennec_core::declared::Declared) -> Result<()> {
         }
         held_to(d, def)?;
     }
-    #[cfg(feature = "statements")]
     for (name, hook, text) in std::mem::take(&mut d.hooked) {
-        let def = declared_def(&name, &text)?;
+        let def = declared_def(&name, &text, held)?;
         let takes = def.hook.as_ref().map(|h| h.name.clone());
         if def.name != name || takes.is_none() {
             return Err(bad(
@@ -382,15 +469,19 @@ pub fn bound_into(d: &mut fennec_core::declared::Declared) -> Result<()> {
     Ok(())
 }
 
-/// A listed text read as the one definition it must be.
+/// A listed text read as the one definition it must be, or as the one the
+/// database holds ([`held_definition`]).
 #[cfg(feature = "statements")]
-fn declared_def(name: &str, text: &str) -> Result<fennec_core::named::Definition> {
+fn declared_def(name: &str, text: &str, held: Held) -> Result<fennec_core::named::Definition> {
     use fennec_core::declared::{bad, cat};
-    // Its name goes with the reason: a description lists many, and one a
-    // server wrote itself may hold what is refused now and was not when it
-    // was defined, a clause written twice.
-    let mut read =
-        parse(text).map_err(|e| bad(name, &cat(&["does not read: ", &e.to_string()])))?;
+    let mut read = match parse(text) {
+        Ok(read) => read,
+        // Its name goes with the reason: a description lists many.
+        Err(e) => {
+            return held_definition(text, held)
+                .ok_or_else(|| bad(name, &cat(&["does not read: ", &e.to_string()])))
+        }
+    };
     match (read.len(), read.pop()) {
         (1, Some(Statement::CreateStatement(def))) => Ok(*def),
         _ => Err(bad(
@@ -422,15 +513,57 @@ fn held_to(
     Ok(())
 }
 
+/// The statements of `src`, a schema's text refused afresh with `why`, where
+/// what is refused is what the database holds ([`held_definition`]): each such
+/// definition last, after every collection, and the rest read with blanks in
+/// their place, so that what else is refused is told where it stands.
+#[cfg(feature = "statements")]
+fn read_apart(src: &str, held: Held, why: fennec_core::error::Error) -> Result<Vec<Statement>> {
+    let read = {
+        let _reading = ReadAs::stored(true);
+        reading(src)
+    };
+    let last = match read.rest {
+        Rest::Last(at, _) => Some((at, src.len())),
+        _ => None,
+    };
+    let (mut rest, mut done) = (String::new(), 0);
+    let mut found = Vec::new();
+    for (from, to) in read.whole.into_iter().chain(last) {
+        let text = src.get(from..to).unwrap_or_default();
+        if parse(text).is_ok() {
+            continue;
+        }
+        if let Some(def) = held_definition(text, held) {
+            rest.push_str(src.get(done..from).unwrap_or_default());
+            rest.extend(text.chars().map(|_| ' '));
+            done = to;
+            found.push(Statement::CreateStatement(Box::new(def)));
+        }
+    }
+    if found.is_empty() {
+        return Err(why);
+    }
+    rest.push_str(src.get(done..).unwrap_or_default());
+    let mut read = parse(&rest)?;
+    read.append(&mut found);
+    Ok(read)
+}
+
 fn schema_read(
     src: &str,
     #[cfg(feature = "statements")] statements: &mut Vec<fennec_core::named::Definition>,
+    #[cfg(feature = "statements")] held: Held,
 ) -> Result<Vec<Schema>> {
     // The description's own refusals and words (`declared::bad`): one place
     // for both forms, and fewer texts in the browser module.
     use fennec_core::declared::{bad, cat};
     let mut out: Vec<Schema> = Vec::new();
-    for s in parse(src)? {
+    #[cfg(feature = "statements")]
+    let read = parse(src).or_else(|why| read_apart(src, held, why))?;
+    #[cfg(not(feature = "statements"))]
+    let read = parse(src)?;
+    for s in read {
         match s {
             // After the collections it names, which it is checked against
             // as a definition is against a database's.
@@ -1353,7 +1486,27 @@ mod tests {
             let s = (1..n).fold("n = 1".to_string(), |s, _| format!("({s}) = 1"));
             format!("get a where {s}")
         };
+        // Over a `nocase` field a side of a comparison, a `greatest` and a
+        // list's left are told how their texts compare, each a node more
+        // (`Expr::By`) that the depth does not count.
+        let told = |n: usize, test: &str| {
+            (0..n).fold("s".to_string(), |s, _| {
+                format!("case when {} then s end", test.replace('E', &s))
+            })
+        };
         let deepest = vec![
+            format!("get c where {} = 'b'", told(255, "E = 'b'")),
+            format!("get c where {} = 'b'", told(255, "'b' in (E)")),
+            format!("get c where {} = 'b'", told(255, "E like 'b'")),
+            format!("get c where {} = 'b'", shape("greatest(", ")", 510, "s")),
+            format!("get c select {} as x", told(255, "E = 'b'")),
+            format!("get c select {} as x", shape("least(", ")", 511, "s")),
+            format!(
+                "get c select count(*) filter (where {} = 'b') as x",
+                told(254, "E = 'b'")
+            ),
+            format!("get c order {}", told(255, "E = 'b'")),
+            format!("set c {{s: {}}}", told(255, "E = 'b'")),
             chain_in(511),
             wrapped(512),
             compared(512),
@@ -1371,6 +1524,11 @@ mod tests {
                 shape("n between coalesce(", ") and 1", 170, "1")
             ),
             format!("put a {{j: {}}}", shape("{a: ", "}", 511, "1")),
+            // Looked through for the key, which one may write again.
+            format!(
+                "get a select n + 1 as k, count(*) as c group k having {} = 1",
+                shape("coalesce(", ")", 511, "1")
+            ),
             format!(
                 "get a select n{lookups} where {}{} = 1{}",
                 "n in (get a select n where ".repeat(4),
@@ -1409,7 +1567,8 @@ mod tests {
                 ")".repeat(4)
             ),
         ];
-        let setup = "create collection a (n int @hash, j json, k int @hash); put a {n: 1, k: 1}"
+        let setup = "create collection a (n int @hash, j json, k int @hash); put a {n: 1, k: 1}; \
+                     create collection c (s text nocase); put c {s: 'B'}"
             .to_string()
             + &(1..=8)
                 .map(|i| format!("; create collection b{i} (n int, k int @hash)"))

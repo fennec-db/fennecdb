@@ -4,7 +4,7 @@
 //! run any of it -- nothing of a definition or a call may land before the
 //! slices that check and scope them.
 
-use fennec_core::named::{Args, Call, Claim, Definition, Param};
+use fennec_core::named::{Args, Binding, Call, Claim, Definition, Param};
 use fennec_core::prelude::*;
 use fennec_ql::{parse, parse_exact, parse_one};
 
@@ -495,11 +495,16 @@ fn a_body_holds_reads_inserts_and_guarded_writes_alone() {
     // `where true` says every row is meant; `order ... limit` picks.
     definition("create statement purge() public as del t where true");
     definition(&body("set t {by: $jwt.sub} order at limit 1"));
-    // `put ... if absent` never writes over: it is `insert ... if absent`.
-    assert_eq!(
-        definition(&body("put t {k: $id, by: $jwt.sub} if absent")).body,
-        definition(&body("insert t {k: $id, by: $jwt.sub} if absent")).body
-    );
+    // `put ... if absent` never writes over: it is `insert ... if absent`,
+    // one definition by its digest and by what it writes.
+    let [put, insert] = ["put", "insert"].map(|word| {
+        definition(&body(&format!(
+            "{word} t {{k: $id, by: $jwt.sub}} if absent"
+        )))
+    });
+    assert_eq!(put.digest().unwrap(), insert.digest().unwrap());
+    assert_eq!(put.written(), insert.written());
+    assert_eq!(put.written(), [("t", Binding::INSERT)]);
 }
 
 #[test]

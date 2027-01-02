@@ -1559,6 +1559,10 @@ fn a_condition_keeps_the_rows_a_get_finds_by_it() {
         ("len(raw) = 2", &[2, 3]),
         ("who = 'ana'", &[1, 3]),
         ("who ~ 'O'", &[2, 5]),
+        ("coalesce(who, '') = 'ana'", &[1, 3]),
+        ("'BO' in (who, 'x')", &[2, 5]),
+        ("greatest(who, 'AZ') = 'az'", &[1, 3, 4]),
+        ("who || '' = 'Ana'", &[1]),
     ] {
         let found: Vec<Value> = found.iter().map(|n| Value::Int(*n)).collect();
         let get = format!("get m select id where {condition} order id");
@@ -1570,7 +1574,9 @@ fn a_condition_keeps_the_rows_a_get_finds_by_it() {
 
 /// A text that names no time, in a column of them, is read as it came: a
 /// condition may leave its row out, as an import of the rest has it, and kept,
-/// the row is refused.
+/// the row is refused. What stands for a null may be such a text too, for a
+/// condition that leaves out the null with the empty one. An order beside one is
+/// refused with the plan, every time or none being before it.
 #[test]
 fn a_text_that_names_no_time_may_be_left_out() {
     let db = fixture!(
@@ -1588,10 +1594,47 @@ fn a_text_that_names_no_time_may_be_left_out() {
             .map(|s| (s.rows, s.skipped))
             .map_err(|e| e.to_string())
     };
-    assert_eq!(import("created != '' and created != 'never'"), Ok((1, 2)));
+    for left_out in [
+        "created != '' and created != 'never'",
+        "created not in ('', 'never')",
+        "not (created = '' or created ~ 'nev')",
+    ] {
+        assert_eq!(import(left_out), Ok((1, 2)), "{left_out}");
+    }
     assert_eq!(import("id = 1"), Ok((1, 2)));
     let e = import("created != ''").unwrap_err();
     assert!(e.contains("never") && e.contains("(rows 1-2)"), "{e}");
+    let e = import("created > 'never'").unwrap_err();
+    assert!(e.contains("`never` names no time: `created` is"), "{e}");
+    let db = fixture!(
+        "no-time-or-none",
+        "create table t (id integer primary key, created datetime);
+         insert into t values (1, '2021-03-04 10:00:00'), (2, ''), (3, null);"
+    );
+    let import = |condition: &str| {
+        let mut opts = Options::new("m");
+        fennec_import::args::option(&mut opts, "--where", condition)
+            .unwrap()
+            .unwrap();
+        let mut target = Database::new();
+        load::run(&mut Reader::open(&db, "t").unwrap(), &mut target, &opts)
+            .map(|s| (s.rows, s.skipped))
+            .map_err(|e| e.to_string())
+    };
+    for (left_out, counts) in [
+        ("coalesce(created, '') != ''", (1, 2)),
+        ("coalesce(created, '') not in ('', 'never')", (1, 2)),
+        (
+            "case when created is null then '' else created end != ''",
+            (1, 2),
+        ),
+        // As SQLite answers it: a null is unlike a value, and stays.
+        ("created != ''", (2, 1)),
+    ] {
+        assert_eq!(import(left_out), Ok(counts), "{left_out}");
+    }
+    let e = import("coalesce(created, '') > '2020-01-01'").unwrap_err();
+    assert!(e.contains("write a time in place of ''"), "{e}");
 }
 
 /// Counting only counts the cells without decoding the record body; on a

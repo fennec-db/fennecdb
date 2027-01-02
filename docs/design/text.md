@@ -109,6 +109,111 @@ point's out-of-line arm of `Filter::test` and `compare` stopped asking the
 order of a text `=` (an arm of their own and that question were 5 and 7%
 of a count by numbers and by a text over 20 000 rows).
 
+### Where it is worked out
+
+**How an expression's texts compare is said in it as it is bound, once a
+query** (`Expr::bind_orders`, `Expr::By`). `eval` asks a row how a field
+compares by the field's name, which is all a `where` needs; but a select
+list, an aggregate, `having`, a key and an `order` read their fields into
+slots (`aggregate::Reader::lift`), and a bound statement's body is handed
+`new.status` as a value, and a parameter has no schema to ask. So
+`count(*) filter (where status = 'paid')` counted 1 where `where status =
+'paid'` found 2, `having name < 'D'` left out `Çağan`, and `delete from o
+where id not in (select max(id) from o group by status having status =
+'PAID')` took a row PostgreSQL and SQLite keep. A finder drawing SQL beside
+both found it; no test of ours had asked a list what it asks a `where`.
+
+One walk says it for all of them. It goes up the tree with the order each
+part's texts have -- a field's its own, a comparison's none -- and puts each
+side of a comparison that has one under it: `Expr::By(e, order)`, a node no
+parser makes, so no text, no stored definition and no digest holds one, and
+it stands only in the copy a binder makes for one query. An order goes with
+a value nothing changed: through `coalesce`, `case`, `greatest` and `least`,
+which answer one of the values they are given (`answers`), as the order two
+of those would compare by. So `coalesce(email, '') = 'ada@x.com'` folds, which
+went by the bytes in a `where` too, and so do its groups, its distinct values
+and its order; a `greatest` chooses by the fold; and `'ada@x.com' in (email,
+alt)` is an `=` with each item, by the fold of that one. `lower(..)`, `+` and
+any other function make a text of their own and have none, as PostgreSQL's
+`citext` has it: its `||` and its `lower` answer `text`. That is how the bytes
+are asked for, `email || '' = 'Ada@x.com'`.
+
+**Two values compare by an order made of both, part by part**
+(`TextOrder::or`, asked by `query::paired`): the fold of whichever has one, the
+collation of whichever has one, the first's where both do. The first side with
+either decided alone before, in a `where` too, so `city = status`, `city`
+collated and `status` `nocase`, compared the bytes where `status = city`
+folded, and `coalesce(city, status)` where `coalesce(status, city)` did.
+`tests/nocase.rs` asks every ordered pair of ten sides -- a plain field, a
+`nocase`, a collated and one that is both, and six values made of them --
+under eight comparisons, `=` in every place, and in a bound statement's
+condition and body, for the answer that order gives whichever stands first.
+What is found by an index is left as it was: a `lookup` and a JOIN match by
+the field looked up, whose keys hold its folds or its bytes.
+
+Who binds: `Reader::lift` (the lists, the arguments, the keys, an `order`'s
+expressions), `Folding` (`having`, and a column worked out of keys and
+aggregates, whose texts compare as the field they were picked from),
+`Filter::bind` for what no test of its own answers (`Test::Bound`), a
+`set`'s values (`Calc::Bound`), the change ring's filter, a binding's
+condition (`Woken::conditions`) and its body (`bound::body_said`, made once a
+statement that wakes it, as its first row runs), a scoped token's rules over
+a written row and an importer's `--where` (`Expr::ordered`, over rows read by
+name). A field a row reads by its name is left as it is.
+
+What a body is handed has its field's order beside a constant and beside
+another value handed over, and none beside a value made of a field of the rows
+the statement reads (`query::Said`): `where owner = new.owner` goes by the
+row's `owner`, plain or `nocase`, as beside any parameter, and through its
+index. That held of the bare pair alone at first, so `coalesce(owner, '') =
+new.owner`, `owner = coalesce(new.owner, '')` and `owner in
+(coalesce(new.owner, ''), 'x')` went by `new.owner`'s: one test spelled four
+ways, with two answers. What a `case` asks is no part of what it answers, and
+a value picked from both, `coalesce(owner, new.owner)`, goes by the row's.
+
+The list an inner `get` answers holds values and not the field they are of. A
+constant, a parameter or what a body is handed is told that field's order as
+the list is made (`Expr::beside_list`), a rule's claim alike: `$1 in (get
+bans select email)` is an `=` with each `email`, as `$1 in (email, alt)` is
+with each item, and `not ($jwt.email in (get bans select email))` let in who
+was banned in other letters. A field there compares by its own order alone, a
+plain one by its bytes, which is what its index finds it by.
+
+A collection no field of which is `nocase` or collated is asked that once a
+query and nothing more: `Reader::ordered` and `Schema::orders_texts` stand
+before every walk and every copy, and `eval` meets no `By`. Counted under
+callgrind beside the build before, over such a collection: an aggregate, a
+filter and an ordered read take within 0.4% of what they took, and a statement
+that reads or writes one row 11 to 135 instructions more, 0.3 to 0.7%, the most
+where the write wakes a binding. The first build took more where each path runs
+anyway -- 0.7% for an int beside a constant, the filter's test holding two
+evaluated arms and a register more for them; 1.2% for a `coalesce`, whose call
+left `eval` for a second caller; 0.4% for an aggregate's `filter`, each
+comparison asking both its sides -- so what reads a said order stands out of
+line, and a comparison asks a side that can have one. One of two fields,
+`s = name`, takes 0.8% more still: its row is asked how each compares, looked
+up by its name, where the build before asked it of one.
+`tests/nocase.rs` holds a thousand statements -- twelve comparisons of eight
+texts worked out of a `nocase` field in ten places, and thirteen forms over
+the texts themselves -- to the same statements over the folds in a plain
+field, row for row.
+
+*Rejected.* The order as a second list beside the slots, looked up by `eval`
+as a parameter is read: every context would carry it, a plain query's too. An
+order worked out by `eval` from what stands under a side, a row at a time:
+each comparison of every query would ask whether its sides are calls. A rule a
+place, `having`'s, the list's and the body's: they were three misses of one
+rule already. A stored row that is not asked at all, the copy a filter makes
+saying every field's order and not a wrapped value's alone: `s = name` took 6%
+less than in the build before, and whatever was evaluated past that copy went
+by the bytes with no word of it. `status = 'paid' and not (c < '')`, whose
+second term its field's type answers (`engine::seen`), is asked whole of the
+rows its equality's bucket gave, and lost those written `PAID`; and the list of
+an `in`, left where it stands by a Durable Object with no room to copy it, was
+copied for its field's order. That the collection orders no text said in the
+row, as its type or as a field of it: 4.5% less for `s = name`, and up to 0.7%
+more for an int beside a constant, which asks nothing.
+
 ## MaxScore
 
 **`match` prunes with MaxScore.** The exhaustive merge is not selective --
@@ -117,7 +222,15 @@ remaining ceiling cannot beat the worst kept score stop driving the frontier.
 Measured, with identical output: SciFact 179 -> 47 us, FiQA 1918 -> 311 us,
 Turkish WebFAQ 401 -> 82 us. `pruning_never_changes_the_answer` compares it
 against an exhaustive reference over 25 000 generated cases; scores accumulate
-in `f64` so the two orders of summation agree once rounded back to `f32`.
+in `f64` so the two orders of summation agree once rounded back to `f32`. So
+are the ceilings, each 2^-20 past what it is (`ROUNDED`): a share and its
+ceiling are rounded apart, and under `@text(k1=0)`, where every document that
+holds a word reaches the word's ceiling, the walk of 1.0.0-rc.1 was over before
+the best row, `limit 1` answering the first of twelve for the fifth; with `b=0`
+the sum of ten thousand ceilings, in `f32`, fell short by more than one of them.
+At the default's `k1` and `b` 122 000 drawn questions showed neither. The drawn
+cases take both at their ends, and a `match` of 1 to 40 words costs what it did
+to 0.1% of its instructions.
 Where a budget holds its statement the walk is charged the postings it
 reads, not its lists' lengths
 ([quotas.md](quotas.md#a-match-is-charged-what-it-reads)): the loop is made

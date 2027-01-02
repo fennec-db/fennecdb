@@ -218,11 +218,17 @@ close, as `pushed()` with writes unanswered and `ready()` before the seed
 are at the close and after it (`UNPUSHED`). Where the tab stores nothing (`#unkept`) it rejects, a follower's
 too where its leader stores nothing under its key (`k`). A write never
 waits for its store: the optimistic apply stays synchronous and the
-write's promise means the server's answer -- an insert `if absent` a line a
-document, so that the answer says which the server passed over, their rows
-taken back
-([js-client.md](../docs/design/js-client.md#an-insert-if-absent-on-a-replica),
-`#passedOver`). A write goes by the row's key too only where it names a
+write's promise means the server's answer: its count where that is fewer
+than the page's, the rows put back
+([js-client.md](../docs/design/js-client.md#a-write-the-server-wrote-fewer-rows-of),
+`#unwritten`, the native core's rule), a change's rows and their marks taken
+in in one task (`#applyChange`), what a leader relays of a shape one message
+after another (`relayed`), a batch still being made told what a write waiting
+is, and a new tab handed the rows as the stream last sent them, never as a
+write waiting here left them (`#asSent`); an insert `if absent` a line a
+document, so that the answer says which the server passed over
+([js-client.md](../docs/design/js-client.md#an-insert-if-absent-on-a-replica)).
+A write goes by the row's key too only where it names a
 temporary id (`byTemporary`, the core's `by_temporary`): beside any other,
 an increment lands twice. `web/fennec.sync.test.js` holds each branch.
 
@@ -244,7 +250,9 @@ digits, by `jsonOf`, or as a `toJSON` the app gave the type writes it, whose
 rows are found by that; to the module with a space ahead, which says that
 every int in the text is written so (`#run`, fennec-wasm's `run`). A
 replica's id or key given as one is the number its rows are read back with
-(`numbered`). [A replica holds every digit of its server's
+(`numbered`), and [no write goes by a number a wide id was rounded
+to](../docs/design/js-client.md#rounded-ids): the builder refuses an `id` named
+by one (`exactId`) but in the sync's own writes (`own`). [A replica holds every digit of its server's
 ints](../docs/design/js-client.md#every-digit), an int64's ends among them:
 rows holding a number from 2^53 on (`longIn`) go into the module by the text
 they came in (`exactly`), a stream's, an undo's and a new tab's, never by

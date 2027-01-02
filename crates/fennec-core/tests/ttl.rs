@@ -475,7 +475,10 @@ fn a_ttl_takes_a_timestamp_and_a_duration() {
             "create collection x (t timestamp @ttl(30y))",
             "unknown unit",
         ),
-        ("create collection x (t timestamp @ttl)", "expected"),
+        (
+            "create collection x (t timestamp @ttl)",
+            "`@ttl(1ms)`; found",
+        ),
     ] {
         let e = fennec_ql::parse_one(sql).unwrap_err();
         assert!(e.to_string().contains(why), "{sql}: {e}");

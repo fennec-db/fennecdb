@@ -208,6 +208,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::SystemTime;
 
 mod fields;
+pub(crate) use fields::read_by;
 pub use fields::{Mask, Stored};
 
 /// Who a request is.
@@ -776,6 +777,8 @@ struct Bound {
     text: Option<Arc<str>>,
     /// Its filter holds an inner `get` not answered yet ([`Scope::bound`]).
     reaches: bool,
+    /// Its filter reads another collection, answered or not.
+    reads_out: bool,
 }
 
 /// A bound rule's filter, which [`Bound::filter`] reads.
@@ -1405,6 +1408,7 @@ impl Access {
                 transition: r.transition,
                 text: r.text.clone(),
                 reaches: !r.reads.is_empty(),
+                reads_out: !r.reads.is_empty(),
             });
         }
         let reaching = rules.iter().any(|r| r.reaches);
@@ -1915,11 +1919,10 @@ fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
         // Its lists of numbers as written, as a statement over a point, a
         // list or a json field has them (`fennec_ql::parse_for`): read into
         // a vector's `f32`s, `distance(loc, [13, 38]) <= 1000` started, and
-        // every request held to it was refused.
+        // every request held to it was refused. Its parameters are claims,
+        // `$jwt.role = "admin"` a text's in an inner `select` too.
         let text = format!("get _ where {out}");
-        let stmt = fennec_ql::parse_one(&text)
-            .and_then(|_| fennec_ql::parse_exact(&text))
-            .map_err(refused)?;
+        let stmt = fennec_ql::parse_claims(&text).map_err(refused)?;
         let Some(Statement::Select(mut sel)) = stmt.into_iter().next() else {
             unreachable!("a get parses as a select")
         };
@@ -2080,6 +2083,9 @@ fn claims_held(e: &Expr, cond: bool, claims: &[String]) -> std::result::Result<(
             operand(a)?;
             operand(b)
         }
+        // None in a rule, which holds what a parser made: the engine says
+        // how texts compare over a copy, as it runs one ([`over`]).
+        Expr::By(a, _) => claims_held(a, cond, claims),
         Expr::IsNull(a) => operand(a),
         Expr::In(x, items) => {
             operand(x)?;
@@ -2255,10 +2261,20 @@ fn claim_name(rest: &str) -> std::result::Result<(String, usize), String> {
 /// or a `#-` past a line's first word is PostgreSQL's operator
 /// (`lexer::json_operator`), left for the filter's parser to refuse: cut
 /// there, `notes read where meta #>> '{owner}' = $jwt.sub` granted every row
-/// with a `meta`.
+/// with a `meta`. So is a `#` that is its XOR in a filter
+/// (`lexer::xor_operator`), where `where flags # 4 = 0` granted every row with
+/// a flag; past the rule's `for <role>` nothing is the filter's.
 fn uncommented(line: &str) -> &str {
-    let begins =
-        |at: usize| !fennec_ql::lexer::json_operator(&line[at..]) || line[..at].trim().is_empty();
+    use fennec_ql::lexer::{json_operator, xor_operator};
+    let begins = |at: usize| {
+        let (before, rest) = line.split_at(at);
+        let filter = || {
+            before.split_whitespace().any(|w| w == "where")
+                && matches!(role_of(before), Ok((_, None)))
+        };
+        let operator = json_operator(rest) || xor_operator(line, at) && filter();
+        !operator || before.trim().is_empty()
+    };
     match unquoted(line).find(|(at, c)| *c == '#' && begins(*at)) {
         Some((at, _)) => &line[..at],
         None => line,
@@ -2458,6 +2474,7 @@ fn holds_get(sel: &Select) -> bool {
         fuse: _,
         require: _,
         flat: _,
+        pairs: _,
     } = sel;
     let items = (aggregate.iter().chain(computed)).map(|Column { expr, name: _ }| expr);
     let sorts = order.iter().filter_map(
@@ -2739,6 +2756,8 @@ fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
         Expr::Or(x, y) => Expr::Or(b(x), b(y)),
         Expr::Not(x) => Expr::Not(Box::new(bind_held(x, values, !pass))),
         Expr::IsNull(x) => Expr::IsNull(b(x)),
+        // None in a rule, as in [`claims_held`].
+        Expr::By(x, by) => Expr::By(b(x), *by),
         Expr::Cmp(op, x, y) => {
             let (left, right) = (b(x), b(y));
             let held = match (&**x, &**y) {
@@ -3361,13 +3380,17 @@ fn hold(pos: &[Bound], neg: &[Bound], e: &mut Expr, pass: bool) {
 /// filter `e` is, which a refusal names.
 fn answer(db: &Database, e: &mut Expr, rule: &Bound) -> Result<()> {
     e.each_subquery_mut(&mut |x| {
-        let Expr::InSelect(lhs, sel) = std::mem::replace(x, Expr::Lit(Value::Null)) else {
+        let Expr::InSelect(mut lhs, sel) = std::mem::replace(x, Expr::Lit(Value::Null)) else {
             unreachable!("each_subquery_mut hands an `in (get ...)`")
         };
         let mut sel = *sel;
         if let Some(f) = &mut sel.filter {
             answer(db, f, rule)?;
         }
+        // A claim's text beside the list compares as the list's field does,
+        // as in a statement: `not ($jwt.email in (get bans select email))`
+        // let in who was banned in other letters.
+        lhs.beside_list(&sel, &db.collection(&sel.collection)?.schema);
         *x = Expr::In(lhs, listed(db, sel, rule)?);
         Ok(())
     })
@@ -3700,6 +3723,7 @@ fn reads_time(sel: &Select) -> bool {
         count: _,
         require: _,
         flat: _,
+        pairs: _,
     } = sel;
     let now = |e: &Expr| e.calls_now();
     let item = |Column { expr, name: _ }: &Column| now(expr);
@@ -4227,6 +4251,7 @@ impl Scope {
                 transition: r.transition,
                 text: r.text.clone(),
                 reaches: false,
+                reads_out: r.reads_out,
             });
         }
         Ok(Scope {
@@ -4267,6 +4292,22 @@ impl Scope {
             return Error::NotFound(format!("collection `{collection}`"));
         }
         denied(format!("this token may not {what} `{collection}`"))
+    }
+
+    /// Whether the token may do in `collection` what a REST request of
+    /// `method` does there -- read it, or write it -- its refusal as the
+    /// statement it makes gets it: asked of the rules alone, for a request
+    /// refused before they were (`crate::path_refusal`).
+    pub(crate) fn may(&self, collection: &str, method: crate::http::Method) -> Result<()> {
+        use crate::http::Method;
+        let op = match method {
+            Method::Post => INSERT,
+            Method::Patch | Method::Put => UPDATE,
+            Method::Delete => DELETE,
+            _ if self.readable(collection) => return Ok(()),
+            _ => return Err(self.refused(collection, "read")),
+        };
+        self.writable(collection, op).map(drop)
     }
 
     /// The read filter of `collection`, ANDed in before `filter`, which is
@@ -4328,6 +4369,17 @@ impl Scope {
                 }
             }
         }
+        // The statement's own inner `get`s first: once a rule's filter stands
+        // beside them, one it holds is the policy's, held already
+        // ([`Self::held`]), and not the caller's. Asked after, `get kids where
+        // note = 1` was refused for a field of `teams` the statement does not
+        // name, read by the rule that shows `note`.
+        sel.each_filter_mut(&mut |_, filter| self.inner(filter, params))?;
+        // Most lists are fields alone, and nothing groups.
+        let plain = sel.computed.is_empty() && sel.aggregate.is_empty();
+        if !(plain && sel.group.is_empty() && sel.having.is_none() && sel.lookup.is_none()) {
+            self.inner_lists(&sel, params)?;
+        }
         // What a rule withholds is held out of what the statement does
         // with it before the rules are ANDed in, which read it as they must.
         if self.fielded {
@@ -4337,7 +4389,6 @@ impl Scope {
             }
         }
         sel.each_filter_mut(&mut |collection, filter| {
-            self.inner(filter, params)?;
             let f = self.reaping(collection, filter.take())?;
             *filter = self.restrict(collection, f)?;
             Ok(())
@@ -4369,6 +4420,38 @@ impl Scope {
                 "this token may not read the rows of `{collection}` past their time: \
                  that is the `expired` grant's"
             ))),
+        }
+    }
+
+    /// [`Self::inner_held`] of what `sel` lists, groups by and holds its groups
+    /// to, its levels' too.
+    fn inner_lists(&self, sel: &Select, params: &[Value]) -> Result<()> {
+        for c in sel.computed.iter().chain(&sel.aggregate) {
+            self.inner_held(&c.expr, params)?;
+        }
+        for e in sel.group.iter().chain(&sel.having) {
+            self.inner_held(e, params)?;
+        }
+        for l in sel.lookup.iter().flat_map(|l| l.chain()) {
+            for e in l.list_exprs() {
+                self.inner_held(e, params)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Each inner `get` in `e`, which is no filter, held to the read rules as one
+    /// in a filter is ([`Self::inner`]). The engine answers none there, and
+    /// refuses it at the first row that comes to it -- but its kinds are asked
+    /// before, of the statement as it was sent (`kinds_held`), and told a token
+    /// that may read `notes` alone that there is a `pay`, and what its field
+    /// holds: `title in (get pay select amount) as c` was refused naming an int,
+    /// and over a collection nobody has as any inner `get` there is.
+    #[inline]
+    fn inner_held(&self, e: &Expr, params: &[Value]) -> Result<()> {
+        match e.has_subquery() {
+            true => self.inner(&mut Some(e.clone()), params),
+            false => Ok(()),
         }
     }
 
@@ -4424,6 +4507,14 @@ impl Scope {
             .ok_or_else(|| self.refused(collection, verb))
     }
 
+    /// Whether no rule granting this token `update` on `collection` lets it
+    /// change every field: what [`Self::assignable`] asks before it reads what
+    /// is assigned, and a REST request's refusal before its body is read again.
+    pub(crate) fn lists_sets(&self, collection: &str) -> bool {
+        let here = |r: &&Bound| r.ops & UPDATE != 0 && r.covers(collection);
+        !self.rules.iter().filter(here).any(|r| r.fields.is_none())
+    }
+
     /// Whether every field `set` assigns -- a `set`'s, an upsert's `else
     /// set` -- is one a rule granting this token `update` on `collection`
     /// names, a rule naming none naming every field; or the 403 naming the
@@ -4438,11 +4529,11 @@ impl Scope {
     /// way, whatever the rows and whatever the value. A path (`meta.x`)
     /// is its field's; a field some rule names is still judged by each row
     /// it changes, a value it already holds changing nothing.
-    fn assignable(&self, collection: &str, set: &[(String, Expr)]) -> Result<()> {
-        let here = |r: &&Bound| r.ops & UPDATE != 0 && r.covers(collection);
-        if self.rules.iter().filter(here).any(|r| r.fields.is_none()) {
+    pub(crate) fn assignable(&self, collection: &str, set: &[(String, Expr)]) -> Result<()> {
+        if !self.lists_sets(collection) {
             return Ok(());
         }
+        let here = |r: &&Bound| r.ops & UPDATE != 0 && r.covers(collection);
         let named = |key: &str| {
             let field = key.split_once('.').map_or(key, |(f, _)| f);
             self.rules.iter().filter(here).any(|r| {
@@ -4568,6 +4659,9 @@ impl Scope {
                 if let Some(set) = &else_set {
                     self.writable(&collection, UPDATE)?;
                     self.assignable(&collection, set)?;
+                    for (_, e) in set {
+                        self.inner_held(e, params)?;
+                    }
                 }
                 if self.fielded {
                     let set = (else_set.as_deref(), true);
@@ -4615,11 +4709,14 @@ impl Scope {
             } => {
                 let f = self.writable(&collection, UPDATE)?;
                 self.assignable(&collection, &set)?;
+                for (_, e) in &set {
+                    self.inner_held(e, params)?;
+                }
+                self.inner(&mut filter, params)?;
                 if self.fielded {
                     let s = (Some(&set[..]), false);
                     *mask = fields::write(self, &collection, &mut filter, s, &mut pick, params)?;
                 }
-                self.inner(&mut filter, params)?;
                 let filter = self.reaping(&collection, filter)?;
                 // The rules first: no term of the statement's is asked of a
                 // row they keep from it ([`and`]).
@@ -4639,11 +4736,11 @@ impl Scope {
                 mut pick,
             } => {
                 let f = self.writable(&collection, DELETE)?;
+                self.inner(&mut filter, params)?;
                 if self.fielded {
                     let s = (None, false);
                     *mask = fields::write(self, &collection, &mut filter, s, &mut pick, params)?;
                 }
-                self.inner(&mut filter, params)?;
                 let filter = self.reaping(&collection, filter)?;
                 let rules = self.returning(&collection, &pick, None, f);
                 Statement::Delete {
@@ -4725,11 +4822,17 @@ impl Scope {
     /// as PostgreSQL's permissive policies do. A transition never lends a
     /// half: true of the pair or not, it is not the before of one change
     /// and the after of another.
+    ///
+    /// A field in `guesses`, one the statement names and some row withholds
+    /// ([`Self::guesses`]), is judged as one that differs over a row that
+    /// withholds it: that the row holds the very value is what the token is not
+    /// told.
     fn overwrites(
         &self,
         schema: &Schema,
         old: &Document,
         doc: &Document,
+        guesses: &[String],
         registry: &Registry,
     ) -> Result<()> {
         let name = schema.name.as_str();
@@ -4742,6 +4845,12 @@ impl Scope {
         {
             return Ok(());
         }
+        let ctx = EvalCtx {
+            params: &[],
+            registry,
+            clock: None,
+        };
+        let guess = |f: &String| guesses.contains(f) && !self.shows(schema, old, f, &ctx);
         // Compared as their encodings: `==` takes -0.0 for 0.0.
         let (mut a, mut b) = (Vec::new(), Vec::new());
         let mut changed = Vec::new();
@@ -4750,18 +4859,13 @@ impl Scope {
             b.clear();
             fennec_core::codec::encode_value(&mut a, v);
             fennec_core::codec::encode_value(&mut b, old.get(field).unwrap_or(&Value::Null));
-            if a != b {
+            if a != b || guess(field) {
                 changed.push(field.as_str());
             }
         }
         if changed.is_empty() {
             return Ok(());
         }
-        let ctx = EvalCtx {
-            params: &[],
-            registry,
-            clock: None,
-        };
         let mut failed = Unanswered(None);
         let covers = |r: &Bound| {
             r.fields
@@ -4775,13 +4879,13 @@ impl Scope {
             };
             if r.transition {
                 // `new.` reads the row after, a bare name the row before.
-                if failed.admits(over(f, schema, &mut Pair(old, doc, schema), &ctx)) {
+                if failed.admits(over(f, schema, &[NEW], &mut Pair(old, doc, schema), &ctx)) {
                     return Ok(());
                 }
                 continue;
             }
-            before = before || failed.admits(over(f, schema, &mut Written(old, schema), &ctx));
-            after = after || failed.admits(over(f, schema, &mut Written(doc, schema), &ctx));
+            before = before || failed.admits(over(f, schema, &[], &mut Written(old, schema), &ctx));
+            after = after || failed.admits(over(f, schema, &[], &mut Written(doc, schema), &ctx));
             if before && after {
                 return Ok(());
             }
@@ -4807,6 +4911,45 @@ impl Scope {
                     .join(", ")
             ),
         }))
+    }
+
+    /// Whether a rule granting `update` lets this token change each field of
+    /// `guesses` that `old` withholds from it, asked before the write reads the
+    /// row for the values it writes: a path into a field fails by what it meets
+    /// on its way, naming its kind. Into one such a rule does let it change it is
+    /// written as the row stands, and what it fails by there is told, to a token
+    /// that may write over the whole of the field.
+    fn unread(
+        &self,
+        schema: &Schema,
+        old: &Document,
+        guesses: &[String],
+        registry: &Registry,
+    ) -> Result<()> {
+        let name = schema.name.as_str();
+        let ctx = EvalCtx {
+            params: &[],
+            registry,
+            clock: None,
+        };
+        let names = |r: &Bound, f: &String| r.fields.as_ref().is_none_or(|fs| fs.contains(f));
+        let changes = |f: &String| {
+            let mut failed = Unanswered(None);
+            let mut granting = (self.rules.iter())
+                .filter(|r| r.ops & UPDATE != 0 && r.covers(name) && names(r, f));
+            granting.any(|r| {
+                r.using().is_none_or(|u| {
+                    failed.admits(over(u, schema, &[], &mut Written(old, schema), &ctx))
+                })
+            })
+        };
+        let mut withheld = guesses.iter().filter(|f| !self.shows(schema, old, f, &ctx));
+        match withheld.find(|f| !changes(f)) {
+            Some(f) => Err(denied(format!(
+                "this token may not change `{f}` of that row of `{name}`"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Whether `doc`, as `op` would write it to `collection`, is one this
@@ -4839,7 +4982,7 @@ impl Scope {
         };
         let mut failed = Unanswered(None);
         for f in granting().filter_map(Bound::using) {
-            if failed.admits(over(f, schema, &mut Written(doc, schema), &ctx)) {
+            if failed.admits(over(f, schema, &[], &mut Written(doc, schema), &ctx)) {
                 return Ok(true);
             }
         }
@@ -4917,12 +5060,30 @@ fn read(doc: &Document, schema: &Schema, name: &str) -> Result<Value> {
 /// numbers beside a vector field is the `f32`s it writes
 /// (`value::compared_vector`). A rule's is kept as written ([`rule`]), and a
 /// vector is equal to no list: `v != [0, 0]` let in the rows it was to keep
-/// out.
-fn over(f: &Expr, schema: &Schema, at: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value> {
-    match vectored(f, schema) {
+/// out. A value worked out of a `nocase` or a collated field compares as the
+/// field does (`Expr::ordered`): `coalesce(owner, '') = $jwt.email` shows a
+/// row whose owner is that address in other letters, and so writes one.
+/// `beside` is what a row beside it is read by, a transition's `new.`.
+fn over(
+    f: &Expr,
+    schema: &Schema,
+    beside: &[&str],
+    at: &mut dyn RowAccess,
+    ctx: &EvalCtx,
+) -> Result<Value> {
+    match read_over(f, schema, beside) {
         Some(f) => eval(&f, at, ctx),
         None => eval(f, at, ctx),
     }
+}
+
+/// `f` as [`over`] asks it of a row of `schema`, for a caller that asks it
+/// of many and reads it once; `None` where that is as it is written, as
+/// nearly every rule's is.
+fn read_over(f: &Expr, schema: &Schema, beside: &[&str]) -> Option<Expr> {
+    let read = vectored(f, schema);
+    let said = read.as_ref().unwrap_or(f).ordered(schema, beside);
+    said.or(read)
 }
 
 /// `e` with each such list its vector; `None` where it holds none, as nearly
@@ -4944,11 +5105,16 @@ fn vectored(e: &Expr, schema: &Schema) -> Option<Expr> {
             (x.is_some() || y.is_some()).then(|| of(or(x, a), or(y, b)))
         };
     let below = |a: &Expr, b: &Expr| [vectored(a, schema), vectored(b, schema)];
+    // Asked before anything is made: every row a scoped token writes is asked of
+    // its rules, and nearly none compares a list.
+    let list = |e: &Expr| matches!(e, Expr::Lit(Value::List(_)));
     match e {
         Expr::And(a, b) => either(&Expr::And, a, b, below(a, b)),
         Expr::Or(a, b) => either(&Expr::Or, a, b, below(a, b)),
         Expr::Not(a) => vectored(a, schema).map(|a| Expr::Not(Box::new(a))),
-        Expr::Cmp(op, a, b) => either(&|a, b| Expr::Cmp(*op, a, b), a, b, [read(b, a), read(a, b)]),
+        Expr::Cmp(op, a, b) if list(a) || list(b) => {
+            either(&|a, b| Expr::Cmp(*op, a, b), a, b, [read(b, a), read(a, b)])
+        }
         Expr::In(x, items) if items.iter().any(|i| read(x, i).is_some()) => {
             let read = |i: &Expr| read(x, i).unwrap_or_else(|| i.clone());
             Some(Expr::In(x.clone(), items.iter().map(read).collect()))
@@ -4984,9 +5150,14 @@ impl RowAccess for Pair<'_> {
     }
 }
 
+/// The fields a statement names that a row may withhold from its token
+/// ([`Scope::guesses`]): nearly always none.
+type Guesses = Option<Arc<[String]>>;
+
 /// The scope the write running on this thread is made under ([`CURRENT`]).
 struct Current {
     scope: Arc<Scope>,
+    guesses: Guesses,
     /// Whether the statement let a statement bound to its writes run
     /// ([`Check::waking`]): an error it ends with after that is the
     /// binding's -- its runs come after the statement's rows, hooks and
@@ -5011,6 +5182,17 @@ thread_local! {
     static CALLING: RefCell<Vec<Arc<Scope>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The scope the write running on this thread is made under and what its
+/// statement guesses at, for a hook handed a row the write goes over.
+#[inline]
+fn written_under() -> Option<(Arc<Scope>, Guesses)> {
+    CURRENT.with(|c| {
+        let c = c.borrow();
+        let c = c.as_ref()?;
+        Some((Arc::clone(&c.scope), c.guesses.clone()))
+    })
+}
+
 /// The scoped token a statement bound to the write running on this thread
 /// charges its runs to (`calls::charge_runs`): the writer's ([`CURRENT`])
 /// or a call's caller ([`CALLING`]).
@@ -5019,15 +5201,16 @@ fn charged_to() -> Option<Arc<Scope>> {
         .or_else(|| CALLING.with(|c| c.borrow().last().cloned()))
 }
 
-/// Runs `f` -- a statement executing under the write lock -- as `who`: the
+/// Runs `f` -- `stmt` executing under the write lock -- as `who`: the
 /// documents it writes are checked against the token's rules, and what a
 /// refusal tells is what the token may know ([`told`], and [`told_bound`]
 /// for a statement bound to its writes that refused it).
-pub fn within<T>(who: &Who, f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub fn within<T>(who: &Who, stmt: &Statement, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let Who::Scoped(scope) = who else {
         return f();
     };
-    let (r, woke) = with_scope(scope, f);
+    let guesses = scope.fielded.then(|| scope.guesses(stmt)).flatten();
+    let (r, woke) = with_scope(scope, guesses, f);
     r.map_err(|e| match woke {
         // The operator's line names what the writer is not told.
         true => {
@@ -5110,7 +5293,7 @@ pub fn run_as<T>(who: &Who, stmt: &Statement, f: impl FnOnce() -> Result<T>) -> 
                 told_call(&c.name, e)
             })
         }
-        _ => within(who, f),
+        _ => within(who, stmt, f),
     }
 }
 
@@ -5213,7 +5396,9 @@ fn wakes_held(scope: &Scope, db: &Database, def: &fennec_core::named::Definition
 /// it met -- "document 3 holds `bob@x.io` already" -- which a token that
 /// may read none of them is told nothing of. What [`judge_call`] answered
 /// came before the body ran and names the signature alone; the status
-/// stays, and the message is the server's, in its trace.
+/// stays, and the message is the server's, in its trace -- and, where the
+/// body could not run, in its log under the request's id
+/// (`audit::not_run`).
 fn told_call(name: &str, e: Error) -> Error {
     let ran = |what: &str| format!("statement `{name}` {what}");
     match e {
@@ -5228,7 +5413,8 @@ fn told_call(name: &str, e: Error) -> Error {
         Error::Query(m) if m.starts_with(fennec_core::json::PAST_ANSWER) => Error::Query(m),
         // Its runs' charge to `--call-rate`, the caller's own to know.
         Error::Query(m) if m.starts_with(crate::calls::TOO_MANY_RUNS) => Error::Query(m),
-        Error::Query(_) | Error::Type(_) | Error::NotFound(_) | Error::Exists(_) => {
+        e @ (Error::Query(_) | Error::Type(_) | Error::NotFound(_) | Error::Exists(_)) => {
+            crate::audit::not_run(name, &e);
             Error::Query(ran("could not run"))
         }
         Error::Denied(_) => Error::Denied(ran("was refused")),
@@ -5236,9 +5422,10 @@ fn told_call(name: &str, e: Error) -> Error {
     }
 }
 
-/// `f` run with `scope` installed for the `Check` hook ([`CURRENT`]), and
-/// whether a statement bound to its writes ran ([`Current::woke`]).
-fn with_scope<T>(scope: &Arc<Scope>, f: impl FnOnce() -> T) -> (T, bool) {
+/// `f` run with `scope` installed for the `Check` hook ([`CURRENT`]) beside the
+/// fields its statement `guesses` at, and whether a statement bound to its
+/// writes ran ([`Current::woke`]).
+fn with_scope<T>(scope: &Arc<Scope>, guesses: Guesses, f: impl FnOnce() -> T) -> (T, bool) {
     /// What was installed before, put back as `f` ends, a panic included.
     struct Restore(Option<Option<Current>>);
     impl Restore {
@@ -5255,6 +5442,7 @@ fn with_scope<T>(scope: &Arc<Scope>, f: impl FnOnce() -> T) -> (T, bool) {
     }
     let current = Current {
         scope: Arc::clone(scope),
+        guesses,
         woke: false,
     };
     let mut restore = Restore(Some(CURRENT.with(|c| c.replace(Some(current)))));
@@ -5345,8 +5533,7 @@ impl Hook for Check {
         )))
     }
     fn before_overwrite(&self, schema: &Schema, old: &Document, doc: &Document) -> Result<()> {
-        let Some(scope) = CURRENT.with(|c| c.borrow().as_ref().map(|c| Arc::clone(&c.scope)))
-        else {
+        let Some((scope, guesses)) = written_under() else {
             return Ok(());
         };
         // The row written over is one the token may update: a `set` found
@@ -5357,14 +5544,26 @@ impl Hook for Check {
         // asked again here as every row is: the hook keeps no note of the
         // rows it judged.
         Self::updatable(&scope, schema, old, &self.registry)?;
-        scope.overwrites(schema, old, doc, &self.registry)
+        let guesses = guesses.as_deref().unwrap_or_default();
+        scope.overwrites(schema, old, doc, guesses, &self.registry)
     }
     fn before_upsert(&self, schema: &Schema, old: &Document) -> Result<()> {
-        let Some(scope) = CURRENT.with(|c| c.borrow().as_ref().map(|c| Arc::clone(&c.scope)))
-        else {
+        let Some((scope, guesses)) = written_under() else {
             return Ok(());
         };
-        Self::updatable(&scope, schema, old, &self.registry)
+        Self::updatable(&scope, schema, old, &self.registry)?;
+        scope.unread(
+            schema,
+            old,
+            guesses.as_deref().unwrap_or_default(),
+            &self.registry,
+        )
+    }
+    fn before_path(&self, schema: &Schema, old: &Document) -> Result<()> {
+        match written_under() {
+            Some((scope, Some(guesses))) => scope.unread(schema, old, &guesses, &self.registry),
+            _ => Ok(()),
+        }
     }
     /// It judges whoever writes: a binding's writes, its text's authority,
     /// pass over it once [`Self::waking`] let the binding run.
@@ -5538,6 +5737,29 @@ mod tests {
 
     fn access(policy: &str) -> Access {
         Access::new(SECRET, policy).unwrap()
+    }
+
+    /// The fields a condition reads, each once and in the order it reads them,
+    /// few or many: past a few they are told apart by a set, and what the
+    /// first few hold is in it. An upsert's `new.` is no field of the row.
+    #[test]
+    fn a_conditions_fields_are_each_named_once() {
+        for n in [1, 31, 32, 33, 100] {
+            let names =
+                |of: std::ops::Range<usize>| of.map(|i| format!("f{i}")).collect::<Vec<_>>();
+            let twice = [names(0..n), names(0..n)].concat();
+            let terms: Vec<String> = twice.iter().map(|f| format!("{f}.k = id")).collect();
+            let text = format!("get t where {}", terms.join(" or "));
+            let Statement::Select(sel) = fennec_ql::parse_one(&text).unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(read_by(sel.filter.as_ref().unwrap(), false), names(0..n));
+        }
+        let upsert = "put t {k: 1, n: 1} if absent else set {n: n + new.n}";
+        let Statement::Put { else_set, .. } = fennec_ql::parse_one(upsert).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(read_by(&else_set.unwrap()[0].1, true), ["n"]);
     }
 
     /// An inner `get` reads the time wherever it makes its list -- its
@@ -7655,13 +7877,15 @@ mod tests {
     }
 
     /// A claim alone held for every row wherever a token carried it, the
-    /// text `false` among them, and a `#>>` was the policy's own comment.
+    /// text `false` among them, and a `#>>` and a `flags # 4` were the policy's
+    /// own comments.
     /// Refused where the policy is read, in the words it was written in.
     #[test]
     fn a_value_alone_or_a_hash_arrow_is_no_filter() {
         let alone = |v: &str| format!("a value alone is no test: write `<a> = {v}`");
         let claim = |c: &str| format!("{}, or `$jwt.{c} = true`", alone(&format!("$jwt.{c}")));
         let path = "a json field's member is read by a path: `meta.source`".to_string();
+        let xor = "`#` begins a comment, and".to_string();
         for (bad, says) in [
             (
                 "notes read where owner = $jwt.sub or $jwt.admin",
@@ -7683,6 +7907,24 @@ mod tests {
             ),
             ("notes read where meta#>'{owner}' = $jwt.sub", path.clone()),
             ("notes read where meta #- '{owner}' = $jwt.sub", path),
+            ("notes read where flags # 4 = 0", xor.clone()),
+            ("notes read where (flags # 4) = 0", xor.clone()),
+            ("notes read where flags # (4) = 0", xor.clone()),
+            ("notes read where flags # (1 << 2) = 0", xor.clone()),
+            ("notes read where flags # -1 = 0", xor.clone()),
+            ("notes read where flags # ~4 = 0", xor.clone()),
+            ("notes read where flags # '4' = 0", xor.clone()),
+            ("notes read where flags # 4 in (1, 2)", xor.clone()),
+            ("notes read where flags # 4 is null for ops", xor.clone()),
+            ("notes read where flags # 4 between 1 and 2", xor.clone()),
+            (
+                "notes read where flags = $jwt.mask # 4 and owner = $jwt.sub",
+                xor.clone(),
+            ),
+            (
+                "notes read where owner = $jwt.sub and flags#$jwt.mask <> 0 for ops",
+                xor,
+            ),
             // A claim in the quotes it is read whole by, as it was written.
             (
                 r#"notes read where $jwt."https://example.com/admin" or a = 1"#,
@@ -7698,14 +7940,95 @@ mod tests {
             let e = Access::new(SECRET, bad).err().unwrap_or_default();
             assert!(e.contains(&says), "{bad}: {e}");
         }
+        // SQL's quoted column, the same text in every row.
+        for bad in [
+            r#"notes read where lower("owner") = $jwt.sub"#,
+            r#"notes read where "owner" = $jwt.sub"#,
+            r#"notes read where ("owner") = lower($jwt.sub)"#,
+            r#"notes read where owner = $jwt.sub or coalesce("owner", false)"#,
+            r#"notes read where id in (select note from shares where "owner" = $jwt.sub)"#,
+            r#"notes read where id in (select note from shares where $jwt.role = lower("owner"))"#,
+        ] {
+            let e = Access::new(SECRET, bad).err().unwrap_or_default();
+            assert!(
+                e.contains("`owner`, not \"owner\": double quotes"),
+                "{bad}: {e}"
+            );
+        }
         for good in [
+            r#"notes read where $jwt.role = "admin" or owner = "all""#,
             "notes read where owner = $jwt.sub or $jwt.admin = true",
             "notes read where public or owner = $jwt.sub # > a field alone",
             "#> a line's own comment\nnotes read where public",
             "notes read where public #- a note\nnotes insert #------",
+            "notes read where owner = $jwt.sub # 4 of them\n# flags # 4 = 0",
+            "notes read # owner = the user",
+            // A text worked out beside a field is the text it says, and so is one
+            // beside a claim, in SQL's order too.
+            r#"notes read where at >= timestamp("2026-01-01")"#,
+            r#"notes read where owner = lower("ADA") or tags has lower("Rust")"#,
+            r#"notes read where $jwt.role in ("admin", "staff")"#,
+            r#"notes read where id in (select note from shares where $jwt.role = "admin")"#,
+            r#"notes read where id in (get shares where $jwt.role = "admin" select note)"#,
         ] {
             let e = Access::new(SECRET, good).err();
             assert_eq!(e, None, "{good}");
+        }
+    }
+
+    /// An ordinary comment after a rule is one, whatever stands before it and
+    /// whatever it says: read as PostgreSQL's XOR, it kept a server from starting
+    /// on the policy it had started on.
+    #[test]
+    fn a_comment_after_a_rule_stays_one() {
+        for rule in [
+            "notes read,write",
+            "notes read where public",
+            "notes read where owner = $jwt.sub",
+            "notes read where team = 'a'",
+            "notes read where level = 3",
+            "notes read where lower(owner) = $jwt.sub",
+            "notes read where state in (1, 2)",
+            "notes read where owner = $jwt.sub for admin",
+            "notes read where public for \"Account Admin\"",
+            "notes read(id, title) where public",
+        ] {
+            for note in [
+                "# their own",
+                "# customers and staff",
+                "# EUR and more",
+                "# owner = the user",
+                "# sub = the user's id",
+                "# mask = 0",
+                "# TODO(ada): staff too",
+                "# team a, b and c",
+                "# 1234",
+                "# 100 = the minimum",
+                "# 4 of them",
+                "# 2026-12-27: was all of them",
+                "# 1) first",
+                "# 24/7",
+                "# \"a\" = b",
+                "# > 1",
+            ] {
+                let line = format!("{rule}  {note}");
+                assert_eq!(uncommented(&line).trim_end(), rule, "{line}");
+                assert_eq!(Access::new(SECRET, &line).err(), None, "{line}");
+            }
+        }
+        // What a constant or a claim means, and past a rule's role.
+        for (rule, note) in [
+            ("notes read where owner = $jwt.sub", "# 1, 2 and 3"),
+            ("notes read where owner = $jwt.sub", "# 1 = staff"),
+            ("notes read where state = 1", "# 1 = open, 2 = closed"),
+            ("notes read where state in (1, 2)", "# 1 = open, 2 = closed"),
+            ("notes read where public for ops", "# 1, 2 and 3"),
+            ("notes read where public for ops", "# 4 = 0"),
+            ("notes read", "# 4 = 0"),
+        ] {
+            let line = format!("{rule} {note}");
+            assert_eq!(uncommented(&line).trim_end(), rule, "{line}");
+            assert_eq!(Access::new(SECRET, &line).err(), None, "{line}");
         }
     }
 

@@ -11,6 +11,9 @@
 
 use fennec_core::error::{Error, Result};
 
+mod xor;
+pub use xor::xor_operator;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Ident(String),
@@ -85,7 +88,7 @@ pub enum Tok {
     /// `"` was no token at all, so no text that lexed reads otherwise.
     /// Without named statements it is that error still. A `String`, as
     /// [`Tok::Ident`]'s: a list of keys made every token's copy and drop
-    /// an arm longer, the lexer's loop 0.9 KB. Last but the one after it,
+    /// an arm longer, the lexer's loop 0.9 KB. Last but the two after it,
     /// so no other token's discriminant moves.
     #[cfg(feature = "statements")]
     Keys(String),
@@ -95,6 +98,13 @@ pub enum Tok {
     /// of nulls, a document's `{j.*: 0}` a member `*`. A stored definition's
     /// text reads as it did (`crate::stored`).
     Every(String),
+    /// `9223372036854775808` after a `-`: one past the most an int is, and
+    /// under that `-` the least one. A `-` after a name is a token of its
+    /// own, and `has` and `between` are names, so `between
+    /// -9223372036854775808 and 5` was refused where `=
+    /// -9223372036854775808` was read (`Parser::operand` puts the two
+    /// together).
+    Least,
 }
 
 impl Tok {
@@ -143,9 +153,13 @@ impl Tok {
             Tok::Distance(op) => format!("`{op}`"),
             Tok::Semi => "`;`".into(),
             Tok::Eof => "end of input".into(),
+            Tok::Least => LEAST.into(),
         }
     }
 }
+
+/// What [`Tok::Least`] is written as.
+pub(crate) const LEAST: &str = "9223372036854775808";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
@@ -262,7 +276,8 @@ fn quoted_keys(src: &str, out: &mut [Token], mut i: usize, start: usize) -> Resu
                     .count();
                 return Err(Error::Query(format!(
                     "position {start}: unexpected character `.`: a key that starts with a digit \
-                     is quoted, `.\"{}\"`",
+                     is quoted, `.\"{}\"`, in a webhook's event, and named by no other path: \
+                     read the whole field",
                     src.get(s..j).unwrap_or_default()
                 )));
             }
@@ -373,18 +388,58 @@ pub fn json_operator(rest: &str) -> bool {
     }
 }
 
-/// The letter, the digit or `like`'s `%` or `_` after a `\` at byte `i` of a
-/// text between `quote`s, none of `\n`, `\t`, `\r` and `\0`: the character it
-/// says, and how many bytes from it on it takes. JSON's `\u00e9` is JSON's,
-/// by the one reading of a `\u` ([`fennec_core::json::unicode_escape`]), and
-/// so are its `\b` and `\f` in the double quotes JSON writes a text in: in
-/// single quotes, which none does, a path and a pattern hold them, and
-/// `'C:\backup\files'` was a backspace and a form feed. Every other was read
-/// as the letter, its `\` dropped -- what `json.dumps` wrote for `café`
-/// stored as `cafu00e9`, `'C:\Users'` as `C:Users` -- and is refused, `\\`
-/// naming the `\` itself. So are `\%` and `\_`, PostgreSQL's in a pattern,
-/// where `like '50\%'` took `500 euros`. Any other mark after one stays the
-/// mark (`\/`). A stored definition's text reads as it did
+/// Where the comment that begins at byte `i`, a `--`'s or a `#`'s, ends: at
+/// its line's end. A `#` that begins none ([`json_operator`],
+/// [`xor_operator`]) is refused, but in a stored definition's text, which
+/// reads as it did (`crate::stored`), and an XOR where the tokens `out` before
+/// it declare fields (`xor::declares`, whose `seen` it is). Out of the lexer's
+/// loop: asked in it, the loop had a register less for each token of every
+/// text, and a parse took 1% more instructions.
+#[inline(never)]
+fn comment(
+    src: &str,
+    (chars, counted): (usize, usize),
+    i: usize,
+    out: &[Token],
+    seen: &mut (usize, bool),
+) -> Result<usize> {
+    let rest = src.get(i..).unwrap_or_default();
+    if rest.as_bytes().first() == Some(&b'#') && !crate::stored() {
+        let why = match json_operator(rest) {
+            true => Some(crate::parser::JSON_PATH),
+            false => (xor_operator(src, i) && !xor::declares(out, seen)).then_some(XOR),
+        };
+        if let Some(why) = why {
+            return Err(refused(src, chars, counted, i, why));
+        }
+    }
+    let line = rest.bytes().take_while(|&c| c != b'\n').count();
+    // At most the text's length.
+    #[allow(clippy::arithmetic_side_effects)]
+    Ok(i + line)
+}
+
+/// What PostgreSQL's `#` is refused with.
+const XOR: &str = "`#` begins a comment, and the rest of this line would be one: there is no \
+                   XOR, and such a comment goes on a line of its own";
+
+/// The character `e` after a `\` at byte `i` of a text between `quote`s, past
+/// what the lexer's loop reads itself: the character it says, and how many
+/// bytes from it on it takes.
+///
+/// In double quotes, JSON's `\u00e9` is JSON's, by the one reading of a `\u`
+/// ([`fennec_core::json::unicode_escape`]), and so are its `\b` and `\f`. Any
+/// other letter was read as the letter, its `\` dropped -- what `json.dumps`
+/// wrote for `café` stored as `cafu00e9`, `"C:\Users"` as `C:Users` -- and is
+/// refused, `\\` naming the `\` itself. So are `\%` and `\_`, PostgreSQL's in
+/// a pattern, where `like '50\%'` took `500 euros`. Any other mark after one
+/// stays the mark (`\/`).
+///
+/// In single quotes nothing but `\\` is an escape. SQL's have none, and a
+/// program quotes its values for them by doubling the `'`: `\'` read as a
+/// quote let `'\'` run on to the next value's own quote, and what that value
+/// held past it was the statement's. `'C:\new'` was a line's end as
+/// `'C:\backup'` was a backspace. A stored definition's text reads as it did
 /// (`crate::stored`).
 #[cold]
 #[inline(never)]
@@ -397,9 +452,19 @@ fn escape(
 ) -> Result<(char, usize)> {
     let own = e.len_utf8();
     let read = match e {
-        _ if crate::stored() => Some((e, 0)),
-        'b' if quote == b'"' => Some(('\u{8}', 0)),
-        'f' if quote == b'"' => Some(('\u{c}', 0)),
+        _ if crate::stored() => Some((
+            match e {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                '0' => '\0',
+                e => e,
+            },
+            0,
+        )),
+        _ if quote == b'\'' => None,
+        'b' => Some(('\u{8}', 0)),
+        'f' => Some(('\u{c}', 0)),
         // Past the `u` at `i`, inside the text.
         #[allow(clippy::arithmetic_side_effects)]
         'u' => fennec_core::json::unicode_escape(src.as_bytes().get(i + own..).unwrap_or_default()),
@@ -415,6 +480,7 @@ fn escape(
             let e = (src.get(i..).and_then(|t| t.get(..own))).unwrap_or_default();
             let hint = match e {
                 "%" | "_" => UNESCAPED,
+                _ if quote == b'\'' => SINGLE,
                 _ => "",
             };
             let why = format!("unknown escape `\\{e}`: a backslash itself is written `\\\\`{hint}");
@@ -423,6 +489,10 @@ fn escape(
         }
     }
 }
+
+/// What an escape in single quotes is told beside: how each is written.
+const SINGLE: &str = ", and single quotes hold no other: write `''` for a quote, `\"a\\nb\"` for \
+                      a line's end, or a parameter";
 
 /// What a `\%` or a `\_` is told beside: how a pattern says the mark itself.
 const UNESCAPED: &str = ", and a pattern has no escape but the one it names: `like '50!%' escape \
@@ -494,7 +564,8 @@ fn subtracts(last: Option<&Token>) -> bool {
             | Tok::Param(_)
             | Tok::Vector(_)
             | Tok::RParen
-            | Tok::RBracket,
+            | Tok::RBracket
+            | Tok::Least,
         ) => true,
         #[cfg(not(target_arch = "wasm32"))]
         Some(Tok::Values(_)) => true,
@@ -761,20 +832,30 @@ pub(crate) const UNTERMINATED: &str = "unterminated string";
 /// last line, where reading it at each was the text lexed and parsed
 /// 10 000 times.
 ///
-/// It is the lexer's reading but for two texts the lexer refuses anyway: a
+/// It is the lexer's reading but for texts the lexer refuses anyway: a
 /// number whose exponent's sign is followed by a `-` (`1e--2`), where it
-/// sees a comment the lexer does not reach, and one holding PostgreSQL's
-/// `#>` or `#-`, read on past where the lexer stops (`#- array[..]` as the
-/// comment it is but for its word). `the_gate_reads_as_the_lexer` holds it to
-/// the lexer over generated texts.
+/// sees a comment the lexer does not reach; one holding PostgreSQL's
+/// `#>`, `#-` or `#`, read on past where the lexer stops (`#- array[..]` and
+/// `# 4 = 0` as the comments they are but for its word); and a `\'` in single
+/// quotes, read both ways it is written for ([`Self::other`]).
+/// `the_gate_reads_as_the_lexer` holds it to the lexer over generated texts.
 #[derive(Clone, Debug, Default)]
 pub struct Unclosed {
     /// Brackets opened and not closed: `(`, `[` and `{`.
     depth: i64,
     /// The quote of the string the text is inside, 0 outside one.
     quote: u8,
-    /// Inside a string, just after a backslash: the next byte is escaped.
+    /// Inside a string, just after a backslash: the next byte is escaped, in
+    /// single quotes another backslash alone.
     escape: bool,
+    /// The text read with a `\'` in single quotes a quote, as MySQL and
+    /// JavaScript write one, from the first on. The lexer refuses it, and
+    /// `'C:\'` ends there where `'it\'s'` does not: read one way, the other's
+    /// statement took a script's lines after it for its text, none of them run
+    /// and none told. It ends where it does in either.
+    other: Option<Box<Unclosed>>,
+    /// Whether this is that other reading.
+    escapes: bool,
     /// Inside a comment, which the line's end closes.
     comment: bool,
     /// Outside a string and a comment, the byte before was a `-`: one more
@@ -803,7 +884,10 @@ const KEY: u8 = b'.';
 impl Unclosed {
     /// The next piece of the text.
     pub fn feed(&mut self, piece: &str) {
-        for &b in piece.as_bytes() {
+        if let Some(other) = &mut self.other {
+            other.feed(piece);
+        }
+        for (i, b) in piece.bytes().enumerate() {
             if self.comment {
                 self.comment = b != b'\n';
                 continue;
@@ -816,10 +900,19 @@ impl Unclosed {
                 continue;
             }
             if self.quote != 0 {
-                match (self.escape, b) {
-                    (true, _) => self.escape = false,
-                    (false, b'\\') => self.escape = true,
-                    (false, q) if q == self.quote => self.quote = 0,
+                match (std::mem::take(&mut self.escape), b) {
+                    (true, b'\\') => {}
+                    (true, _) if self.quote == b'"' || self.escapes => {}
+                    (_, b'\\') => self.escape = true,
+                    (escaped, q) if q == self.quote => {
+                        if escaped && self.other.is_none() {
+                            let mut other = Box::new(self.clone());
+                            other.escapes = true;
+                            other.feed(piece.get(i.saturating_add(1)..).unwrap_or_default());
+                            self.other = Some(other);
+                        }
+                        self.quote = 0;
+                    }
                     _ => {}
                 }
                 continue;
@@ -866,14 +959,19 @@ impl Unclosed {
     /// Whether the text so far ends inside a string or with a bracket
     /// open.
     pub fn is_open(&self) -> bool {
-        self.quote != 0 || self.depth > 0
+        !self.either(|g| g.quote == 0 && g.depth <= 0)
+    }
+
+    /// Whether `is` so of the text, or of its [`other`](Self::other) reading.
+    fn either(&self, is: fn(&Unclosed) -> bool) -> bool {
+        is(self) || self.other.as_deref().is_some_and(is)
     }
 
     /// Whether a word fed next stands outside every string, bracket and
     /// comment: past a `#` none does, a comment's or an operator's.
     #[cfg(feature = "statements")]
     pub(crate) fn is_outside(&self) -> bool {
-        !self.is_open() && !self.comment && self.hash == 0
+        self.either(|g| g.quote == 0 && g.depth <= 0 && !g.comment && g.hash == 0)
     }
 }
 
@@ -1272,6 +1370,8 @@ fn lex_with(
     };
     // Braces open: a document's are the first, an object literal's inside.
     let mut braces = 0usize;
+    // How far the tokens were asked whether they declare fields ([`comment`]).
+    let mut declared = (0usize, false);
     let next_is = |i: usize, want: u8| b.get(i) == Some(&want);
     let digit_at = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
 
@@ -1288,20 +1388,11 @@ fn lex_with(
             }
             continue;
         }
-        // comment: -- to end of line, # is accepted too
+        // comment: -- to end of line, # is accepted too -- but PostgreSQL's
+        // `j #> '{k}'`, `#>>`, `#-` and `flags # 4`, which as a comment left
+        // `del docs where j`, every row.
         if c == '#' || (c == '-' && after_is(b, i, b'-')) {
-            // PostgreSQL's `j #> '{k}'`, `#>>` and `#-`: a comment, they left
-            // `del docs where j`, every row.
-            if c == '#' && json_operator(src.get(i..).unwrap_or_default()) && !crate::stored() {
-                return Err(refused(src, chars, counted, i, crate::parser::JSON_PATH));
-            }
-            while i < b.len() && b[i] != b'\n' {
-                // Under the length the loop's test holds it to.
-                #[allow(clippy::arithmetic_side_effects)]
-                {
-                    i += 1;
-                }
-            }
+            i = comment(src, (chars, counted), i, &out, &mut declared)?;
             continue;
         }
         // The characters before `i`, which the text holds.
@@ -1639,11 +1730,15 @@ fn lex_with(
                         }
                         let (e, mut elen) = at(i);
                         s.push(match e {
-                            'n' => '\n',
-                            't' => '\t',
-                            'r' => '\r',
-                            '0' => '\0',
-                            e if e.is_alphanumeric() || matches!(e, '%' | '_') => {
+                            '\\' => '\\',
+                            'n' if quote == b'"' => '\n',
+                            't' if quote == b'"' => '\t',
+                            'r' if quote == b'"' => '\r',
+                            '0' if quote == b'"' => '\0',
+                            e if quote == b'\''
+                                || e.is_alphanumeric()
+                                || matches!(e, '%' | '_') =>
+                            {
                                 let read = escape(src, (chars, counted), i, e, quote)?;
                                 elen = read.1;
                                 read.0
@@ -1765,9 +1860,16 @@ fn lex_with(
                 if is_float {
                     Tok::Float(float_token(text, start)?)
                 } else {
-                    Tok::Int(fennec_core::num::parse_i64(text).ok_or_else(|| {
-                        Error::Query(format!("position {start}: invalid integer `{text}`"))
-                    })?)
+                    let least = |t: &Token| matches!(t.tok, Tok::Minus) && text == LEAST;
+                    match fennec_core::num::parse_i64(text) {
+                        Some(n) => Tok::Int(n),
+                        None if out.last().is_some_and(least) => Tok::Least,
+                        None => {
+                            return Err(Error::Query(format!(
+                                "position {start}: invalid integer `{text}`"
+                            )))
+                        }
+                    }
                 }
             }
             c if c.is_alphabetic() || c == '_' => 'name: {
@@ -1950,6 +2052,24 @@ mod tests {
         );
         // A comment is still a comment.
         assert_eq!(toks("n -- 1"), [n(), Tok::Eof]);
+        // The least int's digits are one past the most an int is: a token
+        // of their own after a `-`, and no int anywhere else.
+        let least = [n(), Tok::Minus, Tok::Least, Tok::Minus, Tok::Int(1)];
+        assert_eq!(toks("n -9223372036854775808 -1")[..5], least);
+        assert_eq!(toks("n - 9_223_372_036_854_775_808 - 1")[..5], least);
+        assert_eq!(toks("= -9223372036854775808")[1], Tok::Int(i64::MIN));
+        for (text, at) in [
+            ("9223372036854775808", 0),
+            ("n 9223372036854775808", 2),
+            ("n - 9223372036854775809", 4),
+            ("= -9223372036854775809", 2),
+        ] {
+            let e = tokenize(text).unwrap_err().to_string();
+            assert!(
+                e.starts_with(&format!("query error: position {at}: invalid integer `")),
+                "{text}: {e}"
+            );
+        }
     }
 
     /// `$` and a letter is a name, a path of names among them; `$` and a
@@ -2086,6 +2206,178 @@ mod tests {
         assert_eq!(t[7].tok, Tok::Param(1));
     }
 
+    /// A line's words, texts and marks in turn, each where it begins and with
+    /// whether a blank stands before it.
+    fn pieces(line: &str) -> Vec<(&str, usize, bool)> {
+        let named = |c: char| c.is_ascii_alphanumeric() || !c.is_ascii() || "_.$".contains(c);
+        let (mut out, mut at, mut apart) = (Vec::new(), 0, false);
+        while let Some(c) = line[at..].chars().next() {
+            let rest = &line[at..];
+            if c == ' ' || c == '\t' {
+                (at, apart) = (at + 1, true);
+                continue;
+            }
+            let len = match c {
+                '\'' | '"' => match rest[1..].find(['\'', '"']) {
+                    Some(end) if rest.as_bytes()[end + 1] == c as u8 => end + 2,
+                    _ => 1,
+                },
+                c if named(c) => rest.find(|c| !named(c)).unwrap_or(rest.len()),
+                c => c.len_utf8(),
+            };
+            out.push((&rest[..len], at, std::mem::take(&mut apart)));
+            at += len;
+        }
+        out
+    }
+
+    /// Whether a `#` between `before` and `line` is an XOR by the pieces of its
+    /// line: what [`xor_operator`] reads off its bytes.
+    fn xors(before: &[char], line: &str) -> bool {
+        type Pieces<'a> = [(&'a str, usize, bool)];
+        fn mark<'a>(p: &Pieces<'a>, i: usize) -> &'a str {
+            p.get(i).map_or("", |p| p.0)
+        }
+        fn is(p: &str, words: &str) -> bool {
+            words.split_whitespace().any(|w| p.eq_ignore_ascii_case(w))
+        }
+        fn word(p: &str) -> bool {
+            p.starts_with(|c: char| c.is_ascii_alphanumeric() || !c.is_ascii() || "_.$".contains(c))
+        }
+        // One operand from the piece `i` on, and no second word.
+        fn one(p: &Pieces, mut i: usize) -> bool {
+            while matches!(mark(p, i), "-" | "+" | "~") {
+                i += 1;
+            }
+            let (this, next) = (mark(p, i), mark(p, i + 1));
+            let text = this.len() > 1 && this.starts_with(['\'', '"']);
+            match this {
+                "(" | "" | "\r" => true,
+                _ if !text && !word(this) => false,
+                _ if next == "(" => !p[i + 1].2,
+                _ if next.starts_with(['\'', '"']) => false,
+                _ if word(next) => is(
+                    next,
+                    "where order limit offset group having returning asc desc and or as from then \
+                     else end for",
+                ),
+                _ => true,
+            }
+        }
+        // `=`, `==`, `!=`, `<=`, `>=`, `<>`, `<` or `>` at the piece `i`, and one.
+        fn compares(p: &Pieces, i: usize) -> bool {
+            let beside = p.get(i + 1).filter(|p| !p.2).map_or("", |p| p.0);
+            match (mark(p, i), beside) {
+                ("=", ">") => false,
+                ("!", "=") | ("=" | "<" | ">", "=" | ">") => one(p, i + 2),
+                ("=" | "<" | ">", _) => one(p, i + 1),
+                _ => false,
+            }
+        }
+        fn goes_on(line: &str, p: &Pieces, mut i: usize, row: bool) -> bool {
+            let closed = mark(p, i) == ")";
+            while mark(p, i) == ")" {
+                i += 1;
+            }
+            i += usize::from(is(mark(p, i), "not"));
+            match mark(p, i).to_ascii_lowercase().as_str() {
+                w if !row && !word(w) => false,
+                "," => true,
+                "" | "\r" | ";" => closed,
+                "=" | "!" | "<" | ">" => compares(p, i),
+                "in" => mark(p, i + 1) == "(",
+                "between" | "like" | "ilike" => one(p, i + 1),
+                "is" => {
+                    let not = usize::from(is(mark(p, i + 1), "not"));
+                    is(mark(p, i + 1 + not), "null true false distinct")
+                }
+                // Before the first comparison's mark on the line.
+                word @ ("and" | "or") => {
+                    let rest = &line[p[i].1 + word.len()..];
+                    let at = rest.find(['=', '<', '>']);
+                    at.is_some_and(|at| compares(&pieces(&rest[at..]), 0))
+                }
+                word => is(
+                    word,
+                    "where order limit offset group having returning asc desc",
+                ),
+            }
+        }
+        // The value before it: a name or brackets that hold no list, a row's,
+        // or a number or a parameter no `limit` counts by.
+        let text: String = before.iter().collect();
+        let text = text.rsplit('\n').next().unwrap().trim_ascii_end();
+        let row = if text.ends_with(')') {
+            let mut open = 0;
+            let first = text.char_indices().rev().find(|(_, c)| {
+                open += i32::from(*c == ')') - i32::from(*c == '(');
+                open == 0
+            });
+            let Some((first, _)) = first else {
+                return false;
+            };
+            let head = pieces(text[..first].trim_ascii_end());
+            let list = head.last().is_some_and(|p| is(p.0, "in values any all"));
+            (!list).then_some(true)
+        } else {
+            let words = "select facet group having where near match fuse rerank order count limit \
+                         offset require lookup join inner left right full cross natural on using \
+                         union returning from asc desc and or as then else end for not in by is \
+                         like set true false null";
+            let ahead = pieces(text);
+            let back = |n: usize| ahead.len().checked_sub(n).map_or("", |i| ahead[i].0);
+            let (this, counts) = (back(1), is(back(2), "limit offset"));
+            let constant = this.starts_with(|c: char| c.is_ascii_digit() || c == '$');
+            let none = !word(this) || is(this, words) || constant && counts;
+            (!none).then_some(!constant)
+        };
+        let Some(row) = row else {
+            return false;
+        };
+        // The operand: numbers, with an operator between each two.
+        let after = pieces(line);
+        let (mut i, mut open, mut read) = (0, 0, false);
+        loop {
+            let digits = |p: &str| p.chars().all(|c| c.is_ascii_digit() || "_.".contains(c));
+            let number = |p: &str| {
+                p.starts_with(|c: char| c.is_ascii_digit()) && digits(p)
+                    || p.starts_with('$') && p.len() > 1
+                    || p.starts_with('\'') && p.len() > 2 && digits(&p[1..p.len() - 1])
+            };
+            let this = mark(&after, i);
+            match this {
+                "(" if !read => open += 1,
+                ")" if read && open > 0 => open -= 1,
+                "-" | "+" | "~" if !read => {}
+                "&" | "|" if read => read = false,
+                "<" | ">" if read && after.get(i + 1).is_some_and(|p| p.0 == this && !p.2) => {
+                    (read, i) = (false, i + 1)
+                }
+                p if !read && number(p) => read = true,
+                _ => break,
+            }
+            i += 1;
+        }
+        read && open == 0 && goes_on(line, &after, i, row)
+    }
+
+    /// Whether the tokens so far declare fields: from the `create` or the
+    /// `alter` of a collection, a table or an index to its `;`.
+    fn fields_declared(out: &[Token]) -> bool {
+        let from = out
+            .iter()
+            .rposition(|t| t.tok == Tok::Semi)
+            .map_or(0, |at| at + 1);
+        let words: Vec<String> = out[from..]
+            .iter()
+            .map(|t| t.tok.describe().to_lowercase())
+            .collect();
+        words.windows(2).any(|w| {
+            ["`create`", "`alter`"].contains(&w[0].as_str())
+                && ["`collection`", "`table`", "`index`", "`unique`"].contains(&w[1].as_str())
+        })
+    }
+
     /// The tokenizer as it was, over a `Vec<char>`: what the byte walk is
     /// held to.
     fn tokenize_chars(src: &str) -> Result<Vec<Token>> {
@@ -2114,6 +2406,10 @@ mod tests {
                 if deletes || line.starts_with("#>") {
                     let why = crate::parser::JSON_PATH;
                     return Err(Error::Query(format!("position {i}: {why}")));
+                }
+                // Its XOR, refused since a comment lost what followed that.
+                if c == '#' && xors(&b[..i], &line[1..]) && !fields_declared(&out) {
+                    return Err(Error::Query(format!("position {i}: {XOR}")));
                 }
                 while i < b.len() && b[i] != '\n' {
                     i += 1;
@@ -2290,8 +2586,11 @@ mod tests {
                                 let digits = hex.bytes().all(|c| c.is_ascii_hexdigit());
                                 digits.then(|| u32::from_str_radix(&hex, 16).unwrap())
                             };
+                            // In single quotes nothing but `\\`, since
+                            // `'\'` ended where SQL's does not.
                             let hint = match b[i] {
                                 '%' | '_' => UNESCAPED,
+                                _ if quote == '\'' => SINGLE,
                                 _ => "",
                             };
                             let unknown = Err(Error::Query(format!(
@@ -2301,12 +2600,14 @@ mod tests {
                                 b[i]
                             )));
                             s.push(match b[i] {
+                                '\\' => '\\',
+                                _ if quote == '\'' => return unknown,
                                 'n' => '\n',
                                 't' => '\t',
                                 'r' => '\r',
                                 '0' => '\0',
-                                'b' if quote == '"' => '\u{8}',
-                                'f' if quote == '"' => '\u{c}',
+                                'b' => '\u{8}',
+                                'f' => '\u{c}',
                                 'u' => {
                                     let Some(mut code) = four(i + 1) else {
                                         return unknown;
@@ -2393,9 +2694,16 @@ mod tests {
                     if is_float {
                         Tok::Float(float_token(&text, s)?)
                     } else {
-                        Tok::Int(text.parse().map_err(|_| {
-                            Error::Query(format!("position {s}: invalid integer `{text}`"))
-                        })?)
+                        let last = out.last().map(|t: &Token| &t.tok);
+                        match text.parse() {
+                            Ok(n) => Tok::Int(n),
+                            Err(_) if text == LEAST && last == Some(&Tok::Minus) => Tok::Least,
+                            Err(_) => {
+                                return Err(Error::Query(format!(
+                                    "position {s}: invalid integer `{text}`"
+                                )))
+                            }
+                        }
                     }
                 }
                 c if c.is_alphabetic() || c == '_' => {
@@ -2431,7 +2739,8 @@ mod tests {
                                 .collect();
                             format!(
                                 "unexpected character `.`: a key that starts with a digit is \
-                                 quoted, `.\"{key}\"`"
+                                 quoted, `.\"{key}\"`, in a webhook's event, and named by no \
+                                 other path: read the whole field"
                             )
                         };
                         if b.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
@@ -2565,6 +2874,9 @@ mod tests {
             "/",
             "n-1",
             "-x",
+            // After a space, so that no `$` before it makes a parameter.
+            " 9223372036854775808",
+            " -9223372036854775808",
             "--c\n",
             "-- c",
             "#c\n",
@@ -2575,19 +2887,55 @@ mod tests {
             "'a''b'",
             "||",
             "\"a\\\"b\"",
-            "'x\\n'",
+            "'x\\\\n'",
+            "\"x\\n\"",
             "\"ü\\ğ\"",
-            "'\\u00e9'",
+            "\"\\u00e9\"",
             "\"\\ud83d\\ude00\"",
-            "'\\ud83d\\u0041'",
-            "'\\ude00\\ud83d'",
-            "'\\u00g0'",
-            "'\\u12'",
-            "'\\b\\f\\/'",
+            "\"\\ud83d\\u0041\"",
+            "\"\\ude00\\ud83d\"",
+            "\"\\u00g0\"",
+            "\"\\u12\"",
+            "\"\\b\\f\\/\"",
             "'50\\%'",
             "\"a\\_\"",
-            "'\\1'",
+            "\"\\1\"",
             "'ü\\d'",
+            "'x\\n'",
+            "'\\'",
+            "'\\u00e9'",
+            "# 4 =",
+            "# 4",
+            "#4,",
+            "# $1\n",
+            "# x and",
+            "# (4)",
+            "# -4 <",
+            "# ~4 ",
+            "# '4' ",
+            "# 4 << 2 ",
+            "# 4) ",
+            "f # 4 ",
+            "in (1) # 4 ",
+            "g(f) # $1 ",
+            "= 1 # 4 ",
+            "= $1 # $2 ",
+            "limit 5 # 4 ",
+            "offset $1 ",
+            " and ",
+            " or b = ",
+            " is ",
+            " not ",
+            " null",
+            " in (",
+            " like ",
+            " between ",
+            " desc ",
+            " where ",
+            " limit ",
+            "create collection ",
+            "alter table ",
+            "create index ",
             "#>",
             "#>>",
             "#-",
@@ -2748,6 +3096,17 @@ mod tests {
                 }
                 Err(_) => {}
             }
+        }
+    }
+
+    /// What follows an operand is read by no call for each of its words: a line
+    /// of `not`s after `flags # 4` took a frame each, and 390 KB of them, in a
+    /// statement whoever may ask a server anything sends, ended its process.
+    #[test]
+    fn a_line_of_nots_after_an_operand_takes_no_frame_each() {
+        for (nots, xor) in [(0, true), (1, true), (2, false), (400_000, false)] {
+            let line = format!("flags # 4 {}in (1, 2)", "not ".repeat(nots));
+            assert_eq!(xor_operator(&line, 6), xor, "{nots}");
         }
     }
 

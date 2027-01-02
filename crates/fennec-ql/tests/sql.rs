@@ -166,6 +166,11 @@ const SAME: &[(&str, &str)] = &[
         "SELECT name, age, age * 2 AS twice FROM users ORDER BY 2 DESC, 3, 1",
         "get users select name, age, age * 2 as twice order age desc, age * 2, name",
     ),
+    // A key by the name the list gives it.
+    (
+        "SELECT name, age * 2 AS twice FROM users ORDER BY twice DESC, name LIMIT 3",
+        "get users select name, age * 2 as twice order age * 2 desc, name limit 3",
+    ),
     // An alias alone: the names it qualifies, bare.
     ("SELECT * FROM users u WHERE u.id = 1", "get users where id = 1"),
     (
@@ -183,7 +188,6 @@ const SAME: &[(&str, &str)] = &[
         "SELECT city, country FROM users GROUP BY city, country",
         "get users select city, country group city, country",
     ),
-    ("SELECT DISTINCT * FROM t", "get t"),
     (
         "SELECT DISTINCT city, count(*) FROM users GROUP BY city",
         "get users select city, count(*) group city",
@@ -332,15 +336,102 @@ const SAME: &[(&str, &str)] = &[
 
 /// `st` with what a join read without flat rows carries for the engine
 /// set aside -- its names, held to its tables' fields, and whether its list
-/// may be probed ([`fennec_core::query::Flat`]) -- which FennecQL has no
-/// words for.
+/// may be probed ([`fennec_core::query::Flat`]) -- and that a list is a key SQL
+/// pairs (`Select::pairs`), which FennecQL has no words for.
 fn written(mut st: Statement) -> Statement {
-    if let Statement::Select(s) = &mut st {
-        if s.flat.as_ref().is_some_and(|f| f.columns.is_empty()) {
-            s.flat = None;
+    fn unpaired(e: &mut Expr) {
+        if let Expr::InSelect(_, sel) = e {
+            sel.pairs = false;
+            sel.filter.iter_mut().for_each(unpaired);
         }
+        e.each_child_mut(&mut unpaired);
+    }
+    match &mut st {
+        Statement::Select(s) => {
+            if s.flat.as_ref().is_some_and(|f| f.columns.is_empty()) {
+                s.flat = None;
+            }
+            s.filter.iter_mut().for_each(unpaired);
+        }
+        Statement::Update { filter, .. } | Statement::Delete { filter, .. } => {
+            filter.iter_mut().for_each(unpaired);
+        }
+        _ => {}
     }
     st
+}
+
+/// A list a join or an `exists` is read as says that SQL pairs it, whatever
+/// clause and however deep it stands, and no list written as one does: an
+/// `in (select ...)` goes by the case of what stands before it. A join
+/// answered as its `lookup`'s rows is SQL's by its flat rows.
+#[test]
+fn a_key_sql_pairs_says_so_and_no_other_list_does() {
+    fn lists(e: &Expr, out: &mut Vec<bool>) {
+        if let Expr::InSelect(_, sel) = e {
+            out.push(sel.pairs);
+            sel.filter.iter().for_each(|f| lists(f, out));
+        }
+        e.each_child(&mut |c| lists(c, out));
+    }
+    for (sql, want) in [
+        ("select u.id from u join o on o.id = u.k", &[true][..]),
+        (
+            "select u.id from u join o on o.id = u.k where o.n > 1",
+            &[true],
+        ),
+        ("select u.id from u join o on o.k = u.k", &[]),
+        ("select u.id, o.n from u left join o on o.k = u.k", &[]),
+        (
+            "select u.id from u left join o on o.k = u.k where o.id is null",
+            &[true],
+        ),
+        ("select count(*) from u, o where o.id = u.k", &[true]),
+        (
+            "select id from u where exists (select 1 from o where o.k = u.k)",
+            &[true],
+        ),
+        (
+            "select id from u where a = 1 and not exists (select 1 from o where o.k = u.k)",
+            &[true],
+        ),
+        (
+            "delete from u where not exists (select 1 from o where o.k = u.k)",
+            &[true],
+        ),
+        (
+            "update u set a = 1 where exists (select 1 from o where o.k = u.k)",
+            &[true],
+        ),
+        (
+            "select id from u where exists (select 1 from o where o.k = u.k and o.n in (select n \
+             from p))",
+            &[true, false],
+        ),
+        ("select id from u where k in (select k from o)", &[false]),
+        (
+            "select id from u where k not in (select k from o)",
+            &[false],
+        ),
+        (
+            "select id from u where k = (select k from o limit 1)",
+            &[false],
+        ),
+        ("get u where k in (get o select k)", &[false]),
+    ] {
+        let mut out = Vec::new();
+        let filter = match parse_one(sql).unwrap_or_else(|e| panic!("{sql}: {e}")) {
+            Statement::Select(s) => {
+                let flat = s.flat.is_some() && s.lookup.is_some();
+                assert_eq!(flat, want.is_empty(), "{sql}");
+                s.filter
+            }
+            Statement::Update { filter, .. } | Statement::Delete { filter, .. } => filter,
+            _ => panic!("{sql}"),
+        };
+        filter.iter().for_each(|f| lists(f, &mut out));
+        assert_eq!(out, want, "{sql}");
+    }
 }
 
 #[test]
@@ -354,6 +445,24 @@ fn sql_spellings_parse_to_the_fennecql_they_mean() {
 
 /// Each text refused, and what the refusal says.
 const REFUSED: &[(&str, &str)] = &[
+    ("SELECT DISTINCT * FROM t", "every row has an `id`"),
+    ("SELECT FROM t", "a `select` with nothing in its list"),
+    ("SELECT a FROM t WHERE flags # 4 = 0", "there is no XOR"),
+    (
+        "SELECT upper(s) AS s, count(*) AS n FROM t GROUP BY s",
+        "write `group by 1` for the item",
+    ),
+    (
+        "SELECT max(z.a) AS a FROM t z GROUP BY z.b HAVING z.a > 1",
+        "give the item another name",
+    ),
+    ("SELECT id, 0x1F FROM t", "a number ends before a letter"),
+    ("SELECT a ISNULL FROM t", "a test is `a is null`"),
+    ("UPDATE t SET a = \"b\"", "`b`, not \"b\""),
+    (
+        r"SELECT a FROM t WHERE a = 'it\'s'",
+        "write `''` for a quote",
+    ),
     // An insert that cannot say which field a value is
     ("insert into t values (1)", "an insert names its fields"),
     (
@@ -638,7 +747,7 @@ const REFUSED: &[(&str, &str)] = &[
         "full text is the `match` clause",
     ),
     (
-        r"SELECT * FROM users WHERE email ~ '@example\.org$'",
+        r"SELECT * FROM users WHERE email ~ '@example\\.org$'",
         "not a regular expression",
     ),
     ("get users where name ~ '^Ad'", "not a regular expression"),

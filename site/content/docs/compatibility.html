@@ -14,6 +14,13 @@ new route or optional field, a flag, a statement. It never changes or removes
 what was there. A feature is deprecated in a minor, kept for the rest of 1.x
 and removed only in 2.0. 0.x releases promise nothing.</p>
 
+<p id="refused-over-no-rows"><b>What every row refuses may be refused over
+none.</b> A statement that any row would refuse, whatever the row holds, may
+be refused over an empty collection too, in any 1.x, before a row is read: a
+<code>200</code> over no rows is no promise of one. So a <a
+href="fennecql-schema.html#compared">field beside a value of another kind</a>
+is refused already. What some row may answer is not refused so.</p>
+
 <table>
 <thead><tr><th>Surface</th><th>What holds</th><th>Checked by</th></tr></thead>
 <tbody>
@@ -58,6 +65,8 @@ and removed only in 2.0. 0.x releases promise nothing.</p>
   <li>The oldest platform or compiler a release builds for: a version of iOS,
     macOS, Android or glibc, of Swift, Kotlin or Dart. A minor may raise one,
     and its notes name it.</li>
+  <li>The order <code>near</code> answers rows in that lie at exactly the same
+    distance (<a href="http-access.html#near-ties">what it goes by today</a>).</li>
   <li><b>What a statement is charged for its work.</b> The bounds on the rows
     a request and a call examine, <code>--request-max-rows</code> and
     <code>--call-max-rows</code>, what is counted against them and their
@@ -177,9 +186,11 @@ as a break:</p>
     request and an import too. A letter after a <code>\</code> lost it,
     <code>'C:\Users'</code>, and so did a pattern's <code>%</code>:
     <code>like '50\%'</code> took <code>500 euros</code>.
-    <code>\u00e9</code> is JSON's now, and <code>\b</code> and
-    <code>\f</code> in double quotes; in single quotes the two are refused,
-    <code>'C:\backup'</code> as <code>'C:\Users'</code> is
+    <code>"\u00e9"</code> is JSON's now, and so are <code>\b</code> and
+    <code>\f</code>. In single quotes no escape is read but
+    <code>\\</code>, a backslash: <code>\'</code> was a quote there, so a
+    value ending in a backslash, quoted by SQL's rule, <code>'\'</code>, ran
+    on into the next one's text, and <code>'C:\new'</code> held a line's end
     (<a href="fennecql.html#escapes">Statements</a>). <code>1M</code> was a
     minute in <code>@ttl</code>, <code>bucket</code> and <code>every</code>.
     A text, a parameter, a number with no <code>by</code> or an expression
@@ -193,15 +204,100 @@ as a break:</p>
     <code>@text</code>'s <code>prefix</code> under its
     <code>prefix_min</code>, a <code>b</code> past 1, a third decimal of
     <code>k1</code> or <code>b</code> and a collection with an empty name
-    were taken. Each is refused now, saying what to write; a named statement
-    defined so before reads as it did until it is defined again, and an index
+    were taken. So was what SQL reads another way (<a
+    href="sql.html#refused">From SQL</a>). A double-quoted word is a column
+    there and text here: <code>update users set name = "first" ||
+    "last"</code> wrote those two words into every row, and <code>del users
+    where lower("email") &lt;&gt; 'x'</code> took them all. <code>flags #
+    4 = 0</code> was <code>flags</code> and a comment, <code>select distinct
+    *</code> dropped no row,
+    <code>select from t</code> answered every column, <code>0x1F</code> was a
+    0 named <code>x1F</code>, <code>a isnull</code> a column of that name, a
+    <code>using</code> after a <code>LEFT JOIN</code> paired another table's
+    column, a join's key written <code>is not distinct from</code> paired no
+    nulls, and <code>group by city</code> beside <code>upper(city) as
+    city</code> grouped by the item. Each is refused now, saying what to
+    write; a named statement defined so before reads as it did until it is
+    defined again, and stays in the schema its server describes and takes back
+    (<code>/_schema</code>), and an index
     made with such a <code>prefix</code> or <code>b</code> stays, as no
-    prefix and a <code>b</code> of 1. Two are
+    prefix and a <code>b</code> of 1. Four are
     read rightly instead: <code>order by 1</code> in a <code>get</code> is
-    its list's first item, as in a <code>select … from</code>, and
+    its list's first item, as in a <code>select … from</code>; a key of
+    <code>order</code> that names a column of the list is that column, as in
+    SQL, where <code>select price * qty as total from lines order by
+    total</code> read a field <code>total</code>, and <code>select distinct
+    o.n as c, o.s as n from o join u on u.o_id = o.id order by c</code> went
+    by <code>n</code>, the other item;
     <code>distinct</code> beside a <code>limit</code> in a subquery that
     ranks nothing makes its values one each before they are counted, and is
-    ordered by them alone.</li>
+    ordered by them alone; and a JOIN's column worked out under the name of a
+    field listed beside it leaves the field its value, <code>select t.n + 1 as
+    n, t.n as was, u.v from t join u on u.t_id = t.id</code>, where both were
+    the sum.</li>
+  <li><b>A key written out again in a <code>having</code> is the key.</b>
+    <code>select price / 100 as price, count(*) from lines group by 1 having
+    price / 100 &gt; 5</code> asked the list's column, divided once more, where
+    a column has the name of a field the key reads. It asks the key, as SQL
+    does; a name by itself is the column still
+    (<a href="fennecql-aggregates.html#group-keys">Aggregates</a>). A named
+    statement answers so too, whenever it was defined: look at one whose
+    <code>delete</code> picks its rows by such a query.</li>
+  <li><b>A JOIN's names are told by their tables.</b> In a JOIN that groups,
+    or answers <code>distinct</code> rows, <code>id</code> was the key the
+    tables are joined on, whichever table it was written with: <code>select
+    u.id, count(*) from users u join orders o on o.user_id = u.id group by
+    u.id, o.id</code> made one group a user, <code>having o.id &gt; 2</code>
+    asked the user's <code>id</code>, and a <code>delete</code> that picked
+    its rows so took others. Each name is its own table's now, and one the
+    list gives to another column is refused: call that column something
+    else, <code>u.id as who</code>. Beside <code>select o.*</code> an
+    <code>order by id</code> with no table is the orders', as in SQL, where
+    it was the users'; any other name there is refused until it says its
+    table, <code>order by o.created_at</code>. And <code>order by
+    count(*)</code> goes by the column that counts, where it went by one
+    called <code>count</code>, a sum too. A named statement defined before
+    reads as it did until it is defined again.</li>
+  <li><b>A <code>nocase</code> field folds wherever it is compared</b>, and a
+    collated one compares in its collation. v0.2.0 did so in a
+    <code>where</code> and went by the bytes in a select list, an aggregate
+    and its <code>filter</code>, <code>having</code> and the body of a
+    statement bound to its writes, so <code>count(*) filter (where status =
+    'paid')</code> counted fewer rows than the same <code>where</code> found;
+    and <code>coalesce(status, '') = 'paid'</code> and <code>$1 in (get bans
+    select email)</code>, or a rule's claim there, went by the bytes
+    everywhere. So did <code>city = status</code>, a collated field beside a
+    <code>nocase</code> one, where <code>status = city</code> folded: either
+    folds both now. A named statement answers so too, whenever it was
+    defined. To
+    compare the text as it was written, <code>status || '' = 'Paid'</code>
+    (<a href="fennecql-schema.html#nocase">Case-insensitive text</a>).</li>
+  <li><b>A row being made has no <code>id</code> to read.</b> <code>insert
+    into folders (id, root) values (54, id)</code> stored <code>0</code>
+    without a word, as a bare <code>id</code> did in the body of a statement
+    bound to writes. Each is refused: write the number, take the one the row
+    is given with <code>returning id</code>, or, in such a body, write
+    <code>new.id</code>. Any other name such a body's <code>insert</code>
+    writes without its <code>new.</code> is refused as the statement is
+    defined; it was taken, and every write to its collection refused after.
+    So is one in the <code>insert</code> of any other statement being
+    defined, whose every run was refused.
+    A statement defined with one before reads as it did until it is defined
+    again, and stays in the schema its server describes and takes back
+    (<code>/_schema</code>)
+    (<a href="fennecql-writing.html#writes">Writes that read the
+    row</a>).</li>
+  <li><b>A list in one parameter is that list wherever it is asked.</b> In a
+    select list, an aggregate and its <code>filter</code>,
+    <code>having</code>, a key of <code>order</code> or <code>group</code>, a
+    <code>lookup</code> level's list and a join's, v0.2.0 read the list of
+    <code>status in $1</code>, or of a named statement's list argument, out
+    of a field of the row. Where that field held a list the answer was wrong
+    without a word, and a <code>delete</code> that picked its rows by it took
+    others; where it held none the statement was refused. A
+    <code>where</code> read it rightly, and each does now
+    (<a href="fennecql-reading.html#list-parameters">A list in one
+    parameter</a>).</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a
@@ -262,18 +358,31 @@ as a break:</p>
     (<a href="http-reference.html#bodies">Request bodies</a>).</li>
   <li id="statement-values"><b>A statement is refused for what it says and
     cannot mean.</b> v0.2.0 read a <code>set</code>'s misspelt field as
-    <code>null</code> and wrote it over every row; ordered an
-    <code>int</code> field below any text, so <code>del docs where a &lt;
-    $1</code> with a form's <code>"5"</code> deleted them all; wrote the
+    <code>null</code> and wrote it over every row; compared an
+    <code>int</code> field with a text, so <code>get docs where id =
+    $1</code> with a URL's <code>"5"</code> found none, and <code>del docs
+    where a &lt; $1</code>, or <code>a != $1</code>, with a form's deleted
+    them all; wrote the
     first of two documents handed to <code>insert docs $1</code>; and called
     a <code>@unique</code> asked for over a <code>@hash</code> indexed
     already. Now the field is a 404 before a row is read, a value the row's
     field cannot hold and a function there is none of are refused over no
     rows and at an upsert's first document as they were at its first
     conflict, a
-    <a href="fennecql-schema.html#kinds">field ordered beside a value of
+    <a href="fennecql-schema.html#compared">field compared with a value of
     another kind</a> 400 on every route, in a shape and in
-    <code>fennec import --where</code>, a parameter
+    <code>fennec import --where</code>, but beside another comparison in an
+    <code>or</code>, and so is <a href="fennecql-schema.html#arms">what is a
+    number in one row and a text in the next</a>, <code>coalesce(n, '0')</code>
+    and a <code>least(n, $1)</code> handed <code>"10"</code>, a key of
+    <code>order</code> among it and a <a
+    href="fennecql-schema.html#labels">group's key</a> of a time and the text
+    of one, and a <code>JOIN</code> or an
+    <code>EXISTS</code> on <a href="sql.html#nocase-key">a <code>nocase</code>
+    field and a plain one</a>, a name
+    a <code>where</code> compares that no field has, a function there is none
+    of and <code>expired()</code> with no <code>@ttl</code> over an empty
+    collection too, a parameter
     <a href="fennecql.html#reference">the text does not name</a>, an empty
     list aside, or one it names and is not given, 400 at <code>/query</code>, in <code>run</code>
     and in MCP's <code>search</code> — a <a href="http.html#batches">batch</a>'s
@@ -281,13 +390,21 @@ as a break:</p>
     is refused — and <a href="fennecql-indexes.html#two-indexes"><code>if not
     exists</code></a> 409 where a <code>@unique</code>, a <code>@ttl</code>, an
     <code>@hnsw</code>'s metric or an <code>@text</code>'s words asked for are
-    not what stands. A named statement defined before opens as
-    it was, and is refused so when it is called, run by the clock or by a
-    hook, its <code>check</code> where it comes to the comparison; one bound to
-    writes runs as it did, and the server names it on stderr as it opens the
-    file. So is a migration of a <a
-    href="javascript.html#schema">schema declared in code</a> where it is
-    still to run: a database that ran it opens as it did, and one made new
+    not what stands. A named statement defined before opens as it was, and
+    the server names on stderr, as it opens the file, each that compares so.
+    It is refused at its call, or at its hook's event, its <code>check</code>
+    where it comes to the comparison; one bound to writes runs as it did. One
+    run by the clock is refused at each slot and writes nothing: a line on
+    stderr says so, and <code>statements</code> has it under <code>last</code>,
+    <code>refused</code> with <code>400</code>, where <code>broken</code>
+    stays <code>null</code> (<a
+    href="fennecql.html#schedule-refused">Scheduled statements</a>). Define
+    each again with <code>create or replace statement</code>, its value as the
+    field holds it. A <a href="sharding-tenants.html#differing-types">query
+    across tenants</a> fails for the tenant whose field is of another type,
+    which was left out without a word. A migration of a <a
+    href="javascript.html#schema">schema declared in code</a> is refused so
+    where it is still to run: a database that ran it opens as it did, and one made new
     from the schema records it without running it, but one last opened before
     it was written is refused, <code>migration 3: …</code>, and its text
     cannot be mended, the databases that ran it holding it to what it was.
@@ -322,7 +439,19 @@ as a break:</p>
     512 of an int64's end stopped the replica's stream. A row there is found
     by the <code>bigint</code> now, as on the server, and no more by the
     rounded number a row showed (<a
-    href="javascript.html">JavaScript client</a>).</li>
+    href="javascript.html">JavaScript client</a>). Its <code>id</code> is
+    still shown rounded, and a builder's write naming an <code>id</code> by a
+    number from 2<sup>53</sup> on is refused, in the page and over HTTP: it
+    was written to the row the server has under that number, another one or
+    none (<a href="sync.html#wide-ids">Sync</a>).</li>
+  <li><b>A replica puts back what its server did not write.</b> An update or
+    a delete of a row a policy shows and does not let be written is answered
+    <code>200</code> with a count of 0. v0.2.0's replica, in the page and on a
+    device, went on with the row changed or gone until its next whole seed,
+    and the page's promise answered 1. Now the row is as it was once the
+    server answers, and the promise says the server's count where that is the
+    lesser. Code that must be told of it asks with <code>require</code>, as
+    before (<a href="sync.html#unwritten">Sync</a>).</li>
   <li><b>The JavaScript types say what an answer holds.</b> They promised
     what none did: <code>schemas()</code> over HTTP answers
     <code>{ rows }</code>, a raw <code>run()</code> there names no
@@ -444,8 +573,11 @@ as a break:</p>
     <code>403</code>, and a token whose
     <code>exp</code> or <code>nbf</code> is no number is <code>401</code>.
     What a rule shows on some rows alone is ordered, counted, summed and
-    faceted from those rows
-    (<a href="http-access.html#policy-lines">Scoped access</a>).</li>
+    faceted from those rows. And a field that no read rule shows is refused by
+    name (<code>403</code>) wherever it stands: <code>select name as salary
+    order salary + 0</code> gave the rows in the order of the hidden
+    <code>salary</code>, and <code>?salary=eq.x</code> told that it is an int
+    (<a href="http-access.html#field-grants">Fields a read shows</a>).</li>
 </ul>
 
 <h2>Upgrading</h2>

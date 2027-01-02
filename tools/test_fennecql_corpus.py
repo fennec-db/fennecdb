@@ -268,6 +268,22 @@ class Compare(unittest.TestCase):
         # Raised, but no entry: still a change.
         self.assertEqual(self.compare(head, base, (), (5, 4)), {"changed": 1})
 
+    def test_a_text_read_otherwise_beside_its_stored_reading_needs_the_epoch_from_1_0(self):
+        # `select a * b as c order by c`, the list's `c` now: a definition
+        # stored before keeps the reading its digest is of, so against 0.x
+        # its entry is enough, of a statement a body may hold and of a
+        # definition alike. From 1.0.0 on no reading is added.
+        for head, base in [
+            ((f"ok {C2}", f"ok {C2}", "-"), (f"ok {C1}", f"ok {C1}", "-")),
+            ((f"ok {S2}", f"ok {S2}", f"ok {S1}"), (f"ok {S1}", f"ok {S1}", f"ok {S1}")),
+        ]:
+            entry = [entry_of("q", base, head)]
+            self.assertEqual(self.compare(head, base, major=0), {"changed": 1})
+            self.assertEqual(self.compare(head, base, entry, major=0), {"accepted": 1})
+            self.assertEqual(self.compare(head, base, entry, major=1), {"changed": 1, "held": 1})
+            raised = [dict(entry_of("q", base, head), epoch=5)]
+            self.assertEqual(self.compare(head, base, raised, (5, 4), major=1), {"accepted": 1})
+
     def test_a_refusal_of_what_a_1x_release_read_needs_the_epoch(self):
         # 0.x promised nothing: an entry alone lets a refusal through. A
         # 1.x release's text refused is a major version's break.

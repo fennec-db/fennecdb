@@ -277,6 +277,158 @@ fn a_distance_from_a_point_walks_the_point_index_where_it_answers() {
     );
 }
 
+/// A key naming a column of the list is the column, as in SQL, in a JOIN, a
+/// `distinct` and over groups: a field has the name too (`a`, `courier`), or
+/// none does (`k`). It reads what the column reads, so a distance's page walks
+/// the point index and a field given another name its own index.
+#[test]
+fn a_key_naming_a_column_of_the_list_is_the_column() {
+    let p = [pt(CENTRE.0, CENTRE.1)];
+    let mut db = fixture(300, false);
+    for name in ["a", "courier", "k"] {
+        for (item, tail) in [
+            ("b * 2 - a", " desc limit 9"),
+            ("b", " limit 20 offset 5"),
+            ("lower(name)", " desc, id limit 9"),
+            ("case when ready then b else 0 - a end", ""),
+            ("distance(loc, $1)", " limit 7"),
+        ] {
+            let want = format!("get ix order {item}{tail}");
+            for sql in [
+                format!("get ix select id, {item} as {name} order {name}{tail}"),
+                format!("get ix order by {name}{tail} select {item} as {name}"),
+                format!("select id, {item} as {name} from ix order by {name}{tail}"),
+                format!("select {item} as {name} from ix t order by {name}{tail}"),
+            ] {
+                assert_eq!(
+                    ids(&rows(&mut db, &sql, &p)),
+                    ids(&rows(&mut db, &want, &p)),
+                    "{sql}"
+                );
+                let plan = |db: &mut Database, sql: &str| {
+                    let r = rows(db, &format!("explain {sql}"), &p);
+                    let line = |r: &Row| format!("{:?}", r.values[0]);
+                    r.rows.iter().map(line).any(|l| l.contains("point index"))
+                };
+                assert_eq!(plan(&mut db, &sql), plan(&mut db, &want), "{sql}");
+            }
+        }
+        // Inside an expression a name is a field's: `k` is none.
+        let sql = format!("get ix select id, 0 - b as {name} order {name} + 1 limit 9");
+        match run(&mut db, &sql, &[]) {
+            Ok(Response::Rows(got)) => {
+                let want = format!("get ix order {name} + 1 limit 9");
+                assert_eq!(ids(&got), ids(&rows(&mut db, &want, &[])), "{sql}");
+            }
+            other => assert!(name == "k", "{sql}: {other:?}"),
+        }
+    }
+}
+
+/// A `distinct` over a JOIN is ordered by what its items are called, as one over
+/// a table is: `c`, the field `n` renamed, was read as `n` first, and refused as
+/// no column -- or took the order of the column another item gives that name.
+#[test]
+fn a_distinct_over_a_join_is_ordered_by_its_items_names() {
+    let mut db = Database::new();
+    for sql in [
+        "create collection a (k int, n int, s text)",
+        "create collection b (k int @hash, v int)",
+        "put a [{k: 1, n: 5, s: 'x'}, {k: 1, n: 3, s: 'y'}, {k: 2, n: 5, s: 'x'}]",
+        "put b [{k: 1, v: 10}, {k: 2, v: 7}]",
+    ] {
+        run(&mut db, sql, &[]).unwrap();
+    }
+    for (list, order, want) in [
+        ("a.n as c, a.s as n", "c", [3, 5]),
+        ("a.n as c, a.s as n", "c desc", [5, 3]),
+        ("a.n as c", "1", [3, 5]),
+        ("a.n + 1 as c", "c desc", [6, 4]),
+        ("a.n + 1 as c, a.s as n", "1", [4, 6]),
+        ("a.n", "a.n desc", [5, 3]),
+        ("b.v as c, b.k as v", "c", [7, 10]),
+        ("b.v as c, b.k as v", "v", [10, 7]),
+    ] {
+        let sql = format!("select distinct {list} from a join b on b.k = a.k order by {order}");
+        let got: Vec<Value> = (rows(&mut db, &sql, &[]).rows.iter())
+            .map(|r| r.values[0].clone())
+            .collect();
+        assert_eq!(got, want.map(Value::Int), "{sql}");
+    }
+}
+
+/// Beside every column of a table after the first, `o.*`, a name with no table is
+/// that table's to SQL: `id` was the first table's, and put the rows, and the page
+/// cut from them, in another order. PostgreSQL 17's answers, and what no schema
+/// says is refused.
+#[test]
+fn an_order_beside_a_whole_table_s_columns_is_by_that_table_s() {
+    let mut db = Database::new();
+    for sql in [
+        "create collection u (name text, n int)",
+        "create collection o (user_id int @hash, n int)",
+        "create collection v (user_id int @hash)",
+        "put v [{id: 7, user_id: 3}, {id: 8, user_id: 3}]",
+        "put u [{id: 1, name: 'Ada', n: 3}, {id: 2, name: 'Bob', n: 2}, {id: 3, name: 'Cem', n: 1}]",
+        "put o [{id: 1, user_id: 3, n: 5}, {id: 2, user_id: 2, n: 1}, {id: 3, user_id: 1, n: 5},
+                {id: 4, user_id: 2, n: 3}, {id: 5, user_id: 1, n: 1}, {id: 6, user_id: 3, n: 2}]",
+    ] {
+        run(&mut db, sql, &[]).unwrap();
+    }
+    let join = "from u join o on o.user_id = u.id";
+    for (sql, want) in [
+        (
+            "select o.* from u join o on o.user_id = u.id order by id desc limit 2".into(),
+            vec![6, 5],
+        ),
+        (
+            "select distinct o.* from u join o on o.user_id = u.id order by id limit 3".into(),
+            vec![1, 2, 3],
+        ),
+        (
+            format!("select distinct o.* {join} order by n desc, id limit 3"),
+            vec![1, 3, 4],
+        ),
+        (
+            format!("select o.* {join} order by o.n desc, o.id limit 3"),
+            vec![1, 3, 4],
+        ),
+        (
+            format!("select o.* {join} order by u.id, o.id limit 3"),
+            vec![3, 5, 2],
+        ),
+        (
+            format!("select distinct u.* {join} order by n"),
+            vec![3, 2, 1],
+        ),
+        (
+            format!("select u.* {join} order by id limit 3"),
+            vec![1, 1, 2],
+        ),
+        (
+            "select v.* from o join v using (user_id) where o.id = 1 order by user_id".into(),
+            vec![7, 8],
+        ),
+    ] {
+        let rs = rows(&mut db, &sql, &[]);
+        let got: Vec<Value> = rs
+            .answered()
+            .rows
+            .iter()
+            .map(|r| r.values[0].clone())
+            .collect();
+        assert_eq!(
+            got,
+            want.into_iter().map(Value::Int).collect::<Vec<_>>(),
+            "{sql}"
+        );
+    }
+    let unsaid = "select o.* from u join o on o.user_id = u.id order by n";
+    let e = run(&mut db, unsaid, &[]).unwrap_err();
+    let why = "`n` may be `o.n`, which the list answers, or the first table's: name its table";
+    assert!(e.to_string().contains(why), "{e}");
+}
+
 /// A write picks as the `get` with the same clauses answers.
 #[test]
 fn a_write_picks_the_rows_its_order_puts_first() {

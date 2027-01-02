@@ -125,7 +125,8 @@ fn buckets_of_many_rows_answer_as_the_scan_through_deletes_and_rewrites() {
 /// It walked the whole bucket -- 15 000 to 30 000 ids a field here -- and
 /// 100 deletes took 91 ms against 0.61 in a debug build. Each side's best
 /// of several rounds, the two taken in turns, so a busy machine slows both
-/// rather than one.
+/// rather than one; and the bound stands far from both, the walk at 150
+/// times and the run at two, which a machine at a load of 60 made 4.4.
 #[test]
 fn a_delete_out_of_a_large_bucket_costs_what_a_delete_without_one_does() {
     let mut db = Database::new();
@@ -168,7 +169,7 @@ fn a_delete_out_of_a_large_bucket_costs_what_a_delete_without_one_does() {
         }
     }
     assert!(
-        hashed < plain * 4.0,
+        hashed < plain * 20.0,
         "100 deletes took {:.2} ms with four @hash fields, {:.2} ms without",
         hashed * 1e3,
         plain * 1e3

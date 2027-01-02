@@ -332,7 +332,9 @@ pub fn refused() -> Error {
 #[inline(never)]
 pub fn no_room_for_answer() -> Error {
     Error::Quota(
-        "the module's memory has no room for the answer: what the statement wrote stands".into(),
+        "the module's memory has no room for the answer: ask for fewer rows or fields; \
+         what the statement wrote stands"
+            .into(),
     )
 }
 
@@ -462,13 +464,14 @@ pub(super) fn counts(
         && last.try_reserve(1).is_ok()
 }
 
-/// Room in a read's `rows`, in the ids it found or in a list of its body's
-/// (`json.rs`) for one more, doubled here where they are full, and for what it
+/// Room in a read's `rows`, in the ids it found, in a list of its body's
+/// (`json.rs`) or in one of a schema's or a text's (`declared.rs`, fennec-ql's
+/// parser) for one more, doubled here where they are full, and for what it
 /// holds. 65 798 orders read for their shop's items doubled past the reserve,
 /// given up a few texts before, under 48 MiB and less.
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 #[inline(always)]
-pub(crate) fn one_more<T>(rows: &mut Vec<T>) -> Result<()> {
+pub fn one_more<T>(rows: &mut Vec<T>) -> Result<()> {
     more(rows, 1)
 }
 

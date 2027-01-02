@@ -74,22 +74,28 @@ pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod kinds;
 pub(crate) use kinds::answers_alike;
 pub use kinds::{compares_kinds, kinds_held_over};
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+mod settled;
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+pub use settled::Compares;
 mod maintenance;
 mod room;
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 use room::build_graph;
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub use room::one_more;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
 pub use room::set_asks;
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(not(feature = "vector"), allow(unused_imports))]
 pub(crate) use room::short;
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(crate) use room::spares;
 pub use room::{asked_back, read_on, refused, set_short};
 #[cfg(not(target_arch = "wasm32"))]
 pub use room::{charge, give_back, Charged, Values, PAST_VALUES};
 #[cfg(target_arch = "wasm32")]
 pub use room::{no_room_for_answer, no_room_to_read};
-#[cfg(all(target_arch = "wasm32", feature = "statements"))]
-pub(crate) use room::{one_more, spares};
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -4017,13 +4023,28 @@ impl HashIndex {
 /// read by id over 41 collections took 450 -> 514 ns. A name's hash is
 /// `maps::Fx`, a word at a time, and only a name of the same hash is
 /// compared.
-pub struct Names<T>(Vec<(u64, String, T)>);
+pub struct Names<T> {
+    held: Vec<(u64, String, T)>,
+    /// The number of the types they declare as they stand, 0 till it is asked
+    /// for ([`Names::typed`]).
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    typed: std::sync::atomic::AtomicU64,
+}
 
 impl<T> Default for Names<T> {
     fn default() -> Self {
-        Names(Vec::new())
+        Names {
+            held: Vec::new(),
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            typed: Default::default(),
+        }
     }
 }
+
+/// That the number of the types before is let go of ([`Names::retyped`]):
+/// what [`Collection::set_schema`] takes, so that no type changes under one a
+/// verdict was kept by (`engine/settled.rs`).
+pub struct Retyped(());
 
 /// The hash a collection's name is kept under.
 fn name_hash(name: &str) -> u64 {
@@ -4037,8 +4058,8 @@ impl<T> Names<T> {
     /// Where `name` is, or where it would go.
     fn at(&self, name: &str) -> std::result::Result<usize, usize> {
         let h = name_hash(name);
-        let mut i = self.0.partition_point(|(k, _, _)| *k < h);
-        while let Some((k, n, _)) = self.0.get(i) {
+        let mut i = self.held.partition_point(|(k, _, _)| *k < h);
+        while let Some((k, n, _)) = self.held.get(i) {
             if *k != h {
                 break;
             }
@@ -4052,24 +4073,39 @@ impl<T> Names<T> {
 
     pub fn get(&self, name: &str) -> Option<&T> {
         let i = self.at(name).ok()?;
-        self.0.get(i).map(|(_, _, v)| v)
+        self.held.get(i).map(|(_, _, v)| v)
     }
 
     pub fn get_mut(&mut self, name: &str) -> Option<&mut T> {
         let i = self.at(name).ok()?;
-        self.0.get_mut(i).map(|(_, _, v)| v)
+        self.held.get_mut(i).map(|(_, _, v)| v)
     }
 
     pub fn contains_key(&self, name: &str) -> bool {
         self.at(name).is_ok()
     }
 
+    /// Room for one more, asked of the browser module's memory where the list
+    /// doubles, which past some thousands of collections takes more in one
+    /// piece than the reserve holds (`room.rs`): refused, the list as it was,
+    /// where the memory has none.
+    #[cfg(target_arch = "wasm32")]
+    fn holds_one_more(&mut self) -> Result<()> {
+        let was = self.held.capacity();
+        if self.held.len() < was || self.held.try_reserve(1).is_ok() && !room::short() {
+            return Ok(());
+        }
+        self.held.shrink_to(was);
+        Err(room::refused())
+    }
+
     /// Puts `v` under `name`, handing back what was there.
     pub fn insert(&mut self, name: String, v: T) -> Option<T> {
+        self.retyped();
         match self.at(&name) {
-            Ok(i) => Some(std::mem::replace(&mut self.0[i].2, v)),
+            Ok(i) => Some(std::mem::replace(&mut self.held[i].2, v)),
             Err(i) => {
-                self.0.insert(i, (name_hash(&name), name, v));
+                self.held.insert(i, (name_hash(&name), name, v));
                 None
             }
         }
@@ -4077,19 +4113,29 @@ impl<T> Names<T> {
 
     pub fn remove(&mut self, name: &str) -> Option<T> {
         let i = self.at(name).ok()?;
-        Some(self.0.remove(i).2)
+        self.retyped();
+        Some(self.held.remove(i).2)
+    }
+
+    /// Called before one of them is declared with other types.
+    pub fn retyped(&mut self) -> Retyped {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        {
+            *self.typed.get_mut() = 0;
+        }
+        Retyped(())
     }
 
     pub fn values(&self) -> impl Iterator<Item = &T> {
-        self.0.iter().map(|(_, _, v)| v)
+        self.held.iter().map(|(_, _, v)| v)
     }
 
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.0.iter_mut().map(|(_, _, v)| v)
+        self.held.iter_mut().map(|(_, _, v)| v)
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut T)> {
-        self.0.iter_mut().map(|(_, k, v)| (&*k, v))
+        self.held.iter_mut().map(|(_, k, v)| (&*k, v))
     }
 }
 
@@ -4464,8 +4510,9 @@ impl Collection {
     }
 
     /// Its schema made `schema`, and [`Self::numbers`] with it: every
-    /// change of a collection's schema but an index's goes through here.
-    fn set_schema(&mut self, schema: SchemaCell) {
+    /// change of a collection's schema but an index's goes through here, the
+    /// number of the types it had let go of before ([`Retyped`]).
+    fn set_schema(&mut self, schema: SchemaCell, _: Retyped) {
         self.numbers = keeps_numbers(&schema);
         self.schema = schema;
     }
@@ -4677,12 +4724,12 @@ impl Collection {
     /// dropped taken off, those of one renamed moved to its name: what an
     /// `alter collection` does, and a replica's apply of one. A field added
     /// has its index built by the caller, after this, which cannot fail.
-    fn alter_fields(&mut self, ch: &FieldChange) -> Taken {
+    fn alter_fields(&mut self, ch: &FieldChange, retyped: Retyped) -> Taken {
         let taken = match ch.op {
             FIELD_ADD | FIELD_TTL => Taken::default(),
             _ => self.take_indexes(&ch.field),
         };
-        self.set_schema(SchemaCell::new(ch.schema.clone()));
+        self.set_schema(SchemaCell::new(ch.schema.clone()), retyped);
         self.store.set_dropped(&self.schema.dropped);
         // A json field's indexes on paths go with it, by the paths the
         // schema after names, and the indexes over several fields with the
@@ -6007,15 +6054,17 @@ fn flat_page(f: &Flat, columns: &[String], n: &Nested, params: &[Value]) -> Resu
             let hidden = c.column.is_empty()
                 && name != "id"
                 && shown.is_some_and(|s| !s.iter().any(|f| f == name));
-            if hidden {
-                continue;
+            if !hidden {
+                names.push(name);
             }
-            if names.contains(&name.as_str()) {
-                return Err(Error::Query(format!(
-                    "the join answers two columns named `{name}`: name one with `as`"
-                )));
-            }
-            names.push(name);
+        }
+    }
+    let mut met = Met::default();
+    for (i, name) in names.iter().enumerate() {
+        if met.again(&names, i, |n| n) {
+            return Err(Error::Query(format!(
+                "the join answers two columns named `{name}`: name one with `as`"
+            )));
         }
     }
     Ok(Box::new(Flat {
@@ -6656,14 +6705,8 @@ impl<'a> Step<'a> {
             return Ok(true);
         };
         let test = self.test.get_or_init(|| Filter::new(self.child, f, ctx));
-        test.matches(id, ctx).map_err(|e| match e {
-            Error::NotFound(m) => Error::NotFound(format!(
-                "{m} in `{}`{}",
-                self.l.collection,
-                crate::schema::AFTER_LOOKUP
-            )),
-            e => e,
-        })
+        test.matches(id, ctx)
+            .map_err(|e| in_level(e, &self.l.collection))
     }
 
     /// How `explain` says the children were reached.
@@ -6681,6 +6724,20 @@ impl<'a> Step<'a> {
                 }
             ),
         }
+    }
+}
+
+/// What the `where` of a `lookup` level over `collection` refuses, a name it
+/// holds no field for said to be its own.
+#[cold]
+#[inline(never)]
+fn in_level(e: Error, collection: &str) -> Error {
+    match e {
+        Error::NotFound(m) => Error::NotFound(format!(
+            "{m} in `{collection}`{}",
+            crate::schema::AFTER_LOOKUP
+        )),
+        e => e,
     }
 }
 
@@ -7187,6 +7244,9 @@ impl<'a, const TOLD: bool> RowAccess for StoreRow<'a, TOLD> {
             false => read_source(self.store, self.id, at),
         }
     }
+    // Though a filter's copy could say every field's: what is evaluated past
+    // that copy -- an `and` its bucket answered whole ([`Chain::tests`]) --
+    // then compared a `nocase` field by its bytes, and lost its rows.
     fn text_order(&self, name: &str) -> TextOrder {
         self.schema
             .field(name)
@@ -8162,6 +8222,8 @@ impl Database {
                 Some(&shape)
             }
         };
+        let bound = filter.and_then(|f| f.ordered(&c.schema, &[]));
+        let filter = bound.as_ref().or(filter);
         changed_rows(
             c,
             ids,
@@ -9516,6 +9578,7 @@ impl Database {
             let Some(name) = by_id.get(&cid) else {
                 return Ok(());
             };
+            let retyped = self.collections.retyped();
             let Some(c) = self.collections.get_mut(name) else {
                 return Ok(());
             };
@@ -9536,7 +9599,7 @@ impl Database {
                 }
                 *f = after;
             }
-            c.set_schema(SchemaCell::new(ch.schema));
+            c.set_schema(SchemaCell::new(ch.schema), retyped);
             c.store.set_dropped(&c.schema.dropped);
             c.reset_index_structures();
             forget(restored, name, &|f| kept.iter().any(|(k, _)| k == f));
@@ -9566,6 +9629,7 @@ impl Database {
         let Some(name) = by_id.get(&cid) else {
             return Ok(());
         };
+        let retyped = self.collections.retyped();
         let Some(c) = self.collections.get_mut(name) else {
             return Ok(());
         };
@@ -9595,7 +9659,7 @@ impl Database {
                     }
                 }
             }
-            c.set_schema(SchemaCell::new(schema));
+            c.set_schema(SchemaCell::new(schema), retyped);
             c.reset_index_structures();
             forget(restored, name, &|f| kept.iter().any(|(k, _)| k == f));
             for (f, ix) in kept {
@@ -10849,12 +10913,13 @@ impl Database {
         if kind == REC_FIELDS {
             let ch = FieldChange::decode(body)?;
             let name = self.named(cid).ok_or_else(|| missing(cid))?;
+            let retyped = self.collections.retyped();
             let c = self.collections.get_mut(&name).unwrap();
             if !keeps_places(&c.schema, &ch) {
                 return Err(crate::schema::places_moved(&name));
             }
             let before = c.schema.clone();
-            let taken = c.alter_fields(&ch);
+            let taken = c.alter_fields(&ch, retyped);
             // Before the index of a field added is built, as `alter
             // collection` remembers it.
             self.spare.was.push(Undo::Altered(
@@ -10881,6 +10946,8 @@ impl Database {
                     schema.name
                 )));
             }
+            #[cfg(target_arch = "wasm32")]
+            self.collections.holds_one_more()?;
             // Below `u32::MAX`: a record naming it or one past it is
             // refused as it is read ([`unmade_collection`]).
             #[allow(clippy::arithmetic_side_effects)]
@@ -10895,6 +10962,7 @@ impl Database {
             return Ok(());
         }
         let name = self.named(cid).ok_or_else(|| missing(cid))?;
+        let retyped = self.collections.retyped();
         let c = self.collections.get_mut(&name).unwrap();
         let same_layout = c.schema.fields.len() == schema.fields.len()
             && c.schema.dropped == schema.dropped
@@ -10939,7 +11007,7 @@ impl Database {
             };
             self.spare.was.push(Undo::Reindexed(cid, Box::new(undo)));
         }
-        c.set_schema(SchemaCell::new(schema));
+        c.set_schema(SchemaCell::new(schema), retyped);
         if added {
             for (i, kind) in builds {
                 build_kind(c, i, kind)?;
@@ -11741,6 +11809,7 @@ impl Database {
                 // renamed one's moved back to the name it had.
                 Undo::Altered(cid, a) => {
                     if let Some(name) = self.named(cid) {
+                        let retyped = self.collections.retyped();
                         let c = self.collections.get_mut(&name).unwrap();
                         let Altered {
                             before,
@@ -11750,7 +11819,7 @@ impl Database {
                             taken,
                         } = *a;
                         c.store.set_dropped(&before.dropped);
-                        c.set_schema(before);
+                        c.set_schema(before, retyped);
                         match op {
                             FIELD_ADD => drop(c.take_indexes(&field)),
                             FIELD_DROP => c.put_indexes(&field, taken),
@@ -11804,13 +11873,14 @@ impl Database {
                 #[cfg(not(target_arch = "wasm32"))]
                 Undo::Reindexed(cid, r) => {
                     if let Some(name) = self.named(cid) {
+                        let retyped = self.collections.retyped();
                         let c = self.collections.get_mut(&name).unwrap();
                         let Reindexed {
                             before,
                             built,
                             kept,
                         } = *r;
-                        c.set_schema(before);
+                        c.set_schema(before, retyped);
                         match kept {
                             Some(ix) => c.put_all_indexes(*ix),
                             None => {
@@ -12325,7 +12395,8 @@ impl Database {
                     collection,
                     docs,
                     *docs_param,
-                    *insert,
+                    // `if absent` writes over no row, under either word.
+                    *insert || *if_absent,
                     *if_absent,
                     else_set.as_deref(),
                     pick.as_deref(),
@@ -12797,7 +12868,7 @@ impl Database {
     /// find the rows whose field is null. Past [`MAX_SUBQUERY_VALUES`] it
     /// is refused, never cut short.
     fn answer_subquery(&self, e: &mut Expr, params: &[Value], depth: usize) -> Result<()> {
-        let Expr::InSelect(lhs, inner) = std::mem::replace(e, Expr::Lit(Value::Null)) else {
+        let Expr::InSelect(mut lhs, inner) = std::mem::replace(e, Expr::Lit(Value::Null)) else {
             unreachable!("each_subquery_mut hands an `in (get ...)`")
         };
         if depth >= MAX_SUBQUERY_DEPTH {
@@ -12859,6 +12930,7 @@ impl Database {
                 inner.collection
             )
         });
+        lhs.beside_list(&inner, &self.collection(&inner.collection)?.schema);
         *e = Expr::In(lhs, items);
         Ok(())
     }
@@ -13136,6 +13208,14 @@ impl Database {
             }
             return Err(Error::Exists(format!("collection `{}`", schema.name)));
         }
+        // Asked at each, as a document is before it is written: a schema of
+        // 12 000 collections, applied in one block, was made from the reserve
+        // with nothing asked before it landed, and stopped the module.
+        #[cfg(target_arch = "wasm32")]
+        {
+            room::room_for(&schema.name)?;
+            self.collections.holds_one_more()?;
+        }
         // Whoever built it: no read refuses what a write took. A schema
         // whose fields were pushed past `Schema::new` was written as handed,
         // and the file refused at its next open, a replica's apply too
@@ -13298,9 +13378,10 @@ impl Database {
             to,
             schema,
         };
+        let retyped = self.collections.retyped();
         let c = self.collections.get_mut(collection).unwrap();
         let (cid, before) = (c.id, c.schema.clone());
-        let taken = c.alter_fields(&ch);
+        let taken = c.alter_fields(&ch, retyped);
         // Before the index of a field added is built, which a block that
         // does not land -- or a build that fails -- puts back with it.
         if let Some(b) = &mut self.block {
@@ -16944,8 +17025,10 @@ impl Database {
     /// [`order_ids`] does with keys read, each key worked out of each row,
     /// every field and path the keys read decoded in one pass a row
     /// ([`aggregate::Reader`], as a computed column's are). A field among
-    /// them orders as it does alone, in its collation and by its fold; an
-    /// expression's text in the one `collate` names, its bytes' otherwise.
+    /// them orders as it does alone, in its collation and by its fold, and
+    /// so does the text of an expression that answers a field's as it is
+    /// (`coalesce(name, '')`); any other's in the one `collate` names, its
+    /// bytes' otherwise.
     /// Out of line, so an order of fields alone keeps the code it had.
     #[inline(never)]
     fn order_ids_by(
@@ -16976,8 +17059,13 @@ impl Database {
         }
         let mut rd = aggregate::Reader::new(c, &exprs, params)?;
         let mut slots = Vec::with_capacity(exprs.len());
-        for e in &exprs {
-            slots.push(rd.bind(e)?);
+        for ((e, s), key) in exprs.iter().zip(sorts).zip(&mut keys) {
+            let slot = rd.bind(e)?;
+            if s.expr.is_some() {
+                let own = rd.text_order(slot);
+                (key.2.coll, key.2.fold) = (key.2.coll.or(own.coll), own.fold);
+            }
+            slots.push(slot);
         }
         self.weighed(ids.len(), || {
             let held = match is_cut(ids.len(), k) {
@@ -18004,11 +18092,17 @@ impl Database {
         // An upsert's row was found by the value it holds, no hook's rule
         // asked of it: judged before its `else set` reads it
         // ([`crate::plugin::Hook::before_upsert`]). A `set`'s rows met the
-        // rules in its filter. The browser module registers no hook.
+        // rules in its filter, and one writing a path into a field reads that
+        // field to write it ([`crate::plugin::Hook::before_path`]). The
+        // browser module registers no hook.
         #[cfg(not(target_arch = "wasm32"))]
         if new.is_some() {
             for h in hooks {
                 h.before_upsert(schema, &old)?;
+            }
+        } else if assigns.iter().any(|a| a.at.is_none()) {
+            for h in hooks {
+                h.before_path(schema, &old)?;
             }
         }
         let mut doc = updated(schema, &old, assigns, ctx, new)?;
@@ -19622,7 +19716,7 @@ fn sorts_need<'a>(
 /// What a `get` needs, by its collection's schema: every expression it
 /// holds -- its filter, a disjunctive facet's, `having`, `group`, each item
 /// of its list, each `order` key -- the point of a `near` over a point,
-/// and each `lookup` level's filter by the level's own collection. An
+/// and the same of each `lookup` level by the level's own collection. An
 /// inner `get` is walked where it is met, by its own.
 fn select_needs<'a>(of: &dyn Fn(&str) -> Known<'a>, k: Known<'a>, s: &Select, out: &mut Exactly) {
     if matches!(k, Known::Missing) {
@@ -19653,8 +19747,17 @@ fn select_needs<'a>(of: &dyn Fn(&str) -> Known<'a>, k: Known<'a>, s: &Select, ou
     let mut level = s.lookup.as_ref();
     while let Some(l) = level {
         let lk = of(&l.collection);
-        if let (Some(f), false) = (&l.filter, matches!(lk, Known::Missing)) {
-            expr_needs(of, lk, f, out);
+        if !matches!(lk, Known::Missing) {
+            // Its list, its groups and its order as its filter: an `in $1`
+            // there kept its list of ints a vector, and was refused for one.
+            level_trees(
+                &l.filter,
+                &l.aggregate,
+                &l.group,
+                &l.having,
+                &l.order,
+                &mut |e| expr_needs(of, lk, e, out),
+            );
         }
         level = l.next.as_deref();
     }
@@ -19948,6 +20051,9 @@ enum Calc<'q> {
     /// Boxed: in line it made every pair's value half as long again.
     Call(Box<(Arc<dyn crate::plugin::ScalarFn>, Vec<Calc<'q>>)>),
     Eval(&'q Expr),
+    /// [`Calc::Eval`] of a copy that says how its texts compare, as a
+    /// filter's is ([`Test::Bound`]).
+    Bound(Box<Expr>),
 }
 
 /// What `new.` names in an upsert's `else set`: the document put, where
@@ -20071,6 +20177,7 @@ impl<'q> Calc<'q> {
             Calc::Arith(_, a, b) => a.given(params, new) + b.given(params, new),
             Calc::Call(c) => c.1.iter().map(|a| a.given(params, new)).sum(),
             Calc::Eval(e) => e.given(params) + new.map_or(0, |d| d.held(SLOT)),
+            Calc::Bound(e) => e.given(params) + new.map_or(0, |d| d.held(SLOT)),
         }
     }
 
@@ -20118,6 +20225,12 @@ impl<'q> Calc<'q> {
                 for f in &fields {
                     read_held(schema, f, upsert)?;
                 }
+                // A `greatest` over a `nocase` field among them, which would
+                // choose by the bytes called as any function is.
+                if let Some(said) = e.ordered(schema, if upsert { &[NEW] } else { &[] }) {
+                    calls_held(e, ctx.registry)?;
+                    return Ok(Calc::Bound(Box::new(said)));
+                }
                 match e {
                     // Found here rather than at each row.
                     Expr::Call(name, args) if !is_own(name, args) => {
@@ -20158,11 +20271,23 @@ impl<'q> Calc<'q> {
                 }
                 crate::plugin::run(f, &of)?
             }
-            Calc::Eval(e) => match new {
-                Some(new) => eval(e, &mut Upserting(DocRow(row, schema), new), ctx)?,
-                None => eval(e, &mut DocRow(row, schema), ctx)?,
-            },
+            Calc::Eval(e) => Calc::over(e, schema, row, ctx, new)?,
+            Calc::Bound(e) => Calc::over(e, schema, row, ctx, new)?,
         })
+    }
+
+    /// `e` over the row as it was, and an upsert's document as `new.`.
+    fn over(
+        e: &Expr,
+        schema: &Schema,
+        row: &Document,
+        ctx: &EvalCtx,
+        new: Option<&Document>,
+    ) -> Result<Value> {
+        match new {
+            Some(new) => eval(e, &mut Upserting(DocRow(row, schema), new), ctx),
+            None => eval(e, &mut DocRow(row, schema), ctx),
+        }
     }
 }
 
@@ -21302,6 +21427,10 @@ enum Test<'q> {
     #[cfg(feature = "statements")]
     Told(Slot, Box<Test<'q>>),
     Eval(&'q Expr),
+    /// [`Test::Eval`] of an expression that works a value out of a `nocase`
+    /// or a collated field and compares it, how its texts compare said in a
+    /// copy of its own ([`Expr::ordered`]).
+    Bound(Box<Expr>),
 }
 
 impl Test<'_> {
@@ -21315,7 +21444,7 @@ impl Test<'_> {
     /// fails over no row.
     fn rank(&self) -> u8 {
         match self {
-            Test::Eval(_) => 2,
+            Test::Eval(_) | Test::Bound(_) => 2,
             Test::And(a, b) | Test::Or(a, b) => 1 | a.rank() | b.rank(),
             Test::Not(a) => a.rank(),
             _ => 0,
@@ -21605,10 +21734,30 @@ impl<'q> Filter<'q> {
         }
     }
 
+    /// `e` bound, and what no test of its own answers left to `eval`, told
+    /// how its texts compare where its row, read by its fields' names, does
+    /// not say.
+    fn bind(
+        c: &Collection,
+        e: &'q Expr,
+        ctx: &EvalCtx,
+        used: &mut Vec<usize>,
+        paths: &mut Paths<'q>,
+        taking: Option<&mut Taking>,
+    ) -> Test<'q> {
+        let mut t = Filter::tested(c, e, ctx, used, paths, taking);
+        if let Test::Eval(e) = t {
+            if let Some(e) = e.ordered(&c.schema, &[]) {
+                t = Test::Bound(Box::new(e));
+            }
+        }
+        t
+    }
+
     // The browser module keeps no lists: `taking` holds nothing there, and
     // is handed down alone.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::only_used_in_recursion))]
-    fn bind(
+    fn tested(
         c: &Collection,
         e: &'q Expr,
         ctx: &EvalCtx,
@@ -22367,7 +22516,16 @@ impl<'q> Filter<'q> {
                 let mut row = StoreRow::<false> { store, schema, id };
                 truthy(&eval(e, &mut row, ctx)?)
             }
+            Test::Bound(e) => self.said(e, id, ctx)?,
         })
+    }
+
+    /// A [`Test::Bound`]'s copy asked as a [`Test::Eval`] is. Out of line:
+    /// the two arms' body in `test`, which every scan runs, had it keep a
+    /// register more, and an int beside a constant took 0.7% more.
+    #[inline(never)]
+    fn said(&self, e: &Expr, id: DocId, ctx: &EvalCtx) -> Result<bool> {
+        self.test(&Test::Eval(e), id, &[], &Value::Null, ctx)
     }
 }
 
@@ -24251,7 +24409,7 @@ mod tests {
 
 /// Whether a side file a swap renames in is an image whole: its own file,
 /// declared last, so no line of the engine moves.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "std-fs", not(target_arch = "wasm32")))]
 mod whole;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "std-fs", not(target_arch = "wasm32")))]
 pub(crate) use whole::not_whole;

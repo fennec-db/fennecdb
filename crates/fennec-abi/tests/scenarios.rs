@@ -548,6 +548,13 @@ impl Run {
             }
             "restart" => {
                 self.sync = None;
+                // What an earlier release left in the replica otherwise.
+                if let Some(Value::List(file)) = member(step, "file") {
+                    for q in file {
+                        let q = fennec_ql::parse_one(&text(Some(q))).unwrap();
+                        self.db.execute_with(&q, &[]).unwrap();
+                    }
+                }
                 if let Some(s) = member(step, "shapes") {
                     self.shapes = s.clone();
                 }

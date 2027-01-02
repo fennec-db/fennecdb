@@ -1260,6 +1260,196 @@ test("a replica's seed whose part lands past the stream's bound is not cut: the 
   }
 });
 
+// A change is taken in as one, the marks that its rows are the server's with
+// it. Its rows waiting for their collation's data, an answer come meanwhile
+// put back the rows the change was of, one it deleted for good, and a write
+// made meanwhile stood unmarked.
+test("an answer and a write that come while a change waits for its collation's data leave its rows as the server sent them", opts, async () => {
+  const s = await server();
+  await s.run('create collection people (key text @hash, name text collate und)');
+  const enc = new TextEncoder();
+  try {
+    for (const [status, body] of [[200, '{"affected":0}'], [403, '{"error":"no"}']]) {
+      let stream;
+      let give;
+      const sent = [];
+      const db = await sync({
+        url: s.url,
+        local: await Fennec.open(wasm, {
+          collation: (name) =>
+            new Promise((r) => {
+              give = () => r(readFile(new URL(`./collate/${name}.bin`, import.meta.url)));
+            }),
+        }),
+        leader: false,
+        shapes: [{ collection: 'people', key: 'key' }],
+        fetch: async (u, init) => {
+          if (init?.method === 'POST') return new Promise((r) => sent.push(r));
+          if (!String(u).includes('/changes')) return fetch(u, init);
+          init.signal.addEventListener('abort', () => stream.error(init.signal.reason), { once: true });
+          return new Response(new ReadableStream({ start: (c) => void (stream = c) }));
+        },
+      });
+      const tell = (event, data) => stream.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      const answer = async () => (await until(() => sent.shift(), 'the write sent'))(new Response(body, { status, headers: { 'fennec-seq': '2' } }));
+      const write = (q) => q.catch(() => {});
+      try {
+        await until(() => stream, 'the stream opened');
+        tell('seed', { seq: 1, rows: [{ id: 1, key: 'a', name: 'ann' }, { id: 2, key: 'b', name: 'bob' }] });
+        await db.ready();
+        const people = db.from('people');
+        const before = write(people.where('id', '>', 0).update({ name: 'mine' }));
+        tell('change', { seq: 2, puts: [{ id: 1, key: 'a', name: 'Анна' }], dels: [2] });
+        await until(() => give, "the change waits for its collation's data");
+        const meanwhile = write(people.where('key', 'a').update({ name: 'later' }));
+        await answer();
+        await before;
+        give();
+        await until(async () => (await people.where('key', 'a').first()).name === 'Анна', "the server's rows");
+        await answer();
+        await meanwhile;
+        assert.deepEqual(await people.rows(), [{ id: 1, key: 'a', name: 'Анна' }]);
+      } finally {
+        db.close();
+      }
+    }
+  } finally {
+    s.close();
+  }
+});
+
+// A batch is on show while its function awaits something of its own, and in no
+// queue yet: what the stream sent of its rows then, or what an earlier write
+// undone left of them, was told to none of it, and refused, or thrown, it put
+// the rows back as they stood before that, for good.
+test('a batch still being made is told of its rows as a write waiting is', opts, async () => {
+  const enc = new TextEncoder();
+  const fields = [{ name: 'key', type: 'text', index: 'unique' }, { name: 'body', type: 'text', collate: 'und' }];
+  const schema = [{ name: 'notes', fields }, { name: 'tags', fields }];
+  const row = (id, body, key = `k${id}`) => ({ id, key, body });
+  const were = [row(1, 'one'), row(2, 'two')];
+  const no = [403, '{"error":"no"}'];
+  const all = (notes) => notes.where('id', '>', 0).update({ body: 'mine' });
+  const add = (notes) => notes.insert({ key: 'x', body: 'mine' });
+  // A write before it, what comes while it is made, and what is shown once it
+  // is over, as the server holds it: `were` unless said. `twice`: it inserts a
+  // row the server has `if absent`, which is passed over there.
+  const scenes = {
+    'a change of one row and the end of another': {
+      come: ({ tell }) => tell('change', { seq: 4, puts: [row(1, 'theirs')], dels: [2] }),
+      shown: ['k1 theirs'],
+    },
+    "a change of another collection's rows of the same ids": { come: ({ tell }) => tell('change', { seq: 4, puts: were, dels: [] }, { of: 'tags' }) },
+    'a seed': {
+      come: ({ tell }) => tell('seed', { seq: 9, rows: [row(1, 'theirs'), row(3, 'three')] }),
+      shown: ['k1 theirs', 'k3 three'],
+      twice: true,
+    },
+    'an insert before it refused': { before: add, come: ({ answer }) => answer(...no) },
+    'an update before it refused, and then a change': {
+      before: all,
+      come: async ({ answer, tell }) => {
+        await answer(...no);
+        await tell('change', { seq: 4, puts: [row(1, 'theirs')], dels: [] });
+      },
+      shown: ['k1 theirs', 'k2 two'],
+    },
+    'an update before it that wrote nothing': { before: all, come: ({ answer }) => answer(200, '{"affected":0}') },
+    'the stream past one that landed, naming nothing': {
+      before: all,
+      come: async ({ answer, tell }) => {
+        await answer(200, '{"affected":2}');
+        await tell('change', { seq: 4, puts: [], dels: [] });
+      },
+    },
+    // Let go, and with it what it had marked: the row the insert made.
+    "a seed that cannot have its collation's data": {
+      before: add,
+      come: async ({ answer, tell }) => {
+        await answer(200, '{"affected":1}');
+        await tell('seed', { seq: 9, rows: [row(1, 'Анна'), row(5, 'mine', 'x')] }, { taken: false });
+      },
+      shown: ['k1 one', 'k2 two', 'x mine'],
+      ends: ['thrown', 'refused'],
+    },
+  };
+  for (const [name, { before, come, shown = ['k1 one', 'k2 two'], twice = false, ends }] of Object.entries(scenes)) {
+    // How it ends: its function throws, or it is refused, or it lands, its
+    // update of one row there, or of more than here.
+    const landed = (n) => [200, JSON.stringify({ ok: 2 + twice, results: [1, ...(twice ? [0] : []), n].map((affected) => ({ affected })) }), 10];
+    const answers = { refused: no, 'of one row': landed(1), 'of nine': landed(9) };
+    for (const end of ends ?? ['thrown', ...Object.keys(answers)]) {
+      const scene = `${name}, ${end}`;
+      const streams = {};
+      const sent = [];
+      const db = await sync({
+        url: 'http://server',
+        local: await Fennec.open(wasm, { collation: () => assert.fail('no data') }),
+        leader: false,
+        shapes: [{ collection: 'notes', key: 'key' }, { collection: 'tags', key: 'key' }],
+        fetch: async (u, init) => {
+          if (init.method === 'POST') return Promise.race([new Promise((r) => sent.push(r)), never(init.signal)]);
+          const of = /(\w+)\/changes/.exec(u)?.[1];
+          if (!of) return new Response(JSON.stringify(schema));
+          const start = (c) => {
+            streams[of] = c;
+            never(init.signal).catch((e) => c.error(e));
+          };
+          return new Response(new ReadableStream({ start }));
+        },
+      });
+      // Not `taken`, it ends the stream, which opens again after the backoff.
+      const tell = async (event, data, { of = 'notes', taken = true } = {}) => {
+        const was = streams[of];
+        was.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        await until(() => (taken ? db.status().find((s) => s.collection === of).cursor === data.seq : streams[of] !== was), `${event} ${data.seq}`);
+      };
+      const answer = async (status, body, seq = 4) => {
+        (await until(() => sent.shift(), 'a write sent'))(new Response(body, { status, headers: { 'fennec-seq': `${seq}` } }));
+        await until(() => db.status()[0].pending === 0, 'its answer taken in');
+      };
+      const notes = db.from('notes');
+      const show = async () => (await notes.order('id').rows()).map((r) => `${r.key} ${r.body}`);
+      try {
+        await until(() => streams.notes && streams.tags, 'the streams opened');
+        await tell('seed', { seq: 3, rows: were });
+        await tell('seed', { seq: 3, rows: [] }, { of: 'tags' });
+        before?.(notes).catch(() => {});
+        let done;
+        const ready = new Promise((go, stop) => (done = { go, stop }));
+        const batch = db.batch(async (b) => {
+          await b.from('notes').insert({ key: 'y', body: 'new' });
+          if (twice) await b.from('notes').insert(row(3, 'new'), { ifAbsent: true });
+          await b.from('notes').where('id', '>', 0).update({ body: 'batch' });
+          await ready;
+        });
+        batch.catch(() => {});
+        await come({ tell, answer });
+        // Its own row stays on show, whatever came.
+        assert.ok((await show()).includes('y batch'), scene);
+        if (end === 'thrown') done.stop(new Error('thrown'));
+        else done.go();
+        if (end in answers) await answer(...answers[end]);
+        if (end === 'thrown' || end === 'refused') {
+          await assert.rejects(batch, /^\w*Error: (no|thrown)$/);
+          assert.deepEqual(await show(), shown, scene);
+          continue;
+        }
+        assert.equal(await batch, 2 + twice, 'its statements');
+        if (end === 'of one row') assert.deepEqual(await show(), [...shown, 'y batch'], scene);
+        // Its own row comes, and no other: the rest it wrote elsewhere. A write
+        // waiting behind it, and refused, finds them as they were sent.
+        all(notes).catch(() => {});
+        await tell('change', { seq: 10, puts: [row(7, 'batch', 'y')], dels: [] });
+        await answer(...no);
+        assert.deepEqual(await show(), [...shown, 'y batch'], scene);
+      } finally {
+        db.close();
+      }
+    }
+  }
+});
+
 test("a replica's write of 64 KiB or less is given up at the request's bound, one past it of UTF-8 given a bound more each 64 KiB", opts, async () => {
   const s = await server();
   const bound = 200;
@@ -1451,6 +1641,269 @@ test('a tab joining before the leader is seeded is not left hanging', opts, asyn
   } finally {
     a.close();
     b.close();
+    s.close();
+  }
+});
+
+// Ids made by the clock, below 2^53 (`ms * 4096`) or a snowflake's past it, lie
+// past the temporary ones: read up to those alone, a second tab held none of the
+// rows till each of them changed.
+test("a tab that opens is handed a server's rows under ids past the temporary ones", opts, async () => {
+  const s = await server();
+  await s.run('create collection notes (key text @unique, body text)');
+  // More than the leader hands on in one part, each a number of its own.
+  const clock = Date.UTC(2026, 11, 28) * 4096;
+  const rows = Array.from({ length: 2_100 }, (_, i) => `{id: ${i % 2 ? 2n ** 60n + BigInt(i) * 4096n : clock + i}, key: "w${i}"}`);
+  await s.run(`put notes [{id: 1, key: "a"}, ${rows}]`);
+  const locks = fakeLocks();
+  const tabs = [];
+  const tab = async () => {
+    tabs.push(await open(s.url, { leader: 'auto', locks, shapes: [{ collection: 'notes', key: 'key' }], fetch: (u, init) => (init?.method === 'POST' ? new Promise(() => {}) : fetch(u, init)) }));
+    await tabs.at(-1).ready();
+    return tabs.at(-1).local.rows('get notes');
+  };
+  try {
+    const first = await tab();
+    assert.equal(first.length, rows.length + 1);
+    // A row of its own, under a temporary id, is no other tab's.
+    tabs[0].from('notes').insert({ key: 'mine' }).catch(() => {});
+    assert.equal(await tabs[0].from('notes').count(), rows.length + 2);
+    assert.deepEqual(await tab(), first);
+  } finally {
+    for (const db of tabs) db.close();
+    s.close();
+  }
+});
+
+// Handed the leader's rows as they stood there, a new tab kept what the
+// server then refused, or wrote no row of, for good: the write is the
+// leader's alone to put back. A tab that had the rows right is handed them too.
+test("a tab opened while a write waits is handed the rows as the server sent them", opts, async () => {
+  const s = await server();
+  const wide = 2n ** 53n + 1n;
+  await s.run('create collection notes (key text @unique, body text, n int)');
+  await s.run(`put notes [{key: "a", body: "one", n: ${wide}}, {key: "b", body: "two", n: ${wide}}]`);
+  const locks = fakeLocks();
+  const sent = [];
+  const tabs = [];
+  const tab = async () => {
+    const db = await open(s.url, {
+      leader: 'auto',
+      locks,
+      shapes: [{ collection: 'notes', key: 'key' }],
+      fetch: (u, init) => (init?.method === 'POST' ? new Promise((r) => sent.push(r)) : fetch(u, init)),
+    });
+    tabs.push(db);
+    await db.ready();
+    return db;
+  };
+  const bodies = (db) => db.local.rows(`get notes where n = ${wide} order key`).map((r) => r.body).join();
+  try {
+    const leads = await tab();
+    await tab();
+    const notes = leads.from('notes');
+    // A batch's rows stand here before any of it is sent, and go where it throws.
+    let stop;
+    const held = new Promise((_, no) => (stop = no));
+    const batch = leads.batch(async (b) => {
+      await b.from('notes').where('id', '>', 0).delete();
+      await held;
+    });
+    assert.equal(await notes.count(), 0, 'shown at once');
+    assert.equal(bodies(await tab()), 'one,two', 'a tab opened while a batch is made');
+    stop(new Error('stopped'));
+    await assert.rejects(batch, /stopped/);
+    assert.equal(bodies(leads), 'one,two');
+    // The server makes neither write: it refuses it, counts none, or counts as
+    // many as here, each a row outside the shape.
+    const answers = [
+      () => new Response('{"error":"no"}', { status: 403 }),
+      () => new Response('{"affected":0}'),
+      () => new Response('{"affected":9}', { headers: { 'fennec-seq': `${leads.status()[0].cursor + 1}` } }),
+    ];
+    for (const [i, answer] of answers.entries()) {
+      const writes = [notes.where('id', '>', 0).update({ body: 'mine', n: 5 }), notes.where('id', '>', 0).delete()].map((p) => p.catch(() => {}));
+      assert.equal(await notes.count(), 0, 'shown at once');
+      assert.equal(bodies(await tab()), 'one,two', 'a tab opened while they wait');
+      assert.equal(await notes.count(), 0, "the writer's own as its writes left them");
+      for (const p of writes) {
+        (await until(() => sent.shift(), 'the write sent'))(answer());
+        await p;
+      }
+      assert.equal(bodies(await tab()), 'one,two', 'and one opened as they are answered');
+      // The stream's next change passes them, naming no row of theirs.
+      await s.run(`put notes {key: "z${i}"}`);
+      const rows = await s.run('get notes order key');
+      for (const db of tabs) {
+        await until(async () => await db.from('notes').where('key', `z${i}`).first(), 'the change in every tab');
+        assert.deepEqual(await db.from('notes').order('key').rows(), rows);
+        assert.equal(bodies(db), 'one,two');
+      }
+    }
+  } finally {
+    for (const db of tabs) db.close();
+    s.close();
+  }
+});
+
+// A tab that opens asks every 400 ms until it has rows, and its asks wait while
+// the leader undoes its queue for the first of them: each answered, 4 000 writes
+// waiting held the leading tab for half a minute.
+test('a leader undoes its waiting writes once for the asks a tab that opens made meanwhile', opts, async () => {
+  const s = await server();
+  await s.run('create collection notes (key text @unique, body text)');
+  await s.run('put notes [{key: "a", body: "one"}, {key: "b", body: "two"}]');
+  const locks = fakeLocks();
+  const [Channel, wait, clear, now] = [globalThis.BroadcastChannel, globalThis.setTimeout, globalThis.clearTimeout, Date.now];
+  // The asks a tab makes while the leader is busy, handed over as it is `free`,
+  // and those the leader heard.
+  let busy = false;
+  let asks = [];
+  let heard = 0;
+  let led = false;
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage(m) {
+      if (busy && m.t === 'hello') asks.push(() => super.postMessage(m));
+      else super.postMessage(m);
+    }
+    set onmessage(f) {
+      const leads = !led;
+      led = true;
+      super.onmessage = (e) => {
+        f(e);
+        if (leads && e.data.t === 'hello') heard++;
+      };
+    }
+  };
+  // Its hello again, due as it is asked to.
+  const again = new Set();
+  globalThis.setTimeout = (f, ms, ...args) => {
+    if (ms !== 400) return wait(f, ms, ...args);
+    const t = { f, unref() {} };
+    again.add(t);
+    return t;
+  };
+  globalThis.clearTimeout = (t) => again.delete(t) || clear(t);
+  const free = async () => {
+    // Later than the last of them, as the rows are handed out.
+    const at = now();
+    await until(() => now() > at, 'a millisecond');
+    const all = asks;
+    asks = [];
+    heard = 0;
+    for (const ask of all) ask();
+    await until(() => heard === all.length, 'the leader heard them');
+    return all.length;
+  };
+  const tabs = [];
+  const shapes = [{ collection: 'notes', key: 'key' }, { collection: 'tasks', key: 'key' }];
+  const tab = async (more) => {
+    tabs.push(await open(s.url, { leader: 'auto', locks, shapes, fetch: (u, init) => (init?.method === 'POST' || (more && String(u).includes('/tasks/changes')) ? new Promise(() => {}) : fetch(u, init)) }));
+    return tabs.at(-1);
+  };
+  const rows = (db) => db.local.rows('get notes order key').map((r) => r.body);
+  try {
+    // The leader waits for the rows of `tasks`: they are asked for again and again.
+    const leads = await tab(true);
+    await until(() => leads.status()[0].seeded, 'the rows of `notes`');
+    for (const body of ['x', 'y']) leads.from('notes').where('id', '>', 0).update({ body }).catch(() => {});
+    let undone = 0;
+    const run = leads.local.run;
+    leads.local.run = function (q, ...more) {
+      // The first of the two is undone the last.
+      if (q === 'put notes $1' && more[0][0].some((r) => r.body === 'one')) undone++;
+      return run.call(this, q, ...more);
+    };
+    for (const clock of [0, 0, -3_600_000]) {
+      undone = 0;
+      busy = true;
+      Date.now = () => now() + clock;
+      const db = await tab();
+      await until(() => asks.length, 'it asks');
+      for (let i = 0; i < 3; i++) {
+        for (const t of [...again]) if (again.delete(t)) t.f();
+      }
+      busy = false;
+      assert.ok((await free()) >= 4, 'asked again and again');
+      await until(() => db.status()[0].seeded, 'its rows');
+      assert.deepEqual(rows(db), ['one', 'two']);
+      // An hour back, the clock says nothing of the asks, and each is answered.
+      if (!clock) assert.equal(undone, 1);
+      // For a shape the leader has no rows of, nothing is undone.
+      undone = 0;
+      heard = 0;
+      for (const t of [...again]) if (again.delete(t)) t.f();
+      await until(() => heard, 'it asks for the other shape');
+      assert.equal(undone, 0);
+    }
+    assert.deepEqual(rows(leads), ['y', 'y']);
+  } finally {
+    Object.assign(globalThis, { BroadcastChannel: Channel, setTimeout: wait, clearTimeout: clear });
+    Date.now = now;
+    for (const db of tabs) db.close();
+    s.close();
+  }
+});
+
+// The first of two changes of one row waits for its collation's data: taken in
+// again after the second, it left the tab that follows with the older row for
+// good, the leader's right. Come while the tab's first rows waited for them, a
+// change was lost.
+test("a tab that follows takes in what its leader hands on one after another, what waits for its collation's data among them", opts, async () => {
+  const s = await server();
+  await s.run('create collection people (key text @hash, name text collate und)');
+  await s.run('put people {key: "a", name: "ann"}');
+  const locks = fakeLocks();
+  const Channel = globalThis.BroadcastChannel;
+  const heard = [];
+  globalThis.BroadcastChannel = class extends Channel {
+    set onmessage(f) {
+      super.onmessage = (e) => {
+        f(e);
+        heard.push(e.data.t);
+      };
+    }
+  };
+  const told = (t) => heard.filter((x) => x === t).length;
+  const data = (name) => readFile(new URL(`./collate/${name}.bin`, import.meta.url));
+  const tabs = [];
+  /** A tab; `run` is told each statement its replica runs. */
+  const tab = async (collation, ran = () => {}) => {
+    const local = await Fennec.open(wasm, { collation });
+    const run = local.run;
+    local.run = function (q, ...more) {
+      ran(q);
+      return run.call(this, q, ...more);
+    };
+    tabs.push(await open(s.url, { leader: 'auto', locks, local, shapes: [{ collection: 'people', key: 'key' }] }));
+    return tabs.at(-1);
+  };
+  const name = async (db) => (await db.from('people').first())?.name;
+  const set = async (to, within) => {
+    await s.run('set people {name: $1} where key = "a"', [to]);
+    for (const db of within) await until(async () => (await name(db)) === to, 'the change in a tab');
+  };
+  try {
+    await (await tab(data)).ready();
+    for (const [first, changes] of [['ann', ['Анна', 'later', 'latest']], ['Анна', ['again', 'last']]]) {
+      await set(first, tabs);
+      heard.length = 0;
+      let give;
+      // Its first rows and each change it takes in end with the shape's cursor kept.
+      let took = 0;
+      const db = await tab((of) => new Promise((r) => (give = () => r(data(of)))), (q) => (took += q.startsWith('put _sync_shapes {')));
+      if (first === 'ann') await db.ready();
+      else await until(() => give, 'its first rows wait');
+      const were = tabs.length - 1;
+      for (const to of changes) await set(to, [tabs[0]]);
+      await until(() => give && told('change') === changes.length * were, 'the changes in each tab that follows');
+      give();
+      await until(() => took === 1 + changes.length, 'each taken in');
+      assert.equal(await name(db), changes.at(-1));
+    }
+  } finally {
+    globalThis.BroadcastChannel = Channel;
+    for (const db of tabs) db.close();
     s.close();
   }
 });
@@ -2148,6 +2601,79 @@ test("a lock not taken is taken back in a tab that follows, and after a reload",
     a.s.close();
     c?.db.close();
     c?.s.close();
+    delete globalThis.indexedDB;
+    idb.records.clear();
+  }
+});
+
+// The undo stored with a write says what its answer is held to, read again
+// as the page opens. One 1.0.0-rc.1 stored says nothing of it.
+test('a write stored before a reload is put back where the server wrote fewer rows, and one 1.0.0-rc.1 stored is not', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  let db;
+  try {
+    for (const older of [false, true]) {
+      let answer = () => new Response('{}', { status: 503 });
+      const persist = `older ${older}`;
+      const page = () => open(s.url, { persist, fetch: (u, init) => (init?.method === 'POST' ? answer() : fetch(u, init)) });
+      const titles = async () => (await db.from('tasks').order('title').rows()).map((r) => r.title).join();
+      db = await page();
+      await db.ready();
+      db.from('tasks').where('key', 'a').update({ title: 'mine' }).catch(() => {});
+      db.batch(async (t) => {
+        await t.from('tasks').insert({ title: 'new', status: 'open' });
+        await t.from('tasks').where('key', 'b').delete();
+      }).catch(() => {});
+      await until(async () => (await titles()) === 'mine,new', 'the writes shown');
+      if (older) {
+        for (const { id, undo } of db.local.rows('get _sync_queue')) {
+          const steps = JSON.parse(undo).map(({ c, del, put }) => ({ c, del, put }));
+          db.local.run('set _sync_queue {undo: $1} where id = $2', [JSON.stringify(steps), id]);
+        }
+      }
+      await db.stored();
+      db.close();
+      const answers = ['{"affected":0}', '{"ok":2,"results":[{"affected":1},{"affected":0}]}'];
+      answer = () => new Response(answers.shift());
+      db = await page();
+      await db.pushed();
+      assert.equal(await titles(), older ? 'mine,new' : 'new,one,two');
+      db.close();
+    }
+  } finally {
+    db?.close();
+    s.close();
+    delete globalThis.indexedDB;
+    idb.records.clear();
+  }
+});
+
+// 1.0.0-rc.1 took a temporary row away as the server's copy came and told no
+// write waiting over it: the undo it stored with a delete of the row holds one
+// there is no more. Landed, its stream past it, it is not put back.
+test('a temporary row in an undo 1.0.0-rc.1 stored is not put back once its write lands', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  let db;
+  try {
+    let answer = () => new Response('{}', { status: 503 });
+    const page = () => open(s.url, { persist: 'rc1', fetch: (u, init) => (init?.method === 'POST' ? answer() : fetch(u, init)) });
+    db = await page();
+    await db.ready();
+    db.from('tasks').where('key', 'a').delete().catch(() => {});
+    const [{ id }] = db.local.rows('get _sync_queue');
+    const put = JSON.stringify([{ id: 2 ** 52, key: 'a', title: 'gone', status: 'open' }]);
+    db.local.run('set _sync_queue {undo: $1} where id = $2', [JSON.stringify([{ c: 'tasks', del: [], put }]), id]);
+    await db.stored();
+    db.close();
+    answer = () => new Response('{"affected":1}', { headers: { 'fennec-seq': '1' } });
+    db = await page();
+    await db.pushed();
+    assert.deepEqual((await db.from('tasks').rows()).map((r) => r.title), ['two']);
+  } finally {
+    db?.close();
+    s.close();
     delete globalThis.indexedDB;
     idb.records.clear();
   }
@@ -4385,6 +4911,56 @@ test("a replica holds every digit of its server's ints, whichever way a row reac
   }
 });
 
+// An id past 2^53 reads as the nearest number, which stands for its neighbours
+// too. A write by it found another row on the server, or none, and the page's row
+// stood changed, or was gone, till the answer. By the id's own digits the server's
+// is reached; two that round alike are one row here, and the page is told.
+test('no write goes by the number a wide id reads as, and rows whose ids round alike are told of', opts, async () => {
+  const s = await server();
+  await s.run('create collection w (key text @unique, n int)');
+  await s.run('put w [{id: 5, key: "small", n: 1}, {id: 1152921504606846976, key: "first", n: 1}, {id: 1152921504606846977, key: "second", n: 1}, {id: 1234567890123456789, key: "wide", n: 1}]');
+  const told = [];
+  const db = await open(s.url, { shapes: [{ collection: 'w', key: 'key' }], onError: (e) => told.push(e.message) });
+  const w = () => db.from('w');
+  const row = (key) => w().where('key', key).first();
+  const there = () => s.run('get w select key, n order key');
+  try {
+    await db.ready();
+    assert.deepEqual((await w().order('key').rows()).map((r) => r.key), ['second', 'small', 'wide']);
+    assert.deepEqual(told, ["1 of the rows of `w` are not in the replica: their ids, past 2^53, round to the number of another row's, and it finds its rows by numbers"]);
+    const { id } = await row('second');
+    const before = await there();
+    for (const write of [
+      () => w().where('id', id).delete(),
+      () => w().where('id', 'in', [5, id]).update({ n: 2 }),
+      () => w().insert({ id, key: 'second', n: 2 }),
+      () => w().insert({ id, key: 'second', n: 2 }, { ifAbsent: true }),
+      () => w().insertNew({ id, key: 'third' }),
+      () => w().upsert({ id, key: 'second' }, { n: 2 }),
+      () => db.batch((b) => b.from('w').where('id', id).delete()),
+    ]) {
+      await assert.rejects(async () => write(), { message: 'id is 1152921504606847000, past 2^53, where a number stands for the ids beside it too: write by the id as a BigInt, or by another field' });
+    }
+    assert.equal((await row('second')).n, 1);
+    assert.equal(db.status()[0].pending, 0);
+    assert.deepEqual(await there(), before);
+    await w().where('id', 1234567890123456789n).update({ n: 3 });
+    await until(async () => (await row('wide')).n === 3, "the write by the id's digits");
+    await w().where('key', 'second').update({ n: 4 });
+    // One a number holds is written by it as a BigInt, here at once and there.
+    await w().insert({ id: 2n ** 61n, key: 'mine', n: 1 });
+    assert.equal(await w().where('id', 2n ** 61n).update({ n: 5 }), 1);
+    assert.equal(await w().upsert({ id: 2n ** 61n, key: 'mine' }, { n: inc(1) }), 1);
+    assert.equal((await row('mine')).id, 2 ** 61);
+    assert.deepEqual(await there(), [{ key: 'first', n: 1 }, { key: 'mine', n: 6 }, { key: 'second', n: 4 }, { key: 'small', n: 1 }, { key: 'wide', n: 3 }]);
+    assert.equal(await w().where('id', 2n ** 61n).delete(), 1);
+    assert.equal(told.length, 1);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
 // `@fennecdb/web/client`: no module at all, the queries run on the server
 // and a live query follows its subscriptions.
 test("a live query over HTTP follows the server's writes, with no module", { skip: bin ? false : 'no fennec-server binary (cargo build)', concurrency: false }, async () => {
@@ -4607,6 +5183,87 @@ test("a replica's select of shown fields hears nothing of a withheld write", { s
     assert.ok(heard.some((e) => e.includes('"id":1,')), heard.join('\n'));
   } finally {
     db?.close();
+    s.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// A policy filters another's row out of a write, as it does out of a read, and
+// the server answers a 200 counting none: no row changed, so no stream said
+// so, no one was told, and the replica went on without bob's note until its
+// next whole seed -- in the tab that made the write, one that follows too.
+test("a write a policy filters away is put back at its answer, which the write's promise gives", { skip, concurrency: false }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fennec-sync-unwritten-'));
+  const secret = 'web-tests-jwt-secret-of-32-bytes-or-more';
+  const policy = join(dir, 'policy.txt');
+  await writeFile(policy, 'notes read(key, owner, body)\n' + ['insert', 'update', 'delete'].map((may) => `notes ${may} where owner = $jwt.sub\n`).join(''));
+  const s = await listening(bin, ['--http', '127.0.0.1:0', '--http-token', 'root', '--jwt-secret', secret, '--policy', policy], 'fennec-http');
+  const locks = fakeLocks();
+  const told = [];
+  const tabs = [];
+  const tab = async () => {
+    const db = await sync({
+      url: s.url,
+      token: await jwt(secret, { sub: 'ann', exp: Math.floor(Date.now() / 1000) + 600 }),
+      local: await Fennec.open(wasm),
+      leader: 'auto',
+      locks,
+      shapes: [{ collection: 'notes', key: 'key' }],
+      onError: (e) => told.push(e.message),
+      onRefused: (e) => told.push(`${e.status} ${e.reason}`),
+    });
+    tabs.push(db);
+    await db.ready();
+    return db;
+  };
+  try {
+    const root = client.connect(s.url, { token: 'root' });
+    const notes = [['a', 'ann'], ['b', 'bob'], ['c', 'bob']].map(([key, owner], i) => ({ id: i + 1, key, owner, body: `of ${owner}` }));
+    await root.run('create collection notes (key text @unique, owner text, body text)');
+    await root.run('put notes $1', [notes]);
+    await tab();
+    const follows = await tab();
+    assert.deepEqual(tabs.map((db) => db.status()[0].leader), [true, false]);
+    for (const db of tabs) {
+      const mine = db.from('notes').order('key');
+      const seen = [];
+      const stop = db.live(mine.select('body'), (rows) => seen.push(rows.map((r) => r.body).join()));
+      await until(() => seen.length, 'the first rows');
+      for (const write of [
+        (q) => q.where('key', 'b').update({ body: 'ann was here' }),
+        (q) => q.where('owner', 'bob').delete(),
+      ]) {
+        const p = write(db.from('notes'));
+        assert.notDeepEqual(await mine.rows(), notes, 'shown at once');
+        assert.equal(await p, 0);
+        assert.deepEqual(await mine.rows(), notes);
+      }
+      // Hers there and back in one batch, with every other note: it shows what
+      // it last showed, so the stream of a rule naming fields says nothing of it.
+      await db.batch(async (t) => {
+        await t.from('notes').where('key', 'a').update({ body: 'ticked' });
+        await t.from('notes').where('id', '>', 0).update({ body: 'of ann' });
+      });
+      assert.deepEqual(await mine.rows(), notes);
+      // Every note: hers alone is written, and comes with the stream.
+      const p = db.from('notes').where('id', '>', 0).update({ body: 'new' });
+      assert.deepEqual((await mine.rows()).map((r) => r.body), ['new', 'new', 'new'], 'shown at once');
+      assert.equal(await p, 1);
+      await until(async () => (await mine.rows()).map((r) => r.body).join() === 'new,of bob,of bob', "hers alone, the others' as they were");
+      await until(() => seen.at(-1) === 'new,of bob,of bob', 'a live query shows it');
+      stop();
+      assert.deepEqual(told, [], 'no refusal: the server refused nothing');
+      // Who must know asks for it, which the server refuses.
+      await assert.rejects(db.from('notes').where('key', 'b').update({ body: 'mine' }, { require: 1, reason: 'not yours' }), { status: 412, reason: 'not yours' });
+      assert.deepEqual(told.splice(0), ['412 not yours']);
+      assert.equal(await db.from('notes').where('key', 'a').update({ body: 'of ann' }), 1);
+      for (const each of tabs) await until(async () => (await each.from('notes').where('key', 'a').first()).body === 'of ann', 'her own in both tabs');
+      assert.deepEqual(await mine.rows(), notes);
+    }
+    assert.deepEqual((await root.run('get notes order key')).rows, notes);
+    assert.equal(follows.status()[0].pending, 0);
+  } finally {
+    for (const db of tabs) db.close();
     s.close();
     await rm(dir, { recursive: true, force: true });
   }

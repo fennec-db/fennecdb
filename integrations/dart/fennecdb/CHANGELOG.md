@@ -20,6 +20,14 @@ Fixed:
   than the 64 KB the server keeps says so: a `batch` in `BatchAnswer.note`,
   beside its empty results, and a statement by an exception whose `status`
   is 200, as it landed and its rows are not kept. Both were silent.
+- A row an update or a delete changed on the device and the server did not
+  write -- a policy that shows a row and does not let it be written filters
+  it out, and refuses nothing -- is as it was once the server answers. It
+  stayed changed, or gone, until the replica's next whole seed. Nobody is
+  told of a refusal, as there is none; `require: 1` asks for one.
+- The row of an insert the server answered and then lost to a power loss goes
+  as the server sends its rows anew. It stayed until the server had made as
+  many changes as it lost.
 
 ## 1.0.0-rc.1
 

@@ -383,8 +383,13 @@ sources.</p>
     one, is a time (<code>created &gt; '2024-01-01'</code>), and a column
     compared without case is compared so. A text that names no time, such as
     <code>''</code> or PostgreSQL's <code>infinity</code>, is read as it is,
-    so <code>created != ''</code> leaves its row out; the import stops at a
-    row it keeps with one.</li>
+    so <code>created != ''</code> leaves its row out, and
+    <code>coalesce(created, '') != ''</code> the rows of a null with it; the
+    import stops at a row it keeps with one. A column beside a value of another
+    kind,
+    <code>year = '2024'</code> over an int, is refused before anything is
+    read (<a href="fennecql-schema.html#compared">a value of another
+    kind</a>).</li>
   <li><b><code>--source-where</code></b> (PostgreSQL only) filters on the
     server in SQL, so skipped rows never travel; a second one is refused as a
     second <code>--where</code> is.</li>
@@ -728,7 +733,7 @@ import without it, <code>prefer</code> then plain text).
 backup</code>, <code>archive</code>, <code>restore</code> and <code>fennec
 mcp</code> with them (1876 KB). Those three figures are the
 <code>release</code> profile's on macOS arm64. As a release builds it, on
-the <code>cli</code> profile, <code>fennec</code> is 5863 KB on x86-64 Linux,
-and 3279 KB without its default features (<code>make small</code>), as CI
+the <code>cli</code> profile, <code>fennec</code> is 6031 KB on x86-64 Linux,
+and 3427 KB without its default features (<code>make small</code>), as CI
 measures them.</p>
 </details>

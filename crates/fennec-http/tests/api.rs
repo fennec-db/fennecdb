@@ -400,6 +400,45 @@ fn aggregates_over_the_query_string() {
         "[{\"article_id\":1,\"count\":2,\"sum(stars)\":8,\"avg(stars)\":4},\
          {\"article_id\":3,\"count\":1,\"sum(stars)\":2,\"avg(stars)\":2}]"
     );
+    // By the name the list gives it too, wherever the list stands, as over a
+    // level's groups.
+    for query in [
+        "select=article_id%20as%20a,sum(stars)%20as%20s&group=article_id&order=s.desc",
+        "order=s.desc,a&group=article_id&select=article_id%20as%20a,sum(stars)%20as%20s",
+        "select=article_id%20as%20a,sum(stars)%20as%20s&group=a&order=a.asc",
+        // And by what it is.
+        "select=article_id%20as%20a,sum(stars)%20as%20s&group=article_id&order=sum(stars).desc",
+        "select=article_id%20as%20a,sum(stars)%20as%20s&group=article_id&order=article_id",
+    ] {
+        let r = get(h.port, &format!("/remarks?{query}"));
+        assert_eq!(r.status, 200, "{query}: {}", r.body);
+        assert_eq!(r.body.trim(), r#"[{"a":1,"s":8},{"a":3,"s":2}]"#, "{query}");
+    }
+    for query in [
+        "select=article_id,count(*)%20as%20n&group=article_id&order=m",
+        "select=article_id,upper(body)%20as%20u&order=v",
+        "select=article_id&order=n",
+    ] {
+        let r = get(h.port, &format!("/remarks?{query}"));
+        assert_eq!(r.status, 404, "{query}: {}", r.body);
+    }
+    // So over rows, `stars` a field besides or `s` none: the least of what
+    // the list works out is the most stars'.
+    for name in ["stars", "s"] {
+        for query in [
+            format!("select=id,0%20-%20stars%20as%20{name}&order={name}&limit=1"),
+            format!("order={name}.asc,id&limit=1&select=id,0%20-%20stars%20as%20{name}"),
+        ] {
+            let r = get(h.port, &format!("/remarks?{query}"));
+            assert_eq!(r.status, 200, "{query}: {}", r.body);
+            let most = get(h.port, "/remarks?select=id,stars&order=stars.desc&limit=1");
+            let stars = most
+                .body
+                .trim()
+                .replace("\"stars\":", &format!("\"{name}\":-"));
+            assert_eq!(r.body.trim(), stars, "{query}");
+        }
+    }
     // Whole, filtered; and what the engine refuses comes back as a 400.
     let r = get(
         h.port,
@@ -623,6 +662,43 @@ fn a_where_holds_no_clause_past_its_condition() {
         &format!("/remarks?count&where={}", enc("stars <= 5")),
     );
     assert_eq!(r.body, "{\"count\":3}", "nothing was written");
+}
+
+/// A double-quoted word is a column to who writes SQL, and text in a
+/// `where=`, FennecQL's: beside no field it was one test for every row, and
+/// `DELETE /remarks?where=lower("body") <> 'x'` took them all.
+#[test]
+fn a_where_of_a_quoted_column_is_refused() {
+    let h = start(Config::default());
+    for held in [
+        r#"lower("body") <> 'x'"#,
+        r#"("body") <> 'x'"#,
+        r#"coalesce("body", false)"#,
+        r#"stars > 0 and "body" in ('x', 'y')"#,
+    ] {
+        for method in ["GET", "DELETE"] {
+            let r = call(
+                h.port,
+                method,
+                &format!("/remarks?where={}", enc(held)),
+                None,
+            );
+            let words = why(r);
+            let named = "`body`, not \"body\": double quotes make text here";
+            assert!(words.contains(named), "{held}: {words}");
+        }
+    }
+    // Beside a field it is the text it says, worked out or alone.
+    for (one, n) in [
+        (r#"body = "solid""#, 1),
+        (r#"body = lower("SOLID")"#, 1),
+        (r#"body = "so" + "lid" or len(body) < len("dense")"#, 2),
+        (r#"len(body) < len("abc")"#, 0),
+    ] {
+        let r = get(h.port, &format!("/remarks?count&where={}", enc(one)));
+        assert_eq!(r.body, format!("{{\"count\":{n}}}"), "{one}");
+    }
+    assert_eq!(get(h.port, "/remarks?count").body, "{\"count\":3}");
 }
 
 /// A clause is given once, as FennecQL's is: of two the last was read, or
@@ -2962,6 +3038,19 @@ fn a_chained_lookup_from_the_query_string() {
     );
     assert_eq!(r.status, 400, "{}", r.body);
     assert!(r.body.contains("itself"), "{}", r.body);
+
+    // Nor may a chain be longer than eight, told before a level of it is
+    // looked at: a request's head holds 11 000 names, each level built by
+    // reading the whole query string, and none of these is a collection.
+    let nine = "a,b,c,d,e,f,g,h,i";
+    let r = get(h.port, &format!("/shops?lookup={nine}&a.on=shop_id"));
+    assert_eq!(
+        (r.status, r.body.as_str()),
+        (
+            400,
+            r#"{"error":"`lookup` chained too deep: at most 8 levels"}"#
+        )
+    );
 }
 
 /// A key over several fields over the query string: `on` and `parent` list
@@ -3040,6 +3129,29 @@ fn a_level_that_folds_from_the_query_string() {
         r.body,
         r#"[{"name":"Merkez","orders":[{"status":"paid","count":2}]},{"name":"Depo","orders":[]}]"#
     );
+    // The item that counts, whatever it is called, and not one called `count`.
+    let counted = "orders.group=status&orders.order=count(*).desc&orders.limit=1";
+    let level = "/shops?select=name&limit=1&lookup=orders&orders.on=shop";
+    let r = get(
+        h.port,
+        &format!(
+            "{level}&orders.select=status,count(*)%20as%20n,min(total)%20as%20count&{counted}"
+        ),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains(r#"{"status":"paid","n":2,"#), "{}", r.body);
+    for query in [
+        format!("{level}&orders.select=status,sum(total)%20as%20count&{counted}"),
+        "/orders?select=status,sum(total)%20as%20count&group=status&order=count(*).desc".into(),
+    ] {
+        let r = get(h.port, &query);
+        assert_eq!(r.status, 400, "{query}: {}", r.body);
+        assert!(
+            r.body.contains("`order count(*)`: not a column"),
+            "{}",
+            r.body
+        );
+    }
     let r = get(
         h.port,
         "/orders?select=shop,sum(total)&group=shop\

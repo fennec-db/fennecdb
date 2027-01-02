@@ -81,22 +81,11 @@ which it reads as the time it names (<a href="#time">Time</a>), and a list
 of numbers from 0 to 255 beside a <code>bytes</code> field, which it reads
 as the bytes it writes — as JSON writes bytes out, so
 <code>where sketch = [104, 105]</code> finds the row a page read them from,
-through a <code>@hash</code> or not. The order between kinds is a json
-field's: a field of another type under <code>&lt;</code>,
-<code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code> or
-<code>between</code> beside a value never of its kind — an int beside a
-text, as <code>where a &lt; $1</code> is with a form's <code>"5"</code> in
-<code>$1</code> — would hold for every row or for none, and the statement
-is refused (400) before a row is read. So is what is worked out of a row,
-by the kind it comes to: <code>a * 2</code>, <code>len(t)</code> and
-<code>count(*)</code> are numbers, <code>at + 1000</code> and
-<code>bucket(at, 1d)</code> times, <code>t + 'x'</code> a text,
-<code>coalesce(a, 0)</code> what its values are; and so are two fields
-never of one kind, an int beside a text. <code>=</code>, <code>!=</code>
-and <code>in</code> are asked of any two. <code>greatest</code> and
+through a <code>@hash</code> or not. <code>greatest</code> and
 <code>least</code> choose as a comparison does: beside a
 <code>timestamp</code> field, <code>greatest(at, $1)</code> with
-<code>$1</code> an ISO text is the later of the two times. What the
+<code>$1</code> an ISO text is the later of the two times, and beside a value
+of another kind they are <a href="#compared">refused</a> as one is. What the
 order finds equal is one value wherever values are told apart: one
 <code>group</code>, one value of <code>count(distinct …)</code>,
 <code>approx_count_distinct</code> and <code>facet</code>, one
@@ -104,6 +93,91 @@ order finds equal is one value wherever values are told apart: one
 <code>3.0</code> are one group, and so are <code>[3]</code> and
 <code>[3.0]</code>, shown as the first row holding it wrote it; a time and
 the ISO text naming it, which <code>=</code> finds equal, are two.</p>
+
+<h3 id="compared">A field beside a value of another kind</h3>
+
+<p>Two kinds meet in a <code>json</code> field, which holds any. A field of
+another type holds its own alone, so beside a value never of its kind it
+answers the same for every row, and the statement is refused
+(<code>400</code>) before a row is read, over an empty collection as over a
+full one:</p>
+
+<pre data-lang="text">get people where id = $1        -- "5", as a URL gives it: `id` is int, and $1 is text: `=` between them
+                                -- holds for every row or for none
+del docs where a != $1          -- "5", as a form sends it, over an int `a`: every row, were it run
+get events where at = 'soon'    -- `soon` names no time: `at` is compared with an ISO time,
+                                -- `2026-12-25T07:00:00Z`, or epoch milliseconds
+get docs where tags = 'a'       -- tags [text]: `tags has 'a'` looks into the list
+get events where $1 = '' or at &gt;= $1   -- a filter left out: "" is every row, "2026-01-01" those from then on
+</pre>
+
+<p>Hand the value over as the field holds it: <code>5</code>, not
+<code>"5"</code>, <code>true</code>, not <code>1</code>.</p>
+
+<ul>
+  <li><b>What is asked</b> is <code>=</code>, <code>!=</code>,
+    <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>,
+    <code>&gt;=</code> and <code>between</code>, <code>in</code> and
+    <code>not in</code>, and <code>has</code>, <code>~</code> and
+    <code>like</code> over a field that is no list or no text. A vector and a
+    point are asked their lengths too, and a list its items' kind.</li>
+  <li><b>A list</b> is the <code>or</code> of its values: <code>a in (5,
+    '5')</code> finds what <code>5</code> does, and is refused where none of
+    them can be met. Under <code>not in</code> each is asked, for one of
+    another kind keeps no row out.</li>
+  <li><b>What is worked out of a row</b> is of the kind it comes to:
+    <code>a * 2</code>, <code>len(t)</code> and <code>count(*)</code> are
+    numbers, <code>at + 1000</code> and <code>bucket(at, 1d)</code> times,
+    <code>t + 'x'</code> a text, <code>coalesce(a, 0)</code> what its values
+    are. Two fields are asked as a field and a value are, those a
+    <code>lookup</code> and a <code>JOIN</code> join on among them, and what
+    an <code>in (get …)</code> answers, a field by any name, a group's key, a
+    <code>max</code>: <code>del docs where not id in (get old select title
+    group title)</code> would take every row.</li>
+  <li><b id="arms">What is one of several values</b> — a
+    <code>coalesce</code>, a <code>case</code>, a <code>greatest</code>, a
+    <code>least</code> — is asked by each. <code>coalesce(n, '0')</code> over
+    an <code>int</code> <code>n</code> is a number in one row and a text in
+    the next, so beside anything, or as a condition by itself, it is refused,
+    naming the two and what to write: <code>coalesce(n, 0)</code>. As a key of
+    <code>order</code>, and in <code>max</code> and <code>min</code>, two
+    fields of two kinds are too, for every row of one kind would come before
+    every row of the other. In a list it stays, <code>select coalesce(n,
+    'none')</code>, and so does a json field's path, which may hold any
+    kind.</li>
+  <li><b id="labels">A label is a group of its own</b>: <code>group by</code> or
+    <code>distinct</code> of <code>coalesce(at, 'never')</code> tells
+    <code>'never'</code> from every time, as <code>coalesce(done,
+    'false')</code> does the text from <code>false</code>. A text that names a
+    time is no label beside one, <code>coalesce(at, '2026-01-05')</code>: one
+    moment would be two groups, so it is refused, and
+    <code>timestamp('2026-01-05')</code> is the one.</li>
+  <li><b>Beside another in an <code>or</code></b> a value of another kind
+    finds nothing, and the other side goes on: <code>where n = $1 or name =
+    $1</code>, one box searching two fields, takes any value, each field
+    those of its kind, and <code>n in $1 or name in $1</code> a list of both.
+    Not under a <code>not</code>, where what finds nothing takes every row,
+    nor by <code>!=</code> or an order, which would let every row by.</li>
+  <li><b>A filter a caller may leave out</b> is written as it is meant,
+    <code>where $1 = '' or at &gt;= $1</code>. A side of an <code>or</code>
+    or an <code>and</code>, or a <code>case</code>'s condition, made of the
+    statement's own values is worked out first, and only what it leaves is
+    asked: <code>"soon"</code> there is refused still. In a <a
+    href="fennecql.html#named-statements">named statement</a> it is
+    <code>$from = '' or at &gt;= $from</code>, over a <code>$from text =
+    ''</code>.</li>
+  <li><b>What may be of its kind stays an answer</b>: a <code>null</code>
+    (<a href="fennecql.html#null-equals">what <code>=</code> finds beside
+    one</a>), a path into a json field, an int and a float, a time and a
+    number.</li>
+</ul>
+
+<p>What any row would refuse, whatever it holds, is refused over none too: a
+field the collection does not have, where a <code>where</code> compares it
+(<code>404</code>), a function there is none of, and <code>expired()</code>
+where no field is <code>@ttl</code> (<code>400</code>). <code>like</code>
+over a json field is asked row by row, since one may hold a text: the first
+row that holds another kind refuses it.</p>
 
 <p>Run in <a href="shell.html#quickstart">the shell</a>, answers and all; the timings are from one run.</p>
 
@@ -219,16 +293,20 @@ names at most 64 keys past its field: past either a write or a query is
 refused, never cut.</p>
 
 <p>A path is a field's name, a dot, and keys, each a name as a field's is
-(<code>meta.source.rank</code>); a key with a space or a dash in it cannot
-be named, and is reached by reading the whole field. It works in every
+(<code>meta.source.rank</code>): a letter or <code>_</code>, then letters,
+digits and <code>_</code>. A key with a space, a dash or a colon in it, or
+a digit first, no path names: read the whole field, <code>select
+meta</code>, or over REST name the key as it stands,
+<code>?meta.order-id=eq.7</code>. A path works in every
 comparison, <code>in</code>, <code>has</code>, <code>~</code> and
 <code>is null</code>, in <code>select</code> — answering under the path's
 text as its column's name — in <code>order</code>, and in
 <code>set</code> and <code>put</code>, which set the one key inside the
 field. A filter binds a path once a query, as it binds a field, and walks
 its keys over each row's bytes, passing the members before the key without
-decoding them. An aggregate and <code>group</code> read a field, not a
-path; a <code>lookup</code>'s keys are fields too. Comparisons are the
+decoding them. An aggregate and <code>group</code> read a path as they do a
+field, <code>group props.plan select props.plan, sum(props.n)</code>; a
+<code>lookup</code>'s keys are fields. Comparisons are the
 ones every value already has (<a href="#kinds">above</a>): an int and a
 float by their true values, <code>3</code> equal to <code>3.0</code> and one
 group with it, every number below every text — but beside a time, which
@@ -344,10 +422,11 @@ side either is on: a literal or a parameter, <code>t &gt;= "2026-01-01"</code>,
 field's ISO text (<code>meta.at &gt; now() - 86400000</code>, the last day,
 <code>t = meta.at</code>), a text field's in any spelling a time is read
 from. Every index answers it as the scan does, or leaves it to the scan. A
-text naming no time equals none, and <code>t &lt; "yesterday"</code> — over
-a <code>timestamp</code> field, a literal or a parameter — is refused
-(400), since it would hold of every row; a json field's own text naming
-none is above every time. An order is no comparison: <code>order
+literal or a parameter naming no time is refused beside a
+<code>timestamp</code> field, <code>t &lt; "yesterday"</code> and <code>t =
+"yesterday"</code> alike (<a href="#compared">above</a>); a json field's own
+text naming none equals none and is above every time. An order is no
+comparison: <code>order
 coalesce(t, meta.at)</code> puts every time before every text, by kind
 (<a href="#kinds">two kinds</a>), and <code>order timestamp(meta.at)</code>
 orders ISO texts as the times they name, where every one names one. A page
@@ -355,6 +434,22 @@ by such an expression should be by <code>timestamp(…)</code> too: under
 <code>order coalesce(t, meta.at)</code>, <code>where coalesce(t, meta.at)
 &gt; $last</code> reads the texts as times the order put after every
 time.</p>
+
+<p>The time a row without one stands for is written as a time,
+<code>coalesce(t, timestamp('1970-01-01'))</code>, or in milliseconds,
+<code>coalesce(t, 0)</code>. As a text it is read as the time it names
+where that answers the same, <code>coalesce(t, '1970-01-01') &lt;
+'1980-01-01'</code>, and refused where it would not, saying what to write:
+as a key of <code>order</code> and in <code>max</code> and
+<code>min</code>, where a text comes after every time; beside a number, which
+it is above; and beside another spelling of its own moment,
+<code>= '1970-01-01T00:00:00Z'</code>, which is another text. Milliseconds are
+below every text, so they are refused beside an ISO text they could be later
+than, <code>coalesce(t, 1767607200000) &gt; '2026-01-01'</code>, and so is a
+field of them, <code>coalesce(t, ms) &gt; '2026-01-01'</code>:
+<code>timestamp(ms)</code> is the time. What the operator answers alike either
+way is an answer: <code>coalesce(t, 0) &gt; $1</code> asks for what came after
+any cursor, the epoch's among them.</p>
 
 <details class="deep"><summary>Why timestamp is a type of its own</summary>
 <p><code>timestamp</code> holds UTC epoch milliseconds as an
@@ -387,8 +482,8 @@ get people select city, count(*) group city order city collate und asc
 <pre data-lang="fennecql">create collection people (name text collate und @sorted, city text)
 </pre>
 
-{{builder "docs: the page of people after a name"}}
-<pre data-lang="fennecql">get people where name &gt; $1 order name asc limit 20   -- the page after $1
+{{builder "docs: the page of people after a row"}}
+<pre data-lang="fennecql">get people where name &gt;= $1 and (name &gt; $1 or id &gt; $2) order name asc limit 20   -- the page after the last row shown: its name, its id
 </pre>
 
 <div class="tbl">
@@ -443,9 +538,13 @@ und</code>, and its text is in it wherever it compares: <code>order</code>
 without naming one, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>
 and <code>&gt;=</code> in <code>where</code>, <code>min</code> and
 <code>max</code>, and a <code>@sorted</code> index over it, which holds that
-order and is walked for it. So a listing pages by the last name it
-showed — <code>where name &gt; $last order name limit 20</code> — and the
-index answers as the scan does, row for row. Equality stays the bytes', since
+order and is walked for it. So a listing goes on after the last row it
+showed, by that row's name and, since a name repeats, its <code>id</code>:
+rows of one name come in the order of their <code>id</code>, and
+<code>where name &gt;= $1 and (name &gt; $1 or id &gt; $2) order name limit
+20</code> reads its twenty off the index. By the name alone, <code>name &gt;
+$1</code>, the other rows of that name are never shown. The index answers as
+the scan does, row for row. Equality stays the bytes', since
 the collation ties no two different strings. The collation is the field's:
 it is written with the schema into the file, and <code>describe</code>
 shows it. A
@@ -564,7 +663,31 @@ get users select name order name asc limit 20   -- in Turkish order, case aside
     fields; <code>order</code>, <code>group</code>,
     <code>count(distinct …)</code>, <code>facet</code>, <code>min</code>
     and <code>max</code>; a <code>lookup</code> on it; a scoped token's
-    rules over it.</li>
+    rules over it. A comparison folds it wherever it stands: a
+    <code>where</code>, a select list, an aggregate and its
+    <code>filter</code>, <code>having</code>, <code>order</code>, what a
+    <code>set</code> writes, the body of a statement bound to its
+    writes.</li>
+  <li><b>So does what answers its text unchanged:</b>
+    <code>coalesce(email, '')</code>, a <code>case</code>'s values,
+    <code>greatest</code> and <code>least</code>, and each item of
+    <code>'ada@x.com' in (email, alt)</code>. A text made of it is a plain
+    one, <code>lower(email)</code> as <code>email || ''</code>, so
+    <code>email || '' = 'Ada@x.com'</code> asks for the text as it was
+    written.</li>
+  <li><b>Beside another field</b> either being <code>nocase</code> folds
+    both; of two that fold or sort by other rules the first decides. A
+    <code>lookup</code> and a join match by the field they look up, as its
+    index finds it. In a bound statement's body <code>new.email</code> beside
+    a field of the rows a statement reads is compared as that field is,
+    whatever is made of either: <code>contact = coalesce(new.email,
+    '')</code> goes by <code>contact</code>.</li>
+  <li><b>Beside the list an inner <code>get</code> answers</b>, a constant, a
+    parameter or a body's <code>new.email</code> is compared as the list's
+    field is:
+    <code>$1 in (get bans select email)</code> folds where
+    <code>bans.email</code> is <code>nocase</code>. A field there goes by its
+    own, a plain one by the bytes, as its index finds it.</li>
   <li><b>It is kept as written.</b> A row reads back as it was put. A group
     or a facet value is one fold, shown as the first row holding it — in id
     order — wrote it.</li>
@@ -631,7 +754,10 @@ group, facet and unique index over mixed-case data in ASCII, Turkish,
 German, Greek, Cherokee and full width to a twin collection holding Python's
 folds in plain fields. A <code>lookup</code> finds a child by its key as the
 child's field compares: a <code>nocase</code> one by the parent's value's
-fold. The schema writes the word into the file (a binary from before refuses
+fold. An <code>in (get …)</code> goes by the field before it. A SQL
+<code>JOIN</code>'s key, and an <code>EXISTS</code>'s, says neither, and is <a
+href="sql.html#nocase-key">of two fields that fold alike</a>. The schema writes
+the word into the file (a binary from before refuses
 it), <code>describe</code>, <code>GET /_schema?as=fennecql</code> and the
 declared schema carry it, a replica — a server's or a synced page's —
 compares as the primary does, and <code>fennec import</code> takes

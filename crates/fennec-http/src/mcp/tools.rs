@@ -10,7 +10,7 @@
 use super::{member, Ctx, Options};
 use crate::api::{self, Response2};
 use crate::http::{Method, Request};
-use fennec_core::engine::compares_kinds;
+use fennec_core::engine::Compares;
 use fennec_core::json;
 use fennec_core::prelude::*;
 use fennec_core::query::{Count, Select};
@@ -242,7 +242,7 @@ pub(super) fn list_into(out: &mut String, ctx: &Ctx) {
         r#"","inputSchema":{{"type":"object","properties":{{"collection":{{"type":"string"}},"text":{{"type":"string","description":"The words to search for"}},"fuzzy":{{"type":"boolean","description":"Words within a typo of the index's match too -- one edit for words of 5 to 8 letters, two from 9 -- for words a user may have misspelt; the words as typed rank first"}},"prefix":{{"type":"boolean","description":"The last word also matches the words it begins, as a search box sends what is being typed"}},"vector":{{"type":"array","items":{{"type":"number"}},"description":"A query embedding, of the vector field's dimension"}},"filter":{{"type":"string","description":"A FennecQL condition every row must meet, its values as $1, $2 in params: year >= $1 and tags has $2"}},"params":{{"type":"array","description":"The filter's values, $1 first"}},"limit":{{"type":"integer","minimum":1,"maximum":{rows},"default":10}},"fields":{{"type":"array","items":{{"type":"string"}},"description":"The fields to return; every one but vectors when absent"}},"text_field":{{"type":"string","description":"The @text field to search, where there are several"}},"vector_field":{{"type":"string","description":"The vector field to search, where there are several"}}}},"required":["collection"],"additionalProperties":false}},"annotations":{READS}}}"#
     ));
     defs.push(format!(
-        r#"{{"name":"query","title":"Run a FennecQL read","description":"Runs one FennecQL read and answers its rows: get <collection> [select a, b] [where <condition>] [order <field> [desc]] [limit n]; aggregates (get orders select status, count(*), sum(total) group status); get <collection> where ... count; lookup <collection> on <field> for related rows; explain get ... (the server token's alone). SQL's SELECT ... FROM ... WHERE, a JOIN on a key, IN (..), EXISTS, DISTINCT, BETWEEN and LIKE are read too; double quotes are text, so a field is written bare. Values go in params as $1, $2. An answer of more than {rows} rows or {bytes} bytes is refused, not cut: add a limit or narrow the where. Vector fields are left out unless include_vectors."#
+        r#"{{"name":"query","title":"Run a FennecQL read","description":"Runs one FennecQL read and answers its rows: get <collection> [select a, b] [where <condition>] [order <field> [desc]] [limit n]; aggregates (get orders select status, count(*), sum(total) group status); get <collection> where ... count; lookup <collection> on <field> for related rows; explain get ... (the server token's alone). SQL's SELECT ... FROM ... WHERE, a JOIN on a key, IN (..), EXISTS, DISTINCT, BETWEEN and LIKE are read too. A text goes in single quotes and a name without quotes: status = 'paid'. Values go in params as $1, $2. An answer of more than {rows} rows or {bytes} bytes is refused, not cut: add a limit or narrow the where. Vector fields are left out unless include_vectors."#
     ) + &format!(
         r#"","inputSchema":{{"type":"object","properties":{{"query":{{"type":"string","description":"One FennecQL read"}},"params":{{"type":"array","description":"The values of $1, $2, ..."}},"include_vectors":{{"type":"boolean","default":false,"description":"Keep vector fields in the rows"}}}},"required":["query"],"additionalProperties":false}},"annotations":{READS}}}"#
     ));
@@ -251,7 +251,7 @@ pub(super) fn list_into(out: &mut String, ctx: &Ctx) {
     ));
     if opts.write {
         defs.push(
-            r#"{"name":"write","title":"Write rows","description":"Runs one FennecQL write and answers how many rows it touched: insert <collection> {field: $1, ...} makes a row; put <collection> {id: $1, ...} writes over that row; set <collection> {field: $2} where id = $1 changes fields; del <collection> where id = $1 deletes; put ... if absent else set {n: n + new.n} upserts; SQL's INSERT INTO <collection> (a, b) VALUES ($1, $2) [ON CONFLICT DO NOTHING], UPDATE ... SET a = $1 WHERE ... and DELETE FROM are read too. Values go in params. `require n` after it refuses the write, and writes nothing, unless it touched n rows. The token's rules hold every row written. Schema changes are not made here.","inputSchema":{"type":"object","properties":{"statement":{"type":"string","description":"One put, insert, set or del"},"params":{"type":"array","description":"The values of $1, $2, ..."}},"required":["statement"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}"#.into(),
+            r#"{"name":"write","title":"Write rows","description":"Runs one FennecQL write and answers how many rows it touched: insert <collection> {field: $1, ...} makes a row; put <collection> {id: $1, ...} writes over that row; set <collection> {field: $2} where id = $1 changes fields; del <collection> where id = $1 deletes; put ... if absent else set {n: n + new.n} upserts; SQL's INSERT INTO <collection> (a, b) VALUES ($1, $2) [ON CONFLICT DO NOTHING], UPDATE ... SET a = $1 WHERE ... and DELETE FROM are read too. Values go in params, and a text written in the statement in single quotes, a name without quotes: SET status = 'paid'. `require n` after it refuses the write, and writes nothing, unless it touched n rows. The token's rules hold every row written. Schema changes are not made here.","inputSchema":{"type":"object","properties":{"statement":{"type":"string","description":"One put, insert, set or del"},"params":{"type":"array","description":"The values of $1, $2, ..."}},"required":["statement"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}"#.into(),
         );
     }
     if let Some(m) = &opts.memory {
@@ -477,7 +477,7 @@ pub(super) fn read_served(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Check
     // A token whose rules read other collections is held to them as they
     // answer under each lock taken (`crate::scoped_under`).
     let unscoped = ctx.who.reaches_out().then(|| stmt.clone());
-    let sent = crate::as_sent(ctx.who, compares_kinds(&stmt), || stmt.clone());
+    let sent = crate::as_sent(ctx.who, Compares::once(&stmt), || stmt.clone());
     let mut mask = None;
     let stmt = crate::scoped(ctx.who, stmt, params, &mut mask).map_err(|e| refusal(&e))?;
     let mut pin = true;
@@ -619,7 +619,7 @@ fn params_into(out: &mut String, params: &[Value]) {
 /// Nothing writes beside it, so nothing is pinned.
 pub(super) fn read_local(ctx: &Ctx, stmt: Statement, params: &[Value]) -> Checked<Response2> {
     let mut mask = None;
-    let sent = crate::as_sent(ctx.who, compares_kinds(&stmt), || stmt.clone());
+    let sent = crate::as_sent(ctx.who, Compares::once(&stmt), || stmt.clone());
     let g = crate::held::read(ctx.db);
     let (stmt, bound) =
         crate::scoped_under(ctx.who, &g, stmt, params, &mut mask).map_err(|e| refusal(&e))?;
@@ -640,13 +640,13 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
     let api::Alone {
         stmt,
         params,
-        orders,
+        compares,
     } = match api::alone(ctx.db, &body, || false) {
         Ok(v) => v,
         Err(e) => return crate::error_response(&e),
     };
     let unscoped = ctx.who.reaches_out().then(|| Arc::clone(&stmt));
-    let sent = crate::as_sent(ctx.who, orders, || Arc::clone(&stmt));
+    let sent = crate::as_sent(ctx.who, compares, || Arc::clone(&stmt));
     let mut mask = None;
     let stmt = match crate::scoped(ctx.who, Arc::unwrap_or_clone(stmt), &params, &mut mask) {
         Ok(s) => s,
@@ -679,7 +679,7 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
                 crate::access::run_as(ctx.who, &stmt, || g.execute_with(&stmt, &params))
             })
             .map(|r| crate::shown(ctx.who, mask.as_ref(), &g, r)),
-        Some(unscoped) => crate::run_bound(ctx.who, &mut g, (unscoped, orders), &params)
+        Some(unscoped) => crate::run_bound(ctx.who, &mut g, (unscoped, compares), &params)
             .map(|r| crate::visible(ctx.who, r)),
     };
     if bounded {

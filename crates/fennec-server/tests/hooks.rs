@@ -729,6 +729,27 @@ fn a_standard_webhooks_event_is_keyed_by_its_id() {
     assert_eq!(count(&http.run("get users count")), 2);
 }
 
+/// An event's refusal is one line of the log, whatever text of its the words
+/// name: a line break in it began a line of its own, which whoever writes a
+/// text into an event -- an order's note, an issue's title -- could have say
+/// what they liked. Mutation: `noted` writing the words as they are.
+#[test]
+fn an_events_text_begins_no_line_of_the_log() {
+    let (server, _) = serve("one_line", &[]);
+    let mut http = server.http().with_token(ROOT);
+    http.run("create collection visits (at timestamp)");
+    http.run(
+        "create statement visited($at json from event.data.at) on hook stripe where \
+         event.type = 'visit' as insert visits {at: $at}",
+    );
+    let body = r#"{"id":"evt_v","type":"visit","data":{"at":"soon`\nhook `stripe`: taken"}}"#;
+    let a = stripe(&server, "stripe", body);
+    assert_eq!(a.status, 400, "{}", a.body);
+    let line = "event \"evt_v\" answered 400: ";
+    assert!(server.logged(line, Duration::from_secs(10)));
+    assert!(server.logged(r"soon`\nhook `stripe`: taken", Duration::from_secs(10)));
+}
+
 /// An HS256 token for `claims`, an hour's `exp` added.
 fn token(claims: &str) -> String {
     let exp = now_s() + 3600;

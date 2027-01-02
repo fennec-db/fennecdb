@@ -96,6 +96,7 @@ pub mod waits;
 pub mod warm;
 
 use access::Who;
+use fennec_core::engine::Compares;
 use fennec_core::prelude::*;
 use http::{Method, Request, Response};
 use replication::Replication;
@@ -396,7 +397,7 @@ impl Server {
                 let _ = guard.install_plugin(&access::CheckPlugin);
             }
             calls::log_unheld(cfg.access.as_deref(), &guard, None);
-            calls::log_misordered(&guard, None);
+            calls::log_miskinded(&guard, None);
             hooks::log_unheld(cfg.hooks.as_deref(), &guard);
             // The listings' `armed`: whether the hooks file names a hook,
             // and so holds its secret -- read once, at the start, as the
@@ -819,43 +820,46 @@ fn scoped(
     }
 }
 
-/// A statement as its writer sent it, which [`kinds_held`] asks.
+/// A statement as its writer sent it, which [`kinds_held`] asks, and what its
+/// text compares.
 enum Sent<S> {
-    /// One that compares nothing by order, as nearly none does: nothing.
+    /// One that compares nothing, as a `put` does not: nothing.
     Unasked,
     /// The server's token's, which runs as it was sent.
-    Same,
+    Same(Compares),
     /// A scoped token's, kept before its rules were joined to it.
-    Kept(S),
+    Kept(Compares, S),
 }
 
-/// A `/batch`'s lines as they were sent: of a scoped token's, those that may
-/// compare by order.
-type SentLines = Sent<Vec<Option<Arc<Statement>>>>;
+/// A `/batch`'s lines as they were sent: none where none compares anything.
+type SentLines = Vec<Sent<Arc<Statement>>>;
 
 impl<S> Sent<S> {
-    /// Whether it may compare by order.
-    fn asked(&self) -> bool {
-        !matches!(self, Sent::Unasked)
+    /// What its text compares.
+    fn compares(&self) -> Compares {
+        match self {
+            Sent::Unasked => Compares::default(),
+            Sent::Same(text) | Sent::Kept(text, _) => *text,
+        }
     }
 }
 
-/// What is sent, before a token's rules are joined to it: `orders`, whether
-/// it may compare by order ([`api::orders`]), and what to keep of it then.
+/// What is sent, before a token's rules are joined to it: what its text
+/// `compares`, and what to keep of it where that is anything.
 #[inline]
-fn as_sent<S>(who: &Who, orders: bool, kept: impl FnOnce() -> S) -> Sent<S> {
+fn as_sent<S>(who: &Who, compares: Compares, kept: impl FnOnce() -> S) -> Sent<S> {
     match who.scope() {
-        _ if !orders => Sent::Unasked,
-        None => Sent::Same,
-        Some(_) => Sent::Kept(kept()),
+        _ if !compares.any() => Sent::Unasked,
+        None => Sent::Same(compares),
+        Some(_) => Sent::Kept(compares, kept()),
     }
 }
 
 /// `stmt`, about to run, held to the kinds of the fields its writer compared
-/// by order (`Database::kinds_held`): asked of it as it was `sent`, since a
-/// token's rules are joined to it as literals that hold a claim to its kind
-/// by the order between kinds, and once those rules let it through, since a
-/// refusal before them would tell the token of a field they withhold.
+/// (`Database::kinds_settled`): asked of it as it was `sent`, since a token's
+/// rules are joined to it as literals that hold a claim to its kind by the
+/// order between kinds, and once those rules let it through, since a refusal
+/// before them would tell the token of a field they withhold.
 #[inline]
 fn kinds_held<S: std::borrow::Borrow<Statement>>(
     db: &Database,
@@ -865,8 +869,8 @@ fn kinds_held<S: std::borrow::Borrow<Statement>>(
 ) -> fennec_core::error::Result<()> {
     match sent {
         Sent::Unasked => Ok(()),
-        Sent::Same => db.kinds_held(stmt, params),
-        Sent::Kept(sent) => db.kinds_held(sent.borrow(), params),
+        Sent::Same(text) => db.kinds_settled(*text, stmt, params),
+        Sent::Kept(text, sent) => db.kinds_settled(*text, sent.borrow(), params),
     }
 }
 
@@ -877,13 +881,9 @@ fn line_held(
     at: usize,
     (stmt, params): (&Statement, &[Value]),
 ) -> fennec_core::error::Result<()> {
-    match sent {
-        Sent::Unasked => Ok(()),
-        Sent::Same => db.kinds_held(stmt, params),
-        Sent::Kept(lines) => match lines.get(at) {
-            Some(Some(sent)) => db.kinds_held(sent, params),
-            _ => Ok(()),
-        },
+    match sent.get(at) {
+        Some(sent) => kinds_held(db, sent, stmt, params),
+        None => Ok(()),
     }
 }
 
@@ -916,19 +916,19 @@ fn scoped_under(
 /// `stmt`, what a REST request was routed to, made what `who` may run over
 /// `db` ([`scoped_under`]) where it stands: handed over and back, its 800
 /// bytes were copied twice a request of the server's token, which runs it as
-/// it is. Its kinds are asked where it may compare by order (`orders`,
-/// [`kinds_held`]). The token its writes are checked as, as
+/// it is. Its kinds are asked where it `compares` anything it says in FennecQL
+/// ([`kinds_held`]). The token its writes are checked as, as
 /// [`scoped_under`] gives it; a refusal comes with whether it is read from
 /// what the database holds.
 fn rest_scoped(
     who: &Who,
     db: &Database,
-    (stmt, orders): (&mut Statement, bool),
+    (stmt, compares): (&mut Statement, Compares),
     mask: &mut Option<access::Mask>,
 ) -> std::result::Result<Option<Who>, (Error, bool)> {
-    let asked = |stmt: &Statement| match orders {
-        true => db.kinds_held(stmt, &[]).map_err(|e| (e, true)),
-        false => Ok(()),
+    let asked = |stmt: &Statement| {
+        let held = db.kinds_settled(compares, stmt, &[]);
+        held.map_err(|e| (e, true))
     };
     if who.scope().is_none() {
         access::own_refused(stmt).map_err(|e| (e, false))?;
@@ -936,7 +936,7 @@ fn rest_scoped(
         return Ok(None);
     }
     // As its writer sent it, kept before the rules are joined to it.
-    let sent = orders.then(|| Box::new(stmt.clone()));
+    let sent = compares.any().then(|| Box::new(stmt.clone()));
     let unscoped = std::mem::replace(stmt, Statement::ListCollections);
     match scoped_under(who, db, unscoped, &[], mask) {
         Ok((scoped, bound)) => {
@@ -964,16 +964,14 @@ fn rest_scoped(
 fn run_bound(
     who: &Who,
     db: &mut Database,
-    (unscoped, orders): (&Statement, bool),
+    (unscoped, compares): (&Statement, Compares),
     params: &[Value],
 ) -> fennec_core::error::Result<Response2> {
     let mut mask = None;
     let (stmt, bound) = scoped_under(who, db, unscoped.clone(), params, &mut mask)?;
     let who = bound.as_ref().unwrap_or(who);
     access::judge_call(who, db, &stmt, params)?;
-    if orders {
-        db.kinds_held(unscoped, params)?;
-    }
+    db.kinds_settled(compares, unscoped, params)?;
     access::run_as(who, &stmt, || db.execute_with(&stmt, params))
         .map(|r| masked(who, mask.as_ref(), db, r))
 }
@@ -3418,10 +3416,14 @@ fn handle_for(
     } else {
         let guard = held::read(db);
         // Held where it was made: a `Statement` is most of a kilobyte.
-        let mut routed = api::route(&guard, req);
+        let mut routed = api::route_for(&guard, who.scope(), req);
         let routed = match &mut routed {
             Ok(r) => r,
-            Err(e) => return error_response(path_refusal(&who, req).as_ref().unwrap_or(e)),
+            Err(e) => {
+                // Its request read a second time, with no writer waiting.
+                drop(guard);
+                return error_response(path_refusal(&who, req).as_ref().unwrap_or(e));
+            }
         };
         // `GET /<name>/<id>`: the row and its tag. The path is read for its
         // name on that route alone.
@@ -3435,11 +3437,14 @@ fn handle_for(
             return row_read(req, &who, (name, id), found, body);
         }
         let mut mask = None;
-        let orders = api::routed_orders(req, &routed.statement);
-        let stmt = (&mut routed.statement, orders);
+        let compares = api::routed_compares(req, &routed.statement);
+        let stmt = (&mut routed.statement, compares);
         let bound = match rest_scoped(&who, &guard, stmt, &mut mask) {
             Ok(b) => b,
-            Err((e, _)) => return error_response(&path_refusal(&who, req).unwrap_or(e)),
+            Err((e, _)) => {
+                drop(guard);
+                return error_response(&path_refusal(&who, req).unwrap_or(e));
+            }
         };
         let shows = bound.as_ref().unwrap_or(&who);
         let running = trace::span("execute");
@@ -3498,21 +3503,60 @@ fn rest_collections(req: &Request) -> impl Iterator<Item = &str> {
 /// /_follow?nosuch=eq.1` answered `field \`nosuch\` in collection
 /// \`_follow\``, where `_none` was `collection \`_none\``, and `GET
 /// /notes?lookup=_follow` asked for `_follow.on` where `_none` was not
-/// there. The answer is the request's and the rules' alone, whatever the
-/// database holds. Asked of a refusal alone: a request the route takes
-/// meets the rules after it, which refuse a collection the token is
-/// granted nothing on in the same words, and pays nothing for it.
+/// there. Then where the rules refuse what it does there or names there
+/// ([`rules_refuse`]). The answer is the request's and the rules' alone,
+/// whatever the database holds. Asked of a refusal alone: a request the
+/// route takes meets the rules after it, which refuse a collection the
+/// token is granted nothing on in the same words, and pays nothing for it.
 pub(crate) fn path_refusal(who: &Who, req: &Request) -> Option<Error> {
     let mut named = rest_collections(req);
     match who.scope() {
         Some(scope) => named
             .find(|c| !scope.known(c))
-            .map(|c| Error::NotFound(format!("collection `{c}`"))),
+            .map(|c| Error::NotFound(format!("collection `{c}`")))
+            .or_else(|| rules_refuse(scope, req).err()),
         None => {
             let name = named.next()?;
             (fennec_core::declared::own(name) && wants_write(req))
                 .then(|| access::own_refusal(name))
         }
+    }
+}
+
+/// What the token's rules refuse `req` for, a REST request or a subscription,
+/// asked of its text and of them alone: a collection it may not read, or write
+/// as its method does, then a field its clauses read that no read rule shows,
+/// or one its body sets that none lets it change. The route reads a value by
+/// its field's type before the rules are asked of the statement it makes, so
+/// `?salary=eq.x` was 400, an integer expected, where `?salary=eq.5` was the
+/// 403 of a field withheld, a path into it 403 where it held json and 404
+/// where it did not, and a name the collection lacks 404: a token was told of
+/// a field its rules withhold that it is there, and its type. Named in any
+/// clause, of any value, it is refused now as a statement naming it is, which
+/// says nothing of either (docs/design/access.md#field-lists).
+#[cold]
+#[inline(never)]
+fn rules_refuse(scope: &access::Scope, req: &Request) -> fennec_core::error::Result<()> {
+    let of: Vec<&str> = rest_collections(req).collect();
+    let Some((name, levels)) = of.split_first() else {
+        return Ok(());
+    };
+    // A scoped token puts no row whole, whatever the body holds.
+    if req.method == Method::Put && api::row_name(req).is_some() {
+        return Err(put_row_refused());
+    }
+    let writes = wants_write(req);
+    scope.may(name, if writes { req.method } else { Method::Get })?;
+    levels.iter().try_for_each(|c| scope.may(c, Method::Get))?;
+    // A body is read again only where a rule lists what may be set: an
+    // insert's is its statement's to be asked by, and a `DELETE` has none.
+    let sets = matches!(req.method, Method::Patch | Method::Put);
+    if sets && scope.lists_sets(name) {
+        scope.assignable(name, &api::fields_set(req)?)?;
+    }
+    match of.iter().any(|c| scope.withholds(c)) {
+        true => api::fields_read(req, &of, &scope.shows_in(&of)),
+        false => Ok(()),
     }
 }
 
@@ -3576,8 +3620,8 @@ fn rest_write(
         }
     };
     let mut mask = None;
-    let orders = api::routed_orders(req, &routed.statement);
-    let stmt = (&mut routed.statement, orders);
+    let compares = api::routed_compares(req, &routed.statement);
+    let stmt = (&mut routed.statement, compares);
     let bound = match rest_scoped(who, &guard, stmt, &mut mask) {
         Ok(b) => b,
         Err((e, read)) => {
@@ -3930,7 +3974,7 @@ fn rest_run<A: Asks>(
     let running = trace::span("execute");
     let shows = bound.as_ref().unwrap_or(who);
     // An insert of a few documents runs as it always did.
-    let result = access::within(shows, || match ready.built() {
+    let result = access::within(shows, stmt, || match ready.built() {
         0 => guard.execute_with(stmt, &[]),
         _ => guard.execute_ready(stmt, &[], ready, 0),
     })
@@ -4223,10 +4267,13 @@ fn handle_schema(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &
         }
         (Method::Post, ["_schema", "plan"]) if asked => {
             // A scoped token compares what it may read: a collection it may
-            // not is one the server does not have, for it.
+            // not is one the server does not have, for it, and which named
+            // statements it holds is not said either.
             let schemas = visible(&held::read(db));
             let schemas: Vec<_> = schemas.iter().collect();
-            fennec_abi::read(body).map(|d| fennec_abi::Outcome {
+            let held =
+                |name: &str, digest| full && fennec_abi::holds(&held::read(db), name, digest);
+            fennec_abi::read_held(body, &held).map(|d| fennec_abi::Outcome {
                 plan: fennec_core::declared::plan(
                     &schemas,
                     &d.collections,
@@ -4490,9 +4537,12 @@ fn own_declared(db: &mut Database, body: &str) -> Option<fennec_core::error::Err
 }
 
 /// [`own_declared`]'s first half, which reads the description alone and
-/// takes no lock: a collection of the server's own it declares.
+/// takes no lock: a collection of the server's own it declares. Its
+/// definitions are read as any database might hold them: refused here for one
+/// the plan then takes as this file's (`fennec_abi::holds`), the description
+/// went unasked.
 fn own_described(body: &str) -> Option<fennec_core::error::Error> {
-    let d = fennec_abi::read(body).ok()?;
+    let d = fennec_abi::read_held(body, &|_, _| true).ok()?;
     (d.collections.iter())
         .find(|s| fennec_core::declared::own(&s.name))
         .map(|s| access::own_refusal(&s.name))
@@ -4501,7 +4551,7 @@ fn own_described(body: &str) -> Option<fennec_core::error::Error> {
 /// [`own_declared`]'s second half, under the write lock: a migration still
 /// to run that reaches one.
 fn own_migrations(db: &mut Database, body: &str) -> Option<fennec_core::error::Error> {
-    let d = fennec_abi::read(body).ok()?;
+    let d = fennec_abi::read_held(body, &|_, _| true).ok()?;
     let texts = fennec_core::declared::migration_texts(&d).ok()?;
     let (pending, runs) = fennec_abi::unrecorded(db, &texts).ok()?;
     texts[pending]
@@ -4671,7 +4721,7 @@ fn handle_call(
     let read = api::Alone {
         stmt,
         params,
-        orders: false,
+        compares: Compares::default(),
     };
     run_query(db, cfg, req, who, body, read)
 }
@@ -4689,7 +4739,7 @@ fn run_query(
     let api::Alone {
         stmt,
         params,
-        orders,
+        compares,
     } = read;
     // `If-Match` holds a write to the row `/<name>/<id>` names, and a
     // statement names none: refused whatever it runs, before it is charged
@@ -4727,7 +4777,7 @@ fn run_query(
     // the statement as sent; held to them here, it is checked, planned if
     // held ([`waits`]), and its inner `get`s left for the engine.
     let unscoped = who.reaches_out().then(|| Arc::clone(&stmt));
-    let sent = as_sent(who, orders, || Arc::clone(&stmt));
+    let sent = as_sent(who, compares, || Arc::clone(&stmt));
     // The statement parsed is shared (`api::parse_query`): a scope is ANDed
     // into a copy of it.
     let mut mask = None;
@@ -5036,7 +5086,7 @@ fn run_query(
                 })
                 .map(|r| masked(who, mask, &guard, r)),
             Some(unscoped) => {
-                let unscoped = (&**unscoped, sent.asked());
+                let unscoped = (&**unscoped, sent.compares());
                 run_bound(who, &mut guard, unscoped, &params)
             }
         };
@@ -5264,7 +5314,7 @@ fn keyed_query(
                 guard.execute_ready(stmt, params, &mut ready, 0)
             })
         }),
-        Some(unscoped) => run_bound(who, &mut guard, (unscoped, sent.asked()), params),
+        Some(unscoped) => run_bound(who, &mut guard, (unscoped, sent.compares()), params),
     };
     drop(running);
     noted_call(&guard, stmt);
@@ -5555,10 +5605,11 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
             return unread(batch_stop(api::stop_of(&e), 0, at));
         }
     }
-    let kept = |q: &api::Query| q.orders().then(|| Arc::clone(&q.stmt));
-    let sent: SentLines = as_sent(who, lines.iter().any(api::Query::orders), || {
-        lines.iter().map(kept).collect()
-    });
+    let mut sent = SentLines::new();
+    if lines.iter().any(|q| q.compares().any()) {
+        let line = |q: &api::Query| as_sent(who, q.compares(), || Arc::clone(&q.stmt));
+        sent.extend(lines.iter().map(line));
+    }
     let stmts = match api::exactly_batch(db, body, lines) {
         Ok(v) => v,
         Err(e) => return error_response(&e),
@@ -5733,7 +5784,8 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
                     })
                     .map(|r| masked(who, mask.as_ref(), &guard, r)),
                 Some(unscoped) => {
-                    run_bound(who, &mut guard, (&unscoped[at].0, sent.asked()), params)
+                    let compares = sent.get(at).map_or(Compares::default(), Sent::compares);
+                    run_bound(who, &mut guard, (&unscoped[at].0, compares), params)
                 }
             }
             .map_err(|e| {

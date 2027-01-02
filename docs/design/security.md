@@ -80,7 +80,7 @@ defended](#not-defended).
 | # | Boundary | Attacker | Enforced by | Proved by |
 |---|---|---|---|---|
 | 1 | [Scoped tokens](#scoped-tokens) | a scoped caller | `crates/fennec-http/src/lib.rs::scoped`, `crates/fennec-http/src/access.rs::Scope::rewrite_with`, `crates/fennec-http/src/access.rs::and`, `crates/fennec-http/src/access.rs::Check::before_upsert`, `crates/fennec-http/src/access.rs::rule`, `crates/fennec-http/src/access.rs::one_collection`, `crates/fennec-http/src/access.rs::kind_held` | `crates/fennec-http/tests/rules_first.rs::a_failing_term_over_a_row_the_rules_hide_answers_as_no_row`, `crates/fennec-http/tests/rules_first.rs::an_upserts_else_set_reads_no_row_the_token_may_not_update`, `crates/fennec-http/tests/rules_first.rs::a_scoped_explain_is_refused`, `crates/fennec-http/tests/access.rs::a_write_outside_the_rules_is_refused`, `crates/fennec-http/src/access.rs::a_line_that_would_be_read_as_less_is_refused`, `crates/fennec-http/tests/ordered_claims.rs::a_rule_ordering_by_a_value_of_another_kind_gives_no_row`, `crates/fennec-http/tests/access.rs::a_write_under_a_rule_naming_no_field_is_refused_as_a_read_is` |
-| 2 | [Fields a rule withholds](#fields-a-rule-withholds) | a scoped caller | `crates/fennec-http/src/access/fields.rs::hold`, `crates/fennec-http/src/access/fields.rs::write`, `crates/fennec-http/src/access/fields.rs::Scope::shown`, `crates/fennec-http/src/access/fields.rs::Scope::shown_schema` | `crates/fennec-http/tests/fields.rs::a_where_over_a_hidden_field_tells_nothing_of_it`, `crates/fennec-http/tests/fields.rs::a_disjunctive_facet_counts_the_rows_that_show_it`, `crates/fennec-http/tests/fields.rs::a_write_reads_no_field_its_rows_do_not_show`, `crates/fennec-http/tests/fields.rs::a_row_shows_the_fields_of_the_rules_admitting_it`, `crates/fennec-http/tests/fields.rs::a_field_no_rule_grants_is_not_there` |
+| 2 | [Fields a rule withholds](#fields-a-rule-withholds) | a scoped caller | `crates/fennec-http/src/access/fields.rs::hold`, `crates/fennec-http/src/access/fields.rs::write`, `crates/fennec-http/src/access/fields.rs::Scope::shown`, `crates/fennec-http/src/access/fields.rs::Scope::shown_schema`, `crates/fennec-http/src/access.rs::Scope::overwrites`, `crates/fennec-http/src/access.rs::Scope::unread`, `crates/fennec-http/src/lib.rs::rules_refuse` | `crates/fennec-http/tests/fields.rs::drawn_statements_tell_nothing_of_what_a_token_is_not_shown`, `crates/fennec-http/tests/fields.rs::a_rule_is_asked_of_no_column_the_list_makes_under_its_field_s_name`, `crates/fennec-http/tests/fields.rs::a_column_s_name_opens_no_field_a_group_reads`, `crates/fennec-http/tests/fields.rs::a_set_guesses_at_nothing_its_row_withholds`, `crates/fennec-http/tests/fields.rs::a_where_over_a_hidden_field_tells_nothing_of_it`, `crates/fennec-http/tests/fields.rs::a_rest_request_tells_nothing_of_a_field_it_may_not_read`, `crates/fennec-http/tests/fields.rs::an_order_reads_the_column_it_names_and_an_expression_of_it_the_field`, `crates/fennec-http/tests/fields.rs::a_disjunctive_facet_counts_the_rows_that_show_it`, `crates/fennec-http/tests/fields.rs::a_write_reads_no_field_its_rows_do_not_show`, `crates/fennec-http/tests/fields.rs::a_row_shows_the_fields_of_the_rules_admitting_it`, `crates/fennec-http/tests/fields.rs::a_field_no_rule_grants_is_not_there` |
 | 3 | [Rules reading another collection](#rules-reading-another-collection) | a scoped caller | `crates/fennec-http/src/access.rs::Scope::bound`, `crates/fennec-http/src/access.rs::listed`, `crates/fennec-http/src/access.rs::ring` | `crates/fennec-http/tests/reach.rs::a_rule_s_list_past_the_bound_is_refused`, `crates/fennec-http/tests/reach.rs::rules_reading_each_other_are_refused_at_startup` |
 | 4 | [The server's own collections](#the-servers-own-collections) | a scoped caller | `crates/fennec-http/src/access.rs::covers`, `crates/fennec-core/src/declared.rs::own`, `crates/fennec-http/src/access.rs::own_refused`, `crates/fennec-http/src/lib.rs::path_refusal` | `crates/fennec-http/tests/own.rs::a_star_rule_reaches_none_of_the_servers_collections`, `crates/fennec-http/tests/own.rs::the_servers_token_reads_them_and_changes_none`, `crates/fennec-http/tests/own.rs::a_rule_naming_or_reading_one_is_refused_at_startup` |
 | 5 | [A token bound to its tenant](#a-token-bound-to-its-tenant) | another tenant | `crates/fennec-http/src/lib.rs::route_tenant`, `crates/fennec-http/src/access.rs::Scope::reaches`, `crates/fennec-http/src/tenants.rs::Tenants::check_scoped_writes` | `crates/fennec-http/tests/tenants.rs::a_token_reaches_only_the_tenant_it_names`, `crates/fennec-http/tests/tenants.rs::a_scoped_write_to_a_tenant_is_checked`, `crates/fennec-shard/tests/router.rs::a_token_for_one_tenant_reaches_no_other_through_the_router` |
@@ -213,13 +213,21 @@ Long form: [access.md](access.md#scoped-tokens).
 
 ### Fields a rule withholds
 
-*Protects* the fields a read rule does not show. *Against* a scoped caller
-using `where`, `order`, `group`, `set` or `returning` over a hidden field
-as an oracle, or carrying a hidden value into a shown one. *Enforced* by
-`fields::hold` and `fields::write`, which guard or refuse each use before
-the rules are ANDed in, and `Scope::shown` and `Scope::shown_schema`,
-which mask rows and schema answers. *Not defended*: timing; `id` is always
-shown. [access.md](access.md#field-lists).
+*Protects* the fields a read rule does not show: their values, their types
+and whether they are there. *Against* a scoped caller using `where`,
+`order`, `group`, `set` or `returning` over a hidden field as an oracle, or
+carrying a hidden value into a shown one. *Enforced* by `fields::hold` and
+`fields::write`, which guard or refuse each use before the rules are ANDed
+in, `Scope::shown` and `Scope::shown_schema`, which mask rows and schema
+answers, `Scope::overwrites` and `Scope::unread`, which judge a field a `set`
+names over a row that withholds it whatever the row holds, and
+`rules_refuse`, which answers by the rules a REST request its route refused by
+a field's type. *Not defended*: timing; `id` is always shown; which rows a
+rule's own filter admits, whatever field it reads; a token granted `insert`
+names any field, and is told the type of one its value does not fit; one that
+may change a json field on a row that withholds it is told, writing a path
+into it, what kind of value stands on the way.
+[access.md](access.md#field-lists).
 
 ### Rules reading another collection
 
@@ -932,7 +940,11 @@ whoever reads stderr, the audit log, the statements' counts or an OTLP
 collector. *Enforced* by `audit::refusal` and `audit::hook_refused`,
 naming the check that failed and never the value, and `statements::shape`,
 writing a literal as `$n`. *Not defended*: a token on the command line is
-in `ps`; `hook-secrets` answers the admin token with every secret. No
+in `ps`; `hook-secrets` answers the admin token with every secret; the
+line of a hook's event refused, and of a scoped token's call that could not
+run, holds the engine's words, which may name the value refused
+([named-statements.md](named-statements.md)), the call's on one line and
+cut past 1 000 characters. No
 test holds that a refused token's value is never logged: the type of the
 refusal's reason, a `&'static str`, does. [http.md](http.md#audit).
 

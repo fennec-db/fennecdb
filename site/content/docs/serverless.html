@@ -743,7 +743,8 @@ its place.</p>
 <p><code>takeFrom</code> takes any <code>.fennec</code> file, a server's or a
 replica's too, into an object with nothing written into it: it would replace
 what is there. One that is no database, or is cut short, is refused with
-nothing stored. The database has a history of its own from then on, as one
+nothing stored; a byte changed inside one is not looked for, which
+<code>fennec verify</code> does over a copy taken down from the bucket. The database has a history of its own from then on, as one
 <code>fennec restore</code> makes of a backup has: two objects that took the
 same copy in give their next writes the same change numbers, and only the
 history tells a replica or a cursor of the one from the other's.</p>

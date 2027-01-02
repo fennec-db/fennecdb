@@ -92,7 +92,9 @@ jobs:
             cargo test -p fennec-core --no-default-features --features std-fs --lib --test features --no-run --message-format=json
           } | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' | sort -u > target/coverage-report/binaries.txt
           wc -l target/coverage-report/binaries.txt
-          "$llvm/llvm-profdata" merge -sparse -o target/coverage-report/merged.profdata target/coverage-profraw/*.profraw
+          # A server a test kills as it writes its counters leaves a torn file,
+          # which the default takes for a failure of them all.
+          "$llvm/llvm-profdata" merge -sparse -failure-mode=all -o target/coverage-report/merged.profdata target/coverage-profraw/*.profraw
           objects=()
           while read -r bin; do objects+=("-object=$bin"); done < target/coverage-report/binaries.txt
           # The registry's and the toolchain's sources, and the tests' own

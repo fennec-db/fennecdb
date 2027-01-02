@@ -654,7 +654,8 @@ whole. A made one is 16 hex characters. <code>fennec-shard</code> takes the
 client's id or makes one, sends it to the node, which takes it as its own,
 and answers with it: one request through the router has one id in the
 router's log, the node's and the answer. A text line on stderr written while
-a request was served — a sync error — ends with
+a request was served, a sync error or why a scoped token's <a
+href="/docs/http-access#calls">call</a> could not run, ends with
 <code>request_id=&lt;id&gt;</code>. A subscription's and a replication
 stream's head carry the id too. Making one and writing it cost a request
 nothing measurable (<code>make requests-bench</code>, in turns).</p>

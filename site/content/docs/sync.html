@@ -267,6 +267,38 @@ await p;                                               // the server has it
     and a <code>require</code> beside them is all of them, or 0. In Swift,
     Kotlin and Dart a write answers at once, so the count is the device's
     (<a href="mobile.html#sync">Sync with a server</a>).</li>
+  <li id="unwritten"><b>A row the server did not write goes back.</b> A
+    <a href="/docs/http-access#scoped-access">policy</a> may show a row and
+    not let it be written: an update or a delete of it shows at once, and the
+    server, which filters the row out, refuses nothing and writes none. The
+    row is as it was once the server answers, and the promise says how many
+    the server wrote where that is fewer than the page did: 0 here, where it
+    would have been 1. A row another client deleted meanwhile is the same. A
+    count does not say which row, so of three the server wrote one of, all
+    three go back to what the stream last brought of them, and the one it
+    wrote comes with the stream. Of as many as here, or more, it says nothing:
+    a row the server passed over for one the page does not hold goes back as
+    the stream passes the write, with the next change of its collection. A page
+    closed before that, its replica kept, opens again with the row as the write
+    left it, until it next changes on the server; under a policy's token the
+    rows are sent whole at each opening, and it is right. A tab
+    opened meanwhile shows the server's rows, not the write's. Nobody is told
+    of a refusal, there being none; a page that must be told asks for the row,
+    <code>update({ .. }, { require: 1 })</code>, which the server refuses
+    then (<code>412</code>).</li>
+  <li id="wide-ids"><b>A row whose <code>id</code> is past 2<sup>53</sup> is
+    written by its <code>BigInt</code>, or by another field.</b> The row shows
+    the nearest number JavaScript has, which stands for the ids beside it too,
+    and a builder's write that names an <code>id</code> by such a number is
+    refused: the server's row of that number may be another. By
+    <code>1234567890123456789n</code> the server's row is written, and the
+    page shows it once the stream brings it: the promise is 0, a count of the
+    page's rows. Two ids that round to one number, as neighbours do, are one
+    row in the page, and <code>onError</code> is told how many a seed brought
+    that the page does not show. fennecdb hands out each id as the highest and
+    one more, so no collection gets that far by itself, and one row written
+    with an id that wide takes every later one there. Keep such an id, another
+    system's say, in a <code>text @unique</code> field of its own.</li>
   <li><b>The stream brings the server's rows as they are.</b> While a write
     waits its turn in the queue, a row it changed that the stream brings from
     the server meanwhile -- another client's change to it, say -- shows the
@@ -296,8 +328,9 @@ instantly" promise.</p>
 
 <p><b>Reconciliation by key.</b> The id space belongs to the server and the
 client cannot know it in advance, so an optimistic row gets a temporary id
-starting at 2<sup>52</sup> — far from the server's range and below
-<code>Number.MAX_SAFE_INTEGER</code>. What matches the two is a <b>business
+from the 2<sup>32</sup> that start at 2<sup>52</sup> — far from the server's,
+below <code>Number.MAX_SAFE_INTEGER</code>, and the one range to give no row
+an id in. What matches the two is a <b>business
 key</b>: when a row with the same <code>key</code> arrives from the
 subscription, the temporary one is dropped. An update or a delete that names
 the temporary id is sent a second way as well, by that key --

@@ -229,6 +229,11 @@ next slot, and opens one only as its slot comes.</p>
     file is synced once, as it closes or as its run lands under
     <code>--sync always</code>, and each sync is a 5 ms flush of the
     drive.</li>
+  <li><b>One that compares two kinds is named as its tenant opens.</b> A
+    schedule defined before 1.0 with a value its field never holds is refused
+    at each slot, the node's log naming the tenant and the statement (<a
+    href="/docs/fennecql#schedule-refused">Scheduled statements</a>); a closed
+    tenant's is first named as its slot comes.</li>
   <li><b>Its quota, never its rates.</b> A run's block is held to the
     tenant's bytes and rows as it lands: one that would grow a tenant past
     its quota waits, its slot due, and runs once a delete, a compaction or
@@ -419,6 +424,17 @@ curl -X POST localhost:8090/_shard/query -H 'Authorization: Bearer root' \
     (<a href="/docs/fennecql-writing#require-reason">A reason for the refusal</a>).
     The rows and bytes gathered are bounded, and a query past either is
     refused (413).</li>
+  <li id="differing-types"><b>Tenants whose types differ.</b> Each tenant
+    holds the statement to its own schema. Where two tenants declare <code>n
+    int</code> and a third <code>n text</code>, <code>get t where n = 5</code>
+    is refused by the third (<a href="/docs/fennecql-schema#compared">A field
+    beside a value of another kind</a>): the query fails, <code>400</code>,
+    naming that tenant, its node and why, and <code>"partial": true</code>
+    answers the two tenants' rows with the third under <code>failed</code>. A
+    router and nodes of 1.0.0-rc.1 or before counted the third among those
+    that answered, with no row of it and no word. <code>where n = 5 or n =
+    '5'</code> asks every one of them, each finding what is of its kind, and
+    <code>tenants</code> names those of one type.</li>
   <li><b>Tenants made and deleted meanwhile.</b> A tenant the directory lists
     may be deleted before the router reaches it, or listed before its schema
     landed: each is a failure of its own, a <code>404</code> naming it, and

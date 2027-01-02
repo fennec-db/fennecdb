@@ -108,6 +108,11 @@ set jobs {owner: $1} where run_at &lt;= now() order run_at asc limit $2 returnin
     size and each page was a text of its own, which a server parses unless
     its parse cache still holds it; as parameters a list is one text
     whatever page is asked. Every builder sends them so.</li>
+  <li><b>Far into a list, go on from the last row shown</b> rather than by
+    <code>offset</code>, which reads the rows it passes over: by the key it
+    is ordered by and, where that repeats, the row's <code>id</code>, as in
+    <a href="fennecql-schema.html#collation">the page of people after a
+    row</a>.</li>
   <li><b>A parameter is the number it holds.</b> It is checked as the
     statement runs, before the plan: <code>limit $1</code> handed 10
     answers what <code>limit 10</code> answers, row for row, through the
@@ -147,7 +152,8 @@ teams a user is in, the tags a page's filter picked. The statement is one
 text however many values there are, and the client hands the list as one
 JSON array. It answers what the list written out with a parameter a value
 answers — <code>in [$1, $2, $3]</code> — row for row, through the same
-plan; <code>not in $1</code> keeps the rows the list does not hold.</p>
+plan, in a <code>where</code> and wherever else a comparison stands;
+<code>not in $1</code> keeps the rows the list does not hold.</p>
 
 <pre data-lang="fennecql">get products where id in $1
 get orders where status in $1 and customer = $2 order placed desc limit 20
@@ -175,8 +181,11 @@ del cart_items where cart = $1 and product not in $2
     href="fennecql-lookup.html#subqueries"><code>in (get …)</code></a>
     list does; a longer one is refused, never cut short. A parameter that
     is not a list is refused naming the form — <code>`in $1` takes a list,
-    and $1 is of type int</code> — and an empty list matches no row, as
-    <code>in []</code> does.</li>
+    and $1 is of type int</code> — and so is a list no value of which is <a
+    href="fennecql-schema.html#compared">of the field's kind</a>,
+    <code>["5"]</code> beside an <code>int</code>, under <code>not in</code>
+    one that holds any such value. An empty list matches no row, as <code>in
+    []</code> does.</li>
   <li><b>From SQL,</b> PostgreSQL's <code>x = ANY($1)</code> is <code>x in
     $1</code> and <code>x &lt;&gt; ALL($1)</code> is <code>x not in
     $1</code>; <code>x IN ($1)</code> stays SQL's list of one value, and
@@ -214,8 +223,9 @@ get orders order case when customer = "bo" then 0 else 1 end asc, id asc
   <li><b>Every match's key is worked out</b> and the page put in order: the
     cost follows the matches, as an order over a field without
     <code>@sorted</code> does. A field beside an expression keeps its own
-    collation and fold; an expression's text orders by its bytes, or in the
-    collation <code>collate</code> names.</li>
+    collation and fold, and so does an expression that answers a field's
+    text unchanged, <code>coalesce(name, '')</code>; any other's text orders
+    by its bytes, or in the collation <code>collate</code> names.</li>
   <li><b><code>distance(&lt;field&gt;, &lt;point&gt;)</code> ascending</b>
     over a field with <code>@geo</code>, with a <code>limit</code>, walks
     the point index nearest first and stops at the page, as
@@ -223,6 +233,14 @@ get orders order case when customer = "bo" then 0 else 1 end asc, id asc
     whose null distance comes first: the index holds every row, or the
     filter puts a radius or a box on the field
     (<a href="/docs/geo#nearest">Nearest first</a>).</li>
+  <li><b>A name the list gives is the list's.</b> <code>get lines select id,
+    price * qty as total order total desc limit 10</code> orders by the
+    product, as SQL does, whether or not <code>lines</code> has a field
+    <code>total</code>; by an index where the item's own expression would.
+    Inside an expression a name is a field's, <code>order total + 1</code>,
+    and so it is in a <code>set</code>, a <code>del</code> and a
+    <code>lookup</code> level: to order by a field whose name the list has
+    given away, give the column another name.</li>
   <li><b>A key reads the row.</b> A value alone and an expression that names
     no field, <code>order 1 + 1</code>, <code>order lower('x')</code>, are the
     same in every row and order nothing: refused, where

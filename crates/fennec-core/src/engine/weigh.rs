@@ -114,6 +114,7 @@ pub(super) fn is_long(e: &Expr) -> bool {
         }
         Expr::Call(name, _) => name != "len",
         Expr::Param(_) | Expr::Field(_) => true,
+        Expr::By(e, _) => is_long(e),
         _ => false,
     }
 }
@@ -208,6 +209,8 @@ impl<'a> Scale<'a> {
                 })
             }
             Expr::InParam(a, _) | Expr::InSelect(a, _) => all(3, &mut [&**a].into_iter()),
+            // What compares it is weighed as it stands, by whatever order.
+            Expr::By(e, _) => self.weigh(e),
             // `case` is no call: its conditions are asked in turn, and
             // those past its first are told as they are reached
             // ([`super::call::branches`]).
@@ -438,6 +441,7 @@ fn own(t: &Test, by: &mut Scale) -> usize {
         // Read whole for each row, for an escape it may end in.
         Test::Pattern(_, p) => 8 + p.pat.len() / 3,
         Test::Eval(e) => by.weigh(e),
+        Test::Bound(e) => by.weigh(e),
         _ => 8,
     }
 }

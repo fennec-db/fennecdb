@@ -100,7 +100,8 @@ pub enum What {
 /// none reads as another tree.
 ///
 /// And still 4 where a text reads otherwise afresh -- JSON's escapes in a
-/// text, a `get`'s `order by 1`, a page's `distinct` in a subquery: a
+/// text, a `get`'s `order by 1`, a key of `order` named as a column of the
+/// list, a page's `distinct` in a subquery: a
 /// record made before holds the digest of what its text said then, one made
 /// since of what it says now, and each is read back by the reading its
 /// digest is of ([`Reader`]), so neither is marked broken.
@@ -1666,11 +1667,12 @@ impl Definition {
                 Statement::Put {
                     collection,
                     insert,
+                    if_absent,
                     else_set,
                     ..
                 } => (
                     collection,
-                    match *insert && else_set.is_none() {
+                    match (*insert || *if_absent) && else_set.is_none() {
                         true => Binding::INSERT,
                         false => Binding::INSERT | Binding::SET,
                     },
@@ -1959,6 +1961,7 @@ impl<'a> Depends<'_, 'a> {
             // A SQL join's names, which the engine holds to its tables'
             // fields as it runs.
             flat: _,
+            pairs: _,
         } = sel;
         let s = self.collection(collection)?;
         self.names(s, project.as_deref().unwrap_or(&[]));
@@ -2332,6 +2335,7 @@ fn body_refused(s: &Statement) -> Option<&'static str> {
         Statement::Select(_) => return None,
         Statement::Put {
             insert,
+            if_absent,
             docs_param,
             else_set,
             ..
@@ -2343,7 +2347,7 @@ fn body_refused(s: &Statement) -> Option<&'static str> {
             } else if else_set.is_some() {
                 "`if absent else set` finds its row by a key the caller's document names: a \
                  body writes `insert ... if absent`, or `set ... where` the row it means"
-            } else if !insert {
+            } else if !insert && !if_absent {
                 "a `put` naming an id writes over whatever row holds it, and an argument could \
                  name anyone's: a body writes `insert`, which never writes over a row, or `set \
                  ... where` the row it means"
@@ -2855,6 +2859,10 @@ impl Canon {
                 self.expr(a);
                 self.uint(*i as u64);
             }
+            // None in a definition, which holds what a parser made: an
+            // expression is said how its texts compare as it is bound, over
+            // a copy ([`Expr::bind_orders`]).
+            Expr::By(a, _) => self.expr(a),
         }
     }
 
@@ -2886,6 +2894,9 @@ impl Canon {
             facets,
             require,
             flat,
+            // Answered as the list it reads as, whose digest a definition stored
+            // before has.
+            pairs: _,
         } = s;
         self.node(1);
         self.text(1, collection);
@@ -3143,7 +3154,8 @@ impl Canon {
                     }
                 });
                 self.opt_num(3, docs_param.map(|i| i as u64));
-                self.flag(4, *insert);
+                // `put ... if absent` and `insert ... if absent` are one.
+                self.flag(4, *insert || *if_absent);
                 self.flag(5, *if_absent);
                 if let Some(set) = else_set {
                     self.tag(6);

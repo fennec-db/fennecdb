@@ -25,11 +25,14 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
-use super::kinds::{Declared, Run};
+use super::kinds::{Declared, RUN};
+use super::Compares;
 use super::{Database, NoRow};
 use crate::error::{Error, Result};
 use crate::named::{Args, Call, Definition, MAX_CLAIM_VALUES};
-use crate::query::{eval, CmpOp, EvalCtx, Expr, Response, ResultSet, Row, Select, Sort, Statement};
+use crate::query::{
+    eval, CmpOp, EvalCtx, Expr, Response, ResultSet, Row, RowAccess, Select, Sort, Statement,
+};
 use crate::schema::{IndexKind, Schema};
 use crate::value::{DataType, DocId, Value};
 
@@ -51,21 +54,22 @@ pub struct Callee {
 /// known once, as its text is read. A condition it holds beside its body
 /// reads no collection, so nearly always its types answer for every run
 /// (`condition_asks`); its body reads fields, which a schema change may give
-/// another type, and is asked where it compares by order at all.
+/// another type, and what it compares is asked once until one does
+/// ([`Database::body_settled`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Asks {
     pub(super) check: bool,
     /// Its hook's condition.
     pub(super) hook: bool,
-    pub(super) body: bool,
+    pub(super) body: Compares,
 }
 
 impl Asks {
-    /// Of a text this build has not read.
-    pub(super) const ALL: Asks = Asks {
+    /// Of a text this build has not read, of which nothing runs.
+    pub(super) const UNREAD: Asks = Asks {
         check: true,
         hook: true,
-        body: true,
+        body: Compares::NOTHING,
     };
 
     pub(super) fn of(def: &Definition) -> Asks {
@@ -75,7 +79,7 @@ impl Asks {
         Asks {
             check: asks(def.check.as_ref()),
             hook: asks(def.hook.as_ref().and_then(|h| h.condition.as_ref())),
-            body: def.body.iter().any(super::compares_kinds),
+            body: Compares::kept(&def.body),
         }
     }
 }
@@ -431,13 +435,12 @@ impl Database {
         }
     }
 
-    /// What `callee` compares by order held to its kinds
-    /// ([`Database::kinds_held`]) before a call, an event or a run of the
-    /// clock's runs anything of it: its `check`, which held, by the types it
-    /// declares and where it comes to a comparison, and its body, by the
-    /// values handed, each where a run may be refused for it ([`Asks`]). A
-    /// definition stored before was asked neither, and a text names a time or
-    /// none by what it holds.
+    /// What `callee` compares held to its kinds ([`Database::kinds_held`])
+    /// before a call, an event or a run of the clock's runs anything of it: its
+    /// `check`, which held, by the types it declares and where it comes to a
+    /// comparison, and its body, by the values handed, each where a run may be
+    /// refused for it ([`Asks`]). A definition stored before was asked neither,
+    /// and a text names a time or none by what it holds.
     ///
     /// Not in [`Self::callee`], whose refusals a scoped token is told as they
     /// are: these name the statement's own literals and fields.
@@ -451,43 +454,59 @@ impl Database {
                 registry: &self.registry,
                 clock: self.clock,
             };
-            condition_kinds(def, "check", check, Some((&mut NoRow, &ctx)))?;
+            condition_kinds(def, "check", check, Some(&mut NoRow), &ctx)?;
         }
-        match asks.body {
-            true => self.body_kinds(def, values, None),
-            false => Ok(()),
+        // As a definition of it is asked, by the types its arguments are of:
+        // none whose value a run hands it can be refused for.
+        let by_types = || {
+            let met = self.body_kinds(def, &[], Some(&|i| declared(def, i)));
+            met.is_ok_and(|met| met & RUN == 0)
+        };
+        match !asks.body.any() || self.body_settled(asks.body, by_types) {
+            true => Ok(()),
+            false => self.body_kinds(def, values, None).map(drop),
         }
     }
 
     /// Each statement of `def`'s body held to the kinds of the fields it
-    /// compares by order ([`Database::kinds_held`]), `values` its
-    /// arguments, its claims and what a binding reads of a row -- none as it
-    /// is defined, by the type of each (`declared`).
+    /// compares ([`Database::kinds_held`]), `values` its arguments, its claims
+    /// and what a binding reads of a row -- none as it is defined, by the type
+    /// of each (`declared`). What they met together ([`RUN`]).
     fn body_kinds(
         &self,
         def: &Definition,
         values: &[Value],
         declared: Option<Declared>,
-    ) -> Result<()> {
+    ) -> Result<u8> {
+        let mut met = 0;
         for (i, st) in def.body.iter().enumerate() {
-            self.kinds_named(st, values, &|i| argument(def, i), declared)
+            // The writes a binding is bound to ask it nothing more.
+            let (named, once) = (|i| argument(def, i), def.after.is_some());
+            met |= (self.kinds_named(st, values, &named, declared, once))
                 .map_err(|e| in_body(def, i, e))?;
         }
-        Ok(())
+        Ok(met)
     }
 
-    /// `def`'s comparisons by order, its conditions' and its body's, held to
-    /// their kinds as it is defined, by the type of each parameter, claim and
-    /// place of a row it reads.
+    /// `def`'s comparisons, its conditions' and its body's, held to their kinds
+    /// as it is defined, by the type of each parameter, claim and place of a
+    /// row it reads.
     fn definition_kinds(&self, def: &Definition) -> Result<()> {
+        let ctx = EvalCtx {
+            params: &[],
+            registry: &self.registry,
+            clock: self.clock,
+        };
         if let Some(e) = &def.check {
-            condition_kinds(def, "check", e, None)?;
+            condition_kinds(def, "check", e, None, &ctx)?;
         }
         if let Some(e) = def.hook.as_ref().and_then(|h| h.condition.as_ref()) {
-            condition_kinds(def, "where", e, None)?;
+            condition_kinds(def, "where", e, None, &ctx)?;
         }
         let Some(b) = &def.after else {
-            return self.body_kinds(def, &[], Some(&|i| declared(def, i)));
+            return self
+                .body_kinds(def, &[], Some(&|i| declared(def, i)))
+                .map(drop);
         };
         self.binding_held(b)
             .map_err(|e| beside_body(def, "where", e))?;
@@ -497,15 +516,15 @@ impl Database {
             "id" => Some(&DataType::Int),
             f => schema?.field(f).map(|f| &f.ty),
         };
-        self.body_kinds(def, &[], Some(&place))
+        self.body_kinds(def, &[], Some(&place)).map(drop)
     }
 
     /// Each statement stored that a definition of it would now be refused
-    /// for how it compares by order, in the refusal's words: stored before
-    /// it was asked. One a call, the clock or a hook runs is refused as it
-    /// runs; one bound to writes goes on as it did, and is asked here alone,
-    /// for whoever opens the database to say.
-    pub fn misordered(&self) -> Vec<String> {
+    /// for what it compares, or for a name or a function there is none of, in
+    /// the refusal's words: stored before it was asked. One a call, the clock
+    /// or a hook runs is refused as it runs; one bound to writes goes on as it
+    /// did, and is asked here alone, for whoever opens the database to say.
+    pub fn miskinded(&self) -> Vec<String> {
         (self.statements.iter())
             .filter(|s| s.broken.is_none())
             .filter_map(|s| s.tree.as_deref())
@@ -519,14 +538,14 @@ impl Database {
 
     /// What a definition's body is held to against the schema, beside its
     /// dependencies ([`Definition::depends`]): each field a statement of it
-    /// writes or filters on held by its collection, and compared by order
-    /// with its own kind alone, and -- where the body
-    /// writes, so that every call runs under the write lock -- each
-    /// statement's rows narrowed by an index or an ordered walk, unless the
-    /// definition says `scans`: a body that walks a collection would walk
-    /// it at every call every granted token makes, every other writer
-    /// waiting. `--call-max-rows` bounds what one call may cost; this keeps
-    /// the cost out of the definitions that never meant it.
+    /// writes or filters on, and each column a join of it names, held by its
+    /// collection, and compared with its own kind alone, and -- where the body
+    /// writes, so that every call runs under the write lock -- each statement's
+    /// rows narrowed by an index or an ordered walk, unless the definition says
+    /// `scans`: a body that walks a collection would walk it at every call every
+    /// granted token makes, every other writer waiting. `--call-max-rows` bounds
+    /// what one call may cost; this keeps the cost out of the definitions that
+    /// never meant it.
     pub(super) fn body_checked(&self, def: &Definition) -> Result<()> {
         let schema_of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
         self.definition_kinds(def)?;
@@ -537,6 +556,10 @@ impl Database {
         let holes = vec![Value::Null; handed];
         for (i, st) in def.body.iter().enumerate() {
             let at = |why: String| in_body(def, i, Error::Query(why));
+            if let Statement::Select(Select { flat: Some(f), .. }) = st {
+                let names = f.names.as_deref().map_or(Ok(()), |n| self.join_names(n));
+                names.map_err(|e| in_body(def, i, e))?;
+            }
             let Some((c, filter, pick)) = shape(st) else {
                 if let Statement::Put { collection: c, .. } = st {
                     if let Some(name) = schema_of(c).and_then(|s| unheld(s, st)) {
@@ -1812,17 +1835,18 @@ fn declared(def: &Definition, i: usize) -> Option<&DataType> {
         .nth(i)
 }
 
-/// `e`, a condition `def` holds beside its body and asks of no row -- its
-/// `check`, or its hook's `where` -- held to its kinds: whole as it is
-/// defined, and at a `run` as it is worked out.
+/// `e`, a condition `def` holds beside its body and asks of no collection's
+/// row -- its `check`, or its hook's `where` -- held to its kinds: by the types
+/// declared as it is defined, and at a run as it is worked out, of `row`.
 pub(super) fn condition_kinds(
     def: &Definition,
     part: &str,
     e: &Expr,
-    run: Option<Run>,
+    row: Option<&mut dyn RowAccess>,
+    ctx: &EvalCtx,
 ) -> Result<()> {
-    super::kinds::condition_held(e, run, &|i| argument(def, i), &|i| declared(def, i))
-        .map_err(|e| beside_body(def, part, e))
+    let (named, of) = (|i| argument(def, i), |i| declared(def, i));
+    super::kinds::condition_held(e, row, ctx, &named, &of).map_err(|e| beside_body(def, part, e))
 }
 
 /// A refusal of what `def` holds beside its body, saying which part of it.
@@ -1839,33 +1863,38 @@ fn beside_body(def: &Definition, part: &str, e: Error) -> Error {
 /// hold. A `get`'s select list, order and the levels of a join or a
 /// `lookup` may name an alias, which only running it tells from a field:
 /// those are the statement's own checks', as anywhere.
-fn unheld(schema: &Schema, st: &Statement) -> Option<String> {
-    let mut names = Vec::new();
-    match st {
+fn unheld<'a>(schema: &Schema, st: &'a Statement) -> Option<String> {
+    // Each asked once, however often it is written, and looked up: a list of them
+    // shared by a `set`'s expressions was gone through anew at each, and 7 600 of
+    // them, 60 KB, held the write lock 1.6 s.
+    let mut asked: crate::maps::Map<&'a str, usize> = Default::default();
+    let mut missing = None;
+    let mut ask = |n: &'a str| {
+        if missing.is_none() && asked.insert(n, 0).is_none() && !holds(schema, n) {
+            missing = Some(n.to_string());
+        }
+    };
+    let filter = match st {
         // An `insert`, the one a body holds (`named::body_refused`).
         Statement::Put { docs, .. } => {
-            names.extend(docs.iter().flatten().map(|(k, _)| k.clone()));
+            docs.iter().flatten().for_each(|(k, _)| ask(k));
+            return missing;
         }
         Statement::Update { set, filter, .. } => {
             for (k, e) in set {
-                names.push(k.clone());
-                e.referenced_fields(&mut names);
+                ask(k);
+                e.each_field(&mut ask);
             }
-            if let Some(f) = filter {
-                f.referenced_fields(&mut names);
-            }
+            filter
         }
-        Statement::Delete {
-            filter: Some(f), ..
-        } => f.referenced_fields(&mut names),
-        Statement::Select(sel) if plain(sel) => {
-            if let Some(f) = &sel.filter {
-                f.referenced_fields(&mut names);
-            }
-        }
-        _ => {}
+        Statement::Delete { filter, .. } => filter,
+        Statement::Select(sel) if plain(sel) => &sel.filter,
+        _ => &None,
+    };
+    if let Some(f) = filter {
+        f.each_field(&mut ask);
     }
-    names.into_iter().find(|n| !holds(schema, n))
+    missing
 }
 
 /// A `get` over one collection's own fields: no join, no `lookup`.

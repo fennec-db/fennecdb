@@ -31,7 +31,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "fennecql",
-        about: "fennec_ql::parse and parse_exact, FennecQL and SQL's spellings, over the repository's corpus of texts; every tree a statement holds held to the expression limit, one comparing by order to a text that says so (api::orders), and the parameters counted off the tokens to the trees'",
+        about: "fennec_ql::parse and parse_exact, FennecQL and SQL's spellings, over the repository's corpus of texts; every tree a statement holds held to the expression limit, what its kinds are asked to one answer however often and by whatever is handed over (Database::kinds_settled), each value it holds beside a json field to no refusal, a query string's clause that compares to one that says so (api::compares), and the parameters counted off the tokens to the trees'",
         max_len: 16 << 10,
         smoke: 180_000,
         seeds: fennecql_seeds,
@@ -773,6 +773,13 @@ const FENNECQL_TOKENS: &[&[u8]] = &[
     b" order by 1",
     b" group by ",
     b" filter (where ",
+    b"coalesce(",
+    b"greatest(",
+    b"case when ",
+    b" then ",
+    b" else ",
+    b" end",
+    b"'1970-01-01'",
     b" and ",
     b" or ",
     b" not ",
@@ -813,6 +820,19 @@ fn fennecql_seeds() -> Vec<Vec<u8>> {
         "SELECT a, b FROM t JOIN u ON t.id = u.t_id WHERE a > 1 ORDER BY 1 LIMIT 3",
         "create table t (a integer primary key, b text[], c jsonb, d vector(3))",
         "get docs where title like 'a%' or not (n between 1 and 5) and highlight(title) is not null",
+        // Lists of lists beside what may hold them, and a filter left out.
+        "get docs where meta = [['x', 1], [true]] or meta.a has [[[0, 0.5]], {k: [['x']]}]",
+        "get docs where ($1 = '' or at >= $1) and case when $2 is null then true else n != $2 end",
+        // What any row refuses, by a comparison of nothing.
+        "get t where x in ()",
+        // What answers one of several values, a time and a text among them,
+        // beside a value, alone, as a key, and within one another.
+        "get docs where coalesce(at, '1970-01-01') != $1 and case when $1 = '' then n else $1 end = 5 or coalesce(b, 'false')",
+        "get docs select max(coalesce(at, $1)) as m, greatest(n, least(n, coalesce(n, $2)), 5) as g order coalesce(at, meta.a, '1970-01-01') desc",
+        "delete from docs where id not in (select max(n) as k from t group by title) and not exists (select 1 from d where d.title = docs.title)",
+        // A list's names beside its fields', a time and the text of one told apart.
+        "select coalesce(at, '2026-01-05') as at, coalesce(max(n), '0') as n from docs group by 1 having max(n) > 5 and n != $1 order by 1",
+        "select id, coalesce(coalesce(meta.a, n), $1) as n, count(distinct coalesce(at, n)) as c from docs order by coalesce(n, 0), n",
     ]
     .iter()
     .map(|t| t.as_bytes().to_vec())
@@ -845,11 +865,8 @@ fn fennecql(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     for read in [fennec_ql::parse(&text), fennec_ql::parse_exact(&text)] {
         read.iter().flatten().for_each(trees_held);
-        // A server asks the kinds of a text that may compare by order alone:
-        // one that compares so and does not say it would run unasked.
-        let mut compared = read.iter().flatten();
-        let compared = compared.any(fennec_core::engine::compares_kinds);
-        assert!(!compared || fennec_http::api::orders(&text));
+        read.iter().flatten().for_each(kinds_settled);
+        read.iter().flatten().for_each(json_is_any);
     }
     // The tokens' count of the parameters is the trees', one past a `u32`
     // its end.
@@ -867,9 +884,126 @@ fn fennecql(data: &[u8]) {
     // A query string's lists, each read from its first token as no
     // statement is: a `>` there was read at the place before 0
     // (docs/design/conventions.md#arithmetic).
-    let _ = fennec_ql::parse_select_list(&text);
-    let _ = fennec_ql::parse_group_list(&text);
-    let _ = fennec_ql::parse_facet_list(&text);
+    //
+    // A server asks the kinds of one that may compare alone: one that does and
+    // passes for a list of names would run unasked.
+    let list = fennec_ql::parse_select_list(&text).map(|l| Select {
+        aggregate: l.aggregate,
+        computed: l.computed,
+        ..Select::default()
+    });
+    let group = fennec_ql::parse_group_list(&text).map(|group| Select {
+        group,
+        ..Select::default()
+    });
+    let facets = fennec_ql::parse_facet_list(&text).map(|facets| Select {
+        facets,
+        ..Select::default()
+    });
+    for s in [list, group, facets].into_iter().flatten() {
+        let compares = fennec_core::engine::compares_kinds(&Statement::Select(s));
+        assert!(!compares || fennec_http::api::compares(&text));
+    }
+}
+
+/// What a server is told of `s`'s comparisons by what it keeps is what the
+/// engine answers asked anew: of one that compares nothing, that no values
+/// refuse it, and of any other the same whatever was let through before it, a
+/// text beside a time naming one or none by what it holds.
+fn kinds_settled(s: &Statement) {
+    let db = compared_over();
+    let texts = |t: &str| Value::Text(t.into());
+    let time = "2026-01-01T00:00:00Z";
+    let handed = |t: &str, n: i64| {
+        vec![
+            texts(t),
+            Value::Int(n),
+            Value::List(vec![texts(t), texts(time)]),
+            Value::Vector(vec![n as f32]),
+            texts(t),
+        ]
+    };
+    let text = fennec_core::engine::Compares::kept(std::slice::from_ref(s));
+    // An empty text leaves out a filter that begins with `$1 = ''`.
+    let turns = [
+        handed(time, 1),
+        handed("soon", 2),
+        handed("", 1),
+        handed(time, 1),
+        vec![],
+    ];
+    for params in turns {
+        let held = db.kinds_held(s, &params);
+        assert_eq!(db.kinds_settled(text, s, &params), held);
+    }
+}
+
+/// A json field may hold any value written, however deep it nests, so that no
+/// comparison with one is refused for what stands beside it: each literal of
+/// `s`, beside one by each operator.
+fn json_is_any(s: &Statement) {
+    static ASKED: OnceLock<Vec<Statement>> = OnceLock::new();
+    let asked = ASKED.get_or_init(|| {
+        let sides = [
+            "meta",
+            "meta.a",
+            "coalesce(meta, n)",
+            "coalesce(meta.a, 'x')",
+            "case when b then meta else at end",
+        ];
+        let conditions = [
+            "{} = $1",
+            "$1 != {}",
+            "{} < $1",
+            "$1 <= {}",
+            "{} > $1",
+            "{} >= $1",
+            "{} in [$1]",
+            "not {} in $2",
+            "{} has $1",
+            "not $2 has {}",
+        ];
+        (sides.iter())
+            .flat_map(|side| conditions.map(|c| c.replace("{}", side)))
+            .map(|c| fennec_ql::parse_one(&format!("get docs where {c}")).expect("a condition"))
+            .collect()
+    });
+    let mut values = Vec::new();
+    roots(s, &mut |e| literals_in(e, &mut values));
+    // Those that nest first, and no more than a text's own length allows.
+    values.sort_by_key(|v| !matches!(v, Value::List(_) | Value::Object(_)));
+    for v in values.into_iter().take(4) {
+        let params = [v.clone(), Value::List(vec![v.clone()])];
+        for s in asked {
+            let held = compared_over().kinds_held(s, &params);
+            assert_eq!(held, Ok(()), "{s:?} {v:?}");
+        }
+    }
+}
+
+/// Every literal in `e`.
+fn literals_in<'a>(e: &'a Expr, out: &mut Vec<&'a Value>) {
+    if let Expr::Lit(v) = e {
+        out.push(v);
+    }
+    e.each_child(&mut |c| literals_in(c, out));
+}
+
+/// The database a statement's comparisons are asked over: a field of each kind.
+fn compared_over() -> &'static Database {
+    static DB: OnceLock<Database> = OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = Database::new();
+        for name in ["docs", "t", "d"] {
+            let text = format!(
+                "create collection {name} (title text, n int, v vector<3>, meta json, \
+                 tags [text], at timestamp, b bool, xs [int], p geo, h bytes)"
+            );
+            db.execute(&fennec_ql::parse_one(&text).expect("a schema"))
+                .expect("a collection");
+        }
+        db
+    })
 }
 
 /// The database a request is routed over: a collection of each kind of
@@ -1112,6 +1246,7 @@ fn select_roots<'a>(sel: &'a Select, f: &mut dyn FnMut(&'a Expr)) {
         facets,
         require,
         flat,
+        pairs: _,
     } = sel;
     let mut found: Vec<&'a Expr> = Vec::new();
     if let Some(Near {

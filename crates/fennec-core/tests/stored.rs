@@ -1424,6 +1424,8 @@ fn a_replacement_widening_by_a_put_or_an_upsert_is_refused() {
     };
     let put = with(false, false, false);
     let absent = with(true, true, false);
+    // The same, written `put ... if absent`.
+    let put_absent = with(false, true, false);
     let upsert = with(true, true, true);
     let set = bound("set likes {user: new.by} where post = new.src");
     let sets = "statement `mirror` sets rows of `likes`, which it did not";
@@ -1435,14 +1437,15 @@ fn a_replacement_widening_by_a_put_or_an_upsert_is_refused() {
 
     // Bound with an `insert` (or `if absent`): a `put` or an upsert may set
     // a row.
-    for old in [&insert, &absent] {
+    for old in [&insert, &absent, &put_absent] {
         refused_as(&put, old, sets);
         refused_as(&upsert, old, sets);
         assert_eq!(absent.breaks_contract(old), None);
+        assert_eq!(put_absent.breaks_contract(old), None);
         assert_eq!(insert.breaks_contract(old), None);
     }
     // Bound with a `set`: each of them may make one.
-    for new in [&put, &upsert, &insert, &absent] {
+    for new in [&put, &upsert, &insert, &absent, &put_absent] {
         refused_as(new, &set, inserts);
     }
     // Bound with a `put` or an upsert, each writes what it wrote, or less.
@@ -1682,13 +1685,13 @@ fn a_hidden_rounding_epoch_4_marks_a_stored_definition_broken() {
 }
 
 /// A text that says something else than it did before 1.0's last look at the
-/// language -- JSON's `\u00e9`, a `get`'s `order by 1`, a subquery's
-/// `distinct` beside a page -- is read back by the reading its record's
-/// digest is of (`fennec_ql::recorded_definition`). A definition made now
-/// runs as it reads now, at its call and after an open, where it was marked
-/// broken as it was made, and a bound one refused every write of its
-/// collection; one made before runs as it read then, until it is defined
-/// again.
+/// language -- JSON's `\u00e9`, a `get`'s `order by 1`, one of a field the
+/// list renames, a subquery's `distinct` beside a page -- is read back by the
+/// reading its record's digest is of (`fennec_ql::recorded_definition`). A
+/// definition made now runs as it reads now, at its call and after an open,
+/// where it was marked broken as it was made, and a bound one refused every
+/// write of its collection; one made before runs as it read then, until it is
+/// defined again.
 #[test]
 fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
     // Each past its `create statement`, since a whole one here would be a
@@ -1704,7 +1707,7 @@ fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
         ),
         (
             "esc",
-            r"esc() scans as get t where b = 'caf\u00e9' select a",
+            r#"esc() scans as get t where b = "caf\u00e9" select a"#,
             r#"[{"a":2}]"#,
             r#"[{"a":3}]"#,
         ),
@@ -1716,20 +1719,29 @@ fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
         ),
         (
             "com",
-            r"com() scans comment 'caf\u00e9' as get t where a = 1 select a",
+            r#"com() scans comment "caf\u00e9" as get t where a = 1 select a"#,
             r#"[{"a":1}]"#,
             r#"[{"a":1}]"#,
         ),
+        // One answer by two trees: made before, its key is an expression over
+        // the field, which folds since as the field itself does.
+        (
+            "num",
+            "num() scans as select c as k from t order by 1",
+            r#"[{"k":"A"},{"k":"b"},{"k":"C"}]"#,
+            r#"[{"k":"A"},{"k":"b"},{"k":"C"}]"#,
+        ),
     ];
-    let bound = r"b1 after insert t where new.b = 'caf\u00e9' as insert log {n: new.a}";
+    let bound = r#"b1 after insert t where new.b = "caf\u00e9" as insert log {n: new.a}"#;
     let whole = |text: &str| format!("create statement {text}");
     let tap = Tap::default();
     let mut db = tap.database();
     run(
         &mut db,
-        "create collection t (a int, b text); create collection u (n int);
-         create collection log (n int);
-         insert t {a: 1, b: 'x'}, {a: 2, b: 'café'}, {a: 3, b: 'cafu00e9'};
+        "create collection t (a int, b text, c text nocase);
+         create collection u (n int); create collection log (n int);
+         insert t {a: 1, b: 'x', c: 'b'}, {a: 2, b: 'café', c: 'A'},
+                  {a: 3, b: 'cafu00e9', c: 'C'};
          insert u {n: 1}, {n: 1}, {n: 2}",
     )
     .unwrap();
@@ -1919,11 +1931,18 @@ fn the_fixture_s_binding_is_read_and_runs() {
 /// A binding stored before its comparisons were asked opens unbroken and
 /// runs on as it did, nothing being asked a row: a `del kids where n <
 /// new.w`, an int beside a text, takes every one. So it is told to whoever
-/// opens the database (`Database::misordered`), and defined again it is
+/// opens the database (`Database::miskinded`), and defined again it is
 /// refused.
 #[test]
-fn a_binding_stored_before_its_order_was_refused_runs_on_and_is_told() {
-    let text = "create statement b after set docs as del kids where n < new.w";
+fn a_binding_stored_before_its_kinds_were_asked_runs_on_and_is_told() {
+    for (op, left) in [("<", 0), ("!=", 0), ("=", 2)] {
+        a_binding_runs_on(op, left);
+    }
+}
+
+/// One comparing by `op`, `left` of the two rows it is over after a write.
+fn a_binding_runs_on(op: &str, left: usize) {
+    let text = &format!("create statement b after set docs as del kids where n {op} new.w");
     let mut db = opened(&Database::new().snapshot());
     run(
         &mut db,
@@ -1931,17 +1950,51 @@ fn a_binding_stored_before_its_order_was_refused_runs_on_and_is_told() {
          put docs {w: 'a'}; put kids [{n: 1}, {n: 2}]",
     )
     .unwrap();
-    assert_eq!(db.misordered(), [""; 0]);
+    assert_eq!(db.miskinded(), [""; 0]);
     let mut file = db.snapshot();
     file.extend_from_slice(&bound_record("b", text, "docs", 2, db.change_seq() + 1));
     let mut db = opened(&file);
     let b = db.statements().get("b").expect("the binding");
     assert!(b.tree.is_some() && b.broken.is_none());
-    let why = "statement `b`, statement 1 of its body: `n` is int, and new.w is text: `<` \
-               between them holds for every row or for none";
-    assert_eq!(db.misordered(), [why]);
+    let why = format!(
+        "statement `b`, statement 1 of its body: `n` is int, and new.w is text: `{op}` between \
+         them holds for every row or for none"
+    );
+    assert_eq!(db.miskinded(), std::slice::from_ref(&why));
     run(&mut db, "set docs {w: 'b'} where id = 1").unwrap();
-    assert_eq!(db.collection("kids").unwrap().store.len(), 0);
+    assert_eq!(db.collection("kids").unwrap().store.len(), left, "{op}");
     let e = run(&mut db, &text.replace("create", "create or replace")).unwrap_err();
-    assert_eq!(e, Error::Query(why.into()));
+    assert_eq!(e, Error::Query(why));
+}
+
+/// A definition is held to its collection's fields in one walk of what it names:
+/// each of a `set`'s expressions gone through beside all the names before it, 7 600
+/// of them, 60 KB of the 64 a text has, held the write lock 1.6 s, and a debug
+/// build's 6.
+#[test]
+fn a_wide_definition_is_held_to_its_fields_in_one_walk() {
+    let mut db = opened(&Database::new().snapshot());
+    run(&mut db, "create collection t (a int, j json)").unwrap();
+    let mut took = |value: &str| {
+        let pairs: Vec<String> = (0..5_000).map(|i| format!("j.k{i:x}={value}")).collect();
+        let text = format!(
+            "create or replace statement s() public as update t set {} where id = 1",
+            pairs.join(",")
+        );
+        let start = std::time::Instant::now();
+        run(&mut db, &text).unwrap();
+        start.elapsed()
+    };
+    // Beside one whose pairs read no field.
+    let (none, each) = (took("1"), took("a"));
+    assert!(
+        each < none * 8 + std::time::Duration::from_secs(1),
+        "{each:?} beside {none:?}"
+    );
+    let e = run(
+        &mut db,
+        "create statement u() public as update t set a = 1, j.k = b, c = 2 where id = 1",
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("`b`"), "{e}");
 }

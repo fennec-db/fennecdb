@@ -100,6 +100,23 @@ insert journal {entry: $1 + ":dr", amount: 0 - $2}           -- two texts joined
     refused so at the first row it would write, since the write that woke it
     is refused with it. A path into a json field that leads nowhere is
     <code>null</code>, as anywhere.</li>
+  <li><b>A row being made reads no field.</b> The values of a
+    <code>put</code> and an <code>insert</code> are literals, parameters and
+    what is worked out of them. A field's name there is refused, and so is
+    <code>id</code>, which the row has none of until it is written: write
+    the number, or take the one it is given with <code>returning
+    id</code>. The body of a statement <a
+    href="fennecql.html#write-bound-statements">bound to writes</a> is
+    refused so as it is defined, a name without its <code>new.</code> or
+    <code>old.</code> being no field of the row that woke it; and so is any
+    other <a href="fennecql.html#named-statements">named statement</a>'s. An
+    <code>else set</code> writes a row that is there, and reads it.</li>
+  <li><b>A comparison is a value.</b> <code>{behind: wanted &gt;
+    have}</code> writes <code>true</code> or <code>false</code> into a
+    <code>bool</code> field, from the row as it was.</li>
+  <li><b>A path set to <code>null</code> keeps its key.</b> <code>{j.over:
+    null}</code> leaves <code>"over": null</code> in the object; to take the
+    key out, write the object without it.</li>
   <li><b><code>null</code> stays <code>null</code>.</b> <code>n + 1</code>
     over a row with no <code>n</code> is <code>null</code>, as in SQL; write
     <code>coalesce(n, 0) + 1</code> to count from nothing.</li>
@@ -240,7 +257,7 @@ get coupons where code = $1 and uses &lt; max_uses limit 1 require 1 else 'coupo
 <ul>
   <li><b>A text written in the statement.</b> Either quote, <code>'it''s
     gone'</code> (a quote doubled inside) or <code>"it's gone"</code>, and a
-    backslash escapes as in <a href="fennecql.html#escapes">any FennecQL
+    backslash is read as in <a href="fennecql.html#escapes">any FennecQL
     text</a>. It is never a parameter, as the
     count is never one: it is the statement's contract, not a request's
     data.</li>

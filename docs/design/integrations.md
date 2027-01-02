@@ -3629,7 +3629,9 @@ What 1.0 refuses of a statement, a parameter and an option (#1019, #1021,
 required ones, so the archive stood past its ceilings through three pull
 requests, and they rose to 15.4 MB and 28.7 MB. A replica beside a later
 server (#1024) grew each library by about 1% more, 15 422 204 and 28 661 805
-on 27 December: 15.6 MB and 29.0 MB now.
+on 27 December, and they were 15.6 MB and 29.0 MB. What 1.0's last readings
+refuse (#1025 to #1029) brought it to 16 248 789 and 30 140 949 on 2 January,
+5% in a week: 16.45 MB and 30.5 MB now.
 
 macOS takes a dylib, the owner's choice over a framework: a framework
 without versions is iOS's layout, which code signing on macOS refuses.

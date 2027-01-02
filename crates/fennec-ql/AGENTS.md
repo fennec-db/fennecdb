@@ -29,14 +29,22 @@ field of a document, before any path into it -- a second refused, never the
 last taken: a new clause is a `Clause` with its word in `CLAUSES` and a
 place in the masks of the loops taking it, read by `Parser::clause`, never
 an `eat_kw` in a loop; a stored definition's text reads as it did
-(`crate::stored`).
+(`crate::stored`), and in a description planned against the database that
+holds it (`schema_held`, `bound_held`).
 [A text is read as it says](../../docs/design/fennecql.md#read-as-it-says),
 or refused saying what to write, never as the nearest thing it holds: where
 a test stands a value alone is none (`Parser::condition`, never `expr` there),
 a key of `order` or `group` reads the row (`Parser::keyed`), `by` before a
 number names the list's item, a column's type is a type's words
-(`sqltypes::declared`), a letter after a `\` is JSON's escape, `\b` and
-`\f` in double quotes alone, and a pattern's `\%` none. New syntax
+(`sqltypes::declared`), a letter after a `\` is JSON's escape in double
+quotes, single ones holding none but `\\`, and a pattern's `\%` none. [What
+SQL reads another way](../../docs/design/fennecql.md#sqls-other-readings) is
+answered as SQL answers it, refused, or told on sql.html, never read apart in
+silence: a double-quoted word for a column (`Parser::side`, `Parser::columns`),
+a key that is a field to SQL and an item here (`join::misread`), PostgreSQL's
+`#` (`lexer::xor_operator`), an ordinary comment first: no policy, schema file
+or script that read stops reading for one. What each item of a text asks of the
+rest is found in a few steps, counted (`crate::walked`). New syntax
 taking a value where a test, a name or a unit may be meant owes its refusal
 and the nearest text that stays, in `tests/meant.rs`, and `crate::stored`'s
 reading of one stored before.
@@ -66,14 +74,20 @@ form moves with a renamed field as with a changed meaning.
 the other's rows a filter](../../docs/design/fennecql.md#sql-joins-subqueries-and-schema)**
 (`join::relate`). The flat rows are `Select::flat`, set by SQL alone and
 rendered by `ResultSet::answered` after a token's masks; a join that would
-answer otherwise is refused. Every table it names is held to a token's read
+answer otherwise is refused. Read as one table's, its keys, `having` and order
+are told apart by their tables before a name is written bare
+(`join::over_items`), a definition stored before keeping its tree. Every table
+it names is held to a token's read
 rules (`Scope::select`) and every name to its table's fields (`Flat::names`,
 a `*`'s to what the rules show, `Flat::shown`), read or not; a join found by
 `id` whose list passes 100 000 values is read as the `lookup`'s probe
 (`Flat::probe`, `Select::probed`). `create table` maps types by
 `fennec_ql::sqltypes`, as `fennec import` does; pgvector's `<->` is `near`
 held to the index's metric (`Near::metric`); SQL's `order by 1` names the
-list's first item.
+list's first item, and over rows a key naming an item is the item, whatever
+field has its name (`Select::order_by_items`); over groups, a level's and
+REST's too, one that names none is the item it is, `count(*)` the one that
+counts (`join::by_item`).
 
 **[`limit`, `offset` and `top` take a parameter, read where the plan reads
 them](../../docs/design/fennecql.md#count-parameters)** (`Count::at`); a value is
@@ -122,14 +136,30 @@ changes the store is told its dropped places (`Store::set_dropped`).
 name.](../../docs/design/fennecql.md#json-fields-and-paths)** A field name holds
 no dot, so a path is an `Expr::Field`; a list of numbers read with no
 schema is `f32`s, so `Database::exactly` must walk every place a statement
-holds a value. [The order between kinds is a json field's
-alone](../../docs/design/indexes.md#between-kinds): a typed one under `<`
-beside a value or another field never of its kind is refused, once a
-statement, by each way a statement comes in (`Database::kinds_held`), of
-the statement as sent and once a token's rules let it through, never by the
-engine's entries, which the rules' own literals pass; a new way in owes its
-line, a function its row in `ANSWERS`, a new spelling of an order its word in
-fennec-http's `api::orders`.
+holds a value. [Kinds are compared in a json field
+alone](../../docs/design/indexes.md#between-kinds): a typed one beside a value
+or another field never of its kind -- under `=`, `!=`, an order, `in`, `has`,
+`~` or `like` -- is refused, once a statement, by each way a statement comes in
+(`Database::kinds_held`; over HTTP `kinds_settled`, which keeps what it let
+through by the text, the types declared and the kinds handed over), of the
+statement as sent and once a token's rules let it through, never by the engine's
+entries, which the rules' own literals pass. Beside another in an `or`, with no
+`not` above, one that finds nothing stays an answer. A side made of the
+statement's own values is worked out first and what it leaves is asked
+(`Asked::both`), so a definition is refused only where each call of it is. What
+answers one of several values -- a `coalesce`, a `case`, `greatest`, `least` --
+is asked by each (`Asked::arms`): one of the statement's own that another never
+equals refuses it beside anything and as a condition, two an order puts apart as
+a key of `order` and under `max` and `min`, any two under `greatest` and `least`,
+a time and the text of one as a group's key and in a `distinct`; in a list it
+stays, and a json path is of any kind. A name there is what the run reads by it,
+whatever a list calls something (`Over::column`). A key SQL pairs, a join's or
+an `exists`'s (`Select::pairs`), is of two fields that fold their case alike. The
+same walk refuses over no rows what any row would: a name a `where` compares
+that no field has, a function nobody knows, `expired()` with no `@ttl`. A new
+way in owes its line, a function its row in `ANSWERS`, by which it answers its
+arguments, a new comparison its arm in `Asked::may`, a new place that ranks its
+`Asked::ranks`, a change of a type its `Retyped`.
 
 **[The shell runs a statement once nothing after it can go on with
 it](../../docs/design/fennecql.md#the-shell)** (`fennec_ql::reading`). A new
@@ -177,7 +207,8 @@ calls what a `call` line grants (else a missing one's 404; `* call`
 refused), as itself (`as` 403), alone in its `/batch`, held to
 `--call-rate`; `judge_call` holds the body to `append-only` under the lock,
 and `run_as`, the one statement so, runs it outside `within()`, unmasked,
-its refusals told (`told_call`). `POST /_call/<name>` is `call <name> $1`
+its refusals told (`told_call`), why one could not run a line of the log,
+escaped and cut (`audit::not_run`). `POST /_call/<name>` is `call <name> $1`
 run as `/query` runs it: a writing one meets a read-only server's 403 after
 its judgment (at `/batch` too), a freeze's or lapsed lease's refusal before
 it unless this copy reads it. A call is counted, logged and traced as that

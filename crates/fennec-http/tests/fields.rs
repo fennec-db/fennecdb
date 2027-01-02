@@ -78,6 +78,8 @@ fn start_with(policy: &str, setup: &[&str], pin_all: bool) -> Node {
         addr: "127.0.0.1:0".into(),
         token: Some(ROOT.into()),
         access: Some(Arc::clone(&access)),
+        // A clause is asked of a field of every type, a token's all at once.
+        request_rate: 0,
         ..Config::default()
     };
     let server = Server::new(Arc::new(RwLock::new(db)), cfg);
@@ -181,6 +183,1217 @@ fn text(v: &Value) -> Option<&str> {
         Value::Null => None,
         v => panic!("{v:?}"),
     }
+}
+
+/// A key of `order` naming a column of the list is that column, and a name
+/// inside an expression is a field's, which the list's name hides nothing of.
+/// Held as the column while the engine read the field, a key put the rows in
+/// the order of a field the token is not shown, and an expression over it told
+/// the value by halving: over which ids come first, in fourteen statements for
+/// a fee below ten thousand.
+#[test]
+fn an_order_reads_the_column_it_names_and_an_expression_of_it_the_field() {
+    let n = start();
+    let v = n.token(r#"{"sub":"v","role":"viewer"}"#);
+    for sql in [
+        "get orders select id, pickup as fee order fee + 0",
+        "get orders select id, pickup as fee order fee, fee + 0",
+        "get orders select id, pickup as fee order case when fee > 600 then 0 else 1 end limit 1",
+        "get orders select max(pickup) as fee, max(id) as i order fee + 0 desc limit 1",
+        "select o.id, o.pickup as fee from orders o order by o.fee",
+    ] {
+        let body = n.refused(&v, sql, "");
+        assert!(
+            body.contains("may not read `fee` of `orders`"),
+            "{sql}: {body}"
+        );
+        // Alike where the collection has no field of the name.
+        let missing = n.refused(&v, &sql.replace("fee", "nosuch"), "");
+        assert_eq!(missing.replace("nosuch", "fee"), body, "{sql}");
+    }
+    // The fees are 500, 700, 900 and 100, the pickups P1 to P4: put in order
+    // by what it is shown, whatever field has the column's name or none.
+    for name in ["fee", "note", "meta", "at", "nosuch"] {
+        for sql in [
+            format!("get orders select id, pickup as {name} order {name} desc"),
+            format!("get orders select id, upper(pickup) as {name} order {name} desc"),
+            format!("select id, pickup as {name} from orders order by {name} desc"),
+            format!("select o.id, upper(o.pickup) as {name} from orders o order by {name} desc"),
+        ] {
+            assert_eq!(ids(&n.rows(&v, &sql, "")), [4, 3, 2, 1], "{sql}");
+        }
+        let target = format!("/orders?select=id,upper(pickup)%20as%20{name}&order={name}.desc");
+        let (status, body) = n.call(&v, "GET", &target, "");
+        assert_eq!(status, 200, "{target}: {body}");
+        assert_eq!(ids(&rows_of(&body)), [4, 3, 2, 1], "{target}");
+        // What the column reads is held where the list writes it.
+        for sql in [
+            format!("get orders select id, fee as {name} order {name}"),
+            format!("get orders select id, fee + 0 as {name} order {name}"),
+        ] {
+            let body = n.refused(&v, &sql, "");
+            assert!(body.contains("may not read `fee`"), "{sql}: {body}");
+        }
+    }
+    // Over groups a key names a column of the list.
+    for name in ["fee", "meta", "nosuch"] {
+        let sql = format!(
+            "get orders select status, count(*) as {name} where id < 4 group status order {name}"
+        );
+        let of = |r: &Value| text(get(r, "status")).unwrap().to_string();
+        let rows = n.rows(&v, &sql, "");
+        assert_eq!(
+            rows.iter().map(of).collect::<Vec<_>>(),
+            ["assigned", "ready"]
+        );
+    }
+}
+
+/// Notes of which `u1` is shown the titles, and the secret of their own alone,
+/// which a field no rule shows on the others says are theirs: the owner
+/// (`reader`, `writer`) or a path (`path`). The lists of `lister` and `either`
+/// name every field and keep none back, as `whole` has them without a list.
+const NOTES: &str = "\
+notes read(title, n)                                        for reader
+notes read(title, n, secret, meta)  where owner = $jwt.sub  for reader
+notes update(title)                                         for reader
+notes read(title, n)                                        for path
+notes read(title, n, secret)        where meta.o = $jwt.sub for path
+notes read(title, n)                                        for writer
+notes insert,update(title)                                  for writer
+notes read,update                   where owner = $jwt.sub  for writer
+notes read(title, n, secret, owner, meta)                   for lister
+notes read(title, n, secret, owner, meta)  where n > 0      for either
+notes read(title, n, secret, owner)        where n < 9      for either
+notes read                                                  for whole
+kids  read
+";
+
+/// Two servers of one policy and the same notes but for what no token `u1`
+/// is shown: the owner, the secret and the paths of every note but the first.
+/// Each with the token of `role`.
+fn twins(role: &str) -> [(Node, String); 2] {
+    let others = [
+        r#"{title: "b", n: 2, code: "c2", secret: 22, owner: "u2", meta: {o: "u2", k: 2}},
+           {title: "b", n: 3, code: "c3", secret: 33, owner: "u2", meta: {o: "u2", k: 3}},
+           {title: "c", n: 4, code: "c4", secret: 44, owner: "u3", meta: {o: "u3", k: 4}}"#,
+        r#"{title: "b", n: 2, code: "c2", secret: 95, owner: "u5", meta: {o: "u4", k: 7}},
+           {title: "b", n: 3, code: "c3", secret: 95, owner: "u4", meta: null},
+           {title: "c", n: 4, code: "c4", owner: "u5", meta: {o: "u5", k: 0}}"#,
+    ];
+    others.map(|others| {
+        let put = format!(
+            r#"put notes [{{title: "a", n: 1, code: "c1", secret: 11, owner: "u1", meta: {{o: "u1", k: 1}}}},
+                          {others}]"#
+        );
+        let setup = [
+            "create collection notes (title text @text, n int, code text @unique, secret int, \
+             owner text, meta json)",
+            "create collection kids (note int @hash, w text)",
+            &put,
+            r#"put kids [{note: 1, w: "a"}, {note: 2, w: "b"}, {note: 3, w: "x"}]"#,
+        ];
+        let n = start_with(NOTES, &setup, false);
+        let token = n.token(&format!(r#"{{"sub":"u1","role":"{role}"}}"#));
+        (n, token)
+    })
+}
+
+/// What the two of [`twins`] answer, alike: a token that can tell one from the
+/// other is told of what it is not shown.
+fn alike(twins: &[(Node, String); 2], ask: &dyn Fn(&Node, &str) -> (u16, String)) -> (u16, String) {
+    let [a, b] = twins.each_ref().map(|(n, t)| ask(n, t));
+    assert_eq!(a, b);
+    a
+}
+
+/// `sql` as a line of a `/batch`.
+fn line(sql: &str, params: &str) -> String {
+    let mut line = String::from("{\"query\":");
+    fennec_core::json::escape_into(&mut line, sql);
+    line.push_str(&format!(",\"params\":[{params}]}}\n"));
+    line
+}
+
+/// A rule is asked of the fields of a row, never of a column that has a
+/// field's name: `select 'u1' as owner, secret` was asked `owner = $jwt.sub` of
+/// the text beside it, and answered every note's secret; `title as owner`
+/// withheld the reader's own by it.
+#[test]
+fn a_rule_is_asked_of_no_column_the_list_makes_under_its_field_s_name() {
+    let by_owner = twins("reader");
+    let by_path = twins("path");
+    let rows = |made: [&str; 4]| {
+        let row = |(made, secret): (&str, &str)| format!(r#"{{{made},"secret":{secret}}}"#);
+        let of = made.into_iter().zip(["11", "null", "null", "null"]);
+        format!("[{}]", of.map(row).collect::<Vec<_>>().join(","))
+    };
+    let one = |made: &str| rows([made; 4]);
+    let titles = |name: &str| {
+        let made = ["a", "b", "b", "c"].map(|t| format!(r#""{name}":"{t}""#));
+        rows(made.each_ref().map(|m| m.as_str()))
+    };
+    for (twins, sql, params, is) in [
+        (
+            &by_owner,
+            "get notes select 'u1' as owner, secret order id",
+            "",
+            one(r#""owner":"u1""#),
+        ),
+        (
+            &by_owner,
+            "select 'u1' as owner, secret from notes order by id",
+            "",
+            one(r#""owner":"u1""#),
+        ),
+        (
+            &by_owner,
+            "select $1 as owner, secret from notes order by id",
+            r#""u1""#,
+            one(r#""owner":"u1""#),
+        ),
+        // The reader's own by a field the token may write.
+        (
+            &by_owner,
+            "get notes select title as owner, secret order id",
+            "",
+            titles("owner"),
+        ),
+        (
+            &by_owner,
+            "select lower(title) as owner, secret from notes order by owner, id",
+            "",
+            titles("owner"),
+        ),
+        // A path's field, given to a text, to a title and to an object.
+        (
+            &by_path,
+            "get notes select title as meta, secret order id",
+            "",
+            titles("meta"),
+        ),
+        (
+            &by_path,
+            "get notes select {o: 'u1'} as meta, secret order id",
+            "",
+            one(r#""meta":{"o":"u1"}"#),
+        ),
+        (
+            &by_path,
+            "select $1 as meta, secret from notes order by id",
+            r#"{"o":"u1"}"#,
+            one(r#""meta":{"o":"u1"}"#),
+        ),
+    ] {
+        let query = |n: &Node, t: &str| n.query(t, sql, params);
+        assert_eq!(alike(twins, &query), (200, is.clone()), "{sql}");
+        let batch = |n: &Node, t: &str| n.call(t, "POST", "/batch", &line(sql, params));
+        let (status, body) = alike(twins, &batch);
+        assert!(status == 200 && body.contains(&is), "{sql}: {body}");
+    }
+    for (name, twins) in [("owner", &by_owner), ("meta", &by_path)] {
+        // Over a JOIN, whose rows hold the first table's columns by name.
+        let join = format!(
+            "select 'u1' as {name}, n.secret, k.w from notes n join kids k on k.note = n.id \
+             order by n.id"
+        );
+        let row = |w, s| format!(r#"{{"{name}":"u1","secret":{s},"w":"{w}"}}"#);
+        assert_eq!(
+            alike(twins, &|n, t| n.query(t, &join, "")),
+            (
+                200,
+                format!(
+                    "[{},{},{}]",
+                    row("a", "11"),
+                    row("b", "null"),
+                    row("x", "null")
+                )
+            )
+        );
+        // Over REST, and a highlight and an order beside it.
+        let target = format!("/notes?select=id,upper(title)%20as%20{name},secret&order=n.desc");
+        let (status, body) = alike(twins, &|n, t| n.call(t, "GET", &target, ""));
+        assert_eq!(status, 200, "{body}");
+        let rows = rows_of(&body);
+        assert_eq!(ids(&rows), [4, 3, 2, 1]);
+        assert_eq!(get(&rows[3], "secret"), &Value::Int(11), "{body}");
+        assert_eq!(get(&rows[2], "secret"), &Value::Null, "{body}");
+        let sql =
+            format!("get notes select 'u1' as {name}, highlight(title), secret match title 'a'");
+        let (status, body) = alike(twins, &|n, t| n.query(t, &sql, ""));
+        assert!(status == 200 && body.contains(r#""secret":11"#), "{body}");
+    }
+    // A stream's list names fields, and makes no column.
+    let target = "/notes/changes?select=title%20as%20owner,secret";
+    let (status, body) = alike(&by_owner, &|n, t| n.call(t, "GET", target, ""));
+    assert_eq!(status, 404, "{body}");
+}
+
+/// A name of a list that folds its rows is a column's only where the engine
+/// reads the column: a group's key by its whole name, and a name a `having`
+/// writes by itself. In an aggregate and in any other key it is the rows'
+/// field, held as one, in the words a field there is not is refused in.
+#[test]
+fn a_column_s_name_opens_no_field_a_group_reads() {
+    let reader = twins("reader");
+    for sql in [
+        // The label a having names, beside the field its aggregate folds.
+        "get notes select id, count(*) as F group id having max(F) > 30",
+        "select id, count(*) as F from notes group by id having max(F) > 30",
+        "get notes select title, count(*) as F group title having F > 0 and max(F) > 30",
+        "get notes select title, count(*) as F group title having count(distinct F) > 1",
+        "get notes select title, count(*) as F group title having first(n by F) > 1",
+        "get notes select title, count(*) as F group title \
+         having case when min(F) > 30 then true else false end",
+        "select n.title, count(*) as F from notes n join kids k on k.id = n.id \
+         group by n.title having max(n.F) > 30",
+        "get kids lookup notes on id = note select count(*) as F, title group title \
+         having max(F) > 30",
+        "get kids where w in (get notes select title group title having max(F) > 30)",
+        // A key that is worked out, or a path into the label's field.
+        "get notes select count(*) as F, title group title, F + 0",
+        "select count(*) as F, title from notes group by title, F + 0",
+        "get notes select count(*) as F, title group title, F = 22",
+        "get notes select count(*) as F, title group title, F.k",
+        "select n.title, count(*) as F from notes n join kids k on k.id = n.id \
+         group by n.title, n.F + 0",
+        "get kids lookup notes on id = note select count(*) as F group title, F + 0",
+        "get notes select title group title, coalesce(F, 0)",
+    ] {
+        let of = |name: &str| {
+            let sql = sql.replace('F', name);
+            let (status, body) = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            assert_eq!(status, 403, "{sql}: {body}");
+            body.replace(&format!("`{name}`"), "`F`")
+        };
+        assert!(of("secret").contains("on some rows alone"), "{sql}");
+        // No rule shows it, and no field has the name.
+        assert_eq!(of("owner"), of("nosuch"), "{sql}");
+    }
+    for target in [
+        "/notes?select=count(*)%20as%20F,title&group=title,F%2B0",
+        "/notes?select=count(*)%20as%20F&group=F.k",
+        "/kids?lookup=notes&notes.on=id&notes.parent=note&notes.select=count(*)%20as%20F\
+         &notes.group=F%2B0",
+    ] {
+        let of = |name: &str| {
+            let target = target.replace('F', name);
+            let (status, body) = alike(&reader, &|n, t| n.call(t, "GET", &target, ""));
+            assert_eq!(status, 403, "{target}: {body}");
+            body.replace(&format!("`{name}`"), "`F`")
+        };
+        assert!(of("secret").contains("on some rows alone"), "{target}");
+        assert_eq!(of("owner"), of("nosuch"), "{target}");
+    }
+    // What reads the column is answered as any policy answers it, whatever
+    // field has its name.
+    for (sql, is) in [
+        (
+            "get notes select title, count(*) as F group title having F > 1",
+            r#"[{"title":"b","F":2}]"#,
+        ),
+        (
+            "select title, count(*) as F from notes group by title order by F desc, title limit 1",
+            r#"[{"title":"b","F":2}]"#,
+        ),
+        (
+            "get notes select upper(title) as F, max(n) as m group F having F > 'A' order F desc",
+            r#"[{"F":"C","m":4},{"F":"B","m":3}]"#,
+        ),
+        (
+            "select upper(title) as F, count(*) as c from notes group by 1 having F = 'B'",
+            r#"[{"F":"B","c":2}]"#,
+        ),
+        (
+            "select title as F, count(*) as c from notes group by F having max(n) > 3",
+            r#"[{"F":"c","c":1}]"#,
+        ),
+        (
+            "select distinct upper(title) as F from notes order by F desc limit 1",
+            r#"[{"F":"C"}]"#,
+        ),
+        (
+            "get kids select w order id limit 1 lookup notes on id = note \
+             select upper(title) as F, count(*) as c group F",
+            r#"[{"w":"a","notes":[{"F":"A","c":1}]}]"#,
+        ),
+    ] {
+        for name in ["secret", "owner", "meta", "nosuch", "x"] {
+            let sql = sql.replace('F', name);
+            let answer = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            let is = is.replace(r#""F""#, &format!(r#""{name}""#));
+            assert_eq!(answer, (200, is), "{sql}");
+        }
+    }
+}
+
+/// A `set` naming a field its row withholds is judged as one that changes it,
+/// whatever the row holds. Judged by the fields that differ, a guess that was
+/// right was answered 200 and one that was wrong 403; and a path into one failed
+/// by the kind of what it met, before any rule was asked.
+#[test]
+fn a_set_guesses_at_nothing_its_row_withholds() {
+    let writer = twins("writer");
+    let refused = |field: &str| {
+        format!(r#"{{"error":"this token may not change {field} of that row of `notes`"}}"#)
+    };
+    for (sql, field) in [
+        ("set notes {secret: 22} where n = 2", "`secret`"),
+        ("update notes set secret = 22 where n = 2", "`secret`"),
+        ("set notes {secret: null} where n = 4", "`secret`"),
+        ("set notes {owner: 'u2'} where n = 2", "`owner`"),
+        (
+            "set notes {title: 'x', owner: 'u2'} where n = 2",
+            "`title`, `owner`",
+        ),
+        ("set notes {meta: {k: 3, o: 'u2'}} where n = 3", "`meta`"),
+        ("set notes {meta: null} where n = 3", "`meta`"),
+        ("set notes {meta.k: 3} where n = 3", "`meta`"),
+        // `k` is an int of the one note, and of the other nothing.
+        ("set notes {meta.k.x: 1} where n = 3", "`meta`"),
+        ("set notes {title: 'x', meta.k.x: 1} where n = 3", "`meta`"),
+        (
+            "put notes {code: 'c2'} if absent else set {secret: 22}",
+            "`secret`",
+        ),
+        (
+            "put notes {code: 'c3'} if absent else set {meta.k.x: 1}",
+            "`meta`",
+        ),
+    ] {
+        let answer = alike(&writer, &|n, t| n.query(t, sql, ""));
+        assert_eq!(answer, (403, refused(field)), "{sql}");
+        let batch = |n: &Node, t: &str| n.call(t, "POST", "/batch", &line(sql, ""));
+        let (status, body) = alike(&writer, &batch);
+        assert!(status == 403 && body.contains(field), "{sql}: {body}");
+    }
+    for target in ["/notes/2", "/notes?n=eq.2"] {
+        let answer = alike(&writer, &|n, t| {
+            n.call(t, "PATCH", target, r#"{"secret":22}"#)
+        });
+        assert_eq!(answer, (403, refused("`secret`")), "{target}");
+    }
+    // The token's own note, shown whole, is written as it was: a value it holds
+    // changes nothing, and a path is refused by what it meets there.
+    let set = (200, r#"{"affected":1}"#);
+    let held = r#"{"error":"`meta.k` holds int, not an object: `meta.k.x` cannot be set in it"}"#;
+    for (sql, is) in [
+        ("set notes {secret: 11} where n = 1", set),
+        (
+            "set notes {title: 'a', secret: 12, meta.k: 1} where n = 1",
+            set,
+        ),
+        ("put notes {code: 'c1'} if absent else set {meta.k: 1}", set),
+        ("set notes {meta.k.x: 1} where n = 1", (400, held)),
+    ] {
+        let (status, body) = alike(&writer, &|n, t| n.query(t, sql, ""));
+        assert_eq!((status, body.as_str()), is, "{sql}");
+    }
+}
+
+/// An inner `get`'s one column is a field only where the list reads one: under
+/// a field's name, what it works out lost the rows that do not show that field,
+/// and was refused under the name of one no rule shows.
+#[test]
+fn an_inner_get_lists_what_it_works_out_under_any_name() {
+    let reader = twins("reader");
+    for name in ["title", "secret", "owner", "meta", "nosuch", "x"] {
+        for list in ["title", "lower(title)", "coalesce(title, 'z')"] {
+            let sql = format!("get kids select id where w in (get notes select {list} as {name})");
+            let answer = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            assert_eq!(answer, (200, r#"[{"id":1},{"id":2}]"#.into()), "{sql}");
+        }
+    }
+    // What it reads is held where it reads it, whatever it is called.
+    let sql = "get kids select id where note in (get notes select secret - 10 as title)";
+    let answer = alike(&reader, &|n, t| n.query(t, sql, ""));
+    assert_eq!(answer, (200, r#"[{"id":1}]"#.into()));
+    for (n, t) in &reader {
+        let sql = "get kids where w in (get notes select owner as title)";
+        assert!(n.refused(t, sql, "").contains("may not read `owner`"));
+    }
+}
+
+/// A field may have the very name a highlight's column has: the list's first
+/// column of it is the highlight, and the field's is held as any is.
+#[test]
+fn a_field_called_as_a_highlight_is_withheld_as_any_field_is() {
+    let n = start_with(
+        "notes read(title) for reader\nnotes read for whole\n",
+        &[
+            r#"create collection notes ("highlight(title)" text, title text @text)"#,
+            r#"put notes [{"highlight(title)": "hidden", title: "a b"}]"#,
+        ],
+        false,
+    );
+    let sql = "get notes select *, highlight(title) match title 'b'";
+    let whole = n.token(r#"{"sub":"u1","role":"whole"}"#);
+    let (status, body) = n.query(&whole, sql, "");
+    assert!(status == 200 && body.contains("hidden"), "{body}");
+    let reader = n.token(r#"{"sub":"u1","role":"reader"}"#);
+    let (status, body) = n.query(&reader, sql, "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""highlight(title)":[[2,3]]"#), "{body}");
+    assert!(!body.contains("hidden"), "{body}");
+}
+
+/// `of` each number below `n`, a comma between them.
+fn listed(n: usize, of: &dyn Fn(usize) -> String) -> String {
+    (0..n).map(of).collect::<Vec<_>>().join(", ")
+}
+
+/// `of` each number of `at`, `by` between them, no deeper than an expression
+/// may be.
+fn joined(at: std::ops::Range<usize>, by: &str, of: &dyn Fn(usize) -> String) -> String {
+    if at.len() <= 32 {
+        return at.map(of).collect::<Vec<_>>().join(by);
+    }
+    let half = at.start + at.len() / 2;
+    let [a, b] = [at.start..half, half..at.end].map(|at| joined(at, by, of));
+    format!("({a}){by}({b})")
+}
+
+/// Past 32 a list's names are looked up and no longer looked through, and what
+/// a rule is asked of them is the same on both sides of it.
+#[test]
+fn a_long_list_is_held_as_a_short_one_is() {
+    let reader = twins("reader");
+    let whole = reader
+        .each_ref()
+        .map(|(n, _)| n.token(r#"{"sub":"u1","role":"whole"}"#));
+    let n = start();
+    let courier = n.courier();
+    for many in [1, 31, 32, 33, 34, 80] {
+        let last = many - 1;
+        // Columns the list makes, under names of fields the rules read or keep.
+        let made = listed(many, &|i| format!("n + {i} as c{i}"));
+        for sql in [
+            format!("get notes select {made}, 'u1' as owner, secret"),
+            format!("get notes select 'u1' as owner, secret, {made}"),
+            format!("get notes select secret, {made}, {{o: 'u1'}} as meta, 'u1' as owner"),
+        ] {
+            let (status, body) = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            assert_eq!(status, 200, "{sql}: {body}");
+            let shown = |is: &str| body.matches(&format!("\"secret\":{is}")).count();
+            assert_eq!((shown("11"), shown("null")), (1, 3), "{sql}: {body}");
+        }
+        let sql = format!("get notes select {made}, title as secret where n = 2");
+        let (status, body) = alike(&reader, &|n, t| n.query(t, &sql, ""));
+        assert!(status == 200 && body.contains(r#""secret":"b""#), "{body}");
+        // Groups, whose names are the list's columns or the rows' fields.
+        let folds = listed(many, &|i| format!("count(*) as c{i}"));
+        let keys = listed(many, &|i| format!("title as c{i}"));
+        let by = listed(many, &|i| format!("c{i}"));
+        let sum = "count(*) as secret";
+        for sql in [
+            format!("get notes select {folds}, {sum}, title group title having c{last} > 1 and secret > 1"),
+            format!("get notes select {folds}, {sum}, title group title order c{last} desc, secret, {by}"),
+            format!("get notes select {keys}, {sum} group {by} order c{last} desc, secret, {by}"),
+        ] {
+            let answer = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            assert_eq!(answer, reader[0].0.query(&whole[0], &sql, ""), "{sql}");
+            assert_eq!(answer.0, 200, "{sql}: {}", answer.1);
+        }
+        for (sql, what) in [
+            (
+                format!(
+                    "get notes select {folds}, {sum}, title group title having max(secret) > 30"
+                ),
+                "a `having` over it",
+            ),
+            (
+                format!("get notes select {keys}, {sum} group {by}, secret + 0"),
+                "a `group` by it",
+            ),
+        ] {
+            let (status, body) = alike(&reader, &|n, t| n.query(t, &sql, ""));
+            assert!(status == 403 && body.contains(what), "{sql}: {body}");
+        }
+        // A `where` that holds a rule's filter lets as many read what it shows.
+        let terms = joined(0..many, " and ", &|i| format!("dropoff != 'x{i}'"));
+        let doors = listed(many, &|i| format!("coalesce(dropoff, '{i}') as c{i}"));
+        let sql = format!(
+            "get orders where courier = 'c1' and ({terms}) select id, {doors} order dropoff"
+        );
+        let rows = n.rows(&courier, &sql, "");
+        assert_eq!(ids(&rows), [3], "{sql}");
+        assert_eq!(text(get(&rows[0], &format!("c{last}"))), Some("D3"));
+        // And no other row is one of them, whatever else the `where` names.
+        let sql = format!("get orders where {terms} select id, {doors} order dropoff");
+        assert!(n.refused(&courier, &sql, "").contains("an `order` by it"));
+    }
+    // A `set` of more fields than are looked through, each one its row withholds.
+    let fields = |of: &dyn Fn(usize) -> String| listed(40, of);
+    let n = start_with(
+        "wide read(title) for u\nwide read where owner = $jwt.sub for u\n\
+         wide update(title) for u\nwide update where owner = $jwt.sub for u\n",
+        &[
+            &format!(
+                "create collection wide (title text, owner text, {})",
+                fields(&|i| format!("f{i} int"))
+            ),
+            &format!(
+                "put wide [{{owner: 'u2', {}}}]",
+                fields(&|i| format!("f{i}: {i}"))
+            ),
+        ],
+        false,
+    );
+    let t = n.token(r#"{"sub":"u1","role":"u"}"#);
+    let set = |by: usize| {
+        let sql = format!(
+            "set wide {{{}}} where id = 1",
+            fields(&|i| format!("f{i}: {}", i + by))
+        );
+        n.refused(&t, &sql, "")
+    };
+    assert_eq!(set(0), set(1));
+    assert!(
+        set(0).contains("`f0`, `f1`") && set(0).contains("`f39` of that row"),
+        "{}",
+        set(0)
+    );
+}
+
+/// A statement names what its text has room for, 30 000 columns, keys and terms
+/// in 500 KB, and a token whose rules name fields has each asked of them: once,
+/// and not beside every other, which took a server's thread up to 4.6 s in
+/// 1.0.0-rc.1, where a token without such rules had its answer in a tenth of one.
+#[test]
+fn a_statement_of_many_names_is_no_work_for_a_thread() {
+    const MANY: usize = 16_000;
+    let n = start_with(
+        "notes read(title, n)                       for lists\n\
+         notes read          where owner = $jwt.sub for lists\n\
+         notes read          where owner = $jwt.sub for plain\n",
+        &[
+            "create collection notes (title text, n int, secret int, owner text)",
+            r#"put notes [{title: "a", n: 1, secret: 11, owner: "u1"}, {title: "b", n: 2, secret: 22}]"#,
+        ],
+        false,
+    );
+    let [lists, plain] =
+        ["lists", "plain"].map(|role| n.token(&format!(r#"{{"sub":"u1","role":"{role}"}}"#)));
+    let many = |of: &dyn Fn(usize) -> String| listed(MANY, of);
+    let all = |by: &str, of: &dyn Fn(usize) -> String| joined(0..MANY, by, of);
+    let last = format!("c{}", MANY - 1);
+    for sql in [
+        // The columns the list makes, the groups' among them, what the `where`
+        // holds and the fields it lets the level read.
+        format!(
+            "get notes select secret, {}",
+            many(&|i| format!("title as c{i}"))
+        ),
+        format!(
+            "get notes select {} group title order {}",
+            many(&|i| format!("count(*) as c{i}")),
+            many(&|_| last.clone())
+        ),
+        format!(
+            "get notes where {}",
+            all(" and ", &|i| format!("secret != {i}"))
+        ),
+        format!(
+            "get notes where owner = 'u1' and {} > 0",
+            all(" + ", &|i| format!("x{i}"))
+        ),
+    ] {
+        let took = |token: &str| {
+            let from = Instant::now();
+            n.query(token, &sql, "");
+            from.elapsed()
+        };
+        let long = 10 * took(&plain) + Duration::from_secs(2);
+        let took = took(&lists);
+        assert!(
+            took < long,
+            "{}..: {took:?}, where ten times what it takes without field lists and two \
+             seconds are {long:?}",
+            &sql[..48]
+        );
+    }
+}
+
+/// Statements over the notes of [`twins`], their columns called by the notes'
+/// own fields oftener than anyone would.
+struct Draw {
+    seed: u64,
+    /// What stands before a field's name: `n.` in a JOIN.
+    of: &'static str,
+}
+
+impl Draw {
+    fn below(&mut self, n: usize) -> usize {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed % n as u64) as usize
+    }
+
+    fn one<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+
+    fn int(&mut self) -> String {
+        let f = self.one(&["n", "n", "n", "secret", "secret", "meta.k", "nosuch"]);
+        format!("{}{f}", self.of)
+    }
+
+    fn text(&mut self) -> String {
+        let f = self.one(&["title", "title", "title", "owner", "meta.o"]);
+        format!("{}{f}", self.of)
+    }
+
+    /// A value a row works out, a field's as often as not.
+    fn value(&mut self) -> String {
+        let (n, t) = (self.int(), self.text());
+        match self.below(9) {
+            0 | 1 => t,
+            2 => n,
+            3 => format!("{n} + 1"),
+            4 => format!("upper({t})"),
+            5 => "'u1'".into(),
+            6 => "{o: 'u1'}".into(),
+            7 => format!("coalesce({n}, 0)"),
+            _ => format!("case when {} then 1 else 0 end", self.test()),
+        }
+    }
+
+    fn test(&mut self) -> String {
+        let (n, t) = (self.int(), self.text());
+        let k = [1, 2, 11, 30][self.below(4)];
+        match self.below(6) {
+            0 => format!("{n} > {k}"),
+            1 => format!("{t} = 'u1'"),
+            2 => format!("{t} in ('u2', 'b')"),
+            3 => format!("not ({n} > {k})"),
+            4 => format!("{t} is null"),
+            _ => format!("{n} > {k} and {t} != 'u1'"),
+        }
+    }
+
+    fn fold(&mut self) -> String {
+        let (n, t) = (self.int(), self.text());
+        match self.below(6) {
+            0 | 1 => "count(*)".into(),
+            2 => format!("max({n})"),
+            3 => format!("count(distinct {t})"),
+            4 => format!("sum({n})"),
+            _ => format!("max({t})"),
+        }
+    }
+
+    /// A name for a column, none of those `had`.
+    fn name(&mut self, had: &mut Vec<String>) -> String {
+        let name = self.one(&[
+            "owner", "owner", "secret", "secret", "meta", "title", "n", "x",
+        ]);
+        let name = match had.iter().any(|h| h == name) {
+            true => format!("y{}", had.len()),
+            false => name.to_string(),
+        };
+        had.push(name.clone());
+        name
+    }
+
+    /// A list of rows: fields as they are, and what is worked out of them.
+    fn rows(&mut self, had: &mut Vec<String>) -> String {
+        let mut list = Vec::new();
+        for _ in 0..1 + self.below(3) {
+            let f = self.one(&["title", "secret", "secret", "n", "id"]);
+            if self.below(2) == 0 && !had.iter().any(|h| h == f) {
+                had.push(f.to_string());
+                list.push(format!("{}{f}", self.of));
+            } else {
+                let value = self.value();
+                list.push(format!("{value} as {}", self.name(had)));
+            }
+        }
+        list.join(", ")
+    }
+
+    /// A list that folds, its keys, and what is asked of its groups.
+    fn groups(&mut self, order: &str) -> (String, String) {
+        let mut had = Vec::new();
+        let (mut list, mut keys) = (Vec::new(), Vec::new());
+        for _ in 0..1 + self.below(2) {
+            // A key of the list, by the name the list gives it, or by its own.
+            let key = match self.below(3) {
+                0 => format!("{} + 0", self.int()),
+                _ => self.text(),
+            };
+            let name = self.name(&mut had);
+            keys.push(name.clone());
+            list.push(format!("{key} as {name}"));
+        }
+        for _ in 0..1 + self.below(2) {
+            list.push(format!("{} as {}", self.fold(), self.name(&mut had)));
+        }
+        // A column's name again, and the rows' field of that name.
+        let again = had[self.below(had.len())].clone();
+        let field = format!("{}{again}", self.of);
+        if self.below(2) == 0 {
+            let key = match self.below(4) {
+                0 => format!("{} + 0", self.int()),
+                1 => format!("coalesce({}, '')", self.text()),
+                2 => format!("{field} + 0"),
+                _ => self.text(),
+            };
+            keys.push(key);
+        }
+        let mut rest = format!("{order} {}", keys.join(", "));
+        match self.below(5) {
+            0 => rest.push_str(&format!(" having {again} > 1")),
+            1 => rest.push_str(&format!(" having {} > {}", self.fold(), self.below(40))),
+            2 => rest.push_str(&format!(" having max({field}) > {}", self.below(40))),
+            3 => {
+                let (a, b) = (self.fold(), self.fold());
+                rest.push_str(&format!(" having coalesce({a}, 0) > 1 or {b} is null"))
+            }
+            _ => {}
+        }
+        if self.below(2) == 0 {
+            let column = self.below(had.len());
+            let by = if order == "group by" { "by " } else { "" };
+            rest.push_str(&format!(" order {by}{}", had[column]));
+        }
+        (list.join(", "), rest)
+    }
+
+    fn filter(&mut self) -> String {
+        match self.below(3) {
+            0 => format!(" where {}", self.test()),
+            _ => String::new(),
+        }
+    }
+
+    fn statement(&mut self) -> String {
+        self.of = "";
+        let mut had = Vec::new();
+        match self.below(9) {
+            0 | 1 => {
+                let (list, filter) = (self.rows(&mut had), self.filter());
+                format!("get notes select {list}{filter} order id")
+            }
+            2 => {
+                let (list, filter) = (self.rows(&mut had), self.filter());
+                let column = self.below(had.len());
+                let key = self
+                    .one(&[&had[column], "n", "secret + 0", "n desc"])
+                    .to_string();
+                format!("select {list} from notes{filter} order by {key}, id limit 3")
+            }
+            3 => {
+                self.of = "n.";
+                let (list, filter) = (self.rows(&mut had), self.filter());
+                format!(
+                    "select {list}, k.w from notes n join kids k on k.note = n.id{filter} \
+                     order by n.id"
+                )
+            }
+            4 => {
+                let ((list, rest), filter) = (self.groups("group"), self.filter());
+                format!("get notes select {list}{filter} {rest}")
+            }
+            5 => {
+                let ((list, rest), filter) = (self.groups("group by"), self.filter());
+                format!("select {list} from notes{filter} {rest}")
+            }
+            6 => {
+                let (list, rest) = self.groups("group");
+                format!("get kids lookup notes on id = note select {list} {rest}")
+            }
+            7 => {
+                let (value, filter) = (self.value(), self.filter());
+                let (name, side) = (self.name(&mut had), self.one(&["w", "note"]));
+                format!("get kids where {side} in (get notes select {value} as {name}{filter})")
+            }
+            _ => {
+                let back = self.one(&["title, secret", "*", "id, n", "secret", "title, owner"]);
+                let set = self.one(&[
+                    "title: title",
+                    "secret: 22",
+                    "secret: null",
+                    "owner: 'u2'",
+                    "meta: null",
+                    "meta.k: 3",
+                    "meta.k.x: 1",
+                ]);
+                let test = match self.below(2) {
+                    0 => format!("n = {}", 1 + self.below(4)),
+                    _ => self.test(),
+                };
+                format!("set notes {{{set}}} where {test} returning {back}")
+            }
+        }
+    }
+}
+
+/// Drawn statements tell two files alike but for what the token is not shown
+/// apart by nothing, whatever their columns are called; and a token whose
+/// rules list its fields but keep none from it is answered, where it is not
+/// refused, what one with no field lists is. Each draw stands by its seed.
+#[test]
+fn drawn_statements_tell_nothing_of_what_a_token_is_not_shown() {
+    let of = ["reader", "path", "writer"].map(twins);
+    let [(shown, whole), _] = twins("whole");
+    let lists =
+        ["lister", "either"].map(|role| shown.token(&format!(r#"{{"sub":"u1","role":"{role}"}}"#)));
+    let (mut answered, mut refused) = (0, 0);
+    for i in 1..=900u64 {
+        let mut draw = Draw {
+            seed: i.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            of: "",
+        };
+        let sql = draw.statement();
+        for twins in &of {
+            let [a, b] = twins.each_ref().map(|(n, t)| n.query(t, &sql, ""));
+            assert_eq!(a, b, "draw {i}: {sql}");
+            answered += (a.0 == 200) as usize;
+            refused += (a.0 == 403) as usize;
+        }
+        let is = shown.query(&whole, &sql, "");
+        for t in &lists {
+            let said = shown.query(t, &sql, "");
+            assert!(
+                said == is || said.0 == 403,
+                "draw {i}: {sql}: {said:?}, {is:?}"
+            );
+        }
+    }
+    // Enough of both to say something.
+    assert!(answered > 200 && refused > 100, "{answered}, {refused}");
+}
+
+/// What a withheld field may be, by its name in [`HIDDEN`], and a name no
+/// collection of theirs has.
+const KINDS: [&str; 13] = [
+    "fi", "ff", "fb", "ft", "fh", "fs", "fl", "fj", "fv", "fg", "fw", "fn", "nosuch",
+];
+
+const HIDDEN: &str = "fi int @sorted, ff float, fb bool, ft text @text, fh text @hash, \
+                      fs timestamp, fl [text], fj json, fv vector<2>, fg geo, fw sparse<8>, \
+                      fn text nocase";
+
+/// Every request of a token that names a field its rules withhold is answered
+/// one 403, whatever the field holds or whether it is there: as a statement
+/// naming it is. The route read a value by its field's type before the rules
+/// were asked, so `?salary=eq.x` was told "an integer", `?tags=eq.x` "a list",
+/// `?meta.k=eq.1` that it held json, and `?nosuch=eq.1` that it was not there.
+#[test]
+fn a_rest_request_tells_nothing_of_a_field_it_may_not_read() {
+    let policy = "docs read(id, title) for reader\n\
+                  docs insert,update(title),delete for reader\n\
+                  kids read(id, doc) for reader\n\
+                  docs insert for log\n\
+                  docs read for whole\n";
+    let setup = [
+        format!("create collection docs (title text, {HIDDEN})"),
+        format!("create collection kids (doc int @hash, {HIDDEN})"),
+        "insert docs [{title: 'a', fi: 5, fj: {k: 1}}, {title: 'b'}]".into(),
+        "insert kids {doc: 1, fi: 5}".into(),
+    ];
+    let setup: Vec<&str> = setup.iter().map(String::as_str).collect();
+    let n = start_with(policy, &setup, false);
+    let reader = n.token(r#"{"sub":"r","role":"reader"}"#);
+    // Asked of a field of each type and of none, `{}` its name.
+    let one = |token: &str, method: &str, target: &str, body: &str, says: &str| {
+        for name in KINDS {
+            let (t, b) = (target.replace("{}", name), body.replace("{}", name));
+            let (status, out) = n.call(token, method, &t, &b);
+            assert_eq!(status, 403, "{method} {t} {b}: {out}");
+            let told = format!(r#"{{"error":"{}"}}"#, says.replace("{}", name));
+            assert_eq!(out, told, "{method} {t} {b}");
+        }
+    };
+    let (docs, kids) = (
+        "this token may not read `{}` of `docs`",
+        "this token may not read `{}` of `kids`",
+    );
+    let level = "/docs?lookup=kids&kids.on=doc";
+    for op in [
+        "eq.5",
+        "eq.x",
+        "x",
+        "gt.x",
+        "has.x",
+        "like.x%25",
+        "contains.x",
+        "is.null",
+        "is.x",
+        "in.(5)",
+        "in.5",
+        "not.eq.x",
+        "not.x",
+        "fts.x",
+        "eq.1e999",
+        "eq.",
+    ] {
+        one(&reader, "GET", &format!("/docs?{{}}={op}"), "", docs);
+        one(&reader, "GET", &format!("/docs?{{}}.k={op}"), "", docs);
+        one(
+            &reader,
+            "GET",
+            &format!("/docs/changes?{{}}={op}"),
+            "",
+            docs,
+        );
+        one(&reader, "GET", &format!("{level}&kids.{{}}={op}"), "", kids);
+        one(&reader, "DELETE", &format!("/docs?{{}}={op}"), "", docs);
+        let title = r#"{"title":"z"}"#;
+        one(&reader, "PATCH", &format!("/docs?{{}}={op}"), title, docs);
+    }
+    for clause in [
+        "order={}",
+        "order={}.desc",
+        "order={}.k",
+        "order={}.zz",
+        "order=title,{}.tr",
+        "select={}",
+        "select=title,{}.k",
+        "select=sum({})",
+        "select=lower({})%20as%20x",
+        "select=title%20as%20{}&order={}.k",
+        "select=highlight({})",
+        "facet={}",
+        "facet={}.k",
+        "facet={}%20ranges%20[1,2]",
+        "group={}&select=count(*)",
+        "group={}.k&select={}.k,count(*)",
+        "group=title&select=title,count(*)&order={}",
+        "where={}%20=%205",
+        "where={}%20=%20'x'",
+        "where={}%20has%20'x'",
+        "where={}.k%20=%201",
+        "where={}%20in%20[1]",
+        "where=title%20=%20'a'%20or%20{}%20>%20'x'",
+        "where=coalesce({},%20'0')%20=%205",
+        "where=coalesce({},%20'0')",
+        "select=least({},%205)%20as%20x",
+        "select=max(coalesce({},%20'0'))%20as%20x",
+        "limit=x&{}=eq.5",
+        "title=has.x&{}=eq.5",
+        "{}=eq.5&count=perhaps",
+    ] {
+        one(&reader, "GET", &format!("/docs?{clause}"), "", docs);
+    }
+    for clause in [
+        "kids.on={}",
+        "kids.on=doc,{}&kids.parent=id,title",
+        "kids.on=doc&kids.select={}",
+        "kids.on=doc&kids.select={}.k",
+        "kids.on=doc&kids.select=sum({})",
+        "kids.on=doc&kids.group={}&kids.select=count(*)",
+        "kids.on=doc&kids.order={}",
+        "kids.on=doc&kids.order={}.k",
+        "kids.on=doc&kids.where={}%20=%20'x'",
+        "kids.{}=eq.x",
+    ] {
+        one(
+            &reader,
+            "GET",
+            &format!("/docs?lookup=kids&{clause}"),
+            "",
+            kids,
+        );
+    }
+    one(
+        &reader,
+        "GET",
+        &format!("{level}&kids.parent={{}}"),
+        "",
+        docs,
+    );
+    for clause in [
+        "select={}",
+        "select=title,{}.k",
+        "where={}%20=%20'x'",
+        "where=false&select={}",
+    ] {
+        one(&reader, "GET", &format!("/docs/changes?{clause}"), "", docs);
+    }
+    for body in [
+        r#"{"vector":[1,2],"field":"{}"}"#,
+        r#"{"vector":"x","field":"{}"}"#,
+        r#"{"vector":[1],"field":"{}","limit":"x"}"#,
+        r#"{"vector":[1,2],"field":"{}","match":"a","match_field":"title"}"#,
+        r#"{"vector":[1,2],"field":"title","match":"a","match_field":"{}"}"#,
+        r#"{"vector":[1,2],"field":"title","select":["id","{}"]}"#,
+        r#"{"vector":[1,2],"field":"title","select":["{}.k"]}"#,
+        r#"{"vector":[1,2],"field":"title","where":"{} = 'x'"}"#,
+    ] {
+        one(&reader, "POST", "/docs/near", body, docs);
+    }
+    let title = r#"{"title":"z"}"#;
+    one(&reader, "POST", "/docs?returning={}", title, docs);
+    one(&reader, "POST", "/docs?returning=id,{}.k", title, docs);
+    // What a write sets is held to the fields its rules let it change.
+    for (body, says) in [
+        (r#"{"{}":5}"#, "`{}`"),
+        (r#"{"{}":"x"}"#, "`{}`"),
+        (r#"{"title":"z","{}":[1]}"#, "`{}`"),
+        (r#"{"{}.k":5}"#, "`{}.k`"),
+    ] {
+        let says = format!("this token may not change {says} in `docs`");
+        one(&reader, "PATCH", "/docs?title=eq.a", body, &says);
+        one(&reader, "PATCH", "/docs/1", body, &says);
+    }
+    // A key names a column of the list, by the name it is given there:
+    // answered alike too, a field of the name there or not.
+    for (named, rows) in [
+        (
+            "/docs?group=title&select=title,count(*)%20as%20{}&order={}.desc,title",
+            r#"[{"title":"a","{}":1},{"title":"b","{}":1}]"#,
+        ),
+        (
+            "/docs?select=title%20as%20{}&order={}.desc",
+            r#"[{"{}":"b"},{"{}":"a"}]"#,
+        ),
+        (
+            "/docs?order={}&limit=1&select=lower(title)%20as%20{}",
+            r#"[{"{}":"a"}]"#,
+        ),
+    ] {
+        for name in KINDS {
+            let target = named.replace("{}", name);
+            let (status, out) = n.call(&reader, "GET", &target, "");
+            assert_eq!(status, 200, "{target}: {out}");
+            assert_eq!(out, rows.replace("{}", name), "{target}");
+        }
+    }
+    // One that may not do there what its method does is told that alone.
+    let log = n.token(r#"{"sub":"l","role":"log"}"#);
+    let (read, update, delete) = (
+        "this token may not read `docs`",
+        "this token may not update rows of `docs`",
+        "this token may not delete rows of `docs`",
+    );
+    for clause in ["{}=eq.x", "{}.k=eq.1", "order={}.k", "select={}.k"] {
+        one(&log, "GET", &format!("/docs?{clause}"), "", read);
+        one(&log, "GET", &format!("/docs/changes?{clause}"), "", read);
+    }
+    one(&log, "PATCH", "/docs?{}=eq.x", title, update);
+    one(&log, "DELETE", "/docs?{}=eq.x", "", delete);
+    // A field it is shown is refused for what it is, and a request by its own
+    // words, as before; so is every one of a token whose rules list no field.
+    for (target, status, says) in [
+        ("/docs?title=has.x", 400, "`title` is text, not a list"),
+        ("/docs?title=eq.a&order=title.zz", 400, "`zz` in `title.zz`"),
+        ("/docs?title=eq.a&limit=x", 400, "`limit` expects a number"),
+        (
+            "/docs?select=title.k",
+            404,
+            "field `title.k` in collection `docs`",
+        ),
+        (
+            "/docs?lookup=kids&kids.doc=eq.x&kids.on=doc",
+            400,
+            "`doc` expects an integer",
+        ),
+    ] {
+        let (got, out) = n.call(&reader, "GET", target, "");
+        assert_eq!((got, out.contains(says)), (status, true), "{target}: {out}");
+        let (got, out) = n.call(ROOT, "GET", target, "");
+        assert_eq!((got, out.contains(says)), (status, true), "{target}: {out}");
+    }
+    let whole = n.token(r#"{"sub":"w","role":"whole"}"#);
+    for (target, status, says) in [
+        ("/docs?fi=eq.x", 400, "`fi` expects an integer, got `x`"),
+        ("/docs?ft.k=eq.1", 404, "field `ft.k` in collection `docs`"),
+        (
+            "/docs?nosuch=eq.1",
+            404,
+            "field `nosuch` in collection `docs`",
+        ),
+    ] {
+        let (got, out) = n.call(&whole, "GET", target, "");
+        assert_eq!((got, out.contains(says)), (status, true), "{target}: {out}");
+    }
+}
+
+/// A head crowded with keys is read once, for its answer and for its refusal,
+/// each within this file's client's 5 s: an `order`'s 1 500 columns, each
+/// looked for in a list read again until the request's budget of values was
+/// spent and the next was "not found", and a level's 5 600 `order`s, each
+/// asking again whether the level groups, longer than that in a debug build.
+/// And a chain the engine never runs is told so before a level's fields are:
+/// `kids.parent=title`, a field of the path's collection, was read of `kids`
+/// too where the chain names it twice, and told a token whether that has one.
+#[test]
+fn a_crowded_head_is_read_once() {
+    let policy = "docs read(id, title)\nk read(id, doc)\nmore read(id, doc)\n";
+    let setup = [
+        "create collection docs (title text, n int)",
+        "create collection k (doc int @hash)",
+        "create collection more (doc int @hash, title text)",
+        "insert docs [{title: 'b'}, {title: 'a'}]",
+    ];
+    let n = start_with(policy, &setup, false);
+    let reader = n.token(r#"{"sub":"r"}"#);
+    let names: Vec<String> = (0..1500).map(|i| format!("c{i}")).collect();
+    let list: String = (names.iter())
+        .map(|n| format!(",count(*)%20as%20{n}"))
+        .collect();
+    let over = format!(
+        "/docs?group=title&select=title{list}&order={},title",
+        names.join(",")
+    );
+    for token in [ROOT, &reader] {
+        let (status, out) = n.call(token, "GET", &over, "");
+        assert_eq!(status, 200, "{}", &out[..out.len().min(200)]);
+        assert!(
+            out.starts_with(r#"[{"title":"a","c0":1,"c1":1,"#),
+            "{}",
+            &out[..200]
+        );
+    }
+    let told = |target: &str, why: &str| {
+        let (status, out) = n.call(&reader, "GET", target, "");
+        assert_eq!((status, out), (400, format!(r#"{{"error":"{why}"}}"#)));
+    };
+    told(
+        &format!("{over}&limit=x"),
+        "`limit` expects a number, got `x`",
+    );
+    let orders = "&k.order=id".repeat(5600);
+    told(
+        &format!("/docs?lookup=k&k.on=doc{orders}"),
+        "`k.order` is given twice: write `k.order=a,b`",
+    );
+    for kids in ["k", "more"] {
+        told(
+            &format!("/docs?lookup={kids},{kids}&{kids}.on=doc&{kids}.parent=title"),
+            &format!("`{kids}` cannot look itself up: both sides would answer to the same name"),
+        );
+    }
+}
+
+/// `/near` without a `field`, or a `match` without a `match_field`, takes the
+/// one the token is shown: picked among all, a withheld one was named to it,
+/// or told of as one of several.
+#[test]
+fn a_near_naming_no_field_picks_among_those_shown() {
+    let setup = [
+        "create collection a (title text @text, v vector<2> @hnsw, face vector<2> @hnsw, \
+         notes text @text)",
+        "create collection b (title text, face vector<2> @hnsw)",
+        "insert a {title: 'red fox', v: [1, 0], face: [0, 1], notes: 'red'}",
+        "insert b {title: 'red', face: [0, 1]}",
+    ];
+    let n = start_with("a read(title, v)\nb read(title)\n", &setup, false);
+    let t = n.token(r#"{"sub":"u"}"#);
+    let (status, out) = n.call(&t, "POST", "/a/near", r#"{"vector":[1,0],"match":"red"}"#);
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(ids(&rows_of(&out)), [1]);
+    let (status, out) = n.call(ROOT, "POST", "/a/near", r#"{"vector":[1,0]}"#);
+    assert_eq!(
+        (status, out.contains("more than one vector field")),
+        (400, true),
+        "{out}"
+    );
+    let (status, out) = n.call(&t, "POST", "/b/near", r#"{"vector":[1,0]}"#);
+    assert_eq!(status, 400, "{out}");
+    assert!(out.contains("collection `b` has no vector field"), "{out}");
 }
 
 /// A row shows the fields of the rules admitting it: a ready order its
@@ -623,6 +1836,169 @@ fn a_disjunctive_facet_counts_the_rows_that_show_it() {
     assert!(body.contains("ops") && !body.contains("law"), "{body}");
 }
 
+/// A disjunctive facet beside a `match` counts what the text finds over the
+/// facet's own rows, the rule's condition left out of them: the words of a text
+/// shown on open posts alone were counted on the others, a state at a time.
+#[test]
+fn a_disjunctive_facet_beside_a_match_counts_no_hidden_word() {
+    let post = |state: &str, body: &str| {
+        format!(
+            r#"put posts [{{title: "a", state: "open", body: "red fox"}},
+                          {{title: "b", state: "{state}", body: "{body}"}}]"#
+        )
+    };
+    let asked = |body: &str, sql: &str| {
+        let n = start_with(
+            "posts read(title, state)\nposts read(title, state, body) where state = 'open'\n",
+            &[
+                "create collection posts (title text, state text, body text @text)",
+                &post("shut", body),
+            ],
+            false,
+        );
+        n.query(&n.token(r#"{"sub":"u"}"#), sql, "")
+    };
+    for facet in ["state disjunctive", "state disjunctive, title"] {
+        let sql = format!("get posts where state = 'open' match body 'red' facet {facet}");
+        let (status, body) = asked("red secret", &sql);
+        assert_eq!(status, 403, "{body}");
+        assert!(body.contains("leave `disjunctive` out"), "{body}");
+        assert_eq!((status, body), asked("blue", &sql));
+    }
+    // The rule's condition stands in the facet's own rows, or the text is not
+    // asked of them.
+    for sql in [
+        "get posts where state = 'open' match body 'red' facet title disjunctive",
+        "get posts where state = 'open' and title = 'a' match body 'red' facet title disjunctive",
+        "get posts where state = 'open' match body 'red' facet state",
+        "get posts where state = 'open' facet state disjunctive",
+    ] {
+        let answer = asked("red secret", sql);
+        assert_eq!(answer.0, 200, "{sql}: {}", answer.1);
+        assert_eq!(answer, asked("blue", sql), "{sql}");
+    }
+}
+
+/// A rule reading another collection admits rows by a list nobody is told, and
+/// a `where` that writes one out is not taken for the rule's: over REST, whose
+/// reads are held once the rules are answered, one was, and 200 or 403 said
+/// whether it was the list.
+#[test]
+fn a_rule_s_list_of_another_collection_is_told_by_no_guess() {
+    let asked = |who: &str, ask: &dyn Fn(&Node, &str) -> (u16, String)| {
+        let n = start_with(
+            "notes read(title, owner)\n\
+             notes read(title, owner, secret, body, emb)  \
+             where owner in (get teams select who where flag)\n\
+             teams read(note)\n",
+            &[
+                "create collection notes (title text, owner text, secret int, body text @text, \
+                 emb vector<2> @hnsw(l2))",
+                "create collection teams (note text, who text, flag bool)",
+                r#"put notes {title: "a", owner: "u1", secret: 11, body: "red", emb: [1, 0]}"#,
+                &format!(r#"put teams {{who: "{who}", flag: true}}"#),
+            ],
+            false,
+        );
+        ask(&n, &n.token(r#"{"sub":"u1"}"#))
+    };
+    let alike = |ask: &dyn Fn(&Node, &str) -> (u16, String)| {
+        let answer = asked("zed", ask);
+        assert_eq!(answer, asked("yan", ask));
+        answer
+    };
+    for target in [
+        "/notes?select=max(secret)&owner=in.(zed)",
+        "/notes?select=max(secret)&where=owner%20in%20('zed')",
+        "/notes?select=id&order=secret&owner=in.(zed)",
+        "/notes?facet=secret&owner=in.(zed)",
+        "/teams?select=note&lookup=notes&notes.on=owner&notes.parent=note\
+         &notes.select=max(secret)&notes.owner=in.(zed)",
+    ] {
+        let (status, body) = alike(&|n, t| n.call(t, "GET", target, ""));
+        assert_eq!(status, 403, "{target}: {body}");
+        // Nor is it told to write what no `where` holds.
+        let said = "on some rows alone, and";
+        let why = "reads another collection, and no `where` holds such a rule";
+        assert!(
+            body.contains(said) && body.contains(why),
+            "{target}: {body}"
+        );
+    }
+    let near = r#"{"vector":[1,0],"limit":2,"where":"owner in ('zed')"}"#;
+    let (status, body) = alike(&|n, t| n.call(t, "POST", "/notes/near", near));
+    assert_eq!(status, 403, "{body}");
+    let sql = "get notes select max(secret) where owner in ('zed')";
+    assert_eq!(alike(&|n, t| n.query(t, sql, "")).0, 403);
+    // What it reads row by row is answered: this token's rows, whose field
+    // the rule shows or does not.
+    let (status, body) = alike(&|n, t| n.call(t, "GET", "/notes?owner=in.(zed)", ""));
+    assert_eq!((status, body.as_str()), (200, "[]"));
+}
+
+/// The fields a rule's own inner `get` reads are the policy's, whatever the
+/// token is shown of them: a `where` over a field that rule shows is asked beside
+/// it, and was refused for a field of `teams` the statement does not name, by
+/// every route that holds a statement before it takes the lock.
+#[test]
+fn a_where_over_a_field_is_not_refused_for_what_its_rule_reads() {
+    // The rows `note` is shown on, where `teams` shows the token who alone, and
+    // where nothing of it.
+    for (teams, one) in [("teams read(who)\n", "[1]"), ("", "[]")] {
+        let n = start_with(
+            &format!(
+                "kids read(w)\n\
+                 kids read(w, note) where note in (get teams select kid where flag)\n\
+                 kids update(w),delete\n\
+                 notes read\n{teams}"
+            ),
+            &[
+                "create collection notes (title text, kid int @hash)",
+                "create collection kids (w text, note int @hash)",
+                "create collection teams (who text, flag bool, kid int)",
+                r#"put notes [{title: "a", kid: 1}, {title: "b", kid: 2}]"#,
+                r#"put kids [{w: "a", note: 1}, {w: "b", note: 2}]"#,
+                r#"put teams [{who: "x", flag: true, kid: 1}, {who: "y", flag: false, kid: 2}]"#,
+            ],
+            false,
+        );
+        let t = n.token(r#"{"sub":"u1"}"#);
+        let found = |sql: &str| format!("{:?}", ids(&n.rows(&t, sql, "")));
+        for sql in [
+            "get kids where note = 1",
+            "get kids where note = 1 or note = 2",
+            "get notes where id in (get kids select note)",
+            "get notes where id in (get kids select id where note = 1)",
+            "select n.id, k.w from notes n join kids k on k.id = n.kid and k.note = 1",
+        ] {
+            assert_eq!(found(sql), one, "{sql}");
+            let (status, body) = n.call(&t, "POST", "/batch", &line(sql, ""));
+            assert_eq!(status, 200, "{sql}: {body}");
+        }
+        assert_eq!(found("get kids where not (note = 1) and w = 'b'"), "[2]");
+        let (status, body) = n.call(&t, "GET", "/kids?note=eq.1&select=id", "");
+        assert_eq!(
+            (status, format!("{:?}", ids(&rows_of(&body))).as_str()),
+            (200, one)
+        );
+        // The caller's own `get` of them is held as ever.
+        let own = "get kids where w in (get teams select kid where flag)";
+        assert!([403, 404].contains(&n.query(&t, own, "").0), "{own}");
+        for sql in [
+            "set kids {w: 'c'} where note = 1",
+            "del kids where note = 1",
+        ] {
+            let (status, body) = n.query(&t, sql, "");
+            let count = if one == "[1]" { 1 } else { 0 };
+            assert_eq!(
+                (status, body),
+                (200, format!(r#"{{"affected":{count}}}"#)),
+                "{sql}"
+            );
+        }
+    }
+}
+
 /// A field no read rule grants is not there for the token: `select *`
 /// leaves it out, `\d`, `/collections` and `/_schema` do not list it, and
 /// naming it is refused as naming a field the collection lacks is.
@@ -679,6 +2055,45 @@ fn a_field_no_rule_grants_is_not_there() {
     // The server's token sees the whole schema.
     let (_, out) = n.call(ROOT, "GET", "/collections", "");
     assert!(out.contains("dropoff"), "{out}");
+}
+
+/// A `nocase` field some rows withhold compares by its fold on those that
+/// show it. A statement reads it as the field where a rule admitting the row
+/// grants it and null elsewhere, which is worked out of the field: it went
+/// by the bytes, so such a token found other rows than one shown them all.
+#[test]
+fn a_nocase_field_some_rows_withhold_folds_where_it_is_shown() {
+    let n = start_with(
+        "docs  read(id, n)                      for clerk\n\
+         docs  read(id, n, status, owner)  where n < 3  for clerk\n",
+        &[
+            "create collection docs (status text nocase, owner text nocase @hash, n int)",
+            r#"put docs [{status: "Paid", owner: "Ann", n: 1}, {status: "paid", owner: "ANN", n: 2},
+                         {status: "PAID", owner: "ann", n: 3}, {status: "open", owner: "bo", n: 1}]"#,
+        ],
+        false,
+    );
+    let t = n.token(r#"{"sub":"c","role":"clerk"}"#);
+    for test in [
+        "status = 'PAID'",
+        "status in ('PAID', 'x')",
+        "status like 'pai_'",
+        "coalesce(status, '') = 'PAID'",
+        "owner = 'ann'",
+        "'ann' in (owner, 'x')",
+    ] {
+        let sql = format!("get docs select id where {test} order id");
+        assert_eq!(ids(&n.rows(&t, &sql, "")), [1, 2], "{sql}");
+    }
+    let rows = n.rows(
+        &t,
+        "get docs select id, status = 'PAID' as paid order id",
+        "",
+    );
+    let paid: Vec<&Value> = rows.iter().map(|r| get(r, "paid")).collect();
+    assert_eq!(paid[..2], [&Value::Bool(true); 2]);
+    assert_ne!(paid[2], &Value::Bool(true));
+    assert_eq!(paid[3], &Value::Bool(false));
 }
 
 /// A computed column over a field a row does not show is null there, and
@@ -776,6 +2191,10 @@ fn a_joins_star_names_no_field_the_token_is_not_shown() {
     // written with no table answers as a missing one, and the refusal of a
     // name with no table names no other table's field.
     for sql in [
+        "SELECT s.place FROM stops s JOIN orders o ON o.X = s.place",
+        "SELECT place FROM stops WHERE exists (SELECT 1 FROM orders o WHERE o.X = stops.place)",
+        "SELECT place FROM stops WHERE place IN (SELECT o.X AS k FROM orders o)",
+        "SELECT place FROM stops WHERE place IN (SELECT max(o.X) FROM orders o)",
         "SELECT s.place FROM stops s LEFT JOIN orders o ON o.id = s.order AND o.X = 'x'",
         "SELECT s.place FROM stops s JOIN orders o ON o.id = s.order WHERE X = 'x'",
         "SELECT o.status FROM orders o JOIN stops s ON s.order = o.id WHERE X = 'x'",
@@ -826,6 +2245,37 @@ fn a_joins_tables_are_held_to_the_grants_and_the_schema() {
         assert_eq!(status, 404, "{body}");
         assert!(body.contains("collection `nothere`"), "{body}");
     }
+}
+
+/// A JOIN's column worked out under the name of a field a rule withholds is no
+/// such field: shown as it is, and the field beside it withheld on the rows
+/// that do not show it.
+#[test]
+fn a_joins_worked_out_column_is_no_field_of_its_name() {
+    let n = start();
+    let rows = n.rows(
+        &n.courier(),
+        "SELECT upper(o.status) AS dropoff, o.dropoff AS door, s.place \
+         FROM orders o JOIN stops s ON s.order = o.id ORDER BY o.id",
+        "",
+    );
+    let row = |status: &str, door: Option<&str>, place: &str| {
+        let value = |v: Option<&str>| v.map_or(Value::Null, |v| Value::Text(v.into()));
+        Value::object(vec![
+            ("dropoff".into(), value(Some(status))),
+            ("door".into(), value(door)),
+            ("place".into(), value(Some(place))),
+        ])
+        .unwrap()
+    };
+    assert_eq!(
+        rows,
+        [
+            row("READY", None, "s1"),
+            row("READY", None, "D1"),
+            row("ASSIGNED", Some("D3"), "s3"),
+        ]
+    );
 }
 
 /// An inner `get`'s column is made of the rows showing it: a list of the

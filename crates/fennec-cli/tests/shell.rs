@@ -118,24 +118,30 @@ fn a_read_written_over_lines_is_read_whole() {
     assert_eq!(tables(&text(&out.stdout)), [["4 5"]]);
 }
 
-/// A typed field ordered beside a value of another kind is refused, the
-/// statement before it run and nothing after: `where posted < '3'` took
-/// every note.
+/// A typed field compared with a value of another kind is refused, the
+/// statement before it run and nothing after: `where posted < '3'` and `!=
+/// '3'` took every note, and `= '3'` said there was none.
 #[test]
-fn a_field_ordered_beside_another_kind_is_refused() {
+fn a_field_beside_another_kind_is_refused() {
     let d = Dir::new("kinds");
     let f = d.notes();
-    let out = c(
-        &f,
-        "del notes where posted = 5; del notes where posted < '3'; del notes where id = 1",
-    );
-    assert!(!out.status.success());
-    assert_eq!(
-        text(&out.stderr).trim_end(),
-        "error: query error: `posted` is int, and '3' is text: `<` between them holds for \
-         every row or for none"
-    );
-    assert_eq!(count(&f, ""), 4);
+    for (op, left) in [("<", 4), ("!=", 4), ("=", 4)] {
+        let out = c(
+            &f,
+            &format!(
+                "del notes where posted = 5; del notes where posted {op} '3'; del notes where id = 1"
+            ),
+        );
+        assert!(!out.status.success());
+        assert_eq!(
+            text(&out.stderr).trim_end(),
+            format!(
+                "error: query error: `posted` is int, and '3' is text: `{op}` between them holds \
+                 for every row or for none"
+            )
+        );
+        assert_eq!(count(&f, ""), left);
+    }
 }
 
 /// `require <n> else '<reason>'` over lines: the `else` on the line after
@@ -586,6 +592,76 @@ fn a_string_over_lines_after_a_refusal_is_read_whole() {
     assert!(text(&out.stderr).contains("`limit` takes a whole number"));
     assert_eq!(count(&f, ""), 6);
     assert_eq!(count(&f, "where body ~ \"the end\""), 1);
+}
+
+/// A `\'` in single quotes is refused, and the statement holding it alone: it
+/// ends one text, `'C:\'`, and is a quote in another, `'it\'s'`, as MySQL
+/// writes it. Read one way alone, the other took the lines after it for its
+/// text, up to the next quote: of the statements in them none ran, and none
+/// was named.
+#[test]
+fn a_backslash_before_a_quote_takes_no_line_after_it() {
+    let d = Dir::new("backslash-quote");
+    let f = d.notes();
+    for refused in [
+        r"insert into notes (body, topic) values ('C:\', 1);",
+        r"insert into notes (body, topic) values ('C:\', 1), ('D:\', 2);",
+        r"insert into notes (body, topic) values ('it\'s', 1);",
+        r"insert into notes (body, topic) values ('it\'s', 1), ('a \'b\'', 2);",
+        r"put notes {body: 'it\'s', topic: 1}",
+        r"put notes {body: 'C:\'}",
+        r"del notes where body = 'C:\' or body = 'it''s'",
+        "insert into notes (body) values ('two lines of \\'it\\'\nand its end');",
+        "insert into notes (body) values ('two lines, and \nC:\\');",
+    ] {
+        let out = piped(
+            &f,
+            format!(
+                "insert into notes (body) values ('before');\n{refused}\n\
+                 insert into notes (body) values ('after');\n\
+                 insert into notes (body) values ('last');\nget notes count\n"
+            ),
+        );
+        let said = text(&out.stderr);
+        assert!(!out.status.success(), "{refused}");
+        assert!(
+            said.contains("`\\'`") || said.contains(r"\\"),
+            "{refused}: {said}"
+        );
+        let errors = said.lines().filter(|l| l.starts_with("error:"));
+        assert_eq!(errors.count(), 1, "{refused}: {said}");
+        assert_eq!(tables(&text(&out.stdout)), [["8"]], "{refused}: {said}");
+        c(&f, "del notes where body in ['before', 'after', 'last']");
+        assert_eq!(count(&f, ""), 5, "{refused}");
+    }
+    // A definition's body ends at its `end` past either.
+    for held in [r"'C:\'", r"'it\'s'"] {
+        let out = piped(
+            &f,
+            format!(
+                "create statement s() as begin\n  insert into notes (body) values ({held});\n  \
+                 del notes where topic = 4;\nend\nget notes count\n"
+            ),
+        );
+        assert_eq!(
+            tables(&text(&out.stdout)),
+            [["5"]],
+            "{held}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(count(&f, ""), 5, "{held}");
+    }
+    // One written as SQL has it holds its lines, as ever.
+    let out = piped(
+        &f,
+        "insert into notes (body, topic) values ('a backslash, \\\\, and \n''its'' line', 9);\n",
+    );
+    assert_eq!(text(&out.stderr), "");
+    let held = tables(&text(
+        &c(&f, "get notes select body where topic = 9").stdout,
+    ));
+    assert_eq!(held.len(), 1);
+    assert_eq!(count(&f, ""), 6);
 }
 
 /// A `;` ends a statement, and a clause written past it holds the

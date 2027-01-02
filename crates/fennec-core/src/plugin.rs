@@ -9,6 +9,7 @@
 //! writes through this interface, and fennec-server guards a mirrored
 //! collection with it.
 
+use crate::collate::TextOrder;
 use crate::error::{Error, Result};
 #[cfg(feature = "statements")]
 use crate::named::Definition;
@@ -88,6 +89,17 @@ pub trait Hook: Send + Sync {
     fn before_upsert(&self, _schema: &Schema, _old: &Document) -> Result<()> {
         Ok(())
     }
+    /// Called with a `set`'s row as it stands, where the `set` writes a path
+    /// into a field (`meta.k`), before its values are worked out over it: the
+    /// one write that reads what it writes over, and fails by it -- "`meta`
+    /// holds int, not an object" -- which told a scoped token what a row it
+    /// may not change there holds, 400 against the 403
+    /// [`Self::before_overwrite`] gave it after. Returning `Err` aborts the
+    /// write. An upsert's row is handed to [`Self::before_upsert`] whatever
+    /// its `else set` writes. Natively, as there.
+    fn before_path(&self, _schema: &Schema, _old: &Document) -> Result<()> {
+        Ok(())
+    }
     fn after_write(&self, _collection: &str, _op: WriteOp, _doc: &Document) -> Result<()> {
         Ok(())
     }
@@ -148,6 +160,13 @@ pub struct Registry {
     /// the vtable, and with `arity` asked a call as well, `lower()` over a
     /// scan took 158 -> 160 ns a row.
     functions: Vec<Entry>,
+    /// A program's own function was registered in `greatest`'s place or
+    /// `least`'s, `Greatest` as any case of it: the two, which the engine
+    /// chooses with itself over a `nocase` field ([`chosen`]), are then
+    /// called there as they are elsewhere. Of no other name: with `lower` or
+    /// `now` replaced, as a test's clock is, `greatest(status, 'PAID')` chose
+    /// by the bytes.
+    replaced: bool,
     hooks: Vec<Arc<dyn Hook>>,
     /// The hooks a binding's writes meet: every one but those judging
     /// their writer ([`Hook::writer_only`]), swapped into `hooks`' place
@@ -179,7 +198,10 @@ impl Registry {
         let lowered = name.to_ascii_lowercase();
         let arity = f.arity();
         match self.functions.iter_mut().find(|(n, ..)| *n == lowered) {
-            Some(slot) => (slot.1, slot.2) = (f, arity),
+            Some(slot) => {
+                (slot.1, slot.2) = (f, arity);
+                self.replaced |= matches!(lowered.as_str(), "greatest" | "least");
+            }
             None => self.functions.push((lowered, f, arity)),
         }
         Ok(())
@@ -205,6 +227,12 @@ impl Registry {
 
     pub fn function(&self, name: &str) -> Option<&Arc<dyn ScalarFn>> {
         self.entry(name).map(|(_, f, _)| f)
+    }
+
+    /// Whether a program put a function of its own in `greatest`'s place or
+    /// `least`'s.
+    pub(crate) fn replaced(&self) -> bool {
+        self.replaced
     }
 
     fn entry(&self, name: &str) -> Option<&Entry> {
@@ -300,6 +328,18 @@ pub(crate) fn run(f: &Arc<dyn ScalarFn>, args: &[Value]) -> Result<Value> {
         crate::engine::handed(args)?;
     }
     f.call(args)
+}
+
+/// `greatest` or `least` of `args`, whose texts compare by `by`, an order of
+/// their own ([`crate::query::Expr::By`]): the largest of a `nocase` field's
+/// is so by its fold, and of a collated one's by its collation. Called where
+/// no program has put another in its place ([`Registry::replaced`]).
+pub(crate) fn chosen(args: &[Value], larger: bool, by: TextOrder) -> Result<Value> {
+    #[cfg(feature = "statements")]
+    if crate::engine::is_long(args) {
+        crate::engine::handed(args)?;
+    }
+    Ok(builtins::extreme(args, larger, by))
 }
 
 /// [`taking`]'s refusal: there is none by that name, or it takes another
@@ -434,11 +474,16 @@ pub mod builtins {
     // statement keeps a row's latest time with `set q {at: greatest(at,
     // $1)}`, `$1` an ISO text (examples/analytics's quotes), and by kind
     // the text always won, the time going back when a batch came out of
-    // order. No sort meets the choice, so no total order is owed it.
-    fn extreme(a: &[Value], larger: bool) -> Value {
+    // order. No sort meets the choice, so no total order is owed it. Two
+    // texts by the order of the field they are of, which a call of no
+    // `nocase` and no collated field has none of (`chosen`).
+    pub(super) fn extreme(a: &[Value], larger: bool, by: TextOrder) -> Value {
         let mut best: Option<&Value> = None;
         for v in a.iter().filter(|v| !v.is_null()) {
-            let o = best.map(|b| v.cmp_read(b));
+            let o = best.map(|b| match (v, b) {
+                (Value::Text(x), Value::Text(y)) => by.compare(x, y),
+                _ => v.cmp_read(b),
+            });
             let want = if larger {
                 std::cmp::Ordering::Greater
             } else {
@@ -550,10 +595,10 @@ pub mod builtins {
             },
         ),
         b("greatest", 1, None, "the largest of its values", |a| {
-            Ok(extreme(a, true))
+            Ok(extreme(a, true, TextOrder::BYTES))
         }),
         b("least", 1, None, "the smallest of its values", |a| {
-            Ok(extreme(a, false))
+            Ok(extreme(a, false, TextOrder::BYTES))
         }),
         #[cfg(feature = "analytics")]
         b(

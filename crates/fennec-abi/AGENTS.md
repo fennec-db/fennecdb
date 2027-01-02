@@ -32,7 +32,20 @@ Its configuration, a shape and a signal are read whole or refused
 asked for; and `seed` is 32 hexadecimal digits, since the writes' keys are
 drawn from it.
 Only `fennec-ffi` turns on `fennec-abi`'s `sync` feature; the browser module
-has none of it. A replica is one account's
+has none of it. What a write did here and its answer counts fewer rows of is
+put back in the block it leaves the queue in, no refusal told
+([native-and-sync.md](../../docs/design/native-and-sync.md#unwritten),
+`unwritten`): a step of an undo says the rows it changed and its lines
+(`count`), or that it is an insert, written whole (`whole`); any other, what
+an undone write left it, is run with one that is. A row goes back to what the
+stream last sent of it, never to what a write of ours the server took made of
+it, which no change may ever name: a landed write's rows are held (`Untold`)
+until a change names them or the stream passes the write, and are put back
+then too (`drop_passed`). What an undone write read is handed to every write
+waiting over the row, not the next alone (`rebase`). A queue read from the file
+may have been an earlier release's meanwhile, which tells no write of a
+temporary row it takes away: a start does (`forget_gone`).
+A replica is one account's
 ([native-and-sync.md](../../docs/design/native-and-sync.md#one-account)):
 `Sync::start` reads `_sync_account` before it writes anything and refuses
 a token of another account than the one kept, the file as it stands; a

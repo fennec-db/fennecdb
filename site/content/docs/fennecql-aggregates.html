@@ -100,14 +100,17 @@ was written as — <code>sum(total)</code>, <code>count(distinct user)</code>,
 <code>as</code>.</p>
 
 <ul>
-  <li><b>Keys.</b> <code>group</code> takes one key or several, each a field,
+  <li id="group-keys"><b>Keys.</b> <code>group</code> takes one key or several, each a field,
     a path, or an expression — <code>group sym, bucket(at, 1m)</code>. A
     name the list gives an item with <code>as</code> stands for that item,
     before a field of the same name: <code>select bucket(at, 1h) as hour,
-    count(*) group hour</code>. A plain item of the list is a key itself, or
+    count(*) group hour</code>. Written with SQL's <code>by</code>, a name
+    whose item reads the field of that very name, <code>upper(city) as city …
+    group by city</code>, is <a href="sql.html#distinct">refused</a>, the
+    field to SQL. A plain item of the list is a key itself, or
     is refused as neither aggregated nor grouped by; an expression written
     out again in <code>group</code> is not matched to the list's — name it
-    once, with <code>as</code>.</li>
+    once, with <code>as</code>, or by its place, <code>group by 1</code>.</li>
   <li><b><code>count(*)</code></b> counts rows. <b><code>count(distinct
     e)</code></b> counts the values <code>e</code> takes, a null none, two
     values the same when their encodings are — as <code>group</code> tells
@@ -133,7 +136,11 @@ was written as — <code>sum(total)</code>, <code>count(distinct user)</code>,
   <li><b><code>having &lt;expr&gt;</code></b> after <code>group</code> keeps
     the groups it holds for, before <code>order</code> and
     <code>limit</code>: it reads the keys, the list's columns by name and any
-    aggregate, <code>group user having count(*) &gt;= 2</code>. <code>count</code>
+    aggregate, <code>group user having count(*) &gt;= 2</code>, whose own names
+    are fields', <code>max(n)</code> whatever the list calls <code>n</code>. A key
+    written out again as it was written is that key, whatever the list calls it:
+    <code>select price / 100 as price, count(*) from lines group by 1 having
+    price / 100 &gt; 5</code>, as in SQL. <code>count</code>
     after it answers how many groups passed.</li>
   <li><b><code>first(e by k)</code> and <code>last(e by k)</code></b> are
     the value of <code>e</code> on the group's row least, or greatest, by

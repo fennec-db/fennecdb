@@ -136,8 +136,9 @@ beside it, never in its text.</p>
     them out from the request, so an alert rule has them as a panel
     does.</li>
   <li><b>A dashboard variable</b> is <code>$sym</code> or
-    <code>${sym}</code>, a text; <code>${n:int}</code> reads it as
-    <code>number</code>, <code>int</code>, <code>float</code>,
+    <code>${sym}</code>, a text, which beside a number's field is <a
+    href="fennecql-schema.html#compared">refused</a>; <code>${n:int}</code>
+    reads it as <code>number</code>, <code>int</code>, <code>float</code>,
     <code>bool</code>, <code>timestamp</code> or <code>json</code>. A name
     used twice is one parameter.</li>
   <li><b>A multi-value variable</b> goes after <code>in</code>:

@@ -549,7 +549,9 @@ test("a 507 names its quota where a limit refused it, and none where the module'
     await begun('create collection t (a int, s text)');
     for (const n of [1_000_000, 100_000]) {
       let r;
-      for (let i = 0; i < 24 && r?.status !== 507; i++) r = await post('/query', row(n));
+      // As many as it could hold: how much a refused row of 1 MB leaves for
+      // smaller ones goes by where the module's memory last grew.
+      for (let i = 0; i < (24 << 20) / n && r?.status !== 507; i++) r = await post('/query', row(n));
       full(r, undefined, memory);
     }
     full(await post('/batch', lines({ query: 'get t count' }, row(1_000_000))), undefined, memory);
@@ -563,6 +565,31 @@ test("a 507 names its quota where a limit refused it, and none where the module'
     actor.reset(new Error('evicted'));
     assert.equal((await post('/query', row(100_000))).status, 200);
   });
+});
+
+// Each list such a request is read into doubles past the module's reserve at
+// some thousands of entries, and stopped the module where it had not been
+// refused before, which how full the memory was decided.
+test("a schema or a text past the module's memory is refused in words, however full it was", { skip }, async () => {
+  const named = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+  const field = (i) => ({ name: `f${i}`, type: 'int' });
+  const asked = [
+    ['/_schema/apply', { format: 1, collections: named(12_000, (i) => ({ name: `c${i}`, fields: [field(0)] })) }],
+    ['/_schema/apply', { format: 1, collections: [{ name: 'c', fields: named(40_000, field) }] }],
+    ['/query', { query: named(12_000, (i) => `create collection c${i} (a int, b text)`).join('; ') }],
+  ];
+  for (const rows of [2, 5, 7]) {
+    for (const [path, body] of asked) {
+      await over(class extends FennecObject { static limits = { memory: 24 << 20, data: undefined, body: undefined }; }, async ({ post, query, begun }) => {
+        await begun('create collection t (s text)');
+        for (let i = 0; i < rows; i++) assert.equal((await query('insert t {s: $1}', ['x'.repeat(1_000_000)])).status, 200);
+        const r = await post(path, body);
+        assert.equal(r.status, 507, `${path} over ${rows} rows: ${r.text.slice(0, 200)}`);
+        assert.match(r.json.error, /^the module's memory, \d+ MiB, has no room for /);
+        assert.deepEqual((await query('get t count')).json, [{ count: rows }]);
+      });
+    }
+  }
 });
 
 test('limits that say nothing sensible are refused in words, and no database is opened', { skip }, async () => {

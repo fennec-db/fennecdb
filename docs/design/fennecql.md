@@ -64,10 +64,9 @@ refused.** SQL's `"name"` is a column, FennecQL's text: `where "name" =
 'a'` answered every row or none. A double-quoted word is a name where only
 a name stands (`ident`, `path`) and text where a value does, and is
 refused (`Parser::quoted`) where SQL reads a column and text makes the
-answer the same in every row: alone on the left of a test against
-literals or parameters, on the right against a literal, a select item, an
-`order` or `group` key, an aggregate's argument -- never `$1 = "admin"`
-(a policy's claim) nor `name = "x"`. PostgreSQL's `~` is a regular
+answer the same in every row -- never `$1 = "admin"` (a policy's claim)
+nor `name = "x"` -- and in SQL's order [wherever a column was
+meant](#sqls-other-readings). PostgreSQL's `~` is a regular
 expression: a `~` literal anchored (`^a`, `a$`) or holding `.*`/`.+` is
 refused pointing at `like` (`regex_like`; 85 `~` literals in the
 repository, none refused). `<>` stays `!=`, null and all: it was read so
@@ -213,9 +212,33 @@ was refused. An aggregate answers by its group, and a function the engine
 does not know, an embedder's, may differ a row without a field, a random draw
 among them: both stay. After `by` a whole number is an item of the list
 (`ordinals`), in a `get` as in SQL's order, and the refusal of one without
-says so where the list read so far holds it. A write's `order` and a `lookup`
+says so where the list read so far holds it. The number is its item's name,
+read on as a name is: one that only renames a field, `select name as who ..
+order by 1`, is that field, by its collation, its fold and its index, where
+the item's expression was a key of plain text. A write's `order` and a `lookup`
 level's have no list, so there a number with `by` is refused too, and a query
 string's `group=1`.
+
+**A key the list names is the list's** (`Select::order_by_items`, asked by
+the parser once every clause is read, and by REST's query string). `select id,
+price * qty as total from lines order by total limit 1` was put in order by the
+field `total` where `lines` has one, and was "not found" where it has none:
+SQL's key is the column the list names, and so it was here in a JOIN, under
+`distinct`, over groups and by its place, `order by 2`. Read as the field it
+answered another row with no word, for good from 1.0.0 on. Now the key is the
+item: its expression, or its field where the list only renames one, so an index
+walks it as it would the item written out (`order by d` of a `distance(loc, $1)
+as d` the point index). A name inside an expression stays a field's (`order
+by total + 1`), as in PostgreSQL, and so does one its table qualifies (`from
+lines l order by l.total`), a write's and a `lookup` level's. Weighed: refusing
+the one name that is both, which no parser can, reading no schema, and which
+would have left SQL's commonest report a 404. Over groups a key is the item it
+names, and else the item it is (`join::by_item`): `order by count(*)` was
+looked for by its label, `count`, so `select s, sum(n) as count .. order by
+count(*) desc` came in the order of the sum, and `order by city` beside `city
+as town` was no column of the list. It is the item that counts, whatever it is
+called, and refused where none does; a `lookup` level's order over its groups
+and REST's `order=count(*)` are asked so too.
 
 **SQL pages the row an aggregate answers**, and FennecQL's clauses pick the
 rows it folds, so `select count(*) from docs limit 1`, which hands and
@@ -243,7 +266,8 @@ and `#>>`: `del docs where j #>> '{k}' = 'x'` was `del docs where j`. So did
 `#-`, which takes a member out: `update t set j = j #- '{k}' where id = 1`
 wrote every row. They are refused in `->>`'s words (`lexer::json_operator`),
 `#-` where a quote, a `$` or an `array[` follows it on its line, a path, so
-that `#-----` and `#- a note` stay the comments they look like. The two other
+that `#-----` and `#- a note` stay the comments they look like. So is its XOR,
+`flags # 4` ([below](#sqls-other-readings)). The two other
 readers of a `#` leave them to the lexer: the shell's `Unclosed`, neither
 making a comment of it, nor pgvector's `<#>`, and a `--policy` file's
 (`access::uncommented`), where `notes read where meta #>> '{owner}' =
@@ -253,12 +277,12 @@ at a `-`, and `2026 - 1 - 1` is the subtraction it says. A letter after a `\`
 was the letter, so `C:\Users` lost its `\` and what `json.dumps` wrote for `é`
 was stored as `u00e9`: JSON's escapes are read as the JSON reader reads them,
 a `\u` by its own code (`json::unicode_escape`), and any other letter or digit
-is refused. So are `\b` and `\f` in single quotes, which nothing that writes
-JSON puts a text in, and a path or a pattern stands in: while the two were
-JSON's in both, `'C:\backup\files'`, `C:backupfiles` in v0.2.0, held a
-backspace and a form feed in silence, where `'C:\Users'` was refused. `\n`,
-`\t`, `\r` and `\0`, always read in both, stay. A mark after one stays the
-mark, `\/`, but for `\%` and `\_`,
+is refused. In single quotes, which nothing that writes JSON puts a text in,
+and a path or a pattern stands in, [none is read but
+`\\`](#sqls-other-readings): while `\b` and `\f` were JSON's in both,
+`'C:\backup\files'`, `C:backupfiles` in v0.2.0, held a backspace and a form
+feed in silence, where `'C:\Users'` was refused. In double quotes a mark after
+one stays the mark, `\/`, but for `\%` and `\_`,
 PostgreSQL's in a pattern: a pattern here has no escape but the one it names,
 so `like '50\%'` was `like '50%'` and took `500 euros`. Refused wherever a
 text stands, since a text says nothing of what reads it, in words that name
@@ -312,24 +336,48 @@ parameter stay the key they say, a member named `*`: no row is lost by one,
 and a test of every key of every document a `put $1` makes would be on its hot
 path for that alone.
 
+**A row being made has no `id`** (`Parser::unmade`). The values of an
+`insert` and a `put` are worked out before their row is written, over no row
+(`NoRow`), which refuses every field's name but answered `id` with 0:
+`insert into m (id, root) values (54, id)`, MySQL's reading of a root folder,
+stored 0, an upsert that offers `root = id` wrote 0 over the row held, and in
+a body bound to writes a bare `id`, the `new.id` it forgot, stored 0 for each
+row. Refused as it is read, the parser knowing which values are a new row's
+(`Around::Unmade`), in words that name what to write there, `new.id` and
+`old.id` in a bound body. The engine's row still answers 0: refused there,
+a definition stored with one would have begun to refuse the writes it is
+bound to. An `else set` and a `do update set` write a row that is there, whose
+`id` they read, and no `call`'s argument reads a field at all.
+
+In a bound body every other name there is refused as it is read too, saying
+`new.p` or `old.p`: `create statement b after insert t as insert log {w: p}`
+was taken, and then every insert into `t` was refused by it, "field `p`
+cannot be accessed in this context", before whoever wrote next rather than
+whoever forgot the `new.`. An `insert` that stands alone is refused as it
+runs, to its writer, and so is one in the body of a called, a scheduled or a
+hook's statement, at each run: none of those refuses another's write, and
+they stay the engine's to refuse.
+
 A stored definition's text reads as it did when it was defined, refusals and
-the three changed readings alike (`crate::stored`): [the section
+the five changed readings alike (`crate::stored`): [the section
 above](#written-once) says why. One defined since reads as any text does now,
 and both are records of epoch 4. The digest a record holds, its tree's as it
 was defined, tells them apart: its text is read as a stored one, and where that
 is another tree, afresh (`fennec_ql::recorded_definition`). With the first
 reading for every record, a definition holding a `\u00e9`, a `get`'s `order by
-1` or a page's `distinct` in a subquery was broken as it was made: the server
-said `defined`, each call was 409, and a bound one's collection took no write.
+1`, a key the list names, by its place too, or a page's `distinct` in a
+subquery was broken as it was made: the server said `defined`, each call was 409, and a bound one's
+collection took no write.
 The corpus holds an entry for each text of
 the repository's that was read and is refused now: `tests/meant.rs`'s own,
 Rust templates such as `get t where {}`, and three tests' that v0.2.0's frozen
-one holds, `EVERY 1M`, a default `$n int = 1e300` and a key `order 1 + 1`. The
-three changed readings it does not show, no text of the repository's writing a `\u00e9`, a
-`get`'s `order by 1` or a page's `distinct` in a subquery whole: one that did
-would move a digest read afresh, which [its rule](#the-corpus) takes only with
-the grammar epoch raised. The epoch stays 4, since what it guards, a stored
-statement's reading, does not move; `tests/meant.rs` holds both readings,
+one holds, `EVERY 1M`, a default `$n int = 1e300` and a key `order 1 + 1`. Of
+the five changed readings it shows one, a key the list names, by the texts
+written with the change; none the repository held before says any of them. The
+epoch stays 4, since what it guards, a stored statement's reading, does not
+move, so against a base before 1.0.0 such a text needs its entry alone
+(`needs`), and from 1.0.0 on the epoch: there is no third reading to add.
+`tests/meant.rs` holds both readings,
 afresh and stored, and fennec-core's
 `a_record_is_read_back_by_the_reading_its_digest_is_of` a record of each.
 
@@ -348,6 +396,165 @@ printed 0.3: a refusal borrows what the module holds already.
 does: `required` and `nocase` in SQL's statement are two spellings of one
 rule, which a 1.x may still take. A warning beside the answer: no client
 reads one.
+
+## SQL's other readings
+
+**What SQL and FennecQL both take and read apart is answered as SQL answers
+it, refused, or told on [the page](../../site/content/docs/sql.html).** Some
+700 000 statements were drawn beside PostgreSQL and SQLite before 1.0, and each
+difference run again by hand: from 1.0.0 an answer cannot change, and a refusal
+can be lifted. Where fennecdb's own rule said what SQL does, the answer was
+mended; where SQL means another thing, the text is refused here, naming what to
+write; and where fennecdb's reading is its own or one of SQL's -- a coalesce's
+value and not its type, a date's milliseconds, `lower`'s Unicode -- the page
+says it. `tests/meant.rs` holds each refusal beside the nearest text that
+stays, and a stored definition's reading of it.
+
+**A double-quoted word is a column to who writes SQL.** `where "name" = 'a'`
+was refused ([above](#sql-spellings)); one step from it was not. `update users
+set "fullName" = "firstName" || ' ' || "lastName"` wrote `firstName lastName`
+into every row, `set nickname = "firstName"` wrote `firstName`, and `delete
+from users where lower("email") <> 'x'` or `where "email" <> lower($1)` took
+them all: what an ORM's generator writes, since camel case needs the quotes in
+PostgreSQL. Two rules, both of `Parser::side`:
+
+- *In either order*, and so in REST's `where=`, an agent's filter and a policy,
+  a test is refused where neither of its sides reads a field and one of them is
+  worked out of such a text (`reads`): `lower("email") = $1` and `len($1) >
+  len("abc")` are one answer for every row, all of them or none. With a field
+  on the other side a worked out text is the text it says, `at >=
+  timestamp("2026-01-01")`, `tags has lower("Rust")`, `city = "a" || "b"`: the
+  first draft refused those too, in a policy and an agent's filter that said
+  what they meant. A text alone, in brackets or none, is judged by what stands
+  beside it -- on the left by a right side that is `same_every_row`, on the
+  right by a left that reads nothing -- so `title = "Rust"` and a policy's
+  `$jwt.role = "admin"` stay, and `("status") <> 'paid'`, `"email" = lower($1)`
+  and `"qty" = (select max(qty) ..)` do not. Where nothing stands beside it, an
+  item of a list, a key, an aggregate's argument or a call that is a whole
+  condition, `coalesce("isActive", false)` (`no_call`), it is refused where it
+  reads neither a field nor a parameter; `bucket`'s zone and its width are no
+  column to anyone and pass (`argument`).
+- *In SQL's order* the text is taken where SQL's own reader could take it for
+  one -- on the right of a test of a field, where MySQL's and SQLite's habit
+  writes it, a bound statement's `new.status` the field it is, and beside a
+  claim, which no one compares with a column (`Parser::given_as`) -- and where
+  a column cannot stand: an INSERT's values, a `{..}` document, `highlight`'s
+  marks, `bucket`'s zone, a `match`. Everywhere else it is refused whatever
+  stands beside it: an operand, a call's argument, a `case`'s value, in
+  brackets of its own, beside any other parameter, on the left of a test, and
+  what `set` gives a field.
+
+A `select`'s list is read before the `from` that says whose order it is in, so
+the second rule notes the text (`Parser::column`, its place), and the note is a
+refusal once a query, a write's clauses, an upsert's pairs or an `exists` is
+known to be in SQL's order (`columns`); each query has its own, an inner
+FennecQL `get` in a SQL statement among them. The first rule's is noted beside
+it (`Parser::apart`), and both are said where the statement ends, or before
+what else would be said of the text (`settled`): twenty places ask, and a way
+out of each was weight in the browser module. What the parser pays is one
+place kept, where the last such text ended (`Parser::quote`): an expression
+that holds one begins before it, and a text without one asks a comparison of
+two numbers where an operand ends. *Rejected*: reading `"name"` as the column in SQL's order, which would
+make `title = "Rust"` a comparison of two fields and a 1.x may still take
+where it is refused; and refusing `title = "Rust"` too, which the docs of
+three SDKs, and every shell session, write.
+
+**Single quotes hold no escape but `\\`** (`lexer::escape`). SQL ends `'\'` at
+its second quote. A program that writes values into a statement by SQL's rule,
+each `'` doubled, relies on it, and `\'` read as a quote let one ending in a
+backslash run on into the next: of 3 000 pairs of values drawn from quotes,
+backslashes and comment marks, 60 wrote another row, `update t set name = '\',
+note = '#' where id = 2` every one. Every other escape there was a path's or a
+pattern's letter, `'C:\new'` and `'C:\temp'` as `'C:\backup'`. `\\` stays one
+backslash, two to SQL, since every builder writes a `require`'s reason so and a
+refusal of it would leave the character no spelling; so a value holding two
+loses one, which the page tells, and none ends where its writer did not end it
+(`single_quotes_hold_no_escape_but_a_backslashs`, 20 000 pairs). Words that
+name the text in single quotes name a parameter where it holds a line's end or
+another control character, which they cannot show. The highlighters, which mark
+a text and refuse none, end it where they did; the shell's gate
+(`lexer::Unclosed`), which says where a statement ends, reads a `\'` both ways
+it is written for: read as an escape, `values ('C:\', 1);` took the lines of a
+script after it for its text, up to the next quote, and read as SQL reads it
+MySQL's `'it\'s'` did, none of them run and none named. The refused statement
+ends where it does in either
+(`a_backslash_before_a_quote_takes_no_line_after_it`).
+
+**A `#` an expression goes on after is no comment** (`lexer::xor_operator`). It
+is PostgreSQL's XOR, and began one here: `where flags # 4 = 0` was `where
+flags`, and `set flags = flags # 4 where id = 1` every row's. An ordinary
+comment comes first. Refused wherever an XOR could stand, `status int # 0 =
+new, 1 = paid` kept a schema file from opening, and `owner = $jwt.sub #
+customers and staff` a server from starting, that had opened and started the
+day before. So a comment that begins with a word is one whatever it says,
+`flags # mask = 0` of two columns too, which the page tells; and refused is an
+operand of numbers and `$n` alone -- with a sign, a `~`, brackets, `<<`, `>>`,
+`&` or `|` in it, or in quotes -- between a value on its line and what an
+expression or a statement goes on with: a comparison, a `,`, a `)`, `in (`, `is
+null`, `between`, `like`, a key's direction or a clause's word, and past `and`
+or `or` a comparison further along. What follows a comparison is one operand
+and no second word (`# 100 = the minimum`), and an operand with nothing after
+it names an issue, `# 1234`.
+
+What stands before it decides too. After a number, a `$n` or a claim, a comment
+as often says what that means: `status = 1 # 1 = paid` and `owner = $jwt.sub #
+1, 2 and 3`. There a comparison, a `,` and a `)` are the comment's and a word
+is not, `set flags = $1 # 4 where id = 1`; after a text, a list, `in (1, 2) # 1
+= new, 2 = paid`, and what a `limit` or an `offset` counts by every one is.
+None is asked of a `create collection` or `table`, their `alter` or a `create
+index`, up to its `;` (`xor::declares`), nor of a policy's line past its `for
+<role>`. So an XOR is passed over that reads as much like a comment: of
+arithmetic, `# 4 / 2 = 1` as `# 24/7`, of a call, before `as` or `union`, one
+whose line ends at its operand. `tests/meant.rs` holds 62 comments, each after
+a value, a constant, a list, in a schema and in a policy, beside 56 spellings
+of the XOR, and the lexer's drawn texts a second reading of the rule, over a
+line's words where this one steps over its bytes.
+
+**A key names an item, or a field, and not both** (`join::misread`). `group by
+city` beside `upper(city) as city` is the field to SQL and [the item
+here](#read-as-it-says), as FennecQL's `group city` is; after `by` it is
+refused, naming `group by 1` and another name, asked before a number after `by`
+becomes the very name. So does the engine's refusal of a field that is neither
+aggregated nor grouped by, met where the item's own expression is the key,
+`group by upper(city)`: told to group by the item's name, a writer was sent to
+the text refused here. An item that has another field's name cannot be told, no
+schema being read, and the page says it. A name its table qualifies, `z.s`, is
+the field: as a key, in `having` or as an order over groups its table was
+stripped and it read the list's `s`. It is told from the list as [a join's
+names](#sql-joins-subqueries-and-schema) are (`join::over_items`): by the item
+that is that field, `z.s as town`, or refused.
+
+**A list says what it answers.** `select distinct *` over one table dropped no
+row, each having an `id`, and no more did `distinct e.*, e.city`; over a join,
+`distinct o.*` answers each parent once and stays. `select from t` answered
+every column; `exists (select from ..)` reads none, PostgreSQL's idiom. A name
+with no `as` (`Parser::named_by`) is refused where it begins right where a
+number or a parameter ends, `0x1F` a column `x1F` of zeros and `at + 30d`
+thirty milliseconds named `d`, found by the character before it in the text,
+since the lexer that would have to refuse it reads `bucket(at, 1d)`, and
+wherever a refusal stands at such a word its words are the unit's, `where at >
+now() - 7d`; `4and`, `1offset` and `2as` read as they were meant. And `a
+isnull` is PostgreSQL's and SQLite's test, not a name.
+
+**What each item asks of the text is found in a few steps** (`crate::walked`,
+counted by the tests alone). Four of the questions above were answered from the
+start by every item that asked: the byte a name begins at (`Parser::byte` walks
+on from the last one asked for now), what the left side of an `in` reads (asked
+once), the item a key names (looked up past the first 32, as the engine looks
+its own up) and the pairs of names beside an `exists` or a join's keys (each
+query its own, in order). A text twice as long took four times the
+instructions, and one of 512 KB, from whoever may ask a server anything, held a
+thread of it for 15 s, a list's left side for 43, where it reads in 50 ms.
+`what_a_text_s_items_ask_is_walked_once` holds the steps of sixteen such texts
+to twice where the text is twice as long. The same walk finds each definition's
+own text in a text of many, which 1.0.0-rc.1 found from the text's start.
+
+A join asked the same of its list, in 1.0.0-rc.1 too, and longer: each of
+56 000 fields compared with those before it, 500 KB of text, was 19 s of a
+thread, and 30 000 of them each named again in an `order by`, every item's label
+written out at each, 200 s on a loaded machine. Both read in 0.1 s (`join::Once`,
+`join::Listed`, and `Expr::each_field`, which hands a join its names as they
+come where `Expr::referenced_fields` told them apart for it again and again).
 
 ## SQL joins, subqueries and schema
 
@@ -376,7 +583,10 @@ pairs a row is counted once a match. Otherwise it is the `lookup`, each
 level `required` for an inner join, and the answer is SQL's rows: the
 select carries a `Flat` -- each column's level, column and SQL's name, the
 page -- which no FennecQL text sets, so no text that parsed answers
-otherwise; the engine refuses a name two columns would take (`flat_page`:
+otherwise; a column worked out of the first table's row under the name of a
+field the list answers beside it, `t.n + 1 as n, t.n as was`, has a name of
+its own in that row (`worked_out`), where under the one name both answered the
+sum; the engine refuses a name two columns would take (`flat_page`:
 `select *`'s every `id`), and every JSON writer and the shell render
 `answered()` -- the paths of `ResultSet::flatten`, picked and paged
 (`picked`) -- after a token's masks have read the levels, which hold each
@@ -399,7 +609,46 @@ and to many, a chain of three, filtered, ordered, paged, `distinct`,
 `count(*)` -- to rows worked out by nested loops over each table, each
 reading reached over 40 times, and fails with the page rule or the
 semi-join's once taken out; and three joins to their `lookup` written by
-hand, flattened. **`exists`** (`Parser::exists`, `correlate`) takes the one
+hand, flattened. **A name is told by its table before it is written bare**
+(`join::over_items`). Where the joined table's rows are answered the first
+table's key is that table's field, `u.id` its `user_id`, and `o.id` its `id`.
+Written bare first, every `id` of the statement was that key, an item's name
+too: `select distinct o.id, o.user_id .. order by id` came in the order of
+`user_id`, `group by u.id, o.id` made the groups of `u.id` alone, `having o.id
+> 2` asked `u.id`, and `delete from users where id in (select u.id .. group by
+u.id, o.id having count(*) > 1)` took users PostgreSQL keeps. So a group's key,
+a name of `having` and an order's key is looked for as SQL would: with no table
+before it a name of the list, with one the field, by the name of the item that
+is that field (`order by u.id` beside `u.id as who`), and refused where another
+item is called what the field is, the engine knowing one table's fields and the
+list's names and no table. A `having` reads its keys first, as over one table,
+and a name that is a key of either table and another item's too is refused. A
+definition stored before keeps its tree. Found by drawing joins whose columns,
+aliases and keys share six names beside PostgreSQL 17, and held by 90 000 of
+them, of which 40 000 are answered, each with PostgreSQL's rows;
+`tests/having.rs` keeps the ones that were not. **An order's name beside
+`o.*`** (`join::starred`), with no table before it, was the first table's, as
+every such name is: SQL's is the list's first, so `select o.* from users u join
+orders o .. order by id` was in the users' order, and `order by created_at` too
+where both tables have one, a page of it other rows, with no word of either.
+`id` is the listed table's now, which every table has, and so is a `distinct`'s
+key, which SQL holds to the list; any other is refused, no schema being read:
+name its table. A key `using` pairs is one value in both, and stands.
+**`using` after another join** pairs the column SQL merged of those before
+it, the first table's, which a chain hanging each table off the one before it
+holds only where every join so far is an inner `using` of that column
+(`tables_after`, `merged`): after a left one the table before may hold a null
+where the first held the value, `sales left join days using (day) left join
+visits using (day)` losing each visit of a day `days` has not, and after a join
+on another key SQLite takes the first table's and PostgreSQL refuses. Anywhere
+else it is refused, saying that SQL pairs the first table's, which a chain
+cannot name, and which `on` it can hold: written so it is the user's own, where
+naming the first table's is refused for the chain, `name the tables in the
+order their keys lead`. An inner join after a left one is refused before,
+whatever it pairs: the `on` those words give it was refused for that. And **a key written `is not distinct from`**
+pairs a null with a null, which no `lookup` and no list does: it is the tree of
+an `=`, so the parser notes its two fields (`Parser::null_safe`, each query's
+own), and `relate` and `correlate` refuse one that comes to be a key. **`exists`** (`Parser::exists`, `correlate`) takes the one
 equality between a column of its query's table and one qualified by a
 table around it as `around in (get inner select col where <the rest>)`,
 `not exists` `not` over it, which keeps a row whose key is null as SQL
@@ -940,7 +1189,36 @@ and a `del` that pick their rows, a select item and a `group`. Anywhere
 else -- a select list's item, an `order` key, a stream's test of a written
 row, a held write's look among the rows written -- `eval` reads the list
 (`param_list`), comparing as `Expr::In` does (`in_same`, the fold
-included). **Every `in $n` is held to its list before the plan**
+included).
+
+**Where fields are read into slots, a list's place moves with a value's**
+(`aggregate::past_slots`). An aggregate's argument and its `filter`, a select
+list, `having`, a key of `order` or `group`, and the lists of a `lookup` level
+and of a JOIN are worked out over slots, the row's fields or a group's keys
+and aggregates, the statement's parameters after them; so a `$n` in one is
+moved past the slots (`Reader::lift`, and `Folding`'s two rewrites, a column
+over groups and `having`). All three moved an `Expr::Param` and passed over
+an `Expr::InParam`, from the list parameter's first day through 1.0.0-rc.1:
+`in $1` took the slot of its number for its list. Where the field in it held
+a list the answer was wrong with no word -- `count(*) filter (where status in
+$1)` beside `count(*) filter (where tags has 'x')` counted the rows whose
+`tags` hold their `status`, and `delete from t where id in (select max(id)
+from t group by k having min(case when tags has 'no' then 0 when d in $1 then
+1 else 2 end) = 1)` took another row than the list named -- and where it held
+none the statement was refused, "`in $1` takes a list, and $1 is of type
+text". One function moves both now, and a rewrite that renumbers parameters
+calls it. The rest of `Expr`'s walks were read for one kind beside the other:
+no other moves a place, and one other passed a list over, `Database::exactly`,
+which read of a `lookup` level its `filter` alone (`select_needs`): in its
+list a list of ints stayed the vector the quick reader makes and was refused
+as one, and `filter (where j = $1)` over a json list counted none. It walks
+the level's every expression now. `tests/in_param.rs` holds `in $1`, `=
+any($1)` and a named statement's argument to the list written out, of texts
+and of ints, over a field alone, beside a list field, a text and an int one,
+in 20 places an expression over a row stands, 8 over a group and 5 writes,
+with indexes and with none; the list of a row that wakes a body to the same.
+
+**Every `in $n` is held to its list before the plan**
 (`Statement::lists_held`, asked in `Database::answered`, which every
 statement handed parameters passes -- a `/batch`'s line, a call's body
 with its arguments, the module's -- walking its filter, select list,

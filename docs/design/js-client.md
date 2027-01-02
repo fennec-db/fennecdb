@@ -6,7 +6,7 @@ The long form of the invariants [web/CLAUDE.md](../../web/CLAUDE.md) lists under
 
 **One module and a client entry, by where the queries run, and a test
 build.** `@fennecdb/web` ships `fennec.wasm` (every index and the schema
-check, 311.5 KB brotli) and `@fennecdb/web/client`, so a user has two
+check, 330.8 KB brotli) and `@fennecdb/web/client`, so a user has two
 clear choices: queries on a server through the client entry and no
 module, or a database in the page or a synced replica through the full
 module. `fennec-lite.wasm` (no index, no schema check, 173 KB brotli; `make
@@ -1828,6 +1828,18 @@ each row, a delete too (`takes_away`). `parity.test.js` fills modules of 24 MiB
 until they refuse and asks eleven statements of each in turn, none of which may
 stop it; without these asks they did.
 
+What a schema or a text of many definitions is read into asked nothing either:
+its collections, a collection's fields and a text's statements are lists that
+double past 4 MiB at some thousands of entries, and the collections themselves
+were made one after the other until their block landed. Which requests stopped
+the module went by how full it was: 12 000 collections did over 2 MB of rows
+and were refused over none and over 4; in the next build they did over 5 to 7.
+Each list is asked at each entry now (`one_more`, in `declared.rs` and the
+parser), and each collection as a document is (`room_for`,
+`Names::holds_one_more`, in the page's module too). Ten such requests over
+twelve fills of 24 MiB: 12 of the 120 stopped the module (December 2026), and
+none does.
+
 *A long body's values are asked for as often as its statement copies them*, before
 it runs (`Asked::copies`), where those copies come to more than the 3 MiB the
 reserve holds: a value takes 16 bytes, eight times a body of `1,1,1`, and each copy
@@ -2424,6 +2436,28 @@ page reads the rows `JSON.parse` made, by whose numbers a replica finds its
 own: an id past 2^53 is still the number it rounds to, in every digit of that
 number, one past an int64 the end itself.
 
+<a id="rounded-ids"></a>**No write goes by a rounded id.** The number a row
+shows for an id past 2^53 is its neighbours' too. With rows under 2^60 and
+2^60 + 1, as a table has them whose first row came with such an id, each later
+one the highest and one more, the page held the second alone, under the number
+2^60, and its `where('id', row.id).delete()` deleted the first on the server; a
+`put` of the row read wrote over it. So the builder's texts refuse a `Number`
+from 2^53 on where a write names an `id`: any condition on it, `!=` and a range
+too, and a document's (`exactId`). Over HTTP the same number came from the same
+rounding, so both clients refuse it, and the studio, whose grid also goes by
+offsets past such a row. A read by it goes as it did, and so does a statement
+the app wrote itself. What the replica writes of its own accord, by the numbers
+it keeps its rows' ids as, is not asked (`own`).
+
+Two ids that round alike are still one row in the page. `#landParts` counts the
+rows a seed brought against the ids it held, which costs a comparison a part,
+and `onError` is told once how many are missing. A change that brings one such
+row over another is not told of: the replica keeps no digits of an id, and
+asking by the shape's key whether the row held is the same one would take a row
+whose key was edited for another. Keeping the ids apart -- a `BigInt` in every
+set, step and record that holds one -- is left for a 1.x release, which the
+frozen API allows: what a row shows stays the number.
+
 *What writes rows it read back does so by their text.* What a refused write
 puts back, what a second refusal leaves for the write behind it (`#rebase`),
 the rows kept while a collection is made again and the parts a new tab is
@@ -2512,7 +2546,7 @@ several documents does not say which, so each goes as a line of its own
 (`#applyAbsent`), one `/batch` under one key and one block. A document's
 undo step names its line, and a line answered 0 has its step undone as a
 refused write's is, the undos of the writes behind it told
-(`#passedOver`, `#rebase`), but where the server sent that id since. The
+(`#unwritten`, `#rebase`), but where the server sent that id since. The
 promise answers how many lines wrote, 0 or 1 for a lock, which its caller
 awaits; until then the page shows the row, as it shows any optimistic write.
 The lock's name is a `@unique` field, since that is what a server's `if
@@ -2553,6 +2587,75 @@ where a page's promise waits for the server's. Weighed: refusing the option
 on a replica, one line that a 1.x could have lifted. But the docs teach the
 option for a lock, the types give it on a replica's builder, and `insertNew`
 in its place answers a held row with an error to catch where this answers 0.
+
+## A write the server wrote fewer rows of
+
+**A write's promise answers the server's count where that is the lesser, the
+rows put back.** The rule and the form an undo keeps it in are the native
+core's ([native-and-sync.md](native-and-sync.md#unwritten)); `#unwritten` holds
+both it and the insert `if absent` above. Before, a page under a
+policy that shows every row and lets an account write its own was told 1 of a
+delete of another's, and went on without the row. The same of a row whose own
+`id` is past 2^53, written by the number it reads as, which the builder refuses
+since ([above](#rounded-ids)); by the id's own digits, a `BigInt`, the server's
+row is written, and the promise answers the replica's count, 0, the change
+coming with the stream. Only the lesser of the two is ever answered: a shape holds a part of
+the server's rows, and a count past the replica's says nothing of what the page
+shows. `batch` answers its statements, as it did.
+
+The put back is a refused write's (`#undo`, `#rebase`) and is made as one is,
+not in a block of its own: `persist` stores a task's writes in one chunk, and
+under `openFile` a page that ended between two of them finds the write still
+queued, sends it again under its key and is answered the same: the write leaves
+the queue last (`#landed`). Taken out before the row its insert had made was
+marked answered, it left a page that ended in between a row of no write, there
+for good where the shape does not hold it. A tab that
+follows is relayed the answer's body and holds its own undo to it; the tab that
+leads does so for its own writes alone. Behind a leader of 1.0.0-rc.1, which
+relays none, nothing is put back at the answer, as before, and what the stream
+did not name goes back as it passes the write (`#dropPassed`).
+
+The rows a landed write changed wait for their stream's word, and the last write
+to land waits as it is, its undo and its rows (`#last`), put among the others a
+row at a time only once something asks after them (`#untold`). Its own change
+mostly comes next, naming the rows as the write had them, and then none ever is.
+Put there as it landed, an object a row, a batch of 20 with its answer and its
+change cost a warm page 7.6% more instructions than before any was held; now
+1.9%.
+
+**A tab that opens is handed the rows as the leader's stream last sent them**
+(`#asSent`), not as they stand there: what the leader's writes did, waiting,
+landed and untold or of a batch still being made, is undone in a block over the
+replica, the rows read in it, and the block let go. Handed as they stood, a
+delete the server then refused or filtered away was gone from the new tab for
+good, since the write, and so what puts it back, is the leader's alone; and as
+every tab hears the answer to a hello, a third tab opening made a second one
+wrong that had been right. A tab asks every 400 ms until it has rows, and a
+leader busy undoing a long queue for the first ask finds the next ones waiting:
+each answered in turn, 1 000 writes of 200 rows stood the leading tab still for
+16 s and more. An ask says when it was made, and one from before the shapes it
+names were last handed out is passed over (`handed`), those rows being on their
+way to every tab: the queue is undone once, 2 to 5 s there. By a clock set back
+since no ask is passed over.
+
+**A change is taken in in one task**, its marks and its rows (`#applyChange`):
+the rows' statements were awaited one by one and marked as the server's after,
+and an answer handled in between put back the rows the change was of, a row it
+deleted for good. A row that waits for its collation's data breaks the task all
+the same; the change is then taken in again from its start, a write made
+meanwhile over its rows marked too. What comes after it waits: in the tab that
+leads its stream is read no further, and in one that follows the leader's
+messages of a shape are taken in one after another (`relayed`). Taken in as they
+came, a newer change of the row landed while the older one waited, which then
+wrote its own over it, for good.
+
+**A batch still being made is told as a write waiting is.** `batch` awaits its
+function, which may await something of its own: the batch's statements are on
+show then and in no queue. What the stream sends of their rows is marked in
+their undos (`#heard`), what an undone write leaves of them is a statement of no
+line before theirs (`#rebase`), and a seed keeps the rows they made
+(`#landParts`). Told of none, the batch refused, or its function thrown out of,
+put an older row back over the server's, and a refused insert's row, for good.
 
 ## Seeds in parts
 

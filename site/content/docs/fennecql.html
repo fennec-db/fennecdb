@@ -310,20 +310,24 @@ collections | describe &lt;name&gt; | compact [&lt;name&gt;]
     shell</a>.</li>
   <li id="escapes"><b>A text is in single or double quotes</b>, a single
     one inside single quotes doubled as SQL doubles it, <code>'it''s'</code>.
-    A <code>\</code> escapes as in JSON — <code>\"</code>, <code>\\</code>,
-    <code>\/</code>, <code>\n</code>, <code>\t</code>, <code>\r</code>,
-    <code>\u00e9</code>, and in double quotes, as JSON writes a text,
-    <code>\b</code> and <code>\f</code> — and <code>\0</code> and
+    In double quotes, as JSON writes a text, a <code>\</code> escapes as in
+    JSON — <code>\"</code>, <code>\\</code>, <code>\/</code>,
+    <code>\n</code>, <code>\t</code>, <code>\r</code>, <code>\b</code>,
+    <code>\f</code>, <code>\u00e9</code> — and <code>\0</code> and
     <code>\'</code> are read too. Any other mark after one is the mark;
-    any other letter or digit is refused, where <code>'C:\Users'</code> would
-    lose its <code>\</code> and <code>'C:\backup'</code> hold a backspace,
-    and so are <code>\%</code> and
-    <code>\_</code>: a pattern of <code>like</code> has no escape but the one
-    it names (<a href="sql.html#like">LIKE</a>). A backslash is written
-    <code>\\</code>, or the text handed as a parameter.
+    any other letter or digit is refused, where <code>"C:\Users"</code> would
+    lose its <code>\</code>. In single quotes, where SQL has no escape,
+    <code>\\</code> alone is one, a backslash, and any other is refused
+    (<a href="sql.html#single-quotes">why</a>): <code>'C:\backup'</code> would
+    hold a backspace, and <code>'\'</code> not end. In either <code>\%</code>
+    and <code>\_</code> are refused: a pattern of <code>like</code> has no
+    escape but the one it names (<a href="sql.html#like">LIKE</a>). A text
+    handed as a parameter needs none of it.
     <code>#</code> and <code>--</code> begin a comment, to the line's end,
-    but PostgreSQL's <code>#&gt;</code>, and its <code>#-</code> before a
-    path, <code>#- '{k}'</code>, which are refused.</li>
+    but PostgreSQL's <code>#&gt;</code>, its <code>#-</code> before a
+    path, <code>#- '{k}'</code>, and its XOR by a number, <code>flags # 4 =
+    0</code>, which are refused; a comment that reads so goes on a line of
+    its own. One that begins with a word is a comment whatever it says.</li>
   <li><b>Each thing is written once</b>: a clause, an option of one
     (<code>ef</code>, <code>fuzzy</code>), a word of a field
     (<code>collate</code>), an index's parameter (<code>m</code>) and a
@@ -370,13 +374,16 @@ statement names the fields it answers; a <code>put</code>, a parameter's
 documents, a schema change, a <code>call</code> or a collection whose name
 starts with <code>_</code> is refused as the definition is read. Defining a
 statement also checks that each field a body writes or filters on is one its
-collection holds, that none is <a href="fennecql-schema.html#kinds">ordered
-beside a value of another kind</a> — an <code>int</code> field under
-<code>&lt;</code> beside a <code>$name text</code>, a <code>$name int</code>
-beside <code>'100'</code>, in its <code>check</code> too; asked again at a call
-of a text beside a time, in a <code>check</code> where it comes to one, so
-<code>$until = '' or $until &gt; now()</code> takes an <code>$until text =
-''</code> left out — and that a writing body reads its rows through an index
+collection holds, each function one there is, and that no field is <a
+href="fennecql-schema.html#compared">compared with a value of another
+kind</a>: an <code>int</code> field under <code>=</code> or <code>&lt;</code>
+beside a <code>$name text</code>, an <code>[int]</code> beside a <code>$names
+[text]</code>, a <code>$name int</code> beside <code>'100'</code>, in its
+<code>check</code> too. What hangs on what a call hands over is asked at the
+call: a text beside a time, a list beside a vector, and what stands beside a
+filter left out, so that <code>$from = '' or at &gt;= $from</code> takes a
+<code>$from text = ''</code> and refuses <code>'soon'</code>. It checks too
+that a writing body reads its rows through an index
 (an equality, an <code>in</code> or a range over <code>id</code> or an
 indexed field, a pick an ordered index walks, <code>near</code>,
 <code>match</code>, <code>fuse</code>) unless the definition says
@@ -516,10 +523,10 @@ write leaves it and <code>old.</code> the row as it stood: an
 <code>del</code> binding <code>old.</code> alone, a <code>set</code> binding
 both. The <code>where</code> reads <code>new.</code>, <code>old.</code> and
 <code>now()</code>, each field compared in its collation and case fold as a
-<code>get</code> compares it. The body is a callable statement's, its values
-the row's: no parameters, claims, <code>check</code> or
-<code>public</code>, a <code>get</code> only with <code>require</code> (a
-guard), no <code>returning</code>.</p>
+<code>get</code> compares it, and the body compares them so. The body is a
+callable statement's, its values the row's: no parameters, claims,
+<code>check</code> or <code>public</code>, a <code>get</code> only with
+<code>require</code> (a guard), no <code>returning</code>.</p>
 
 <p>The bindings run after the statement's own rows, hooks and
 <code>require</code>, before its block lands: row by row in the order the
@@ -729,7 +736,14 @@ missed slot costs a longer run, never a lost period.</p>
 makes — a guard's <code>require</code> unmet, a broken statement, a unique
 value taken, <code>--call-max-rows</code>, a statement bound to its writes
 refusing them — spends the slot, its status and the guard's
-<code>reason</code> noted, and the next slot runs as due. A refusal the
+<code>reason</code> noted, and the next slot runs as due. <span
+id="schedule-refused">So does a <a
+href="fennecql-schema.html#compared">comparison with a value of another
+kind</a></span>, <code>where n != 'x'</code> over an <code>int</code>, in a
+schedule defined before 1.0, where it ran: the server names the statement on
+stderr as it opens the file and again at each slot, <code>last</code> says
+<code>refused</code> with <code>400</code>, and nothing is written until it is
+defined again. A refusal the
 server's state makes — a tenant's quota, a storage error — leaves the slot
 due, tried again as the data or the limit changes, at most once a minute,
 and otherwise after a wait that doubles from a minute to fifteen; the next
@@ -967,12 +981,13 @@ sends an <a href="/docs/http#idempotency"><code>Idempotency-Key</code></a>.</p>
 <table>
 <tbody>
 <tr><td><b>Types</b></td><td><code>bool</code> <code>int</code> <code>float</code> <code>text</code> <code>bytes</code> <code>timestamp</code> <code>vector&lt;N[, f16]&gt;</code> <code>sparse&lt;N&gt;</code> <code>[type]</code> <code>json</code> <code>geo</code> (a point, <code>[lon, lat]</code> — see <a href="fennecql-schema.html#geo">Points</a>)</td></tr>
-<tr><td><b>Case</b></td><td><code>email text nocase</code> compares by its case fold wherever it is compared — <code>=</code>, its indexes, <code>order</code>, <code>group</code> — and keeps what was written — see <a href="fennecql-schema.html#nocase">Case-insensitive text</a></td></tr>
+<tr><td><b>Case</b></td><td><code>email text nocase</code> compares by its case fold wherever it is compared — <code>=</code>, its indexes, <code>order</code>, <code>group</code>, a select list, an aggregate — and keeps what was written — see <a href="fennecql-schema.html#nocase">Case-insensitive text</a></td></tr>
 <tr><td><b>Paths</b></td><td><code>meta.source.rank</code> reads into a <code>json</code> field in <code>where</code>, <code>select</code>, <code>order</code> and <code>set</code>, and takes <code>@hash</code>, <code>@unique</code> and <code>@sorted</code> — see <a href="fennecql-schema.html#json">Objects and paths</a></td></tr>
 <tr><td><b>Indexes</b></td><td><code>@sorted(owner, created desc)</code> and <code>@unique(org, slug)</code> over several fields (see <a href="fennecql-indexes.html#composite">Indexes over several fields</a>), <code>@hash</code>, <code>@unique</code>, <code>@sorted</code>, <code>@ttl(30m)</code> (a <code>timestamp</code> field's rows expire — see <a href="fennecql-indexes.html#ttl">Rows that expire</a>), <code>@text(k1=.., b=.., prefix=.., chars, accents)</code>, <code>@hnsw(metric, m=.., ef_construction=.., ef_search=.., quant=int8|bit)</code>, <code>@inverted</code> (a <code>sparse&lt;N&gt;</code> field's), <code>@geo</code> (a <code>geo</code> field's)</td></tr>
 <tr><td><b>Defaults</b></td><td><code>@hnsw(cosine, m=16, ef_construction=200, ef_search=100)</code>; <code>ef_search=200</code> with <code>quant=bit</code>; <code>m</code> is 2 to 32 767, <code>ef_construction</code> from 4 (pgvector's floor) and <code>ef_search</code> from 1, each refused past its range (<a href="limits.html">Limits</a>); <code>@text(k1=0.9, b=0.4, prefix=0)</code>, <code>k1</code> 0 to 100 and <code>b</code> 0 to 1, in hundredths</td></tr>
 <tr><td><b>Metrics</b></td><td><code>cosine</code> <code>l2</code> <code>dot</code></td></tr>
-<tr><td><b>Operators</b></td><td><code>=</code> <code>!=</code> (or <code>&lt;&gt;</code>) <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code>, <code>~</code> text contains (case-insensitive), <code>has</code> list contains — each is false over a value of another kind — <code>in [..]</code> (or <code>in (..)</code>), <code>in $1</code> (a parameter holding the list — see <a href="fennecql-reading.html#list-parameters">A list in one parameter</a>), <code>in (get …)</code> — see <a href="fennecql-lookup.html#subqueries">Subqueries</a>, <code>is null</code>, <code>between a and b</code>, <code>like</code> and <code>ilike</code> with <code>%</code> and <code>_</code>, <code>not in</code>, <code>not like</code>, <code>not between</code> — see <a href="/docs/sql">From SQL</a></td></tr>
+<tr><td><b>Operators</b></td><td><code>=</code> <code>!=</code> (or <code>&lt;&gt;</code>) <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code>, <code>~</code> text contains (case-insensitive), <code>has</code> list contains, <code>in [..]</code> (or <code>in (..)</code>), <code>in $1</code> (a parameter holding the list — see <a href="fennecql-reading.html#list-parameters">A list in one parameter</a>), <code>in (get …)</code> — see <a href="fennecql-lookup.html#subqueries">Subqueries</a>, <code>is null</code>, <code>between a and b</code>, <code>like</code> and <code>ilike</code> with <code>%</code> and <code>_</code>, <code>not in</code>, <code>not like</code>, <code>not between</code> — see <a href="/docs/sql">From SQL</a>. A field beside a value never of its kind, <code>id = '5'</code>, is refused (<a href="fennecql-schema.html#compared">two kinds</a>)</td></tr>
+<tr id="null-equals"><td><b>Null</b></td><td>a <code>null</code> equals a <code>null</code> and nothing else: <code>where github = $1</code> handed <code>null</code> finds the people with no GitHub account. In a sign-in whose provider named none, the first of them is somebody else: write <code>where github = $1 and github is not null</code>, or turn the null away before the query. <code>!=</code> and <code>not</code> take a null in, <code>&lt;</code>, <code>like</code> and <code>between</code> never (<a href="/docs/sql#nulls">Nulls</a>)</td></tr>
 <tr><td><b>Arithmetic</b></td><td><code>+</code> <code>-</code> <code>*</code> <code>/</code> on numbers, a <code>timestamp</code> moved by milliseconds, and <code>+</code> (or <code>||</code>) joining two texts — in a <code>set</code>'s values and in <code>where</code>; see <a href="fennecql-writing.html#writes">Writes that read the row</a></td></tr>
 <tr><td><b>Logic</b></td><td><code>and</code> <code>or</code> <code>not</code> — <code>and</code> binds tighter; each side is a test, a field alone among them, a value alone never (see <a href="fennecql-reading.html#conditions">What a condition is</a>)</td></tr>
 <tr><td><b>Parameters</b></td><td><code>$1</code>, <code>$2</code>, … as in PostgreSQL, wherever a value goes, and as <code>limit</code>, <code>offset</code> and a facet's <code>top</code> — see <a href="fennecql-reading.html#paging">Pages by parameters</a>; a list in one, <code>where id in $1</code> — see <a href="fennecql-reading.html#list-parameters">A list in one parameter</a>. One is given for each the text names and none besides but an empty list, or the text is refused: <code>insert docs $1</code> takes its list of documents as one, <code>[[{…}, {…}]]</code>, and <code>'$1'</code> in quotes is a text, which names none. Statements of a <a href="fennecql-writing.html#transfers">batch</a> may share one list, each value of it named by one of them</td></tr>

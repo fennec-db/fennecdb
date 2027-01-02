@@ -65,6 +65,10 @@ children per parent.</p>
     index, or an index over several fields it leads.</b> A key of several
     fields is written <code>on (org, order) = (org, id)</code>.</li>
   <li><b><code>required</code> keeps only parents that have a match.</b></li>
+  <li><b>The children nest under their collection's name.</b> A column of
+    that name stands behind them, as a field <code>items</code> does beside
+    <code>lookup items</code>: list it under another, <code>select id, items
+    as ordered</code>.</li>
   <li><b>A level's list may aggregate</b> — <code>lookup orders on shop
     select count(*) as n, sum(total) as revenue</code> — each parent's
     children folded, one row a parent; and a <code>get</code> whose list
@@ -381,9 +385,8 @@ it — <code>$1</code> inside is the query's <code>$1</code>. Its column is a
 field, or one aggregate (<code>get orders select max(total)</code>); a
 <code>null</code> in it is left out of the list, since it would otherwise find
 the rows whose field is null, and <code>not … in</code> would lose every row.
-<code>not</code> is FennecQL's own <code>not</code>, written before:
-<code>not customer in (get …)</code>; <code>customer not in</code> is not
-FennecQL.</p>
+<code>not customer in (get …)</code> and <code>customer not in (get
+…)</code> are the same test.</p>
 
 <p>The values become the list an <code>in [..]</code> is answered with, and
 the same rule holds: a list reaches the <code>@hash</code> index only when

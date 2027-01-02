@@ -22,11 +22,38 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use fennec_core::query::{
-    label_of, CmpOp, Count, Expr, Flat, FlatColumn, JoinNames, Lookup, Select, Sort,
+    label_of, CmpOp, Column, Count, Expr, Flat, FlatColumn, JoinNames, Lookup, Select, Sort,
 };
-use fennec_core::query::{MAX_LOOKUP_DEPTH, TOO_DEEP};
+use fennec_core::query::{Again, MAX_LOOKUP_DEPTH, TOO_DEEP};
 use fennec_core::value::Value;
 use std::sync::Arc;
+
+/// An aggregate's label in its parts: `count(distinct o.s)` is `count`,
+/// `distinct ` and `o.s`.
+fn folded(label: &str) -> Option<(&str, &str, &str)> {
+    let (call, rest) = label.split_once('(')?;
+    let inner = rest.strip_suffix(')').unwrap_or(rest);
+    Some(match inner.strip_prefix("distinct ") {
+        Some(field) => (call, "distinct ", field),
+        None => (call, "", inner),
+    })
+}
+
+/// What a join's statement is refused with, and the word of it that is why.
+pub(crate) enum Refused {
+    Says(&'static str),
+    At(String, String),
+}
+
+impl std::convert::From<&'static str> for Refused {
+    fn from(why: &'static str) -> Refused {
+        Refused::Says(why)
+    }
+}
+
+/// Where the second table is the one read, its key and the first's: the first
+/// table's column, and the second's that holds the same value.
+type Key<'a> = Option<(&'a str, &'a str)>;
 
 /// A table of `from`, and the name the statement calls it by.
 #[derive(Clone)]
@@ -57,6 +84,42 @@ const CLAUSES: &str = "a join takes SQL's clauses; `near`, `match`, `facet` and 
 const KEY: &str = "a join pairs a column of each table in `on` by `=`: `join customers c on \
                    c.id = o.customer_id`";
 
+/// What an inner JOIN after a LEFT JOIN is refused with.
+pub(crate) const INNER: &str = "an inner JOIN after a LEFT JOIN drops the rows it kept with \
+                                nulls: write the inner joins first";
+
+/// What a key written `is not distinct from` is refused with.
+const NULLS: &str = "`is not distinct from` pairs a null with a null, which no key does: write \
+                     `=`, and ask for the rows whose key is null apart";
+
+/// Whether names met one after another are looked up among those of a text,
+/// not compared with each: a statement may be anyone's, but in a page's module,
+/// whose statements are its page's.
+const LOOKED_UP: bool = cfg!(any(not(target_arch = "wasm32"), feature = "statements"));
+
+/// Puts `null_safe`, a query's equalities written `a is not distinct from b`,
+/// in the order [`pairs_nulls`] looks for one in.
+fn in_order(null_safe: &mut [(String, String)]) {
+    if LOOKED_UP {
+        crate::walked(null_safe.len());
+        null_safe.sort_unstable();
+    }
+}
+
+/// Whether the equality `a = b` was written `a is not distinct from b`, one of
+/// `null_safe`, which are [`in_order`]: a key was compared with each, as many
+/// as the keys.
+fn pairs_nulls(a: &str, b: &str, null_safe: &[(String, String)]) -> bool {
+    if LOOKED_UP {
+        let at = null_safe.binary_search_by(|(x, y)| {
+            crate::walked(1);
+            (x.as_str(), y.as_str()).cmp(&(a, b))
+        });
+        return at.is_ok();
+    }
+    null_safe.iter().any(|(x, y)| x == a && y == b)
+}
+
 /// What an aggregate or `distinct` reading both tables is refused with.
 const FOLDED: &str = "an aggregate or `distinct` over a join reads one table's columns, the \
                       other's rows a filter; another collection's row beside a group is a \
@@ -86,24 +149,27 @@ impl From {
 
     /// The tables an expression reads, a bit each.
     fn levels(&self, e: &Expr) -> u32 {
-        let mut names = Vec::new();
-        e.referenced_fields(&mut names);
-        names
-            .iter()
-            .fold(0, |m, n| m | 1 << self.owner(n).0.unwrap_or(0))
+        let mut read = 0;
+        e.each_field(&mut |f| read |= 1 << self.owner(f).0.unwrap_or(0));
+        read
     }
 
-    /// `e` with each name its table qualifies written bare, and where
-    /// `key` says, the first table's key read as the second's: an inner
-    /// join's rows hold the same value in both.
-    fn strip(&self, e: &mut Expr, key: Option<(&str, &str)>) {
+    /// The field `f` of the table that is read: its name there, written bare,
+    /// and where `key` says, the first table's key as the second's, an inner
+    /// join's rows holding the same value in both.
+    fn read<'a>(&self, f: &'a str, key: Key<'a>) -> &'a str {
+        let (t, bare) = self.owner(f);
+        match key {
+            Some((a, b)) if t.unwrap_or(0) == 0 && bare == a => b,
+            _ => bare,
+        }
+    }
+
+    /// `e` with each of its fields as it is [`From::read`].
+    fn strip(&self, e: &mut Expr, key: Key) {
         let _ = e.rewrite(&mut |e| {
             if let Expr::Field(f) = e {
-                let (t, bare) = self.owner(f);
-                let bare = match key {
-                    Some((a, b)) if t.unwrap_or(0) == 0 && bare == a => b,
-                    _ => bare,
-                };
+                let bare = self.read(f, key);
                 if bare != f {
                     *f = bare.to_string();
                 }
@@ -116,16 +182,15 @@ impl From {
     /// aggregate's label `count(o.id)` is `count(id)`, as the list names
     /// the item written with no table.
     fn label(&self, name: &str) -> String {
-        match name.split_once('(') {
-            Some((call, rest)) => {
-                let inner = rest.strip_suffix(')').unwrap_or(rest);
-                let (head, field) = match inner.strip_prefix("distinct ") {
-                    Some(f) => ("distinct ", f),
-                    None => ("", inner),
-                };
-                format!("{call}({head}{})", self.owner(field).1)
-            }
-            None => self.owner(name).1.to_string(),
+        self.label_of(name, None)
+    }
+
+    /// A field or an aggregate of one, `name` its label as written, as the
+    /// table that is read has it ([`From::read`]).
+    fn label_of(&self, name: &str, key: Key) -> String {
+        match folded(name) {
+            Some((call, head, field)) => format!("{call}({head}{})", self.read(field, key)),
+            None => self.read(name, key).to_string(),
         }
     }
 
@@ -262,18 +327,22 @@ struct Item {
 /// which the caller makes a group of; here it says a row answered twice is
 /// answered once. `room`: how deep a tree the statement lays out again
 /// may be, the levels left under where its `get` stands ([`joined`]).
+/// `null_safe`: its equalities that pair a null with a null
+/// ([`pairs_nulls`]), none of which is a key.
 #[inline(never)]
 pub(crate) fn relate(
     mut sel: Select,
     mut from: From,
     distinct: bool,
     room: usize,
-) -> Result<Select, &'static str> {
+    null_safe: &mut [(String, String)],
+) -> Result<Select, Refused> {
     let n = from.tables.len();
     if n == 1 {
-        bare(&mut sel, &from, None);
+        alone(&mut sel, &from, distinct)?;
         return Ok(sel);
     }
+    in_order(null_safe);
     if sel.near.is_some()
         || sel.matcher.is_some()
         || sel.rerank.is_some()
@@ -285,11 +354,11 @@ pub(crate) fn relate(
         || sel.require.is_some()
         || sel.order.iter().any(sort_is_distance)
     {
-        return Err(CLAUSES);
+        return Err(CLAUSES.into());
     }
     const _: () = assert!(MAX_LOOKUP_DEPTH == 8);
     if n > MAX_LOOKUP_DEPTH + 1 {
-        return Err("a join reads at most 9 tables");
+        return Err("a join reads at most 9 tables".into());
     }
     // Each table's own terms, and each join's key.
     let mut filters: Vec<Vec<Expr>> = Vec::new();
@@ -322,6 +391,12 @@ pub(crate) fn relate(
         };
         for t in on {
             if let Some(((child, cb), (parent, pb))) = from.key(&t, j)? {
+                if let Expr::Cmp(_, a, b) = &t {
+                    if matches!((&**a, &**b), (Expr::Field(a), Expr::Field(b)) if pairs_nulls(a, b, null_safe))
+                    {
+                        return Err(NULLS.into());
+                    }
+                }
                 names.push((j, child.clone(), cb));
                 // `j` past 0: the table before it.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -334,7 +409,7 @@ pub(crate) fn relate(
             if m == 1 << j {
                 filters[j].push(t);
             } else if m & 1 << j != 0 {
-                return Err(KEY);
+                return Err(KEY.into());
             } else if !left {
                 rest.push(t);
             } else {
@@ -342,20 +417,18 @@ pub(crate) fn relate(
                     "a LEFT JOIN's `on` reads its own table's columns beside the key: a \
                      condition there on a table before it keeps that table's rows, dropping \
                      only their matches, which no `lookup` says; in the `where` it drops the \
-                     rows",
+                     rows"
+                        .into(),
                 );
             }
         }
         if keys[j].0.is_empty() {
-            return Err(KEY);
+            return Err(KEY.into());
         }
         // `j` a table's place, below their count.
         #[allow(clippy::arithmetic_side_effects)]
         if left && j + 1 < n && !from.joins[j].left {
-            return Err(
-                "an inner JOIN after a LEFT JOIN drops the rows it kept with nulls: \
-                        write the inner joins first",
-            );
+            return Err(INNER.into());
         }
     }
     // `left join orders o on .. where o.id is null`: the rows with none, the
@@ -369,7 +442,8 @@ pub(crate) fn relate(
         let m = from.levels(&t);
         if m.count_ones() > 1 {
             return Err(
-                "a condition reads one table's columns; the columns a join pairs go in its `on`",
+                "a condition reads one table's columns; the columns a join pairs go in its `on`"
+                    .into(),
             );
         }
         let l = m.trailing_zeros() as usize % 32;
@@ -401,42 +475,49 @@ pub(crate) fn relate(
             _ => {
                 return Err(
                     "a LEFT JOIN's table in the `where` reads the rows it kept with \
-                            nulls: in `on` a condition filters its rows, an inner JOIN drops them",
+                            nulls: in `on` a condition filters its rows, an inner JOIN drops them"
+                        .into(),
                 )
             }
         }
     }
     let from = &from;
     let items = items(&mut sel, from);
+    let same = |t: usize, f: &str| match (from.joins.get(t.wrapping_sub(1)), keys.get(t)) {
+        (Some(j), Some((a, b))) => !j.left && a.iter().zip(b).any(|(a, b)| a == f && b == f),
+        _ => false,
+    };
+    starred(&mut sel.order, from, &items, distinct, &same)?;
     // What the answer reads beyond each table's filters: the list, the
     // keys, `having` and the order. A name the list gives an item stands
-    // for it there.
-    let mut read = Vec::new();
+    // for it there. As often as they are written: they are told apart
+    // below, once ([`Once`]).
+    let mut read: Vec<&str> = Vec::new();
     let mut reads = 0u32;
     for i in &items {
         match i.star {
             Some(t) => reads |= 1 << t,
-            None => i.expr.referenced_fields(&mut read),
+            None => i.expr.each_field(&mut |f| read.push(f)),
         }
     }
     // A key, `having` or the order naming an item reads what it does.
-    let mut keys_read = Vec::new();
+    let mut called = Listed::new(from, &items);
+    let mut key = |f| {
+        if called.first(f).is_none() {
+            read.push(f);
+        }
+    };
     for g in &sel.group {
-        g.referenced_fields(&mut keys_read);
+        g.each_field(&mut key);
     }
     if let Some(h) = &sel.having {
-        h.referenced_fields(&mut keys_read);
+        h.each_field(&mut key);
     }
     for s in &sel.order {
         match &s.expr {
-            Some(e) => e.referenced_fields(&mut keys_read),
+            Some(e) => e.each_field(&mut key),
             None if s.field.contains('(') => {}
-            None => keys_read.push(s.field.clone()),
-        }
-    }
-    for f in keys_read {
-        if named(from, &items, &f).is_none() {
-            read.push(f);
+            None => key(&s.field),
         }
     }
     // Whether the first table is read for more than its key, where one
@@ -451,25 +532,22 @@ pub(crate) fn relate(
     }
     // The rest of the names the statement writes, each its table's: the
     // engine holds them to the tables' fields ([`Flat::names`]).
-    let mut written = read;
-    for f in &filters {
-        for t in f {
-            t.referenced_fields(&mut written);
-        }
+    for t in filters.iter().flatten() {
+        t.each_field(&mut |f| read.push(f));
     }
-    for f in written {
-        let (t, name) = from.owner(&f);
+    for f in read {
+        let (t, name) = from.owner(f);
         names.push((t.unwrap_or(0), name.to_string(), t.is_none()));
     }
     // Each once: the engine asks each of every run of the statement.
-    let mut each = Vec::with_capacity(names.len());
+    let mut each = Once::with_capacity(names.len());
     for n in &mut names {
         let n = std::mem::take(n);
-        if n.1 != "id" && !n.1.contains('(') && !each.contains(&n) {
-            each.push(n);
+        if n.1 != "id" && !n.1.contains('(') && !each.has(&n) {
+            each.list.push(n);
         }
     }
-    let names = each;
+    let names = each.list;
     let mut tables = Vec::with_capacity(n);
     for t in &from.tables {
         let name = t.alias.as_ref().unwrap_or(&t.collection);
@@ -484,7 +562,8 @@ pub(crate) fn relate(
         if none && reads & !1 != 0 {
             return Err(
                 "the rows a LEFT JOIN finds no match for hold none of its columns: list \
-                        the first table's",
+                        the first table's"
+                    .into(),
             );
         }
         // The first table's rows answered, the joined table's a filter:
@@ -511,7 +590,7 @@ pub(crate) fn relate(
             }
             sel.flat = join_flat(names, probe);
             let own = std::mem::take(&mut filters[0]);
-            return driving(sel, from, items, own, None, room);
+            return driving(sel, from, items, own, None, room, distinct);
         }
         // The joined table's, the first table's a filter -- its key read
         // as the joined table's, which an inner join's rows hold too. Its
@@ -523,13 +602,14 @@ pub(crate) fn relate(
             filters[1].push(some);
             let own = std::mem::take(&mut filters[1]);
             sel.flat = join_flat(names, probe);
-            return driving(sel, from, items, own, Some((parent, child)), room);
+            let key: Key = Some((parent, child));
+            return driving(sel, from, items, own, key, room, distinct);
         }
     }
     if folds || distinct {
-        return Err(FOLDED);
+        return Err(FOLDED.into());
     }
-    flat(sel, from, items, filters, keys, names, room)
+    Ok(flat(sel, from, items, filters, keys, names, room)?)
 }
 
 /// What a statement read off a join without flat rows carries: the names
@@ -550,20 +630,545 @@ fn named<'a>(from: &From, items: &'a [Item], f: &str) -> Option<&'a Item> {
     if f.contains('.') {
         return None;
     }
-    items
-        .iter()
-        .find(|i| i.star.is_none() && (i.name == f || from.label(&i.name) == f))
+    items.iter().find(|i| {
+        crate::walked(1);
+        i.star.is_none() && (i.name == f || from.label(&i.name) == f)
+    })
+}
+
+/// A join's items for its keys to ask for one after another ([`named`]),
+/// looked through for the first few and looked up for the rest, as
+/// [`Called`] is: each walk writes every item's label out.
+struct Listed<'a> {
+    from: &'a From,
+    items: &'a [Item],
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    asked: usize,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    many: fennec_core::maps::Map<String, usize>,
+}
+
+impl<'a> Listed<'a> {
+    fn new(from: &'a From, items: &'a [Item]) -> Listed<'a> {
+        Listed {
+            from,
+            items,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            asked: 0,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            many: Default::default(),
+        }
+    }
+
+    fn first(&mut self, f: &str) -> Option<&'a Item> {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        {
+            self.asked = self.asked.saturating_add(1);
+            if self.asked > FEW {
+                if self.many.is_empty() {
+                    crate::walked(self.items.len());
+                    let plain = |(_, i): &(usize, &Item)| i.star.is_none();
+                    for (at, i) in self.items.iter().enumerate().filter(plain) {
+                        self.many.entry(i.name.clone()).or_insert(at);
+                        self.many.entry(self.from.label(&i.name)).or_insert(at);
+                    }
+                }
+                crate::walked(1);
+                if f.contains('.') {
+                    return None;
+                }
+                return self.items.get(*self.many.get(f)?);
+            }
+        }
+        named(self.from, self.items, f)
+    }
+}
+
+/// How many names are looked through before the rest are looked up
+/// ([`LOOKED_UP`]).
+const FEW: usize = 32;
+
+/// The first of `asked` that is none of `names`: each looked for among them for
+/// the first few asked, and looked up for the rest ([`LOOKED_UP`]).
+#[inline(never)]
+pub(crate) fn unlisted<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    asked: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let mut many: Option<fennec_core::maps::Map<&str, ()>> = None;
+    for (i, name) in asked.enumerate() {
+        let listed = if LOOKED_UP && i >= FEW {
+            crate::walked(1);
+            let all = || names.clone().map(|n| (n, ())).collect();
+            many.get_or_insert_with(all).contains_key(name)
+        } else {
+            names.clone().any(|n| {
+                crate::walked(1);
+                n == name
+            })
+        };
+        if !listed {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// What a text lists, in its order, each to be put once: asked of the few
+/// there are one by one, and looked up past them ([`LOOKED_UP`]). The 56 000
+/// fields of a join's list, 512 KB of text, were each compared with every one
+/// before it, 19 s of a server's thread, and 30 000 of them each named again
+/// in its `order by`, 200 s.
+struct Once<T> {
+    list: Vec<T>,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    many: fennec_core::maps::Map<T, ()>,
+    /// How many of `list` are in `many`.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    seen: usize,
+}
+
+impl<T: Clone + Eq + std::hash::Hash> Once<T> {
+    fn with_capacity(n: usize) -> Once<T> {
+        Once {
+            list: Vec::with_capacity(n),
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            many: Default::default(),
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            seen: 0,
+        }
+    }
+
+    /// Whether `one` is in the list.
+    fn has<Q: Eq + std::hash::Hash + ?Sized>(&mut self, one: &Q) -> bool
+    where
+        T: std::borrow::Borrow<Q>,
+    {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        if self.list.len() > FEW {
+            for x in self.list.iter().skip(self.seen) {
+                crate::walked(1);
+                self.many.insert(x.clone(), ());
+            }
+            self.seen = self.list.len();
+            crate::walked(1);
+            return self.many.contains_key(one);
+        }
+        self.list.iter().any(|x| {
+            crate::walked(1);
+            x.borrow() == one
+        })
+    }
+}
+
+/// A list's items by the names they answer under, the first of each, for the
+/// keys to ask one after another: looked through for the first few, and looked
+/// up for the rest ([`LOOKED_UP`]), as the engine's own
+/// (`fennec_core::query::Named`). Each of 37 000 keys looked for among as many
+/// items, 512 KB of text, was two seconds of a server's thread.
+struct Called<'a> {
+    list: &'a [Column],
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    asked: usize,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    many: fennec_core::maps::Map<&'a str, usize>,
+}
+
+impl<'a> Called<'a> {
+    fn new(list: &'a [Column]) -> Called<'a> {
+        Called {
+            list,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            asked: 0,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            many: Default::default(),
+        }
+    }
+
+    /// The first item named `name`, and its place from 0.
+    fn first(&mut self, name: &str) -> Option<(usize, &'a Column)> {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        {
+            self.asked = self.asked.saturating_add(1);
+            if self.asked > FEW {
+                if self.many.is_empty() {
+                    crate::walked(self.list.len());
+                    for (i, c) in self.list.iter().enumerate() {
+                        self.many.entry(&c.name).or_insert(i);
+                    }
+                }
+                crate::walked(1);
+                let at = *self.many.get(name)?;
+                return self.list.get(at).map(|c| (at, c));
+            }
+        }
+        self.list.iter().enumerate().find(|(_, c)| {
+            crate::walked(1);
+            c.name == name
+        })
+    }
+}
+
+/// What `e`, an item, is to a key that names no item: a field, by its name, or
+/// an aggregate of one as it is written. `count(*)` by another name than its
+/// label's, which a field may have.
+pub(crate) fn known_as(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Call(name, args) if name == "count" && args.is_empty() => Some(ROWS.into()),
+        e => label_of(e),
+    }
+}
+
+/// `count(*)`, as an order's key has it until it is the item that counts.
+const ROWS: &str = "count(*)";
+
+/// A list's items for the keys beside it, by the name each answers under
+/// ([`Called`]) and by what each is ([`known_as`]): looked up, as those are.
+struct Items<'a> {
+    list: &'a [Column],
+    called: Called<'a>,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+    are: Option<fennec_core::maps::Map<String, usize>>,
+}
+
+impl<'a> Items<'a> {
+    fn new(list: &'a [Column]) -> Items<'a> {
+        Items {
+            list,
+            called: Called::new(list),
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+            are: None,
+        }
+    }
+
+    /// The first item that is `one`.
+    fn that_is(&mut self, one: &str) -> Option<&'a Column> {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
+        {
+            let list = self.list;
+            let are = self.are.get_or_insert_with(|| {
+                crate::walked(list.len());
+                let mut are = fennec_core::maps::Map::default();
+                for (i, c) in list.iter().enumerate() {
+                    if let Some(k) = known_as(&c.expr) {
+                        are.entry(k).or_insert(i);
+                    }
+                }
+                are
+            });
+            crate::walked(1);
+            list.get(*are.get(one)?)
+        }
+        #[cfg(not(any(not(target_arch = "wasm32"), feature = "statements")))]
+        self.list
+            .iter()
+            .find(|c| known_as(&c.expr).as_deref() == Some(one))
+    }
+
+    /// Whether an item called `name` is another thing than `field`.
+    fn other(&mut self, name: &str, field: &str) -> bool {
+        let named = self.called.first(name);
+        named.is_some_and(|(_, c)| !matches!(&c.expr, Expr::Field(g) if g == field))
+    }
+
+    /// `f`, a key of a join's groups, as the engine has one, which knows the
+    /// fields of one table and the list's names, and reads a name of the list
+    /// first: an item's name, written with no table, as it is; else the field.
+    /// An item called what that field is, and none that is the field, is refused.
+    fn place(&mut self, from: &From, key: Key, f: &mut String) -> Result<(), Refused> {
+        if from.owner(f).0.is_none() && self.called.first(f).is_some() {
+            return Ok(());
+        }
+        let mut own = from.read(f, key);
+        if self.other(own, own) {
+            own = match self.that_is(own) {
+                Some(c) => &c.name,
+                None => return Err(taken(from, f, own)),
+            };
+        }
+        if own != f {
+            *f = own.to_string();
+        }
+        Ok(())
+    }
+
+    /// `f`, a name a join's `having` reads of its groups, as the engine has one,
+    /// which reads the field a key is first, one of `keys`, and then the list's
+    /// names: a name of the list, written with no table, as it is; else the
+    /// field. Refused where an item is called what the field is, and where a
+    /// name of the list is a key's in either table too.
+    fn held(
+        &mut self,
+        from: &From,
+        key: Key,
+        f: &mut String,
+        keys: &mut Once<&str>,
+    ) -> Result<(), Refused> {
+        let own = from.read(f, key);
+        let listed = from.owner(f).0.is_none() && self.other(f, own);
+        let keyed = keys.has(own);
+        if listed {
+            return match key.is_some() && (keyed || keys.has(f.as_str())) {
+                true => Err(taken(from, f, f)),
+                false => Ok(()),
+            };
+        }
+        if !keyed && self.other(own, own) {
+            return Err(taken(from, f, own));
+        }
+        if own != f {
+            *f = own.to_string();
+        }
+        Ok(())
+    }
+
+    /// `f`, a key of an order over groups or `distinct` rows, by the name of
+    /// the item it names, or is: a field its table qualifies, an aggregate. One
+    /// that is none is left as written, for who says that the list has it not.
+    fn order(&mut self, from: &From, key: Key, f: &mut String) -> Result<(), Refused> {
+        if from.owner(f).0.is_none() && !f.contains('(') && self.called.first(f).is_some() {
+            return Ok(());
+        }
+        let (name, is) = (from.label(f), from.label_of(f, key));
+        let named = self.called.first(&name).map(|(_, c)| c);
+        *f = match named {
+            Some(c) if known_as(&c.expr).as_ref() == Some(&is) => name,
+            _ => match self.that_is(&is) {
+                Some(c) => c.name.clone(),
+                None if named.is_some() => return Err(taken(from, f, &name)),
+                None => return Ok(()),
+            },
+        };
+        Ok(())
+    }
+}
+
+/// What `f`, a key or a name beside one, is refused with where another item of
+/// the list is called `name`, as `f` is written bare or as it is read.
+#[cold]
+#[inline(never)]
+fn taken(from: &From, f: &str, name: &str) -> Refused {
+    // An aggregate is told at the field it is of.
+    let (word, read) = match folded(f) {
+        Some((_, _, field)) => (field, "is an aggregate the list does not hold"),
+        None if f == name => (f, "is a key of the groups too"),
+        None if from.owner(f).1 == name => (f, "is the field"),
+        None => (f, "is read by the key it is joined on"),
+    };
+    let why = format!(
+        "`{f}` {read}, and `{name}` names another item of the list: give the item another name"
+    );
+    Refused::At(word.to_string(), why)
+}
+
+/// An `order`'s keys over groups by the names of the items they are: a field
+/// `list` has `as city`, an aggregate it has `as n`, as [`Items::order`] has a
+/// join's. One no item is, is left for the engine to refuse, and `count(*)` was
+/// the item called `count`, whatever that was. For whoever makes a query of a
+/// text, once its clauses are read: the parser, and REST's query string. A
+/// stored definition's stay as they read.
+#[inline(never)]
+pub fn by_item(list: &[Column], order: &mut [Sort]) {
+    if list.is_empty() || crate::stored() {
+        return;
+    }
+    let mut items = Items::new(list);
+    for s in order.iter_mut().filter(|s| s.expr.is_none()) {
+        if items.called.first(&s.field).is_none() {
+            if let Some(c) = items.that_is(&s.field) {
+                s.field = c.name.clone();
+            }
+        }
+    }
+}
+
+/// The group's keys, the `having` and the order of `sel`, a join read as one
+/// table's `get`, over `list`, its items as that table has them. Each name is
+/// told apart before it is written bare: with no table before it, a list's name
+/// stands first, and a field is the first table's. Written bare first, `id`
+/// was the key the tables are joined on wherever it stood: `select distinct
+/// o.id, o.user_id .. order by id` came in the order of `user_id`, `group by
+/// u.id, o.id` made the groups of `u.id` alone, and a `delete` by its `having`
+/// took rows no group held.
+#[inline(never)]
+fn over_items(sel: &mut Select, from: &From, list: &[Column], key: Key) -> Result<(), Refused> {
+    let mut items = Items::new(list);
+    for g in &mut sel.group {
+        match g {
+            Expr::Field(f) => items.place(from, key, f)?,
+            g => from.strip(g, key),
+        }
+    }
+    if let Some(h) = &mut sel.having {
+        let (mut fields, mut worked) = (Once::with_capacity(0), Vec::new());
+        for g in &sel.group {
+            let k = match g {
+                Expr::Field(f) => items.called.first(f).map_or(g, |(_, c)| &c.expr),
+                g => g,
+            };
+            match k {
+                Expr::Field(f) => fields.list.push(f.as_str()),
+                k => worked.push(k),
+            }
+        }
+        let again = Again::written(
+            &worked,
+            h,
+            None,
+            Some(&|f, out| out.extend_from_slice(from.read(f, key).as_bytes())),
+        );
+        let mut told = Ok(());
+        let _ = h.rewrite(&mut |e| {
+            // A key written out again is that key, and an aggregate's names are
+            // its rows': the fields, whatever the list calls an item.
+            if again.key(e).is_some() || e.aggregate_name().is_some() {
+                from.strip(e, key);
+                return Ok(true);
+            }
+            if let (Expr::Field(f), Ok(())) = (e, &told) {
+                told = items.held(from, key, f, &mut fields);
+            }
+            Ok(told.is_err())
+        });
+        told?;
+    }
+    for s in &mut sel.order {
+        match &mut s.expr {
+            Some(e) => from.strip(e, key),
+            None => items.order(from, key, &mut s.field)?,
+        }
+    }
+    Ok(())
+}
+
+/// `sel` of one table under an alias, its names written bare: the list's, and
+/// then its keys, each told apart from an item called what it is
+/// ([`over_items`]) where they are of groups or of `distinct` rows.
+#[inline(never)]
+fn alone(sel: &mut Select, from: &From, distinct: bool) -> Result<(), Refused> {
+    for c in sel.aggregate.iter_mut().chain(&mut sel.computed) {
+        if Some(&c.name) == label_of(&c.expr).as_ref() {
+            c.name = from.label(&c.name);
+        }
+        from.strip(&mut c.expr, None);
+    }
+    let mut worked = Called::new(&sel.computed);
+    for p in sel.project.as_mut().map_or(&mut [][..], |p| &mut p[..]) {
+        if worked.first(p).is_none() {
+            *p = from.owner(p).1.to_string();
+        }
+    }
+    if matches!(sel.project.as_deref(), Some([one]) if one == "*") {
+        sel.project = None;
+    }
+    for m in &mut sel.marks {
+        m.field = from.owner(&m.field).1.to_string();
+    }
+    for f in &mut sel.facets {
+        f.field = from.owner(&f.field).1.to_string();
+    }
+    let folds = !sel.aggregate.is_empty();
+    if crate::stored() || !(folds || distinct || !sel.group.is_empty()) {
+        bare(sel, from, None);
+        return Ok(());
+    }
+    // As an aggregating list holds them, in the list's order.
+    let mut worked = sel.computed.iter().peekable();
+    let item = |p: &String| Column {
+        expr: match worked.next_if(|c| c.name == *p) {
+            Some(c) => c.expr.duplicate(),
+            None => Expr::Field(p.clone()),
+        },
+        name: p.clone(),
+    };
+    let list = match folds {
+        true => std::mem::take(&mut sel.aggregate),
+        false => sel.project.iter().flatten().map(item).collect(),
+    };
+    let told = over_items(sel, from, &list, None);
+    if folds {
+        sel.aggregate = list;
+    }
+    if let Some(f) = &mut sel.filter {
+        from.strip(f, None);
+    }
+    told
+}
+
+/// What a text says that SQL reads otherwise, and what to write, at its word:
+/// `by` written, a key of a group with no table before it that the list gives to
+/// what reads that very field, `select upper(status) as status, count(*) ..
+/// group by status`. SQL groups by the field, and here a name of the list stands
+/// first, as FennecQL's `group s` says it. `distinct`: over one table's whole
+/// rows the word itself is told, `select distinct *`.
+#[inline(never)]
+pub(crate) fn misread<'a>(
+    sel: &'a Select,
+    from: Option<&From>,
+    by: bool,
+    distinct: bool,
+) -> Option<(&'a str, String)> {
+    // Each row is its own by its `id`, so one table's whole rows are none of
+    // them another's double, whatever is listed beside them, where SQL drops
+    // the rows alike.
+    let whole = match &sel.project {
+        Some(p) => p.iter().any(|t| t.ends_with(".*")),
+        None => sel.aggregate.is_empty(),
+    };
+    if distinct && whole && from.is_none_or(|f| f.tables.len() == 1) {
+        let why = "every row has an `id`, so `distinct` over whole rows drops none: name the \
+                   fields, `select distinct city from users`";
+        return Some(("distinct", why.into()));
+    }
+    let list = match sel.aggregate.is_empty() {
+        true => &sel.computed,
+        false => &sel.aggregate,
+    };
+    // `f` as its table's, with no table before it.
+    fn bare<'a>(from: Option<&From>, f: &'a str) -> &'a str {
+        from.map_or(f, |from| from.owner(f).1)
+    }
+    let mut called = Called::new(list);
+    sel.group.iter().filter(|_| by).find_map(|g| {
+        let Expr::Field(f) = g else {
+            return None;
+        };
+        if bare(from, f) != f {
+            return None;
+        }
+        let (at, Column { expr: e, .. }) = called.first(f)?;
+        // The field, or a path into it, and not the field itself.
+        let own = |r: &String| {
+            let rest = bare(from, r).as_bytes().strip_prefix(f.as_bytes());
+            matches!(rest, Some([] | [b'.', ..]))
+        };
+        let mut read = Vec::new();
+        e.referenced_fields(&mut read);
+        if matches!(e, Expr::Field(g) if bare(from, g) == f)
+            || e.has_aggregate()
+            || !read.iter().any(own)
+        {
+            return None;
+        }
+        let why = format!(
+            "`group by {f}` is the field to SQL, and here the list's `{f}`: write `group by {}` \
+             for the item, or give it another name to group by the field",
+            at.saturating_add(1)
+        );
+        Some((f.as_str(), why))
+    })
 }
 
 /// The keys of an order over rows that name an item, as the item reads:
 /// its field, or what it works out.
 #[inline(never)]
 fn order_by_items(sel: &mut Select, from: &From, items: &[Item]) {
+    let mut called = Listed::new(from, items);
     for s in &mut sel.order {
         if s.expr.is_some() {
             continue;
         }
-        if let Some(i) = named(from, items, &s.field) {
+        if let Some(i) = called.first(&s.field) {
             match &i.expr {
                 Expr::Field(f) => s.field = f.clone(),
                 e if i.star.is_none() => {
@@ -602,8 +1207,9 @@ fn items(sel: &mut Select, from: &From) -> Vec<Item> {
             }
         }
         Some(names) => {
+            let mut worked = Called::new(&computed);
             for name in names {
-                if let Some(c) = computed.iter().find(|c| c.name == name) {
+                if let Some((_, c)) = worked.first(&name) {
                     out.push(Item {
                         expr: c.expr.duplicate(),
                         name,
@@ -653,7 +1259,8 @@ fn semi(
 }
 
 /// `left in (get <from's table> select <col> where <terms>)`, the terms'
-/// names written bare: a tree `room` levels deep at most.
+/// names written bare: a tree `room` levels deep at most. It says that the two
+/// are a key SQL pairs ([`Select::pairs`]).
 fn in_get(
     left: String,
     from: &From,
@@ -670,21 +1277,66 @@ fn in_get(
         collection: from.tables[table].collection.clone(),
         project: Some(vec![col]),
         filter,
+        pairs: true,
         ..Select::default()
     };
     Ok(Expr::InSelect(Box::new(Expr::Field(left)), Box::new(inner)))
 }
 
+/// An `order`'s names with no table beside a list that answers every column of
+/// a table after the first, `select o.* from users u join orders o .. order by
+/// created_at`: SQL's is the list's, `o`'s where it has one, and with no schema
+/// read it was `u`'s, whose `created_at` or `id` put the rows in another order.
+/// `id` every table has, and a `distinct` orders by what it lists; any other is
+/// refused. `same`: a key by one name in both, which `using` pairs.
+#[inline(never)]
+fn starred(
+    order: &mut [Sort],
+    from: &From,
+    items: &[Item],
+    distinct: bool,
+    same: &dyn Fn(usize, &str) -> bool,
+) -> Result<(), Refused> {
+    let table = items.iter().find_map(|i| i.star.filter(|t| *t > 0));
+    let Some((t, of)) = table.and_then(|t| Some((t, from.tables.get(t)?))) else {
+        return Ok(());
+    };
+    if crate::stored() {
+        return Ok(());
+    }
+    let of = of.alias.as_ref().unwrap_or(&of.collection);
+    let mut called = Listed::new(from, items);
+    for s in order.iter_mut().filter(|s| s.expr.is_none()) {
+        let f = &s.field;
+        if from.owner(f).0.is_some() || f.contains('(') || called.first(f).is_some() || same(t, f) {
+            continue;
+        }
+        let named = format!("{of}.{f}");
+        if !distinct && f != "id" {
+            let why = format!(
+                "`{f}` may be `{named}`, which the list answers, or the first table's: name its \
+                 table"
+            );
+            return Err(Refused::At(f.clone(), why));
+        }
+        s.field = named;
+    }
+    Ok(())
+}
+
 /// `sel` as the `get` of one table -- the first, or with `key` the second,
-/// the first's key read as its own -- its filter `terms`.
+/// the first's key read as its own -- its filter `terms`. `distinct`: its rows
+/// are made groups of its items after, which an order names by what they are
+/// called. A stored definition has the tree its digest is of.
 fn driving(
     mut sel: Select,
     from: &From,
     items: Vec<Item>,
     terms: Vec<Expr>,
-    key: Option<(&str, &str)>,
+    key: Key,
     room: usize,
-) -> Result<Select, &'static str> {
+    distinct: bool,
+) -> Result<Select, Refused> {
     let at = key.map_or(0, |_| 1);
     sel.collection = from.tables[at].collection.clone();
     sel.filter = joined(terms, room)?;
@@ -692,38 +1344,42 @@ fn driving(
     // a field named `*`, by the engine.
     let star = items.len() == 1 && items[0].star.is_some();
     let folds = !sel.group.is_empty() || sel.having.is_some() || items_fold(&items);
-    if !folds {
+    // Whether its keys are its items' names, each row of a `distinct` a group.
+    let over = (folds || distinct && !star) && !crate::stored();
+    if !folds && (!distinct || crate::stored()) {
         order_by_items(&mut sel, from, &items);
     }
-    let items = match star {
-        true => Vec::new(),
-        false => items,
-    };
-    for mut i in items {
-        let derived = Some(&i.name) == label_of(&i.expr).as_ref();
-        if derived {
+    let mut list = Vec::with_capacity(items.len());
+    for mut i in items.into_iter().filter(|_| !star) {
+        if Some(&i.name) == label_of(&i.expr).as_ref() {
             i.name = from.label(&i.name);
         }
         from.strip(&mut i.expr, key);
-        let field = matches!(&i.expr, Expr::Field(f) if *f == i.name);
-        match (folds, field) {
-            (true, _) => sel.aggregate.push(fennec_core::query::Column {
-                expr: i.expr,
-                name: i.name,
-            }),
-            (false, true) => sel.project.get_or_insert_with(Vec::new).push(i.name),
-            (false, false) => {
-                sel.project
-                    .get_or_insert_with(Vec::new)
-                    .push(i.name.clone());
-                sel.computed.push(fennec_core::query::Column {
-                    expr: i.expr,
-                    name: i.name,
-                });
+        list.push(Column {
+            expr: i.expr,
+            name: i.name,
+        });
+    }
+    if over {
+        over_items(&mut sel, from, &list, key)?;
+        if let Some(f) = &mut sel.filter {
+            from.strip(f, key);
+        }
+    }
+    if folds {
+        sel.aggregate = list;
+    } else {
+        for c in list {
+            let names = sel.project.get_or_insert_with(Vec::new);
+            names.push(c.name.clone());
+            if !matches!(&c.expr, Expr::Field(f) if *f == c.name) {
+                sel.computed.push(c);
             }
         }
     }
-    bare(&mut sel, from, key);
+    if !over {
+        bare(&mut sel, from, key);
+    }
     Ok(sel)
 }
 
@@ -760,33 +1416,31 @@ fn bare(sel: &mut Select, from: &From, key: Option<(&str, &str)>) {
             }
         }
     }
-    // An alias alone: the list's names too.
-    if from.tables.len() == 1 {
-        for c in sel.aggregate.iter_mut().chain(&mut sel.computed) {
-            if Some(&c.name) == label_of(&c.expr).as_ref() {
-                c.name = from.label(&c.name);
-            }
-            from.strip(&mut c.expr, None);
+}
+
+/// The name of a column worked out of the first table's row in that row,
+/// `name` its answer's: one no field has, a `.` after it, where `fields`, the
+/// table's own that the list answers beside it, hold one of that name. Under
+/// the one name the row's column was the worked out, so that `t.n + 1 as n,
+/// t.n as was` answered the sum twice. A stored definition's text reads as it
+/// did (`crate::stored`). The fields are in order where they are looked up
+/// ([`LOOKED_UP`]).
+fn worked_out(name: &str, fields: &[String]) -> String {
+    let held = match LOOKED_UP {
+        true => {
+            let at = fields.binary_search_by(|f| {
+                crate::walked(1);
+                f.as_str().cmp(name)
+            });
+            at.is_ok()
         }
-        for p in sel.project.as_mut().map_or(&mut [][..], |p| &mut p[..]) {
-            if !sel.computed.iter().any(|c| c.name == *p) {
-                *p = from.owner(p).1.to_string();
-            }
-        }
-        if let Some(p) = &sel.project {
-            if let [one] = &p[..] {
-                if one == "*" {
-                    sel.project = None;
-                }
-            }
-        }
-        for m in &mut sel.marks {
-            m.field = from.owner(&m.field).1.to_string();
-        }
-        for f in &mut sel.facets {
-            f.field = from.owner(&f.field).1.to_string();
-        }
+        false => fields.iter().any(|f| f == name),
+    };
+    let mut out = name.to_string();
+    if held && !crate::stored() {
+        out.push('.');
     }
+    out
 }
 
 /// The join's rows as SQL answers them: a `lookup` from each table to the
@@ -819,9 +1473,25 @@ fn flat(
             );
         }
     }
-    let mut projects: Vec<Option<Vec<String>>> = Vec::with_capacity(n);
+    let mut projects: Vec<Option<Once<String>>> = Vec::with_capacity(n);
     for _ in 0..n {
-        projects.push(Some(Vec::new()));
+        projects.push(Some(Once::with_capacity(0)));
+    }
+    // The first table's fields the list answers as they are, where it works
+    // one out beside them ([`worked_out`]).
+    let mut fields = Vec::new();
+    if items.iter().any(|i| !matches!(i.expr, Expr::Field(_))) {
+        for i in &items {
+            if let Expr::Field(f) = &i.expr {
+                let (t, bare) = from.owner(f);
+                if t.unwrap_or(0) == 0 {
+                    fields.push(bare.to_string());
+                }
+            }
+        }
+        if LOOKED_UP {
+            fields.sort_unstable();
+        }
     }
     let mut columns = Vec::new();
     for mut i in items {
@@ -840,15 +1510,15 @@ fn flat(
         let column = match i.expr {
             Expr::Field(f) => {
                 let (t, bare) = from.owner(&f);
-                let t = t.unwrap_or(0);
+                let (t, column) = (t.unwrap_or(0), bare.to_string());
                 if let Some(p) = &mut projects[t] {
-                    if !p.iter().any(|c| c == bare) {
-                        p.push(bare.to_string());
+                    if !p.has(&column) {
+                        p.list.push(column.clone());
                     }
                 }
                 FlatColumn {
                     level: t,
-                    column: bare.to_string(),
+                    column,
                     name: i.name,
                 }
             }
@@ -863,16 +1533,17 @@ fn flat(
                 if projects[0].is_none() {
                     return Err("`o.*` beside a column worked out of the row: name the fields");
                 }
+                let column = worked_out(&i.name, &fields);
                 if let Some(p) = &mut projects[0] {
-                    p.push(i.name.clone());
+                    p.list.push(column.clone());
                 }
-                sel.computed.push(fennec_core::query::Column {
+                sel.computed.push(Column {
                     expr: e,
-                    name: i.name.clone(),
+                    name: column.clone(),
                 });
                 FlatColumn {
                     level: 0,
-                    column: i.name.clone(),
+                    column,
                     name: i.name,
                 }
             }
@@ -897,7 +1568,7 @@ fn flat(
                 collection: from.tables[j].collection.clone(),
                 on,
                 parent,
-                project: projects[j].take(),
+                project: projects[j].take().map(|p| p.list),
                 filter,
                 required: !from.joins[j - 1].left,
                 next,
@@ -906,7 +1577,7 @@ fn flat(
         }
     }
     sel.lookup = next.map(|l| *l);
-    sel.project = projects[0].take();
+    sel.project = projects[0].take().map(|p| p.list);
     sel.filter = joined(std::mem::take(&mut filters[0]), room)?;
     bare(&mut sel, from, None);
     let mut page = Flat {
@@ -939,21 +1610,26 @@ pub(crate) fn correlate(
     around: &From,
     filter: Option<Expr>,
     room: usize,
+    null_safe: &mut [(String, String)],
 ) -> Result<Expr, &'static str> {
     const ONE: &str = "an `exists` reads the row around it by one equality, `where \
                        o.customer_id = c.id`";
+    in_order(null_safe);
     let outside = |f: &str| inner.owner(f).0.is_none() && around.owner(f).0.is_some();
     let mut own = Vec::new();
     let mut key: Option<(String, String)> = None;
     for t in terms(filter) {
-        let mut names = Vec::new();
-        t.referenced_fields(&mut names);
-        if !names.iter().any(|f| outside(f)) {
+        let mut around = false;
+        t.each_field(&mut |f| around |= outside(f));
+        if !around {
             own.push(t);
             continue;
         }
         let pair = match &t {
             Expr::Cmp(CmpOp::Eq, a, b) => match (&**a, &**b) {
+                (Expr::Field(a), Expr::Field(b)) if pairs_nulls(a, b, null_safe) => {
+                    return Err(NULLS)
+                }
                 (Expr::Field(a), Expr::Field(b)) if outside(b) && !outside(a) => Some((a, b)),
                 (Expr::Field(a), Expr::Field(b)) if outside(a) && !outside(b) => Some((b, a)),
                 _ => None,

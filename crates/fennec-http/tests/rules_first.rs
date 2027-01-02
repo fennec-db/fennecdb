@@ -24,6 +24,9 @@ const ROOT: &str = "root-token";
 const POLICY: &str = "\
 notes  read,write  where owner = $jwt.sub
 board  read
+drafts read,write,expired  where owner = $jwt.sub
+sealed read(owner, n)  where owner = $jwt.sub
+visits read,write  where owner = $jwt.sub
 ";
 
 struct Node {
@@ -39,6 +42,9 @@ fn start() -> Node {
     let mut db = Database::new();
     for sql in [
         "create collection board (msg text)",
+        "create collection drafts (owner text @hash, n int)",
+        "create collection sealed (owner text @hash, n int, secret text)",
+        "create collection visits (owner text @hash, at timestamp, ms int)",
         "put board {msg: \"hello\"}",
         "create collection notes (owner text @hash, body text, board int @hash, n int, \
          email text @unique)",
@@ -109,6 +115,28 @@ impl Node {
 
     fn query(&self, token: &str, sql: &str) -> (u16, String) {
         self.post(token, "/query", sql)
+    }
+
+    /// What a stream says up to its rows as they are.
+    fn seed(&self, token: &str, target: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        write!(
+            s,
+            "GET {target} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n"
+        )
+        .unwrap();
+        let (mut heard, mut buf) = (String::new(), [0u8; 4096]);
+        while heard
+            .split_once("event: seed")
+            .is_none_or(|(_, of)| !of.contains("\n\n"))
+        {
+            match s.read(&mut buf) {
+                Ok(k @ 1..) => heard.push_str(&String::from_utf8_lossy(&buf[..k])),
+                said => panic!("{target}: {said:?} after {heard}"),
+            }
+        }
+        heard
     }
 
     /// Bob's note as the server's token reads it.
@@ -248,67 +276,91 @@ fn rest_and_a_subscription_ask_the_rules_first() {
     }
 }
 
-/// A typed field ordered beside a value of another kind is a 400 on every
+/// A typed field compared with a value of another kind is a 400 on every
 /// route a statement comes in by, the server's token's and a scoped one's,
-/// with nothing read or written: `del notes where n < $1` handed `"5"`, as
-/// a form sends it, took every row the token could write. The statement is
-/// asked as it was sent, once the token's rules have let it through: their
-/// own comparisons are none of the caller's, and a collection it holds no
-/// rule of is missing, as ever.
+/// with nothing read or written: `del notes where n < $1` and `n != $1`
+/// handed `"5"`, as a form sends it, took every row the token could write,
+/// and `n = $1` answered that there is none. The statement is asked as it was
+/// sent, once the token's rules have let it through: their own comparisons are
+/// none of the caller's, and a collection it holds no rule of is missing, as
+/// ever.
 #[test]
-fn a_field_ordered_beside_another_kind_is_refused_on_every_route() {
+fn a_field_beside_another_kind_is_refused_on_every_route() {
     let n = start();
     let alice = n.token(r#"{"sub":"alice"}"#);
     let rows = |n: &Node| n.query(ROOT, "get notes order id").1;
     let before = rows(&n);
-    let why = "`n` is int, and $1 is text: `<` between them holds for every row or for none";
     let line = |sql: &str| format!(r#"{{"query":"{sql}","params":["5"]}}"#);
-    let refused = |(status, body): (u16, String), what: &str| {
-        assert_eq!(status, 400, "{what}: {body}");
-        assert!(body.contains(why), "{what}: {body}");
-    };
+    for (op, sent) in [("<", "%3C"), ("=", "%3D"), ("!=", "!%3D")] {
+        let why = format!(
+            "`n` is int, and $1 is text: `{op}` between them holds for every row or for none"
+        );
+        let refused = |(status, body): (u16, String), what: &str| {
+            assert_eq!(status, 400, "{what}: {body}");
+            assert!(body.contains(&why), "{what}: {body}");
+        };
+        for token in [ROOT, &alice] {
+            for sql in [
+                "get notes where n < $1",
+                "get notes where n < $1 count",
+                "del notes where n < $1",
+                "set notes {body: 'x'} where n < $1",
+                "get board lookup notes on board where n < $1",
+            ] {
+                let sql = sql.replace('<', op);
+                // Asked anew and by what was kept of its text.
+                for _ in 0..2 {
+                    refused(n.call(token, "POST", "/query", &line(&sql)), &sql);
+                }
+            }
+            for (i, sql) in ["del notes where n < $1", "get notes where n < $1"]
+                .iter()
+                .enumerate()
+            {
+                let sql = &sql.replace('<', op);
+                let key = format!("Idempotency-Key: kinds-{sent}-{i}-{}\r\n", token.len());
+                refused(n.with(token, "POST", "/query", &key, &line(sql)), sql);
+                // A held write is refused at once, not once its wait is over.
+                let wait = "Fennec-Wait: 30\r\n";
+                refused(n.with(token, "POST", "/query", wait, &line(sql)), sql);
+                // A line of a batch, none of a batch that only reads run.
+                let lines = format!("{}\n{}", line("get notes where body < $1"), line(sql));
+                let (status, body) = n.call(token, "POST", "/batch", &lines);
+                assert!(body.contains(r#""at":1"#), "{sql}: {body}");
+                refused((status, body), sql);
+            }
+            for (method, target, body) in [
+                ("GET", "/notes?where=n+%3C+$1", ""),
+                ("GET", "/notes?where=n+%3C+$1&count=true", ""),
+                (
+                    "GET",
+                    "/board?lookup=notes&notes.on=board&notes.where=n+%3C+$1",
+                    "",
+                ),
+                ("DELETE", "/notes?where=n+%3C+$1", ""),
+                ("PATCH", "/notes?where=n+%3C+$1", r#"{"body":"x"}"#),
+                ("GET", "/notes/changes?where=n+%3C+$1", ""),
+            ] {
+                let target = target.replace("%3C", sent).replace("$1", "%275%27");
+                let (status, body) = n.call(token, method, &target, body);
+                assert_eq!(status, 400, "{method} {target}: {body}");
+                assert!(
+                    body.contains(&why.replace("$1", "'5'")),
+                    "{method} {target}: {body}"
+                );
+            }
+        }
+    }
     for token in [ROOT, &alice] {
-        for sql in [
-            "get notes where n < $1",
-            "del notes where n < $1",
-            "set notes {body: 'x'} where n < $1",
-            "get board lookup notes on board where n < $1",
-        ] {
-            refused(n.call(token, "POST", "/query", &line(sql)), sql);
-        }
-        for (i, sql) in ["del notes where n < $1", "get notes where n < $1"]
-            .iter()
-            .enumerate()
-        {
-            let key = format!("Idempotency-Key: kinds-{i}-{}\r\n", token.len());
-            refused(n.with(token, "POST", "/query", &key, &line(sql)), sql);
-            // A held write is refused at once, not once its wait is over.
-            let wait = "Fennec-Wait: 30\r\n";
-            refused(n.with(token, "POST", "/query", wait, &line(sql)), sql);
-            // A line of a batch, none of a batch that only reads run.
-            let lines = format!("{}\n{}", line("get notes where body < $1"), line(sql));
-            let (status, body) = n.call(token, "POST", "/batch", &lines);
-            assert!(body.contains(r#""at":1"#), "{sql}: {body}");
-            refused((status, body), sql);
-        }
-        for (method, target, body) in [
-            ("GET", "/notes?where=n+%3C+$1", ""),
-            ("GET", "/notes?where=n+%3C+$1&count=true", ""),
-            ("DELETE", "/notes?where=n+%3C+$1", ""),
-            ("PATCH", "/notes?where=n+%3C+$1", r#"{"body":"x"}"#),
-            ("GET", "/notes/changes?where=n+%3C+$1", ""),
-        ] {
-            let (status, body) = n.call(token, method, &target.replace("$1", "%275%27"), body);
-            assert_eq!(status, 400, "{method} {target}: {body}");
-            assert!(
-                body.contains(&why.replace("$1", "'5'")),
-                "{method} {target}: {body}"
-            );
-        }
         // Read from its kept statement as from its text, one too long to
         // keep, and however its comparison is spelled.
-        let long = format!("get notes where n < $1 and body != '{}'", "x".repeat(1100));
-        for sql in [long.as_str(), "get notes where n BETWEEN $1 and 5"] {
+        let long = format!("get notes where n = $1 and body != '{}'", "x".repeat(1100));
+        for sql in [
+            long.as_str(),
+            "get notes where n BETWEEN $1 and 5",
+            "SELECT * FROM notes WHERE n <> $1",
+            "get notes where not n in [5, $1]",
+        ] {
             for _ in 0..2 {
                 let (status, body) = n.call(token, "POST", "/query", &line(sql));
                 assert_eq!(status, 400, "{sql}: {body}");
@@ -318,13 +370,342 @@ fn a_field_ordered_beside_another_kind_is_refused_on_every_route() {
                 );
             }
         }
+        // One text over values of its own kind, of another, and of its own
+        // again: what was let through is kept by the kinds it was handed.
+        let sql = "get notes where n = $1 select id";
+        for (value, status) in [("2", 200), (r#""2""#, 400), ("9", 200), (r#""9""#, 400)] {
+            for _ in 0..2 {
+                let body = format!(r#"{{"query":"{sql}","params":[{value}]}}"#);
+                let (said, body) = n.call(token, "POST", "/query", &body);
+                assert_eq!(said, status, "{value}: {body}");
+            }
+        }
+        // Beside another in an `or` it finds nothing, and the other goes on.
+        let either = "get notes where n = $1 or body = $1 count";
+        let (status, body) = n.call(token, "POST", "/query", &line(either));
+        assert_eq!((status, body.trim()), (200, r#"[{"count":0}]"#), "{token}");
         // Its own kind is asked nothing, and the token's rules stay its own.
         let (status, body) = n.query(token, "get notes where n < 5 and body < 'z' select id");
         assert_eq!((status, body.trim()), (200, r#"[{"id":2}]"#), "{token}");
     }
     assert_eq!(rows(&n), before, "nothing was written");
-    let (status, body) = n.query(&n.token(r#"{"sub":"alice"}"#), "get _x where id < 'x'");
+    let (status, body) = n.query(&n.token(r#"{"sub":"alice"}"#), "get _x where id = 'x'");
     assert_eq!(status, 404, "{body}");
+}
+
+/// What is a number in one row and a text in the next is refused beside
+/// anything, as a key and where `least` chooses, on every route and with nothing
+/// written: a cap handed `"10"`, as a form sends it, was applied to no row. So is
+/// a list of another kind under whatever name.
+#[test]
+fn one_of_several_values_is_asked_on_every_route() {
+    let n = start();
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    let before = n.query(ROOT, "get notes order id").1;
+    let either = "`n` is int, and $1 is text: `coalesce(...)` is the one or the other, and ";
+    let write = " goes by their kinds, not by what they hold; write a number in place of $1";
+    let either = |by: &str| format!("{either}`{by}`{write}");
+    let least = "`n + 5` is a number, and $1 is text: `least` between them goes by their kinds, \
+                 not by what they hold";
+    let list =
+        "`id` is int, and `notes.body` is text: `=` between them holds for every row or for \
+                none";
+    for token in [ROOT, &alice] {
+        for (sql, why) in [
+            ("get notes where coalesce(n, $1) = 5", either("=")),
+            ("get notes where coalesce(n, $1) != 5 count", either("!=")),
+            ("del notes where coalesce(n, $1) != 5", either("!=")),
+            (
+                "get notes order coalesce(n, $1) desc limit 1",
+                either("order"),
+            ),
+            ("del notes order coalesce(n, $1) limit 1", either("order")),
+            ("get notes select max(coalesce(n, $1)) as m", either("max")),
+            (
+                "get board lookup notes on board where coalesce(n, $1) = 5",
+                either("="),
+            ),
+            ("set notes {n: least(n + 5, $1)}", least.into()),
+            ("get notes select least(n + 5, $1) as v", least.into()),
+        ] {
+            let line = format!(r#"{{"query":"{sql}","params":["10"]}}"#);
+            let first = r#"{"query":"get notes where n = 1"}"#;
+            for (path, body) in [("/query", &line), ("/batch", &format!("{first}\n{line}"))] {
+                for _ in 0..2 {
+                    let (status, body) = n.call(token, "POST", path, body);
+                    assert_eq!(status, 400, "{path} {sql}: {body}");
+                    assert!(body.contains(&why), "{path} {sql}: {body}");
+                }
+            }
+        }
+        for sql in [
+            "del notes where not id in (get notes select body group body)",
+            "delete from notes where id not in (select max(body) from notes)",
+            "update notes set n = 0 where id not in (select body as b from notes)",
+        ] {
+            let (status, body) = n.query(token, sql);
+            assert_eq!(status, 400, "{sql}: {body}");
+            let why = match sql.contains("max(") {
+                true => list.replace("`notes.body` is", "`notes.max(body)` is a"),
+                false => list.into(),
+            };
+            assert!(body.contains(&why), "{sql}: {body}");
+        }
+        for target in [
+            "/notes?where=coalesce(n,'10')=5",
+            "/notes?select=max(coalesce(n,'10'))%20as%20m",
+            "/notes?select=least(n,'10')%20as%20m",
+            "/notes?group=v&select=coalesce(n,'10')%20as%20v,count(*)&order=v",
+            "/notes/changes?where=coalesce(n,'10')=5",
+        ] {
+            let (status, body) = n.call(token, "GET", target, "");
+            assert_eq!(status, 400, "{target}: {body}");
+            assert!(
+                body.contains("`n` is int, and '10' is text: `"),
+                "{target}: {body}"
+            );
+        }
+        // Its own kind handed over, and a list that shows what each row has.
+        for (sql, given, status) in [
+            ("get notes where coalesce(n, $1) = 5 count", "0", 200),
+            ("get notes select least(n + 5, $1) as v", "10", 200),
+            ("get notes select coalesce(n, $1) as v", r#""none""#, 200),
+            ("get notes order coalesce(n, $1)", "0", 200),
+        ] {
+            let line = format!(r#"{{"query":"{sql}","params":[{given}]}}"#);
+            let (said, body) = n.call(token, "POST", "/query", &line);
+            assert_eq!(said, status, "{sql}: {body}");
+        }
+    }
+    let after = n.query(ROOT, "get notes order id").1;
+    assert_eq!(after, before, "nothing was written");
+}
+
+/// A sync asks for what came after its cursor, and its first is the epoch, which
+/// the row never seen is after by neither reading of what stands for its time: an
+/// answer on every route, by a stream and a statement stored for it too, whichever
+/// cursor was asked before it. By `>=` the row is found or not by how that is read,
+/// and refused.
+#[test]
+fn a_sync_s_first_cursor_is_answered_on_every_route() {
+    let n = start();
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    for sql in [
+        r#"put visits [{owner: "alice", at: "2026-01-05T10:00:00Z"}, {owner: "alice"}, {owner: "bob"}]"#,
+        "create statement since($since text) as get visits select id where coalesce(at, 0) > $since",
+        "create statement upto($since text) as get visits select id where coalesce(at, 0) >= $since",
+    ] {
+        let (status, body) = n.query(ROOT, sql);
+        assert_eq!(status, 200, "{sql}: {body}");
+    }
+    let (epoch, next) = ("1970-01-01T00:00:00.000Z", "1970-01-01T00:00:00.001Z");
+    let why = "write `timestamp(0)`";
+    for token in [ROOT, &alice] {
+        for cursor in [next, epoch, "2026-01-04", epoch, "2026-01-06"] {
+            let found = if cursor == "2026-01-06" {
+                "[]"
+            } else {
+                r#"[{"id":1}]"#
+            };
+            let of = |op: &str| {
+                let sql = format!("get visits select id where coalesce(at, 0) {op} $1");
+                format!(r#"{{"query":"{sql}","params":["{cursor}"]}}"#)
+            };
+            for path in ["/query", "/batch"] {
+                let (status, body) = n.call(token, "POST", path, &of(">"));
+                assert_eq!(status, 200, "{path} {cursor}: {body}");
+                assert!(body.contains(found), "{path} {cursor}: {body}");
+                let (status, body) = n.call(token, "POST", path, &of(">="));
+                assert_eq!(status == 200, cursor != epoch, "{path} {cursor}: {body}");
+                assert_eq!(
+                    body.contains(why),
+                    cursor == epoch,
+                    "{path} {cursor}: {body}"
+                );
+            }
+            for stand in ["0", "'1970-01-01'"] {
+                let cond = format!("coalesce(at,{stand})%20%3E%20'{cursor}'");
+                let (status, body) =
+                    n.call(token, "GET", &format!("/visits?select=id&where={cond}"), "");
+                assert_eq!((status, body.trim()), (200, found), "{cond}");
+                let heard = n.seed(token, &format!("/visits/changes?select=id&where={cond}"));
+                assert_eq!(
+                    heard.contains(r#""id":1"#),
+                    found != "[]",
+                    "{cond}: {heard}"
+                );
+                let cond = cond.replace("%3E", "%3C");
+                for path in ["/visits?where=", "/visits/changes?where="] {
+                    if cursor == epoch {
+                        let (status, body) = n.call(token, "GET", &format!("{path}{cond}"), "");
+                        assert_eq!(status, 400, "{path}{cond}: {body}");
+                        let why = format!("write `timestamp({stand})`");
+                        assert!(body.contains(&why), "{path}{cond}: {body}");
+                    }
+                }
+            }
+        }
+    }
+    for cursor in [next, epoch, "2026-01-04", epoch] {
+        let call = |name: &str| {
+            let sql = format!(r#"{{"query":"call {name}($1)","params":["{cursor}"]}}"#);
+            [
+                n.call(ROOT, "POST", "/query", &sql),
+                n.call(
+                    ROOT,
+                    "POST",
+                    &format!("/_call/{name}"),
+                    &format!(r#"{{"params":{{"since":"{cursor}"}}}}"#),
+                ),
+            ]
+        };
+        for (status, body) in call("since") {
+            assert_eq!((status, body.trim()), (200, r#"[{"id":1}]"#), "{cursor}");
+        }
+        for (status, body) in call("upto") {
+            assert_eq!(status == 200, cursor != epoch, "{cursor}: {body}");
+            assert_eq!(body.contains(why), cursor == epoch, "{cursor}: {body}");
+        }
+    }
+}
+
+/// What any row refuses is refused over none, on every route a statement comes
+/// in by, in the words a full collection's first row gives: a name a `where`
+/// compares that no field has (404), a function nobody knows, and `expired()`
+/// where no row expires (400). A page's first run is over an empty collection.
+/// What a token's rules hold is told first, and nothing of what stands behind.
+#[test]
+fn what_any_row_refuses_is_refused_over_none_on_every_route() {
+    let n = start();
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    for (cond, status, why) in [
+        ("nope = 5", 404, "field `nope`"),
+        (
+            "n = 5 and nope.x != 'a'",
+            404,
+            "field `nope`: `nope.x` reads",
+        ),
+        ("nofn(n) = 1", 400, "unknown function `nofn`"),
+        ("n > 0 or expired()", 400, "this collection has no `@ttl`"),
+    ] {
+        // Its words over a row, which each route then gives over none.
+        let sql = format!("get notes where {}", cond.replace("n = 5", "n > 0"));
+        let (said, body) = n.query(ROOT, &sql);
+        assert_eq!(said, status, "{sql}: {body}");
+        assert!(body.contains(why), "{sql}: {body}");
+        let sent: String = (cond.bytes())
+            .map(|b| match b {
+                b if b.is_ascii_alphanumeric() => char::from(b).to_string(),
+                b => format!("%{b:02X}"),
+            })
+            .collect();
+        for token in [ROOT, &alice] {
+            for sql in [
+                format!("get drafts select n where {cond}"),
+                format!("get drafts where {cond} count"),
+                format!("del drafts where {cond}"),
+                format!("set drafts {{n: 1}} where {cond}"),
+                format!("get board where msg in (get drafts select owner where {cond})"),
+            ] {
+                // Asked anew: what is refused is never kept.
+                for _ in 0..2 {
+                    let (said, body) = n.query(token, &sql);
+                    assert_eq!(said, status, "{sql}: {body}");
+                    assert!(body.contains(why), "{sql}: {body}");
+                }
+                let (said, body) = n.post(token, "/batch", &sql);
+                assert_eq!(said, status, "{sql}: {body}");
+                assert!(body.contains(why), "{sql}: {body}");
+            }
+            for (method, target) in [
+                ("GET", "/drafts?select=n&where="),
+                ("GET", "/drafts?count=true&where="),
+                ("DELETE", "/drafts?where="),
+                ("GET", "/drafts/changes?select=n&where="),
+            ] {
+                let (said, body) = n.call(token, method, &format!("{target}{sent}"), "");
+                assert_eq!(said, status, "{method} {target}{cond}: {body}");
+                assert!(body.contains(why), "{method} {target}{cond}: {body}");
+            }
+        }
+    }
+    // A field its rules withhold is told as one that is not there, whatever else
+    // the statement holds, and so is a collection they hold nothing of.
+    let told = |name: &str, cond: &str| {
+        let sql = format!("get sealed select n where {name} {cond}");
+        let (status, body) = n.query(&alice, &sql);
+        (status, body.replace(name, "X"))
+    };
+    for cond in ["= 'x'", "= 5", "!= 5", "like 'x'", "= 'x' and nofn(n)"] {
+        let (status, body) = told("secret", cond);
+        assert_eq!(status, 403, "{cond}: {body}");
+        assert_eq!(told("nope", cond), (status, body), "{cond}");
+    }
+    let none = n.query(&alice, "get nowhere where n = 5");
+    assert_eq!(none.0, 404, "{}", none.1);
+    let made = fennec_ql::parse_one("create collection nowhere (n int)").unwrap();
+    for made in [None, Some(made)] {
+        if let Some(made) = made {
+            n.db.write().unwrap().execute(&made).unwrap();
+        }
+        for cond in ["nope = 5", "nofn(n)", "n = 'x'", "expired()"] {
+            let sql = format!("get nowhere where {cond}");
+            assert_eq!(n.query(&alice, &sql), none, "{sql}");
+        }
+    }
+}
+
+/// An inner `get` that stands where none is answered -- an item of a list, a
+/// group's key, a `having`, what a `set` writes -- is held to the token's rules
+/// as one in a `where` is: a collection it is granted nothing on is missing
+/// there too, and a field withheld is refused as one nobody has. The engine
+/// asks its kinds before a row comes to it, and refused `msg in (get pay select
+/// n)` naming an int where `(get nowhere select n)` was told as any there is.
+#[test]
+fn an_inner_get_in_no_filter_is_held_to_the_rules() {
+    let n = start();
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    let made = fennec_ql::parse_one("create collection pay (n int, t text)").unwrap();
+    n.db.write().unwrap().execute(&made).unwrap();
+    for sql in [
+        "get board select msg, msg in INNER as c",
+        "get board select count(*) as c group msg in INNER",
+        "get board select msg, count(*) as c group msg having msg in INNER",
+        "select msg, count(*) as c from board group by msg having max(msg) in INNER",
+        "get notes select body lookup board on id = board \
+         select msg, count(*) as c group msg having msg in INNER",
+        "get board where msg in (get board select case when msg in INNER then msg end as c)",
+        "set notes {body: case when body in INNER then 'x' else body end} where n = 1",
+        "put notes {body: 'x', email: 'alice@x'} if absent \
+         else set {body: case when body in INNER then 'y' else body end}",
+    ] {
+        let told = |inner: &str, name: &str| {
+            let sql = sql.replace("INNER", inner);
+            let answer = n.query(&alice, &sql);
+            let (status, line) = n.post(&alice, "/batch", &sql);
+            assert_eq!(status, answer.0, "{sql}: {line}");
+            (answer.0, answer.1.replace(&format!("`{name}`"), "`X`"))
+        };
+        let none = told("(get nowhere select n)", "nowhere");
+        assert_eq!(none.0, 404, "{sql}: {}", none.1);
+        for inner in ["(get pay select n)", "(get pay select t)"] {
+            assert_eq!(told(inner, "pay"), none, "{sql}");
+        }
+        let missing = told("(get sealed select nope)", "nope");
+        assert_eq!(missing.0, 403, "{sql}: {}", missing.1);
+        assert_eq!(
+            told("(get sealed select secret)", "secret"),
+            missing,
+            "{sql}"
+        );
+        // One the token may read is the engine's to refuse, as ever.
+        let (status, body) = told("(get board select msg)", "board");
+        assert_eq!(status, 400, "{sql}: {body}");
+        assert!(
+            body.contains("is answered before a query runs"),
+            "{sql}: {body}"
+        );
+    }
 }
 
 /// A plan counts the rows an index chose before the rules held them, and

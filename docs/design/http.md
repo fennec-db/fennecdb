@@ -1992,9 +1992,10 @@ waits for no other write's fsync (`refusal_read`).
 `like`, `ilike` and `contains` into a text, a `json` field holding either.
 Over a field of another kind each was true of no row and so, behind a
 `not.`, of every one: `DELETE /t?n=not.like.1` over an `int`, or
-`tags=not.in.(a)` over a list, deleted the collection. FennecQL leaves the
-same test in place where it is documented as false (`has` over a text), its
-operator meeting no schema as it is parsed; here the type is in hand.
+`tags=not.in.(a)` over a list, deleted the collection. FennecQL's operator
+meets no schema as it is parsed, and is asked its kinds as the statement is
+about to run ([indexes.md](indexes.md#between-kinds)); here the type is in
+hand as the filter is read.
 
 *`like` is SQL's* (`text_test`). Up to 1.0.0-rc.1 `like.` was FennecQL's
 `~`, contains, one word with two meanings once FennecQL had taken SQL's:

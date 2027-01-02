@@ -84,9 +84,10 @@ pub struct Replicated {
 pub struct Refused(pub u16, pub String);
 
 impl Refused {
-    /// The answer it is. A 503 -- the node going down -- is told to come
-    /// back in a second, as a frozen tenant's write is: through the router
-    /// the tenant may be served by another node by then.
+    /// The answer it is. A 503 -- the node going down, a tenant's file
+    /// another process has open -- is told to come back in a second, as a
+    /// frozen tenant's write is: through the router the tenant may be served
+    /// by another node by then.
     pub fn response(self) -> crate::http::Response {
         match self.0 {
             503 => crate::http::Response::retry_after(503, &self.1, 1),
@@ -337,6 +338,12 @@ fn write_follows(
 /// [`RELEASE_WAIT`], as a close, a delete or a follow lets the tenant go
 /// with what ran beside it still ending -- a follower's thread, a linking
 /// slice, the graph keeper's append -- then refused.
+///
+/// A 503, as a node's every refusal that ran nothing and ends without its
+/// caller: the holder lets go, most often a node going down that this one was
+/// started after, which gives up its port and then syncs what it holds. A
+/// 500, a server's fault, it was sent again by no client and failed a
+/// router's move that waits a 503 out.
 fn hold_tenant(
     name: &str,
     path: &Path,
@@ -352,8 +359,11 @@ fn hold_tenant(
                 _ => "open in another process".into(),
             };
             Refused(
-                500,
-                format!("tenant `{name}`'s file is {held}: two writers over one file corrupt it"),
+                503,
+                format!(
+                    "tenant `{name}`'s file is {held}: two writers over one file corrupt it, \
+                     so it is served here once that one lets it go"
+                ),
             )
         }
         fennec_abi::lock::Refused::Io(e) => Refused(
@@ -857,6 +867,9 @@ pub struct Tenants {
     /// never left waiting on the holder's `<file>.lock` nor answered as if
     /// the file it may yet put in place were gone.
     claims: Mutex<Vec<(String, &'static str)>>,
+    /// The tenants whose open met their file held ([`hold_tenant`]), each said
+    /// in the log once until it opens ([`Tenants::open_file`]).
+    held_elsewhere: Mutex<Vec<String>>,
     /// The moves ended here, by a thaw or with the file they held frozen,
     /// the last [`UNDONE_KEPT`]: a freeze of one landing after is refused
     /// ([`Tenants::freeze_as`]).
@@ -988,6 +1001,7 @@ impl Tenants {
             freezes,
             syncs: syncs::Syncs::default(),
             claims: Mutex::new(Vec::new()),
+            held_elsewhere: Mutex::new(Vec::new()),
             undone: Mutex::new(VecDeque::new()),
         })
     }
@@ -2185,8 +2199,35 @@ impl Tenants {
         let _ = fennec_core::fs::forget_sync_log(path);
     }
 
+    /// Opens a tenant's file, its lock taken first. A file held is said in the
+    /// log, once until it opens: a client told to come back does and says
+    /// nothing, and the node's own opens -- for a scheduled statement, for its
+    /// stream to an archive -- pass over a 503 without a word.
     fn open_file(&self, name: &str, path: &Path) -> std::result::Result<Arc<Tenant>, Refused> {
-        self.open_as(name, path, hold_tenant(name, path)?, false)
+        let lock = hold_tenant(name, path);
+        self.said_held(name, &lock);
+        self.open_as(name, path, lock?, false)
+    }
+
+    fn said_held(
+        &self,
+        name: &str,
+        lock: &std::result::Result<fennec_abi::lock::FileLock, Refused>,
+    ) {
+        let mut said = (self.held_elsewhere.lock()).unwrap_or_else(|e| e.into_inner());
+        match (lock, said.iter().position(|n| n == name)) {
+            (Err(Refused(503, why)), None) => {
+                said.push(name.into());
+                crate::log!(
+                    "{why}; until then its requests are answered 503, and its scheduled \
+                     statements and its archive wait (said once)"
+                );
+            }
+            (Ok(_), Some(i)) => {
+                said.swap_remove(i);
+            }
+            _ => {}
+        }
     }
 
     /// Opens a tenant's file under its `lock` ([`hold_tenant`]); `demote`
@@ -2381,7 +2422,7 @@ impl Tenants {
                 Some(access) if made => access.unknown(name),
                 access => crate::calls::log_unheld(access, &db, Some(name)),
             }
-            crate::calls::log_misordered(&db, Some(name));
+            crate::calls::log_miskinded(&db, Some(name));
         }
         // The node's scheduler runs its schedules: it takes a definition,
         // entering the hint first, and is told of its slots. A node running

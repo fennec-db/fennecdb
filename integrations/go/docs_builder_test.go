@@ -634,14 +634,15 @@ func TestDocsBuilderTabs(t *testing.T) {
 		sent(t, err, "get people select city, count(*) group city order city collate und asc", "[]")
 	})
 
-	t.Run("docs: the page of people after a name", func(t *testing.T) {
+	t.Run("docs: the page of people after a row", func(t *testing.T) {
 		rec.body = nil
 		_, err := db.From("people").
-			Where("name", ">", "Ada").
+			Where("name", ">=", "Ada").
+			WhereCond(fennecdb.Or(fennecdb.Cmp("name", "gt", "Ada"), fennecdb.Cmp("id", "gt", 7))).
 			Order("name", "asc").
 			Limit(20).
 			Rows(ctx)
-		sent(t, err, "get people where name > $1 order name asc limit $2", "[\"Ada\", 20]")
+		sent(t, err, "get people where name >= $1 and (name > $2 or id > $3) order name asc limit $4", "[\"Ada\", \"Ada\", 7, 20]")
 	})
 
 	t.Run("docs: a user", func(t *testing.T) {

@@ -45,13 +45,13 @@ the page does.</p>
 <thead><tr><th>For</th><th>What it imports and loads</th><th class="n">Brotli</th><th>What it can do</th><th>What it cannot</th></tr></thead>
 <tbody>
 <tr><td>Queries on a server</td><td><code>@fennecdb/web/client</code>: <code>connect</code>, no module</td><td class="n">14 KB</td><td>every query and write over HTTP through the builder, live queries over the server's subscriptions, the code's schema checked against the server's</td><td>answer without the network, or keep data in the page</td></tr>
-<tr><td>A database in the page, or a synced replica</td><td><code>Fennec.open('./fennec.wasm')</code>; <code>sync()</code> loads it too</td><td class="n">312 KB</td><td>everything: the graph, every index, the schema check, persistence and files</td><td>—</td></tr>
+<tr><td>A database in the page, or a synced replica</td><td><code>Fennec.open('./fennec.wasm')</code>; <code>sync()</code> loads it too</td><td class="n">329 KB</td><td>everything: the graph, every index, the schema check, persistence and files</td><td>—</td></tr>
 </tbody>
 </table>
 </div>
 
 <p>Beside a module the page loads <code>fennec.js</code> and the two modules it
-imports, 97 KB brotli as they are served with no build step; a bundler keeps
+imports, 100 KB brotli as they are served with no build step; a bundler keeps
 what the app uses of them. An app whose queries run on a server can import
 the client entry instead:</p>
 
@@ -89,7 +89,7 @@ re-exports the builder (<code>builder.js</code>) and the HTTP client
 its glue, persistence and the sync layer. It reaches nothing else — no
 WebAssembly, no IndexedDB, no files — and a test fails if it does. An app
 that calls <code>connect</code> and reads a builder query's rows bundles to
-14 KB brotli through it and to 18 KB through <code>@fennecdb/web</code>,
+14 KB brotli through it and to 19 KB through <code>@fennecdb/web</code>,
 whose <code>Fennec</code> class and its glue a bundler cannot drop (esbuild,
 minified): 2.5 KB of JavaScript, and no <code>.wasm</code> either way.</p>
 
@@ -569,7 +569,11 @@ flushed before every answer. A <code>restore</code>, as any
 <code>db.load()</code>, replaces what the database held with what was
 stored, collections the image does not name with the rest; refused by the
 module, it leaves the database empty, and refused before the module is
-handed the bytes (no room for them), it leaves the database as it was. The next <code>persist</code> after any load
+handed the bytes (no room for them), it leaves the database as it was. It
+checks no record's checksum: a byte that storage changed is read as it
+stands, as a server's open reads what was synced
+(<a href="file-format.html">the file</a>), and <code>fennec verify</code>
+finds it in a file. The next <code>persist</code> after any load
 stores an image. A synced replica persists itself after each
 write, in the background, and its <code>stored()</code> resolves once every
 write made so far is in IndexedDB: what a page that reloads itself awaits
@@ -987,7 +991,10 @@ its migrations without running them, since they lead from schemas it never
 had. A migration is known by its place in the list and held to its text:
 one changed after it ran, or a database holding more migrations than the
 code lists — an older app opening what a newer one migrated — is refused,
-and nothing runs. <code>rebuild</code> adds the field again as declared,
+and nothing runs. An app rolled back needs no migration: open its server with
+<code>connect(url, { schema })</code>, without <code>migrate: true</code>,
+which passes over what the newer release added; the refusal's advice, to
+drop the newer field, is for a field that is meant to go. <code>rebuild</code> adds the field again as declared,
 copies its values with <code>set</code>, drops the old field and renames
 the new one; a field it rebuilds is not required.</p>
 
@@ -1123,11 +1130,11 @@ version's tables is refused: its ranks would mean something else.</p>
 the rest. The release ships <code>fennec.wasm</code> alone, with every
 feature; another set is a build option.</p>
 
-<pre data-lang="bash">make wasm                              # every feature: 312 KB brotli
+<pre data-lang="bash">make wasm                              # every feature: 329 KB brotli
 make wasm FEATURES="text sorted"       # those two alone, and the schema check
 make wasm FEATURES=indexes             # the indexes, none of the rest
-make wasm FEATURES=language SCHEMA=0   # no index, nor the schema check: 234 KB
-make wasm FEATURES=none SCHEMA=0       # no feature at all: 211 KB
+make wasm FEATURES=language SCHEMA=0   # no index, nor the schema check: 251 KB
+make wasm FEATURES=none SCHEMA=0       # no feature at all: 226 KB
 </pre>
 
 <div class="tbl">
@@ -1624,7 +1631,7 @@ one.</p>
 <table>
 <thead><tr><th>Schema</th><th>TypeScript</th></tr></thead>
 <tbody>
-<tr><td><code>bool</code> <code>int</code> <code>float</code> <code>text</code></td><td><code>boolean</code> <code>number</code> <code>number</code> <code>string</code> — a whole number of 2<sup>53</sup> or more is the number it is: <code>FennecHttp</code> sends every digit of it (<code>2 ** 60</code> as <code>1152921504606846976</code>, where <code>JSON.stringify</code> writes <code>1152921504606847000</code>, another int to the server), and the module reads <code>JSON.stringify</code>'s digits as the double they came from; an int past 2<sup>53</sup> reads back rounded, as any JavaScript number does, and a <code>bigint</code> names it exactly: <code>where('n', 9007199254740993n)</code> goes as every digit, to a server and to the module alike. A replica holds its server's ints to the last digit too, so a row there is found by the <code>bigint</code> and not by the rounded number a row showed. Such a number finds its row passed as a parameter (<code>$1</code>), not spliced into the statement's text: <code>`get t where n = ${2 ** 60}`</code> writes its shortest digits, <code>1152921504606847000</code>, another int</td></tr>
+<tr><td><code>bool</code> <code>int</code> <code>float</code> <code>text</code></td><td><code>boolean</code> <code>number</code> <code>number</code> <code>string</code> — a whole number of 2<sup>53</sup> or more is the number it is: <code>FennecHttp</code> sends every digit of it (<code>2 ** 60</code> as <code>1152921504606846976</code>, where <code>JSON.stringify</code> writes <code>1152921504606847000</code>, another int to the server), and the module reads <code>JSON.stringify</code>'s digits as the double they came from; an int past 2<sup>53</sup> reads back rounded, as any JavaScript number does, and a <code>bigint</code> names it exactly: <code>where('n', 9007199254740993n)</code> goes as every digit, to a server and to the module alike. A replica holds its server's ints to the last digit too, so a row there is found by the <code>bigint</code> and not by the rounded number a row showed; its <code>id</code> alone is found by the number, which <a href="sync.html#wide-ids">no write goes by</a>. Such a number finds its row passed as a parameter (<code>$1</code>), not spliced into the statement's text: <code>`get t where n = ${2 ** 60}`</code> writes its shortest digits, <code>1152921504606847000</code>, another int</td></tr>
 <tr><td><code>timestamp</code></td><td><code>Timestamp</code> — ISO text on read; a <code>Date</code> or number works on write</td></tr>
 <tr><td><code>vector&lt;N&gt;</code> / <code>bytes</code></td><td><code>Vector</code> / <code>Bytes</code> — <code>number[]</code> on read, each component the shortest decimal that reads back as its <code>f32</code> (<code>0.1</code> as written, not <code>0.10000000149011612</code>); <code>Float32Array</code> also accepted on write</td></tr>
 <tr><td><code>[type]</code></td><td><code>type[]</code></td></tr>
@@ -1688,6 +1695,14 @@ easy to get wrong.</p>
     <code>select</code> is refused too: of the fields a user may see, an
     empty one showed them all, which <code>select()</code> and
     <code>'*'</code> ask for.</li>
+  <li><b>A write that names an <code>id</code> by a number from
+    2<sup>53</sup> on is refused.</b> JavaScript rounds an int there, so the
+    <code>id</code> a row showed may be another row's:
+    <code>where('id', row.id).delete()</code> took that one, or none. Write by
+    the id as a <code>BigInt</code>, or by another field
+    (<a href="sync.html#wide-ids">Sync</a>). In a text of your own,
+    <code>db.query('delete from t where id = $1', [id])</code>, the number goes
+    as it is.</li>
   <li><b><code>near</code>, <code>match</code>, <code>offset</code>,
     <code>select</code> and <code>lookup</code> error out on a write.</b>
     FennecQL has none of them on <code>set</code> or <code>del</code>, and

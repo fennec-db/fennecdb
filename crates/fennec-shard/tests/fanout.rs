@@ -56,6 +56,9 @@ enum Mode {
     Cut,
     /// New connections are taken and never answered: the node hung.
     Hold,
+    /// Every request is answered 503 naming its wait, as by a node going
+    /// down or one whose tenant's file another process has open.
+    Busy,
 }
 
 #[derive(Default)]
@@ -92,6 +95,10 @@ impl Gate {
                     }
                     Some(Mode::Hold) => {
                         s.held.push(client);
+                        continue;
+                    }
+                    Some(Mode::Busy) => {
+                        std::thread::spawn(move || busy(client));
                         continue;
                     }
                     _ => {}
@@ -149,6 +156,21 @@ impl Gate {
         lock.lock().unwrap().marker = None;
         cv.notify_all();
     }
+}
+
+/// One request answered as [`Mode::Busy`] says, read to its end so that no
+/// byte of it unread cuts the answer off.
+fn busy(mut client: TcpStream) {
+    let _ = client.read(&mut [0u8; 16 << 10]);
+    let body = r#"{"error":"the node is shutting down","retry_after":1}"#;
+    let _ = write!(
+        client,
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n\
+         Retry-After: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = client.shutdown(Shutdown::Write);
+    let _ = std::io::copy(&mut client, &mut std::io::sink());
 }
 
 /// The client's bytes on to the node, a request holding the gate's marker
@@ -662,6 +684,37 @@ fn a_query_past_its_bounds_is_refused_not_cut() {
         rows(&a),
         r#"[{"tenant":"gamma","email":"g1"},{"tenant":"beta","email":"b2"},{"tenant":"acme","email":"a3"}]"#
     );
+}
+
+/// A tenant whose node says when to come back makes the query's own 503,
+/// which says it too, in its head and its body, as every 503 does; beside the
+/// others' rows it is named with its status.
+#[test]
+fn a_tenant_to_come_back_for_is_the_query_s_wait() {
+    let c = cluster("busy", Setup::default());
+    c.gate.set(Mode::Busy);
+    let ask = |partial: bool| {
+        let body =
+            format!(r#"{{"query":"get users select email order created","partial":{partial}}}"#);
+        c.call("POST", "/_shard/query", &body, None)
+    };
+    let named = r#""failed":[{"tenant":"beta","node":"n2","status":503,"error":"the node is shutting down"}]"#;
+    let (status, whole) = ask(false);
+    assert_eq!(status, 503, "{whole}");
+    assert!(whole.contains("\r\nRetry-After: 1\r\n"), "{whole}");
+    let body = body_of(&whole);
+    assert!(body.contains(named), "{body}");
+    assert!(body.ends_with(r#","retry_after":1}"#), "{body}");
+    fennec_core::json::parse_object(body).unwrap();
+    let (status, whole) = ask(true);
+    assert_eq!(status, 200, "{whole}");
+    assert!(!whole.contains("Retry-After"), "{whole}");
+    assert!(body_of(&whole).contains(named), "{whole}");
+    // One failing otherwise beside it says no wait: that one does not pass.
+    c.gate.set(Mode::Cut);
+    let (status, whole) = ask(false);
+    assert_eq!(status, 502, "{whole}");
+    assert!(!whole.contains("retry_after"), "{whole}");
 }
 
 /// A tenant moved while the query runs -- after the router read where it

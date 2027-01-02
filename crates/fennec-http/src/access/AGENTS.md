@@ -76,9 +76,21 @@ does.](../../../../docs/design/access.md#field-lists)** `fields::hold` and
 `fields::write` guard or refuse (403) each use of it before the rules are
 ANDed in, by the rows the use reaches (`Reach`: a disjunctive facet's, its
 own filter's), a level let read one for the rule its `where` holds then held
-to the rows showing it, ahead of every term of the `where` (`View::narrow`);
-it is `null` in a row (`Scope::shown`), absent from every schema
-answer (`Scope::shown_schema`) and refused by name as a missing one, and a
+to the rows showing it, ahead of every term of the `where` (`View::narrow`),
+a rule reading another collection held by no `where` (`View::holdable`).
+A name is what the engine reads at its place: an `order` key a column of the
+list over groups alone (`View::ordered`), a group's key and a `having`'s name
+by fennec-core's own `group_keys` and `having_folds` (`View::folded`); and a
+rule is asked of a row's fields, never of a column the list gives a field's
+name (`View::answer`). A field a `set` names that its row withholds is judged
+as one it changes, whatever the row holds, and before a path into it is
+written (`Scope::guesses`, `Scope::unread`, `Hook::before_path`). A withheld
+field is `null` in a row (`Scope::shown`), absent from every schema
+answer (`Scope::shown_schema`) and refused by name as a missing one -- over
+REST before the route's word on its type is told, by what the request says
+alone, whatever the clause, the value or the schema (`rules_refuse`): a
+clause or a body's member that names a field joins `api::fields_read`, and
+a field picked for a token is one it is shown (`shown_fields`) -- and a
 stream sends no row a write left showing the same (`sse::Seen`). A
 stream's own `select` opens nothing a rule withholds: its digests are kept
 wherever a read rule of its token names fields of the collection

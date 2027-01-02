@@ -292,10 +292,14 @@ fennec-server --jwt-secret-file jwt.secret --mint-token '{"sub":"alice","exp":18
     granting <code>update</code> names is refused before any row is read,
     whatever the rows and whatever the value, as PostgreSQL's column grants
     refuse it; a field a rule names, written with the value a row holds, is
-    not changed there. A row no rule granting <code>update</code> admits is
+    not changed there, unless the row withholds it from the token (<a
+    href="#field-grants">below</a>): that is judged as a change whatever the
+    row holds, so a guess tells nothing. A row no rule granting <code>update</code> admits is
     one the write never finds: answered 200 with <code>affected</code> 0, as
     PostgreSQL's <code>UPDATE</code> passes over it, and <code>require
-    1</code> makes that a 412. Rules widen each other, each
+    1</code> makes that a 412. A replica, which shows a write at once, puts
+    the row back at either (<a href="/docs/sync#unwritten">Sync</a>). Rules
+    widen each other, each
     with its fields and its rows: <code>notes update where owner =
     $jwt.sub</code> beside <code>notes update(title)</code> changes every
     field of the token's notes and the title of anyone's. A token may insert into a collection it cannot read, such as an event
@@ -321,10 +325,15 @@ fennec-server --jwt-secret-file jwt.secret --mint-token '{"sub":"alice","exp":18
     grants is not there: <code>select *</code> leaves it out,
     <code>describe</code>, <code>/collections</code> and
     <code>/_schema</code> do not list it, and naming it is refused (403)
-    as a name the collection lacks is.
+    as a name the collection lacks is. Over REST too, in whatever clause and
+    beside whatever value: of a hidden <code>cost</code>,
+    <code>?cost=eq.5</code>, <code>?cost=has.x</code> and
+    <code>?order=cost.k</code> are answered as <code>?nosuch=eq.5</code> is,
+    which tells neither its type nor that it is there.
 <pre data-lang="text">get orders where dropoff = $1                 -- no ready order matches, whatever its door
 get orders where not (dropoff = $1)           -- every ready order does: no door told from another
 get orders order dropoff                      -- 403: the order would tell the doors
+get orders select pickup as dropoff order upper(dropoff)   -- 403: in an expression a name is the field's, not the list's
 get orders where courier = $1 order dropoff   -- $1 their sub: every order reached shows it
 </pre>
     A field withheld from a row must not show through what a statement does
@@ -343,9 +352,12 @@ get orders where courier = $1 order dropoff   -- $1 their sub: every order reach
     naming it otherwise: when every read rule of the collection grants it,
     or when one rule granting it has no filter or one whose
     <code>and</code> terms are each a term of the statement's own
-    <code>where</code>, parameters bound — as the last line above. A
+    <code>where</code>, parameters bound — as the last line above. A rule
+    that reads another collection is held by no <code>where</code>: what its
+    list holds is not told. A
     <code>disjunctive</code> facet reaches the rows it counts, the
-    <code>where</code>'s without its conditions on the facet's field. A
+    <code>where</code>'s without its conditions on the facet's field, and so
+    does a <code>match</code> beside it. A
     computed column over such a field is <code>null</code> where the row
     does not show it and never worked out there, and an inner
     <code>get</code>'s column of one is listed from the rows showing it. A
@@ -497,7 +509,11 @@ end
     server's token runs any batch. A refusal tells a scoped caller the status
     and a guard's <code>reason</code> and nothing of the collections, fields
     and values the body met; the server's token is told the engine's
-    words.</li>
+    words. Where the body could not run, for a text beside a time or a
+    division by zero, the server's log holds those words too, in a line under the
+    <a href="/docs/monitoring#request-id">request id</a> the caller was
+    answered with: <code>statement `since` could not run for a scoped token:
+    …</code>.</li>
   <li><b>A call is answered in one order, and held to a rate.</b> Each
     refusal comes before the next is asked: the token and its tenant, the
     rate (429), the grant (404), <code>as</code> (403), the claims (403), the
@@ -634,8 +650,13 @@ posts  write  where author = $jwt."https://example.com/user_id"
     user write their own grant; have the provider put the claim a rule
     reads at the top of the token, where it was told to sign it. A
     <code>#</code> outside quotes starts a comment, but PostgreSQL's
-    <code>#&gt;</code> and <code>#&gt;&gt;</code>, which a filter refuses: a
-    json field's member is <code>meta.owner</code>.</li>
+    <code>#&gt;</code> and <code>#&gt;&gt;</code>, which a filter refuses — a
+    json field's member is <code>meta.owner</code> — and its XOR by a number
+    in a filter, <code>where flags # 4 = 0</code>. A comment after a rule stays
+    one, <code># customers and staff</code>. A field in double quotes is text, as <a
+    href="sql.html#quotes">everywhere</a>: <code>where "owner" =
+    $jwt.sub</code> stops the server at startup, naming the field to write
+    bare.</li>
   <li><b>Rules that read another collection.</b> A rule's filter takes
     <code>in (get …)</code>, its claims bound inside as anywhere else:
 <pre data-lang="text"># a customer follows the courier carrying their order
@@ -891,6 +912,11 @@ messages   read,insert  where room in (get members select room where user = $jwt
   <li><b>Refusals</b> tell a scoped token only what it may read: a
     <code>@unique</code> clash (409) names the field, not the document
     holding the value nor the value, since that row is another user's.</li>
+  <li id="near-ties"><b>A tie of <code>near</code></b> goes by whose vector was
+    written first, by anyone: a token that may write rows can learn from the
+    order of its own, at exactly one distance, that a row it may not read holds
+    the very vector it guessed. <code>match</code> and an <code>order</code> put
+    a tie by the <code>id</code>, and tell nothing.</li>
   <li><b>Tenants.</b> On a <code>--dir</code> node a token reaches
     <code>/t/&lt;t&gt;/</code> only when its <code>tenant</code> claim names
     <code>&lt;t&gt;</code> (a text, or a list holding it), and is refused

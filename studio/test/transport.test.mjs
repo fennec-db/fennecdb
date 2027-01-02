@@ -158,7 +158,7 @@ test('batches: each answer, and the statement that stops one', { skip }, async (
 });
 
 test('batches: a value no line names is refused alike, naming the line and the place', { skip }, async () => {
-  await q('create collection t (k text @unique, v int, tags [float])');
+  await q('create collection t (k text @unique, v int, tags [float], m json)');
   const two = [{ k: 'a' }, { k: 'b' }];
   const [set, del] = ['set t {v: $2} where k = $1', 'del t where k = $1'];
   for (const [at, place, ...lines] of [
@@ -189,7 +189,7 @@ test('batches: a value no line names is refused alike, naming the line and the p
   // One list handed to every line, whatever it holds, and an empty one no line names.
   const list = ['a', 1, [0.1, 2, 16777217], { x: [1, { y: null }] }];
   for (const lines of [
-    [['insert t {k: $1, v: $2, tags: $3}', list], ['get t where v = $4 count', list], ['get t where k = $1 count', list]],
+    [['insert t {k: $1, v: $2, tags: $3}', list], ['get t where m = $4 count', list], ['get t where k = $1 count', list]],
     [['set t {v: $3} where k = $2', [[], 'a', 2]], ['get t select k, v, tags']],
     [['compact'], ['get t where k = $1 count', ['a', 2]], ['get t where v = $2 count', ['a', 2]]],
   ]) {
@@ -339,7 +339,7 @@ test('a call and a test event: answered as the page answers the body, which refu
   const server = (query) => remote('POST', '/query', JSON.stringify({ query }));
   for (const text of [
     'create collection blanks (i int, f float, b bool, t text, ts timestamp, tags [text], ns [int], j json, raw bytes)',
-    "create statement blanks($i int from event.i, $f float from event.n.f, $b bool from event.b, $t text from event.t, $ts timestamp from event.ts, $tags [text] from event.tags, $ns [int] from event.ns, $j json from event.j, $raw bytes from event.raw) on hook stripe where event.type = \"it's\" and event.n.\"kind-of\" = 'a\\'b' as insert blanks {i: $i, f: $f, b: $b, t: $t, ts: $ts, tags: $tags, ns: $ns, j: $j, raw: $raw}",
+    "create statement blanks($i int from event.i, $f float from event.n.f, $b bool from event.b, $t text from event.t, $ts timestamp from event.ts, $tags [text] from event.tags, $ns [int] from event.ns, $j json from event.j, $raw bytes from event.raw) on hook stripe where event.type = \"it's\" and event.n.\"kind-of\" = 'a''b' as insert blanks {i: $i, f: $f, b: $b, t: $t, ts: $ts, tags: $tags, ns: $ns, j: $j, raw: $raw}",
     "create statement stamped($at timestamp from hook.at, $t text from event.t) on hook stripe as insert blanks {ts: $at, t: $t}",
     "create statement pushed($t text from event.t) on hook github where hook.event = 'push' as insert blanks {t: $t}",
   ]) {

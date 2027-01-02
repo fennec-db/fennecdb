@@ -255,8 +255,197 @@ fn a_condition_over_a_nocase_field_wakes_where_a_get_finds() {
     assert_eq!(rows(&mut db, "get log select n"), [[int(1)]]);
 }
 
+/// A body is handed `new.f` and `old.f` as values, and compares each as its
+/// field does wherever it stands: in what it inserts and sets, in a filter,
+/// in an inner `get`'s, in a guard. It went by the bytes under a condition
+/// that folds: `case when new.status = 'PAID' then ..` took the other branch
+/// of the row its `where` had woken it for.
+#[cfg(feature = "nocase")]
+#[test]
+fn a_body_compares_a_nocase_value_as_its_condition_does() {
+    let mut db = database();
+    run(
+        &mut db,
+        "create collection o (status text nocase, was text nocase, n int);
+         create collection seen (kind text, listed bool, top text, n int);
+         create collection tally (kind text @hash, n int);
+         insert tally [{kind: 'paid', n: 0}, {kind: 'PAID', n: 0}];
+         create statement paid after insert or set o where coalesce(new.status, '') = 'PAID'
+         scans as begin
+           get tally select kind where new.status = 'PAID' and new.status = new.was
+             require 2 else 'the guard went by the bytes';
+           insert seen {kind: case when new.status = 'PAID' then 'folded' else 'bytes' end,
+             listed: 'PAID' in (new.status, 'x'), top: greatest(new.status, 'OPEN'), n: new.n};
+           set seen {n: case when coalesce(new.status, '') = 'PAID' then n + 100 else n end}
+             where n = new.n and kind in (get tally select 'folded' as k
+               where case when 'PAID' = new.status then true else false end);
+           set tally {n: n + 1} where kind = new.status
+         end",
+    )
+    .unwrap();
+    run(&mut db, "insert o {status: 'paid', was: 'Paid', n: 1}").unwrap();
+    run(&mut db, "insert o {status: 'open', was: 'open', n: 2}").unwrap();
+    run(
+        &mut db,
+        "set o {status: 'pAID', was: 'paid', n: 3} where n = 2",
+    )
+    .unwrap();
+    let folded = |top: &str, n: i64| vec![text("folded"), Value::Bool(true), text(top), int(n)];
+    assert_eq!(
+        rows(&mut db, "get seen select kind, listed, top, n order n"),
+        [folded("paid", 101), folded("pAID", 103)]
+    );
+    // Beside a field of the rows it reads, by that field, as any parameter
+    // is: a plain one by its bytes, and through its index.
+    assert_eq!(
+        rows(&mut db, "get tally select kind, n order kind"),
+        [[text("PAID"), int(0)], [text("paid"), int(1)]]
+    );
+}
+
+/// A value the row hands a body goes by the field of the rows it stands
+/// beside, as any value there does, however either is wrapped: `kind =
+/// new.st` went by a plain `kind`'s bytes and `kind = coalesce(new.st, '')` by
+/// `new.st`'s fold, one test with two answers.
+#[cfg(feature = "nocase")]
+#[test]
+fn a_value_beside_a_field_a_body_reads_goes_by_that_field() {
+    const TESTS: [&str; 30] = [
+        "kind = new.st",
+        "new.st = kind",
+        "kind != new.st",
+        "coalesce(kind, '') = new.st",
+        "new.st = coalesce(kind, '')",
+        "kind = coalesce(new.st, '')",
+        "coalesce(new.st, '') = coalesce(kind, '')",
+        "not kind != coalesce(new.st, '')",
+        "kind < coalesce(new.st, '')",
+        "kind >= coalesce(new.st, '') and coalesce(new.st, '') >= kind",
+        "kind between new.st and coalesce(new.st, '')",
+        "kind = greatest(new.st, '')",
+        "least(new.st, 'zz') = kind",
+        "kind = case when new.n > 0 then new.st else 'q' end",
+        "case when coalesce(new.st, '') = kind then true else false end",
+        "kind in (new.st, 'q')",
+        "kind in ('q', coalesce(new.st, ''))",
+        "kind in (least(new.st, 'zz'), 'q')",
+        "new.st in ('q', kind)",
+        "coalesce(new.st, '') in (kind, 'q')",
+        "greatest(new.st, '') in ('q', kind)",
+        "kind like coalesce(new.st, '')",
+        "new.st like kind",
+        "lower(kind) = coalesce(new.st, '')",
+        "new.tags has coalesce(kind, '')",
+        "coalesce(kind, new.st) = 'PAID'",
+        "greatest(kind, new.st) = kind",
+        "case when new.n > 0 then kind else new.st end = 'PAID'",
+        "kind = case when z then 'q' else new.st end",
+        "kind in (case when z then 'q' else new.st end, 'q')",
+    ];
+    for declared in [
+        "kind text",
+        "kind text @hash",
+        // Each statement then asks its rows how their fields compare.
+        "kind text, other text nocase",
+        "kind text @sorted, other text nocase",
+        "kind text collate tr",
+        "kind text nocase",
+        "kind text nocase @sorted",
+    ] {
+        let mut db = database();
+        run(
+            &mut db,
+            &format!(
+                "create collection inv (st text nocase, n int, tags [text]);
+                 create collection tally ({declared}, z bool, a bool, b bool, c bool);
+                 insert tally [{{kind: 'PAID'}}, {{kind: 'paid'}}, {{kind: 'Paid'}}, {{kind: 'x'}},
+                   {{kind: 'open'}}]"
+            ),
+        )
+        .unwrap();
+        for test in TESTS {
+            // Found by its rows, worked out over them, and over their groups.
+            let def = format!(
+                "create or replace statement b after insert inv scans as begin
+                   set tally {{a: true}} where {test};
+                   set tally {{b: {test}}} where true;
+                   set tally {{c: true}} where id in
+                     (get tally select max(id) as m group id, kind, z having {test})
+                 end"
+            );
+            run(&mut db, &def).unwrap_or_else(|e| panic!("{def}: {e}"));
+            for st in ["Paid", "PAID", "open", "none"] {
+                run(&mut db, "set tally {a: false, b: false, c: false}").unwrap();
+                run(
+                    &mut db,
+                    &format!("insert inv {{st: '{st}', n: 1, tags: ['{st}', 'q']}}"),
+                )
+                .unwrap();
+                // Beside a constant the field alone says how the two compare.
+                let there = test
+                    .replace("new.tags", &format!("['{st}', 'q']"))
+                    .replace("new.st", &format!("'{st}'"))
+                    .replace("new.n", "1");
+                let want = rows(&mut db, &format!("get tally select {there} as t order id"));
+                let got = rows(&mut db, "get tally select a, b, c order id");
+                let want: Vec<Vec<Value>> = want.iter().map(|r| vec![r[0].clone(); 3]).collect();
+                assert_eq!(got, want, "`{declared}`, `{test}`, new.st '{st}'");
+            }
+        }
+        // The list an inner `get` answers is of a field of the rows it reads,
+        // which a value beside it goes by, as `exists` of an `=` with it does.
+        for test in [
+            "new.st in (get tally select kind)",
+            "coalesce(new.st, '') in (get tally select kind)",
+            "greatest(new.st, '') in (get tally select coalesce(kind, '') as k)",
+        ] {
+            let def = format!(
+                "create or replace statement b after insert inv scans as
+                 set tally {{a: true}} where id = 1 and {test}"
+            );
+            run(&mut db, &def).unwrap_or_else(|e| panic!("{def}: {e}"));
+            for st in ["pAID", "Paid", "open", "none"] {
+                run(&mut db, "set tally {a: false}").unwrap();
+                run(&mut db, &format!("insert inv {{st: '{st}', n: 1}}")).unwrap();
+                let there = format!("get tally select id where kind = '{st}'");
+                let want = !rows(&mut db, &there).is_empty();
+                assert_eq!(
+                    rows(&mut db, "get tally select a where id = 1"),
+                    [[Value::Bool(want)]],
+                    "`{declared}`, `{test}`, new.st '{st}'"
+                );
+            }
+        }
+    }
+    // Beside a constant, or another of the row's values, it goes by its own,
+    // whatever field of the rows a `case` asks before it answers it.
+    let mut db = database();
+    run(
+        &mut db,
+        "create collection inv (st text nocase, plain text);
+         create collection tally (a bool, b bool, c bool, d bool);
+         create collection cases (z bool, hit bool);
+         insert cases [{z: true}, {z: false}];
+         create statement b after insert inv as insert tally {
+           a: coalesce(new.st, '') = 'PAID', b: new.plain = new.st,
+           c: new.plain in ('q', coalesce(new.st, '')), d: new.st in (new.plain, 'q')};
+         create statement c after insert inv scans as
+           set cases {hit: case when z then new.st else 'q' end = 'PAID'} where true;
+         insert inv {st: 'Paid', plain: 'paid'}",
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&mut db, "get tally select a, b, c, d"),
+        [vec![Value::Bool(true); 4]]
+    );
+    assert_eq!(
+        rows(&mut db, "get cases select hit order id"),
+        [[Value::Bool(true)], [Value::Bool(false)]]
+    );
+}
+
 /// A binding's condition and its body are held to the kinds of the fields
-/// they compare by order as it is defined, `new.f` and `old.f` by the
+/// they compare as it is defined, `new.f` and `old.f` by the
 /// field's own type, beside a literal in what its body writes too:
 /// `new.total < '100'` woke it for each row, or for none.
 #[test]
@@ -295,8 +484,11 @@ fn a_binding_compares_a_field_with_its_own_kind() {
             ),
         ),
     ] {
-        let e = run(&mut db, &format!("create statement s {text}")).unwrap_err();
-        assert_eq!(e, Error::Query(why), "{text}");
+        for op in ["<", "=", "!="] {
+            let text = text.replace(" < ", &format!(" {op} "));
+            let e = run(&mut db, &format!("create statement s {text}")).unwrap_err();
+            assert_eq!(e, Error::Query(why.replace("`<`", &format!("`{op}`"))), "{text}");
+        }
     }
     run(
         &mut db,
@@ -341,10 +533,6 @@ fn a_bound_set_no_row_could_take_is_refused_at_the_first_row_it_would_write() {
             "{n: new.status}",
             Error::Type("field `n`: expected int, found text".into()),
         ),
-        (
-            "{n: nofn(1)}",
-            Error::Query("unknown function `nofn`".into()),
-        ),
         ("{n: 1 / 0}", Error::Query("division by zero".into())),
     ] {
         for rows in [
@@ -381,6 +569,18 @@ fn a_bound_set_no_row_could_take_is_refused_at_the_first_row_it_would_write() {
             run(&mut db, "drop statement c").unwrap();
         }
     }
+    // A function nobody knows is no row's to find: refused as it is defined.
+    let e = run(
+        &mut db,
+        "create statement c() public as set log {n: nofn(1)} where id = 99",
+    );
+    let why = "statement `c`, statement 1 of its body: unknown function `nofn`";
+    assert_eq!(e, Err(Error::Query(why.into())));
+    let e = run(
+        &mut db,
+        "create or replace statement s after set orders as set log {n: nofn(1)} where id = 99",
+    );
+    assert_eq!(e, Err(Error::Query(why.replace("`c`", "`s`"))));
     // Its guard counts the rows it finds, none, whatever its values are.
     run(&mut db, "drop statement s").unwrap();
     run(

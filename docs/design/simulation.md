@@ -392,17 +392,17 @@ the liveness phase, as a deployment's choices are, not faults:
 
 - *A token.* Two seeds in five run a server that asks for none. The others
   run `--http-token`, which the harness's own requests carry, and an
-  issuer's HS256 tokens (`--jwt-secret`, the policy `tasks read,write`, the
-  subject `app`), each living 30 s, 5 minutes or an hour of the server's
-  clock: the issuer mints by it, as `--mint-token` does. Half the time the
-  sync starts with a token, else its first request is refused 401 for
-  having none. Each `token` action asks the issuer, one ask out at a time,
-  answered 1 to 300 ms later with a token; with `token_failed` (0, 5% or
-  20% of asks, and every ask while the app is partitioned); or with a
-  token the server refuses (0, 5% or 20%): signed with another key, or
-  minted expired. A token expires in use, a stream ends at its `exp` with
-  `token_expired`, and a step of the server's clock ahead expires at once
-  the tokens it passes.
+  issuer's HS256 tokens (`--jwt-secret`, the policy `tasks read,write` or a
+  narrower one, below, the subject `app`), each living 30 s, 5 minutes or an
+  hour of the server's clock: the issuer mints by it, as `--mint-token` does.
+  Half the time the sync starts with a token, else its first request is
+  refused 401 for having none. Each `token` action asks the issuer, one ask
+  out at a time, answered 1 to 300 ms later with a token; with `token_failed`
+  (0, 5% or 20% of asks, and every ask while the app is partitioned); or
+  with a token the server refuses (0, 5% or 20%): signed with another key,
+  or minted expired. A token expires in use, a stream ends at its `exp`
+  with `token_expired`, and a step of the server's clock ahead expires at
+  once the tokens it passes.
 - *The tenant's rates*, held by the real `quota.rs` as a tenant node holds
   each of its requests (`quota::within`, `Database::set_limit` with
   `quota::limit`): none, 2 or 10 rows a second, and none or 2 KiB a
@@ -440,7 +440,18 @@ app's rows: its title, its status in or out of the shape, or its delete,
 while the app's own writes over that row may wait in its queue -- the race
 of two clients over one row the scenario file pins a step at a time
 (*two clients set one row, one of them offline* and the two after it), here
-under every fault.
+under every fault. And in half the seeds a tenth, a fifth or a half of the
+app's sets and deletes name one of the other client's rows beside its own
+(`Faults::others`): where the server asks for a token its policy shows every
+row and lets the app write its own alone (`POLICY_OWN`), so the answer counts
+fewer rows than the replica changed and no change ever says which. S-end-2
+judges it: over the core before
+[a write's count was held to the replica's](native-and-sync.md#unwritten) two
+of the first 100 seeds (29 and 82) ended with a replica that was not the
+server's shape. None of `seeds/sync.txt`'s draws it. A row written there and
+back, or refused and written again, it does not judge: the app makes no batch
+and is refused nothing, and a token's stream sends every row anew as it opens
+again, which mends what an answer had left wrong. The scenario file holds those.
 
 The faults: requests lost, answers lost and requests run twice as a
 proxy's retry runs them (0, 2% or 10% each); delays of 1 to 200 ms, or 1 to
@@ -581,7 +592,9 @@ is why a run's hash covers every disk's bytes. The ids are sorted; fennec-abi's
 queued write -- two come ascending half the time without the sort -- and
 fails with the sort taken out. The scenario file and both runners pass
 unchanged: the browser's runner keeps a JS `Set`'s insertion order, and the
-change moves no outcome.
+change moves no outcome. A write's rows are one ascending list since
+(`Op::touched`), sorted as it is made: there is no set left to sort here, nor
+in H2.
 
 ### H2: a refused write's rows reached the next write's undo in a std set's order
 

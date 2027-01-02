@@ -423,6 +423,26 @@ test('an unfiltered delete is rejected, all: true lets it through', async () => 
 /** Refused in these words, by the client: never a raw TypeError. */
 const refused = (f, words) => assert.throws(f, (e) => e instanceof FennecError && (assert.equal(e.message, words), true));
 
+// A row's id past 2^53 reads as the number it rounds to, its neighbours' too: a
+// delete by it took another row, and a `put` of the row read wrote over one.
+test('a write names no row by a number past 2^53', () => {
+  const said = 'id is 1152921504606847000, past 2^53, where a number stands for the ids beside it too: write by the id as a BigInt, or by another field';
+  const wide = 2 ** 60;
+  const wheres = [['id', wide], [{ id: wide }], [{ id: { in: [5, wide] } }], ['id', '!=', wide], [{ id: { gt: 1, lte: wide } }], [or({ year: 1 }, not({ id: wide }))]];
+  for (const w of wheres) {
+    refused(() => q().where(...w).toDelete(), said);
+    refused(() => q().where('year', 1).where(...w).limit(1).toUpdate({ year: 1 }), said);
+    refused(() => q().where('year', 1).orWhere(...w).toDelete(), said);
+    assert.match(q().where(...w).toFennecQL()[0], /^get articles where /);
+  }
+  for (const write of ['toInsert', 'toInsertNew']) refused(() => q()[write]([{ year: 1 }, { id: wide, year: 1 }]), said);
+  refused(() => q().toUpsert([{ id: 1 }, { id: wide }], { year: 1 }), said);
+  // As a BigInt it is the id it says; one a number holds, and any other field's, go as they are.
+  assert.deepEqual(q().where({ id: { in: [5, 2n ** 60n] } }).toDelete(), ['del articles where id in [$1, $2]', [5, 2n ** 60n]]);
+  assert.deepEqual(q().toInsert({ id: 2n ** 53n + 1n }), ['put articles {id: $1}', [2n ** 53n + 1n]]);
+  assert.deepEqual(q().where('id', 2 ** 53 - 1).where('year', wide).toUpdate({ n: wide }), ['set articles {n: $1} where id = $2 and year = $3', [wide, 2 ** 53 - 1, wide]]);
+});
+
 // A name a write does not read is a guard its caller believes in: `{ where }`
 // beside `all` deleted every row, `{ ifabsent: true }` wrote over the row it
 // was to keep. Refused before anything goes, naming the one meant.
@@ -1635,6 +1655,85 @@ test('a run is refused a parameter its text does not name, and a batch may share
   assert.deepEqual(db.rows('get accounts order name').map((r) => r.balance), [110, 0]);
 });
 
+test('a field beside a value of another kind is refused in the module, over no rows as over some', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.onError = () => {};
+  db.run('create collection people (name text, age int, done bool, at timestamp, tags [text], meta json)');
+  const age = (op, given) => new RegExp(`\`age\` is int, and ${given} is text: \`${op}\` between them holds for every row or for none`);
+  const refused = [
+    // An id as a URL gives it was no row and no word of why.
+    ['get people where id = $1', ['1'], /`id` is int, and \$1 is text: `=` between them/],
+    ['get people where age = $1', ['30'], age('=', '\\$1')],
+    ["get people where age in ('30')", [], age('=', "'30'")],
+    ['get people where age in $1', [['30', 'x']], age('=', "'30' in \\$1")],
+    ['get people where done = 1', [], /`done` is bool, and 1 is int: `=` between them/],
+    ["get people where at = 'soon'", [], /`soon` names no time: `at` is compared with an ISO time/],
+    ["get people where tags = 'a'", [], /`tags` is \[text\], and 'a' is text: `=` between them/],
+    ["get people where name has 'a'", [], /`name` is text, not a list: `has` finds nothing/],
+    ["get people where age like '3%'", [], /`age` is int, not a text: `like` finds nothing/],
+    ["get people select count(*) filter (where age = '30') as n", [], age('=', "'30'")],
+    // As a form sends a number, every row.
+    ['del people where age != $1', ['30'], age('!=', '\\$1')],
+    ['del people where age < $1', ['30'], age('<', '\\$1')],
+    ['del people where not age = $1', ['30'], age('=', '\\$1')],
+    ['set people {done: true} where age not in $1', [[31, '30']], age('=', "'30' in \\$1")],
+    ['del people where not id in (get people select name)', [], /`id` is int, and `people\.name` is text: `=` between them/],
+    ['del people where not id in (get people select name as n group name)', [], /`id` is int, and `people\.name` is text: `=` between them/],
+    // A filter left out goes on, and one handed what names no time does not.
+    ["get people where $1 = '' or at >= $1", ['soon'], /`soon` names no time: `at` is compared with an ISO time/],
+    // A number in one row and a text in the next, and the row with no time last.
+    ["get people where coalesce(age, '0') != '5'", [], /`age` is int, and '0' is text: `coalesce\(\.\.\.\)` is the one or the other, .* write a number in place of '0'/],
+    ["get people order coalesce(at, '1970-01-01') desc limit 1", [], /`order` goes by their kinds.* write `timestamp\('1970-01-01'\)`/],
+    ['set people {age: least(age + 1, $1)}', ['10'], /`age \+ 1` is a number, and \$1 is text: `least` between them goes by their kinds/],
+    // By the name the list gives it, a day that would be two groups, and a row's milliseconds.
+    ["get people select name, coalesce(sum(age), '0') as age group name having age >= 5", [], /'0' is text: `age` is the one or the other, and `>=` goes by their kinds/],
+    ["get people select coalesce(at, $1) as at, count(*) as n group at", ['2026-01-05'], /`group` goes by their kinds.* write `timestamp\(\$1\)`/],
+    ["get people where coalesce(at, age) > '2026-01-01'", [], /`>` goes by their kinds.* write `timestamp\(age\)`/],
+    // What the first row would refuse.
+    ['get people where nope = 1', [], /not found: field `nope`/],
+    ['get people where nope(age)', [], /unknown function `nope`/],
+    ['get people where expired()', [], /this collection has no `@ttl`/],
+  ];
+  for (const rows of [0, 2]) {
+    if (rows) db.run("put people [{id: 1, name: '30', age: 30, tags: ['a'], meta: {n: 1}}, {id: 2, name: 'b'}]");
+    for (const [text, params, why] of refused) assert.throws(() => db.run(text, params), why, `${text} over ${rows} rows`);
+    assert.equal(db.rows('get people').length, rows);
+  }
+  await assert.rejects(db.from('people').where({ id: '1' }).rows(), /`id` is int, and \$1 is text/);
+  await assert.rejects(db.from('people').where('age', '!=', '30').delete(), age('!=', '\\$1'));
+  // A batch names the line, its lines before it put back.
+  const stopped = await db.batch([['set people {age: 31} where id = $1', [1]], ['del people where age != $1', ['31']]]).catch((e) => e);
+  assert.deepEqual([stopped.at, stopped.completed], [1, 0]);
+  assert.match(stopped.message, age('!=', '\\$1'));
+  assert.equal(db.rows('get people where id = 1')[0].age, 30);
+  // A live query is told of its own, and runs none.
+  const told = [];
+  const stop = db.live(['get people where age = $1', ['30']], () => assert.fail('no rows'), { onError: (e) => told.push(e.message) });
+  await new Promise((r) => setTimeout(r));
+  stop();
+  assert.equal(told.length, 1);
+  assert.match(told[0], age('=', '\\$1'));
+  // What stays an answer: one box over two columns, a null, a json path, the numbers.
+  const ids = (text, params) => db.rows(text, params).map((r) => r.id);
+  const box = 'get people where age = $1 or name = $1 order id';
+  assert.deepEqual([ids(box, [30]), ids(box, ['30']), ids(box, ['b']), ids(box, ['x'])], [[1], [1], [2], []]);
+  assert.deepEqual(ids('get people where age in $1 or name in $1 order id', [['b', 30]]), [1, 2]);
+  assert.deepEqual(ids('get people where age in $1', [[30, '30']]), [1]);
+  const since = "get people where $1 = '' or at >= $1 order id";
+  assert.deepEqual([ids(since, ['']), ids(since, ['2026-01-01'])], [[1, 2], []]);
+  // A sync's first cursor, and a key and an aggregate of a field whose name the list has.
+  const after = 'get people where coalesce(at, 0) > $1';
+  assert.deepEqual([ids(after, [new Date(0).toISOString()]), ids(after, ['2026-01-01'])], [[], []]);
+  assert.deepEqual(db.rows("get people select id, coalesce(age, '-') as age order coalesce(age, 0)"), [{ id: 2, age: '-' }, { id: 1, age: 30 }]);
+  assert.deepEqual(db.rows("get people select name, coalesce(max(age), '-') as age group name having max(age) > 5"), [{ name: '30', age: 30 }]);
+  // Json holds any, however deep: the row's own value finds it.
+  db.run('set people {meta: $1} where id = 2', [{ n: [['x', 1], [true]] }]);
+  assert.deepEqual(ids('get people where meta.n = $1', [[['x', 1], [true]]]), [2]);
+  assert.deepEqual(ids('get people where age = $1', [null]), [2]);
+  assert.deepEqual([ids('get people where meta.n = $1', ['1']), ids('get people where meta.n = 1'), ids('get people where age = 30.0')], [[], [1], [1]]);
+});
+
 test('a batch is refused a value no line of it names, and none of it is made', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const db = await Fennec.open(wasm);
@@ -2314,7 +2413,7 @@ test("an answer past the module's memory is refused, what the statement wrote st
     process.stdout.write(JSON.stringify({ capped, n, read, small, gone, last: count() }));
   `);
   assert.equal(r.capped, true);
-  assert.equal(r.read, "quota: the module's memory has no room for the answer: what the statement wrote stands");
+  assert.equal(r.read, "quota: the module's memory has no room for the answer: ask for fewer rows or fields; what the statement wrote stands");
   assert.deepEqual([r.small, r.gone, r.last], [null, null, r.n + 9]);
 });
 
@@ -2704,7 +2803,7 @@ for (const [kind, create, row, read, param] of [
     const said = JSON.stringify(r);
     assert.equal(r.capped, true, said);
     assert.equal(r.filled, true, said);
-    assert.equal(r.refused, "quota: the module's memory has no room for the answer: what the statement wrote stands", said);
+    assert.equal(r.refused, "quota: the module's memory has no room for the answer: ask for fewer rows or fields; what the statement wrote stands", said);
     assert.deepEqual([r.kept, r.same], [1, true], said);
     assert.notEqual(r.want, '[]', said);
   });
@@ -2763,7 +2862,7 @@ for (const [kind, create, row, read, param, most] of [
     const said = JSON.stringify(r);
     assert.equal(r.capped, true, said);
     assert.notEqual(r.want, '[]', said);
-    const answer = "quota: the module's memory has no room for the answer: what the statement wrote stands";
+    const answer = "quota: the module's memory has no room for the answer: ask for fewer rows or fields; what the statement wrote stands";
     for (const { keep, first, again } of r.got) {
       assert.ok(first === null || first === answer, `${keep} pages free: ${first}`);
       assert.equal(again, 'same', `${keep} pages free`);
@@ -2855,7 +2954,7 @@ test("an image whose load has no room in the module's memory is refused, never t
       seen.add('refused');
       continue;
     }
-    if (r.key !== null) assert.equal(r.key, "quota: the module's memory has no room for the answer: what the statement wrote stands", said);
+    if (r.key !== null) assert.equal(r.key, "quota: the module's memory has no room for the answer: ask for fewer rows or fields; what the statement wrote stands", said);
     else assert.equal(r.keyed, 1, said);
     if (r.write !== null) assert.match(r.write, noRoom, said);
     assert.equal(r.schemas.includes('after'), r.write === null, said);
