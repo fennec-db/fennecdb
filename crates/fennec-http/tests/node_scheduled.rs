@@ -211,9 +211,16 @@ const TICKS: &str = "create collection ticks (slot timestamp, at timestamp)";
 const TICK: &str = "create statement tick every 1h as insert ticks {slot: slot(), at: now()}";
 /// Finds nothing: its runs land no block.
 const TIDY: &str = "create statement tidy every 1h scans as del ticks where slot = 0";
-/// `tick`, its next slot the new year's.
-const YEARLY: &str =
-    "create statement tick at '0 0 1 1 *' as insert ticks {slot: slot(), at: now()}";
+/// `tick` once a year, its slots half a year from `now` either way. The new
+/// year's were a day or less away through its last day, and CI of 31 December
+/// failed on them.
+fn yearly(now: i64) -> String {
+    let far = fennec_core::time::format_iso(now + 182 * 24 * HOUR);
+    let month = far[5..7].parse::<u8>().unwrap();
+    format!(
+        "create statement tick at '0 0 1 {month} *' as insert ticks {{slot: slot(), at: now()}}"
+    )
+}
 
 /// A closed tenant is opened as its slot comes, runs it, and is closed
 /// again: the run is no use of it. A tenant holding no schedule is never
@@ -778,10 +785,10 @@ fn an_installed_tenant_runs_nothing_until_it_arrived_and_one_taken_back_none() {
 fn a_replaced_schedule_is_looked_at_at_once_after_a_crash() {
     let nd = node("replaced");
     let now = now_ms();
-    tenant(&nd, "acme", now - 2 * HOUR, &[TICKS, YEARLY]);
+    tenant(&nd, "acme", now - 2 * HOUR, &[TICKS, &yearly(now)]);
     nd.node.write_hint().unwrap();
     let held = hinted(&nd.dir)["acme"].next.expect("its next slot");
-    assert!(held > now + 24 * HOUR, "the new year's");
+    assert!(held > now + 24 * HOUR, "half a year off");
     let t = nd.tenants.get("acme").unwrap();
     {
         let mut g = t.db.write().unwrap();
@@ -807,7 +814,7 @@ fn a_replaced_schedule_is_looked_at_at_once_after_a_crash() {
 fn a_tenant_held_beside_is_named_at_once_until_it_closes() {
     let nd = node("beside");
     let now = now_ms();
-    let t = defined(&nd, "acme", now - 2 * HOUR, &[TICKS, YEARLY]);
+    let t = defined(&nd, "acme", now - 2 * HOUR, &[TICKS, &yearly(now)]);
     let beside = Arc::clone(&t.db);
     drop(t);
     assert_eq!(nd.tenants.close_idle(Duration::ZERO), 0, "held beside");
@@ -817,7 +824,7 @@ fn a_tenant_held_beside_is_named_at_once_until_it_closes() {
     close(&nd, Some("acme"));
     nd.node.write_hint().unwrap();
     let held = hinted(&nd.dir)["acme"].next.expect("its next slot");
-    assert!(held > now + 24 * HOUR, "the new year's");
+    assert!(held > now + 24 * HOUR, "half a year off");
 }
 
 /// A closed tenant its node's lease does not let it write is not opened
@@ -903,7 +910,7 @@ fn a_held_slot_is_listed_once_a_request_opens_its_tenant_again() {
         since,
         &[
             TICKS,
-            "create statement yearly at '0 0 1 1 *' as insert ticks {slot: slot(), at: now()}",
+            &yearly(since),
             "put ticks {slot: 1}; put ticks {slot: 2}",
         ],
     );
