@@ -361,16 +361,8 @@ impl Expr {
     /// field is written as `of` reads it, where it is given ([`Again::written`]).
     fn write_out(&self, out: &mut Vec<u8>, of: Reads, met: &mut dyn FnMut(&Expr, &[u8])) {
         let from = out.len();
-        let mut table = 0;
         let (kind, name) = match self {
-            Expr::Field(n) => match of {
-                Some(of) => {
-                    let (t, n) = of(n);
-                    table = t;
-                    (0, n)
-                }
-                None => (0, n.as_str()),
-            },
+            Expr::Field(n) => (0, n.as_str()),
             Expr::Call(n, _) => (1, n.as_str()),
             Expr::Lit(_) => (2, ""),
             Expr::Param(_) => (3, ""),
@@ -388,12 +380,14 @@ impl Expr {
             Expr::Arith(op, ..) => (32 + *op as u8, ""),
         };
         out.push(kind);
-        out.extend_from_slice(name.as_bytes());
+        match of {
+            Some(of) if kind == 0 => of(name, out),
+            _ => out.extend_from_slice(name.as_bytes()),
+        }
         // No text holds this byte.
         out.push(0xFF);
         let mut place = |i: usize| out.extend_from_slice(&(i as u64).to_le_bytes());
         match self {
-            Expr::Field(_) if table > 0 => place(table),
             Expr::Param(i) | Expr::InParam(_, i) => place(*i),
             Expr::InSelect(_, s) => place(std::ptr::from_ref::<Select>(s) as usize),
             Expr::Lit(v) => crate::codec::encode_value(out, v),
@@ -5008,23 +5002,24 @@ fn key(list: &[&Expr], e: &Expr) -> Option<usize> {
 #[derive(Default)]
 pub struct Again(crate::maps::Map<Vec<u8>, crate::engine::Bucket>);
 
-/// What a field's name reads: its table's place, and its name there.
-type Reads<'r> = Option<&'r dyn Fn(&str) -> (usize, &str)>;
+/// What writes out the field a name reads.
+type Reads<'r> = Option<&'r dyn Fn(&str, &mut Vec<u8>)>;
 
 impl Again {
     pub(crate) fn of(keys: &[&Expr], having: &Expr) -> Again {
-        Again::written(keys, having, None)
+        Again::written(keys, having, None, None)
     }
 
-    /// With `of`, what the parser asks before a table's name is taken off its
-    /// fields: a key that is a field is told too, `z.name`.
-    pub fn written(keys: &[&Expr], having: &Expr, of: Reads) -> Again {
+    /// What the parser asks before a table's name is taken off its fields: one of
+    /// the keys' is what `keyed` writes, and one of the `having`'s what `of` does. A
+    /// key that is a field is told too, `z.name`.
+    pub fn written(keys: &[&Expr], having: &Expr, keyed: Reads, of: Reads) -> Again {
         let mut known = Again::default().0;
         let mut lengths = Vec::new();
         for (i, k) in keys.iter().enumerate() {
-            if of.is_some() || !matches!(k, Expr::Field(_)) {
+            if keyed.is_some() || !matches!(k, Expr::Field(_)) {
                 let mut bytes = Vec::new();
-                k.write_out(&mut bytes, of, &mut |_, _| {});
+                k.write_out(&mut bytes, keyed, &mut |_, _| {});
                 if !lengths.contains(&bytes.len()) {
                     lengths.push(bytes.len());
                 }

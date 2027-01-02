@@ -64,7 +64,7 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
-use crate::join::{From, Join, Table};
+use crate::join::{From, Join, Refused, Table};
 use crate::lexer::{tokenize_vectors as tokenize, Tok, Token};
 use fennec_core::collate::Collation;
 use fennec_core::engine::Database;
@@ -4477,13 +4477,11 @@ impl<'s> Parser<'s> {
         let (word, distinct) = (distinct, distinct > 0);
         if (by.0 || distinct || from.is_some()) && !crate::stored() {
             if let Some((key, why)) = crate::join::misread(&sel, from.as_ref(), by.0, distinct) {
-                let read = self.toks.get(..self.i).unwrap_or_default();
-                let named = |t: &Token| matches!(&t.tok, Tok::Ident(w) if *w == *key);
-                // Its last place; the word's own, an inner query having its
-                // own `distinct`.
+                // The word's own place, an inner query having its own
+                // `distinct`.
                 self.i = match key {
                     "distinct" => word,
-                    _ => read.iter().rposition(named).unwrap_or(self.i),
+                    _ => self.last(key),
                 };
                 return self.err(why);
             }
@@ -4518,7 +4516,11 @@ impl<'s> Parser<'s> {
             let room = MAX_EXPR_DEPTH.saturating_sub(self.depth);
             sel = match crate::join::relate(sel, from, distinct, room, &mut self.null_safe) {
                 Ok(s) => s,
-                Err(e) => return self.err(e),
+                Err(Refused::Says(why)) => return self.err(why),
+                Err(Refused::At(word, why)) => {
+                    self.i = self.last(&word);
+                    return self.err(why);
+                }
             };
             if joins {
                 self.laid_out(&sel, room);
@@ -4532,6 +4534,7 @@ impl<'s> Parser<'s> {
             self.distinct(&mut sel)?;
         }
         keys_alone(&mut sel);
+        crate::join::by_item(&mut sel);
         if !sel.order.is_empty() {
             self.distance(&mut sel)?;
         }
@@ -4782,6 +4785,13 @@ impl<'s> Parser<'s> {
             || matches!(after, Some(Tok::Ident(w)) if w.eq_ignore_ascii_case("from"))
     }
 
+    /// The last place `word` stands at among the tokens read.
+    fn last(&self, word: &str) -> usize {
+        let read = self.toks.get(..self.i).unwrap_or_default();
+        let named = |t: &Token| matches!(&t.tok, Tok::Ident(w) if w == word);
+        read.iter().rposition(named).unwrap_or(self.i)
+    }
+
     /// A name SQL writes without `as` -- `from orders o`, `count(*) n` --
     /// next: a word no clause or statement begins with.
     fn bare_alias(&mut self) -> Option<String> {
@@ -4833,6 +4843,7 @@ impl<'s> Parser<'s> {
         };
         sel.group.extend(names.iter().cloned().map(Expr::Field));
         items_alone(sel, names);
+        crate::join::by_item(sel);
         // Each a row's, once made one, the rows hold no other to go by: SQL
         // refuses it too, and the engine at the run, naming no `distinct`.
         let named = sel.order.iter().filter(|s| s.expr.is_none());
@@ -4955,10 +4966,16 @@ impl<'s> Parser<'s> {
             self.keyed(&e, by, items, "order")?;
             let (field, expr) = match e {
                 Expr::Field(f) => (f, None),
-                e @ Expr::Call(..) if e.aggregate_name().is_some() => match label_of(&e) {
-                    Some(label) => (label, None),
-                    None => (String::new(), Some(e)),
-                },
+                e @ Expr::Call(..) if e.aggregate_name().is_some() => {
+                    let label = match crate::stored() {
+                        true => label_of(&e),
+                        false => crate::join::known_as(&e),
+                    };
+                    match label {
+                        Some(label) => (label, None),
+                        None => (String::new(), Some(e)),
+                    }
+                }
                 e => (String::new(), Some(e)),
             };
             // `collate` comes before the direction, as in SQL; written
@@ -9012,7 +9029,7 @@ mod tests {
             }
         }
         type Text = fn(usize) -> String;
-        let texts: [(&str, Text); 16] = [
+        let texts: [(&str, Text); 18] = [
             ("a number and a name", |n| {
                 format!("select {} from t", list(n, |i| format!("1 a{i}"), ","))
             }),
@@ -9078,6 +9095,22 @@ mod tests {
                     "select {fields}, count(*) as c from a join b on b.id = a.k group by {}",
                     list(n, |i| format!("x{i}"), ",")
                 )
+            }),
+            // Each item called what the field beside it is.
+            ("the items a join's keys are, by their tables' names", |n| {
+                let items = list(n, |i| format!("b.x{i} as x{}", i + 1), ",");
+                let best = list(n, |i| format!("max(b.y{i}) as m{i}"), ",");
+                let keys = list(n, |i| format!("b.x{i}"), ",");
+                let by = list(n, |i| format!("max(b.y{i})"), ",");
+                format!(
+                    "select {items}, {best} from a join b on b.k = a.id group by {keys} \
+                     having coalesce({keys}) > 0 order by {keys}, {by}"
+                )
+            }),
+            ("the items an order over groups is", |n| {
+                let items = list(n, |i| format!("z.x{i} as y{i}"), ",");
+                let keys = list(n, |i| format!("z.x{i}"), ",");
+                format!("select {items}, count(*) as c from t z group by {keys} order by {keys}")
             }),
             ("an alias's columns worked out beside its fields", |n| {
                 let fields = list(n, |i| format!("z.x{i}"), ",");

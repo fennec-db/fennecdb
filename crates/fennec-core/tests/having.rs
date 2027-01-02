@@ -18,6 +18,20 @@ fn rows(db: &Database, sql: &str) -> Vec<Vec<Value>> {
     }
 }
 
+/// The rows `sql` answers, each its values.
+fn told(db: &Database, sql: &str) -> String {
+    let row = |r: Vec<Value>| {
+        let values = r.iter().map(|v| match v {
+            Value::Text(t) => t.to_string(),
+            Value::Int(n) => n.to_string(),
+            v => format!("{v:?}"),
+        });
+        values.collect::<Vec<_>>().join(" ")
+    };
+    let rows = rows(db, sql).into_iter().map(row);
+    rows.collect::<Vec<_>>().join(", ")
+}
+
 fn err(db: &Database, sql: &str) -> String {
     match fennec_ql::parse_one(sql) {
         Err(e) => e.to_string(),
@@ -223,10 +237,137 @@ fn a_key_written_again_may_name_its_table() {
         "select z.s, sum(z.n) as n from t z group by z.s having z.n > 100",
         "select z.n / 10 as n, count(*) as c from t z group by 1 having z.n / 9 > 5",
         "select lower(z.s) as s, count(*) as c from t z group by 1 having lower(z.s) = z.s",
-        "select lower(u.s) as s, count(*) as c from t z join u on u.t_id = z.id group by 1 having lower(z.s) = 'y'",
     ] {
         let e = fennec_ql::parse_one(sql).unwrap_err().to_string();
         assert!(e.contains(hidden), "{sql}: {e}");
+    }
+    // The other table's field of its name, which no group of one table's holds.
+    let e = err(
+        &db,
+        "select lower(u.s) as s, count(*) as c from t z join u on u.t_id = z.id group by 1 \
+         having lower(z.s) = 'y'",
+    );
+    assert!(e.contains("over a join reads one table's columns"), "{e}");
+}
+
+/// A JOIN read as one table's `get` has the key it is joined on by that table's
+/// name for it, and every `id` was it: an order took `user_id`'s, the groups of
+/// `u.id, o.id` were made of `u.id` alone, and a `delete` by their `having` took
+/// rows no group held. Each answer here is PostgreSQL 17's.
+#[test]
+fn a_join_s_keys_are_told_apart_by_their_tables() {
+    let mut db = Database::new();
+    for sql in [
+        "create collection users (name text)",
+        "create collection orders (user_id int @hash, n int, s text)",
+        "put users [{id: 1, name: 'Ada'}, {id: 2, name: 'Bob'}, {id: 3, name: 'Cem'}]",
+        "put orders [{id: 1, user_id: 3, n: 5, s: 'a'}, {id: 2, user_id: 2, n: 1, s: 'c'},
+                     {id: 3, user_id: 1, n: 5, s: 'b'}, {id: 4, user_id: 2, n: 3, s: 'a'},
+                     {id: 5, user_id: 1, n: 1, s: 'c'}, {id: 6, user_id: 3, n: 2, s: 'b'}]",
+    ] {
+        run(&mut db, sql);
+    }
+    let joined = |sql: &str| sql.replace(" J", " from users u join orders o on o.user_id = u.id");
+    // Some written out, for the corpus to hold.
+    for (sql, want) in [
+        ("select distinct o.id, o.user_id from users u join orders o on o.user_id = u.id order by id limit 3", "1 3, 2 2, 3 1"),
+        ("select distinct o.id J order by id desc limit 2", "6, 5"),
+        ("select distinct o.n as id, o.s as user_id J order by id, user_id", "1 c, 2 b, 3 a, 5 a, 5 b"),
+        ("select distinct o.n as c J order by o.n desc", "5, 3, 2, 1"),
+        ("select distinct u.id as who, o.n as id J order by u.id, o.n desc limit 3", "1 5, 1 1, 2 3"),
+        ("select u.id, o.id as sale, count(*) from users u join orders o on o.user_id = u.id group by u.id, o.id order by 2 limit 3", "3 1 1, 2 2 1, 1 3 1"),
+        ("select o.user_id / 2 as id, count(*) from users u join orders o on o.user_id = u.id group by 1 order by 1", "0 2, 1 4"),
+        ("select lower(o.s) as id, count(*) J group by 1 order by 1", "a 2, b 2, c 2"),
+        ("select u.id as who, max(o.id) as id from users u join orders o on o.user_id = u.id group by u.id order by u.id", "1 5, 2 4, 3 6"),
+        ("select u.id as who, count(*) as id J group by u.id having u.id > 1 order by who", "2 2, 3 2"),
+        ("select o.n as s, o.s as n, count(*) J group by o.n, o.s having o.n > 2 and o.s <> 'b' order by o.s", "3 a 1, 5 a 1"),
+        ("select count(o.n) as s, o.s as n J group by o.s having count(o.n) = 2 order by o.s limit 2", "2 a, 2 b"),
+        ("select o.s, max(o.id) as id J group by o.s having max(o.id) > 4 order by max(o.id)", "c 5, b 6"),
+        ("select u.id, count(*) as c J group by u.id order by count(*) desc, u.id limit 2", "1 2, 2 2"),
+        ("select o.n, u.id as x, count(*) J group by u.id, o.n having u.id < 3 and o.n in (1, 3) order by u.id, 1", "1 1 1, 1 2 1, 3 2 1"),
+        // `having` reads a name of the list too, written with no table.
+        ("select u.id as who, count(*) as id J group by u.id having who > 1 and count(*) = 2 order by 1", "2 2, 3 2"),
+        ("select o.s as id, count(*) as c J group by o.s having id > 'a' order by id", "b 2, c 2"),
+    ] {
+        assert_eq!(told(&db, &joined(sql)), want, "{sql}");
+    }
+    // What the names do not say is refused, naming the one it is of.
+    for (sql, why) in [
+        (
+            "select u.id, count(*) from users u join orders o on o.user_id = u.id group by u.id, o.id",
+            "`o.id` is the field, and `id` names another item",
+        ),
+        (
+            "select u.id, count(*) from users u join orders o on o.user_id = u.id group by u.id order by o.id",
+            "`o.id` is the field, and `id` names another item",
+        ),
+        (
+            "select distinct u.id J order by o.id",
+            "`o.id` is the field, and `id` names another item",
+        ),
+        (
+            "select u.id, count(*) from users u join orders o on o.user_id = u.id group by u.id having o.id > 2",
+            "`o.id` is the field, and `id` names another item",
+        ),
+        (
+            "select u.id as who, count(*) J group by u.id having o.id > 2",
+            "`id` is neither aggregated nor grouped by",
+        ),
+        (
+            "select count(*) as user_id J group by u.id",
+            "`u.id` is read by the key it is joined on, and `user_id` names another item",
+        ),
+        (
+            "select count(*) as id, o.id as x J group by o.id having id = 1",
+            "`id` is a key of the groups too, and `id` names another item",
+        ),
+        (
+            "select count(*) as user_id, u.id as x J group by u.id having user_id = 2",
+            "`user_id` is a key of the groups too",
+        ),
+        (
+            "select max(u.id), count(*) J group by o.s order by max(o.id)",
+            "`max(o.id)` is an aggregate the list does not hold",
+        ),
+        (
+            "delete from users where id in (select u.id from users u join orders o on o.user_id = u.id group by u.id, o.id having count(*) > 1)",
+            "`o.id` is the field, and `id` names another item",
+        ),
+    ] {
+        let e = err(&db, &joined(sql));
+        assert!(e.contains(why), "{sql}: {e}");
+    }
+}
+
+/// An order's key over groups is the item it is: `count(*)` was looked for by its
+/// label, `count`, and found the sum called so; and what the list renames was no
+/// column of it.
+#[test]
+fn an_order_over_groups_is_by_the_item_it_is() {
+    let mut db = Database::new();
+    run(&mut db, "create collection t (s text, n int)");
+    run(
+        &mut db,
+        "put t [{s: 'a', n: 9}, {s: 'b', n: 1}, {s: 'b', n: 2}, {s: 'c', n: 5}]",
+    );
+    for (sql, want) in [
+        ("select s as n, count(*) as c, sum(n) as count from t group by s order by count(*) desc, 1", "b 2 3, a 1 9, c 1 5"),
+        ("select s as n, count(*) as c, sum(n) as count from t group by s order by count desc", "a 1 9, c 1 5, b 2 3"),
+        ("get t select s as n, count(*) as c, sum(n) as count group s order count(*) desc, n", "b 2 3, a 1 9, c 1 5"),
+        ("select s as k, max(n) as most from t group by s order by s desc", "c 5, b 2, a 9"),
+        ("select z.s as k, max(n) as most from t z group by z.s order by z.s desc", "c 5, b 2, a 9"),
+        ("select z.s as k, max(n) as most from t z group by z.s order by max(z.n) desc", "a 9, c 5, b 2"),
+        ("select distinct z.s as k from t z order by z.s desc", "c, b, a"),
+        ("select z.s as k from t z group by z.s order by s desc", "c, b, a"),
+    ] {
+        assert_eq!(told(&db, sql), want, "{sql}");
+    }
+    for sql in [
+        "select s, sum(n) as count from t group by s order by count(*) desc",
+        "get t select s, sum(n) as count group s order count(*) desc",
+    ] {
+        let e = err(&db, sql);
+        assert!(e.contains("`order count(*)`: not a column"), "{sql}: {e}");
     }
 }
 

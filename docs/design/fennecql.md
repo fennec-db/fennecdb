@@ -232,7 +232,12 @@ as d` the point index). A name inside an expression stays a field's (`order
 by total + 1`), as in PostgreSQL, and so does one its table qualifies (`from
 lines l order by l.total`), a write's and a `lookup` level's. Weighed: refusing
 the one name that is both, which no parser can, reading no schema, and which
-would have left SQL's commonest report a 404.
+would have left SQL's commonest report a 404. Over groups a key is the item it
+names, and else the item it is (`join::by_item`): `order by count(*)` was
+looked for by its label, `count`, so `select s, sum(n) as count .. order by
+count(*) desc` came in the order of the sum, and `order by city` beside `city
+as town` was no column of the list. It is the item that counts, whatever it is
+called, and refused where none does.
 
 **SQL pages the row an aggregate answers**, and FennecQL's clauses pick the
 rows it folds, so `select count(*) from docs limit 1`, which hands and
@@ -601,7 +606,24 @@ and to many, a chain of three, filtered, ordered, paged, `distinct`,
 `count(*)` -- to rows worked out by nested loops over each table, each
 reading reached over 40 times, and fails with the page rule or the
 semi-join's once taken out; and three joins to their `lookup` written by
-hand, flattened. **`using` after another join** pairs the column SQL merged of those before
+hand, flattened. **A name is told by its table before it is written bare**
+(`join::over_items`). Where the joined table's rows are answered the first
+table's key is that table's field, `u.id` its `user_id`, and `o.id` its `id`.
+Written bare first, every `id` of the statement was that key, an item's name
+too: `select distinct o.id, o.user_id .. order by id` came in the order of
+`user_id`, `group by u.id, o.id` made the groups of `u.id` alone, `having o.id
+> 2` asked `u.id`, and `delete from users where id in (select u.id .. group by
+u.id, o.id having count(*) > 1)` took users PostgreSQL keeps. So a group's key,
+a name of `having` and an order's key is looked for as SQL would: with no table
+before it a name of the list, with one the field, by the name of the item that
+is that field (`order by u.id` beside `u.id as who`), and refused where another
+item is called what the field is, the engine knowing one table's fields and the
+list's names and no table. A `having` reads its keys first, as over one table,
+and a name that is a key of either table and another item's too is refused. A
+definition stored before keeps its tree. Found by drawing joins whose columns,
+aliases and keys share six names beside PostgreSQL 17, and held by 90 000 of
+them, of which 40 000 are answered, each with PostgreSQL's rows;
+`tests/having.rs` keeps the ones that were not. **`using` after another join** pairs the column SQL merged of those before
 it, the first table's, which a chain hanging each table off the one before it
 holds only where every join so far is an inner `using` of that column
 (`tables_after`, `merged`): after a left one the table before may hold a null
