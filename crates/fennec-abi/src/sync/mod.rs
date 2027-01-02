@@ -86,6 +86,10 @@ use std::sync::Arc;
 /// as `web/fennec.js` has it.
 pub const TEMP_BASE: i64 = 1 << 52;
 
+/// Past the last of them: 2^32 are more than a replica makes, and ids a
+/// clock gave a server's rows, `ms * 4096 + n`, lie between here and 2^53.
+const TEMP_END: i64 = TEMP_BASE + (1 << 32);
+
 /// The code fennec-server tells a token past its `exp` by, on a request's
 /// 401 and on the `error` event that ends a stream at the `exp`
 /// (fennec-http's `access::EXPIRED_CODE`): an app refreshes the token
@@ -1427,7 +1431,7 @@ impl Sync {
     /// browser's rule too (`#forgetGone`).
     fn forget_gone(&mut self, db: &mut Database) -> Result<()> {
         let named: HashSet<DocId> = self.temps.iter().map(|t| t.temp as DocId).collect();
-        let temporary = TEMP_BASE as DocId..2 * TEMP_BASE as DocId;
+        let temporary = TEMP_BASE as DocId..TEMP_END as DocId;
         let mut gone: Vec<Row> = Vec::new();
         for at in 0..self.queue.len() {
             let mine = self.touched(at).iter();

@@ -287,12 +287,18 @@ await p;                                               // the server has it
     <code>update({ .. }, { require: 1 })</code>, which the server refuses
     then (<code>412</code>).</li>
   <li id="wide-ids"><b>A row whose <code>id</code> is past 2<sup>53</sup> is
-    changed by its <code>BigInt</code>.</b> It shows its id as the nearest
-    number JavaScript has, which finds the row in the replica and none on the
-    server: a write by it goes back, its promise answering 0. By
+    written by its <code>BigInt</code>, or by another field.</b> The row shows
+    the nearest number JavaScript has, which stands for the ids beside it too,
+    and a builder's write that names an <code>id</code> by such a number is
+    refused: the server's row of that number may be another. By
     <code>1234567890123456789n</code> the server's row is written, and the
-    page shows it once the stream brings it: the promise is 0 there too, a
-    count of the page's rows.</li>
+    page shows it once the stream brings it: the promise is 0, a count of the
+    page's rows. Two ids that round to one number, as neighbours do, are one
+    row in the page, and <code>onError</code> is told how many a seed brought
+    that the page does not show. fennecdb hands out each id as the highest and
+    one more, so no collection gets that far by itself, and one row written
+    with an id that wide takes every later one there. Keep such an id, another
+    system's say, in a <code>text @unique</code> field of its own.</li>
   <li><b>The stream brings the server's rows as they are.</b> While a write
     waits its turn in the queue, a row it changed that the stream brings from
     the server meanwhile -- another client's change to it, say -- shows the
@@ -322,8 +328,9 @@ instantly" promise.</p>
 
 <p><b>Reconciliation by key.</b> The id space belongs to the server and the
 client cannot know it in advance, so an optimistic row gets a temporary id
-starting at 2<sup>52</sup> — far from the server's range and below
-<code>Number.MAX_SAFE_INTEGER</code>. What matches the two is a <b>business
+from the 2<sup>32</sup> that start at 2<sup>52</sup> — far from the server's,
+below <code>Number.MAX_SAFE_INTEGER</code>, and the one range to give no row
+an id in. What matches the two is a <b>business
 key</b>: when a row with the same <code>key</code> arrives from the
 subscription, the temporary one is dropped. An update or a delete that names
 the temporary id is sent a second way as well, by that key --

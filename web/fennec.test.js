@@ -423,6 +423,26 @@ test('an unfiltered delete is rejected, all: true lets it through', async () => 
 /** Refused in these words, by the client: never a raw TypeError. */
 const refused = (f, words) => assert.throws(f, (e) => e instanceof FennecError && (assert.equal(e.message, words), true));
 
+// A row's id past 2^53 reads as the number it rounds to, its neighbours' too: a
+// delete by it took another row, and a `put` of the row read wrote over one.
+test('a write names no row by a number past 2^53', () => {
+  const said = 'id is 1152921504606847000, past 2^53, where a number stands for the ids beside it too: write by the id as a BigInt, or by another field';
+  const wide = 2 ** 60;
+  const wheres = [['id', wide], [{ id: wide }], [{ id: { in: [5, wide] } }], ['id', '!=', wide], [{ id: { gt: 1, lte: wide } }], [or({ year: 1 }, not({ id: wide }))]];
+  for (const w of wheres) {
+    refused(() => q().where(...w).toDelete(), said);
+    refused(() => q().where('year', 1).where(...w).limit(1).toUpdate({ year: 1 }), said);
+    refused(() => q().where('year', 1).orWhere(...w).toDelete(), said);
+    assert.match(q().where(...w).toFennecQL()[0], /^get articles where /);
+  }
+  for (const write of ['toInsert', 'toInsertNew']) refused(() => q()[write]([{ year: 1 }, { id: wide, year: 1 }]), said);
+  refused(() => q().toUpsert([{ id: 1 }, { id: wide }], { year: 1 }), said);
+  // As a BigInt it is the id it says; one a number holds, and any other field's, go as they are.
+  assert.deepEqual(q().where({ id: { in: [5, 2n ** 60n] } }).toDelete(), ['del articles where id in [$1, $2]', [5, 2n ** 60n]]);
+  assert.deepEqual(q().toInsert({ id: 2n ** 53n + 1n }), ['put articles {id: $1}', [2n ** 53n + 1n]]);
+  assert.deepEqual(q().where('id', 2 ** 53 - 1).where('year', wide).toUpdate({ n: wide }), ['set articles {n: $1} where id = $2 and year = $3', [wide, 2 ** 53 - 1, wide]]);
+});
+
 // A name a write does not read is a guard its caller believes in: `{ where }`
 // beside `all` deleted every row, `{ ifabsent: true }` wrote over the row it
 // was to keep. Refused before anything goes, naming the one meant.

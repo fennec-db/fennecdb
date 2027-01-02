@@ -250,7 +250,10 @@ digits, by `jsonOf`, or as a `toJSON` the app gave the type writes it, whose
 rows are found by that; to the module with a space ahead, which says that
 every int in the text is written so (`#run`, fennec-wasm's `run`). A
 replica's id or key given as one is the number its rows are read back with
-(`numbered`). [A replica holds every digit of its server's
+(`numbered`), and [no write goes by a number a wide id was rounded
+to](../docs/design/js-client.md#rounded-ids): the builder refuses an `id` named
+by one (`exactId`), and what the sync writes of its own names it in digits
+(`writtenId`). [A replica holds every digit of its server's
 ints](../docs/design/js-client.md#every-digit), an int64's ends among them:
 rows holding a number from 2^53 on (`longIn`) go into the module by the text
 they came in (`exactly`), a stream's, an undo's and a new tab's, never by

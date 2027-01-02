@@ -244,6 +244,14 @@ export function facets(collection, f, fields, top = 8) {
   return { text: `${head} limit 0 facet ${list}`, params };
 }
 
+/** A row's id as a write may name it: past 2^53 the page holds it rounded, to what may be another row's. */
+function rowId(id) {
+  if (id >= 2 ** 53) {
+    throw new StatementError(`row ${id}'s id is past 2^53, where this page holds it rounded and another row may have that number: write it in the editor, by another field or the id's own digits`);
+  }
+  return id;
+}
+
 /**
  * One cell written: the row by its id, and only if it is still there for
  * this token -- `require 1` makes a write that matched no row a refusal
@@ -254,7 +262,7 @@ export function setCell(collection, field, value, id) {
   name(field);
   if (field === 'id') throw new StatementError("a row's id is not written");
   if (value === undefined) throw new StatementError('no value to write');
-  return { text: `set ${collection} {${field}: $1} where id = $2 require 1`, params: [value, id] };
+  return { text: `set ${collection} {${field}: $1} where id = $2 require 1`, params: [value, rowId(id)] };
 }
 
 /**
@@ -281,7 +289,7 @@ export function rowById(collection, id) {
 /** One row deleted, by its id, and only if it is still there for this token. */
 export function deleteRow(collection, id) {
   name(collection, 'collection');
-  return { text: `del ${collection} where id = $1 require 1`, params: [id] };
+  return { text: `del ${collection} where id = $1 require 1`, params: [rowId(id)] };
 }
 
 /** A statement as a person reads it before it runs: its text, then each parameter. */

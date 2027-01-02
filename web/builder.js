@@ -1876,6 +1876,7 @@ export class Query {
   // too easy to do by accident and impossible to undo: we want it spelled out.
   // A `limit` bounds it: `del jobs order id limit 10` pops ten.
   #requireFilter(verb, opts, bind) {
+    this.#s.cond.forEach(exactIds);
     const where = this.#where(bind);
     if (where) return ` where ${where}`;
     if (opts.all === true || this.#s.limit !== undefined) return '';
@@ -2042,11 +2043,30 @@ function returningClause(opts) {
 
 function renderDoc(doc, bind, write) {
   if (!isSpec(doc)) throw new FennecError('expected a document object');
+  if (write === 'insert') exactId(doc.id);
   const pairs = Object.entries(doc)
     .filter(([, v]) => v !== undefined)
     .map(([k, v]) => `${path(k)}: ${value(k, v, bind, write)}`);
   if (pairs.length === 0) throw new FennecError('cannot write an empty document');
   return `{${pairs.join(', ')}}`;
+}
+
+/**
+ * Refuses a write naming a row by a number from 2^53 on. A row shows there the
+ * number its id rounds to, which stands for the ids beside it too: a delete by
+ * it took another row, or none. A BigInt is the id it says.
+ */
+function exactId(v) {
+  if (typeof v === 'number' && v >= 2 ** 53) {
+    throw new FennecError(`id is ${v}, past 2^53, where a number stands for the ids beside it too: write by the id as a BigInt, or by another field`);
+  }
+}
+
+/** `exactId` of each id the condition `c` names. */
+function exactIds(c) {
+  if (c.items) c.items.forEach(exactIds);
+  else if (c.item) exactIds(c.item);
+  else if (c.field === 'id') (c.values ?? [c.value]).forEach(exactId);
 }
 
 /**

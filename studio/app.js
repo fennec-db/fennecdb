@@ -836,7 +836,13 @@ async function remove(row) {
     say(`Your token may not delete rows of ${c.name}.`, 'error');
     return;
   }
-  const stmt = S.deleteRow(c.name, row.id);
+  let stmt;
+  try {
+    stmt = S.deleteRow(c.name, row.id);
+  } catch (e) {
+    say(explain(e), 'error');
+    return;
+  }
   if (!(await confirmDelete(c.name, row, stmt))) {
     grid.el.focus();
     return;

@@ -1645,13 +1645,15 @@ test('a tab joining before the leader is seeded is not left hanging', opts, asyn
   }
 });
 
-// Ids made by the clock, a snowflake's, are past the temporary ones: read up to
-// those alone, a second tab held none of the rows till each of them changed.
+// Ids made by the clock, below 2^53 (`ms * 4096`) or a snowflake's past it, lie
+// past the temporary ones: read up to those alone, a second tab held none of the
+// rows till each of them changed.
 test("a tab that opens is handed a server's rows under ids past the temporary ones", opts, async () => {
   const s = await server();
   await s.run('create collection notes (key text @unique, body text)');
   // More than the leader hands on in one part, each a number of its own.
-  const rows = Array.from({ length: 2_100 }, (_, i) => `{id: ${2n ** 60n + BigInt(i) * 4096n}, key: "w${i}"}`);
+  const clock = Date.UTC(2026, 11, 28) * 4096;
+  const rows = Array.from({ length: 2_100 }, (_, i) => `{id: ${i % 2 ? 2n ** 60n + BigInt(i) * 4096n : clock + i}, key: "w${i}"}`);
   await s.run(`put notes [{id: 1, key: "a"}, ${rows}]`);
   const locks = fakeLocks();
   const tabs = [];
@@ -4909,25 +4911,50 @@ test("a replica holds every digit of its server's ints, whichever way a row reac
   }
 });
 
-// An id past 2^53 reads as the nearest number, and a write by it finds the
-// row in the replica and none on the server: the row stood changed, or was
-// gone, in the page alone. By the id's own digits the server's is reached.
-test('a write by the number a wide id reads as is put back, and one by its digits is made', opts, async () => {
+// An id past 2^53 reads as the nearest number, which stands for its neighbours
+// too. A write by it found another row on the server, or none, and the page's row
+// stood changed, or was gone, till the answer. By the id's own digits the server's
+// is reached; two that round alike are one row here, and the page is told.
+test('no write goes by the number a wide id reads as, and rows whose ids round alike are told of', opts, async () => {
   const s = await server();
   await s.run('create collection w (key text @unique, n int)');
-  await s.run('put w {id: 1234567890123456789, key: "wide", n: 1}');
-  const db = await open(s.url, { shapes: [{ collection: 'w', key: 'key' }] });
-  const row = () => db.from('w').where('key', 'wide').first();
+  await s.run('put w [{id: 5, key: "small", n: 1}, {id: 1152921504606846976, key: "first", n: 1}, {id: 1152921504606846977, key: "second", n: 1}, {id: 1234567890123456789, key: "wide", n: 1}]');
+  const told = [];
+  const db = await open(s.url, { shapes: [{ collection: 'w', key: 'key' }], onError: (e) => told.push(e.message) });
+  const w = () => db.from('w');
+  const row = (key) => w().where('key', key).first();
+  const there = () => s.run('get w select key, n order key');
   try {
     await db.ready();
-    const { id } = await row();
-    assert.equal(await db.from('w').where('id', id).update({ n: 2 }), 0);
-    assert.equal((await row()).n, 1);
-    assert.equal(await db.from('w').where('id', id).delete(), 0);
-    assert.equal((await row()).n, 1);
-    await db.from('w').where('id', 1234567890123456789n).update({ n: 3 });
-    await until(async () => (await row()).n === 3, "the write by the id's digits");
-    assert.deepEqual(await s.run('get w select n'), [{ n: 3 }]);
+    assert.deepEqual((await w().order('key').rows()).map((r) => r.key), ['second', 'small', 'wide']);
+    assert.deepEqual(told, ["1 of the rows of `w` are not in the replica: their ids, past 2^53, round to the number of another row's, and it finds its rows by numbers"]);
+    const { id } = await row('second');
+    const before = await there();
+    for (const write of [
+      () => w().where('id', id).delete(),
+      () => w().where('id', 'in', [5, id]).update({ n: 2 }),
+      () => w().insert({ id, key: 'second', n: 2 }),
+      () => w().insert({ id, key: 'second', n: 2 }, { ifAbsent: true }),
+      () => w().insertNew({ id, key: 'third' }),
+      () => w().upsert({ id, key: 'second' }, { n: 2 }),
+      () => db.batch((b) => b.from('w').where('id', id).delete()),
+    ]) {
+      await assert.rejects(async () => write(), { message: 'id is 1152921504606847000, past 2^53, where a number stands for the ids beside it too: write by the id as a BigInt, or by another field' });
+    }
+    assert.equal((await row('second')).n, 1);
+    assert.equal(db.status()[0].pending, 0);
+    assert.deepEqual(await there(), before);
+    await w().where('id', 1234567890123456789n).update({ n: 3 });
+    await until(async () => (await row('wide')).n === 3, "the write by the id's digits");
+    await w().where('key', 'second').update({ n: 4 });
+    // One a number holds is written by it as a BigInt, here at once and there.
+    await w().insert({ id: 2n ** 61n, key: 'mine', n: 1 });
+    assert.equal(await w().where('id', 2n ** 61n).update({ n: 5 }), 1);
+    assert.equal(await w().upsert({ id: 2n ** 61n, key: 'mine' }, { n: inc(1) }), 1);
+    assert.equal((await row('mine')).id, 2 ** 61);
+    assert.deepEqual(await there(), [{ key: 'first', n: 1 }, { key: 'mine', n: 6 }, { key: 'second', n: 4 }, { key: 'small', n: 1 }, { key: 'wide', n: 3 }]);
+    assert.equal(await w().where('id', 2n ** 61n).delete(), 1);
+    assert.equal(told.length, 1);
   } finally {
     db.close();
     s.close();

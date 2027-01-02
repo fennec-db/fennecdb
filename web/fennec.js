@@ -2286,6 +2286,12 @@ async function openFileNow(fennec, name, opts) {
 /// it survives JSON intact. Ids in this range land in a sparse map in the
 /// store -- the right trade for a handful of pending rows.
 const TEMP_BASE = 2 ** 52;
+/**
+ * Past the last of them: 2^32 are more than a page makes. Ids a server's rows
+ * were given by a clock lie on from here -- `Date.now() * 4096 + n` -- and read
+ * as a page's own up to 2^53, they reached no second tab.
+ */
+const TEMP_END = TEMP_BASE + 2 ** 32;
 
 /**
  * Whether a filter, its text and parameters, asks for rows by a temporary
@@ -2788,16 +2794,26 @@ function paced(res, c, ms) {
 /** A key's text, as the native core writes it: a text as it is, else its JSON. */
 const keyText = (k) => (typeof k === 'string' ? k : JSON.stringify(k));
 
-/** `d`, a BigInt its id or its shape's `key` the number a replica reads its row back by, or as the app writes one (`unsent`). */
+/** An id as a replica's rows show it: a BigInt's number. */
+const shownId = (id) => (typeof id === 'bigint' ? Number(id) : id);
+
+/** An id a row shows as a statement names it: past 2^53 every digit of its number, and of one past an int64 the end its row is kept under. */
+const writtenId = (id) => (id < 2 ** 53 ? id : id < 2 ** 63 ? BigInt(id) : 2n ** 63n - 1n);
+
+/**
+ * `d`, a BigInt its shape's `key` the number a replica reads its row back by,
+ * or as the app writes one (`unsent`), and its id past 2^53 the BigInt still,
+ * which a write is taken by (`exactId`).
+ */
 function numbered(d, key) {
   for (const f of [key, 'id']) {
     const v = d?.[f];
     if (typeof v !== 'bigint') continue;
     const x = sent(v, f);
-    d = { ...d, [f]: typeof x === 'bigint' ? Number(x) : x };
-    if (typeof x === 'bigint' && BigInt(d[f]) !== x) {
+    if (typeof x === 'bigint' && BigInt(Number(x)) !== x) {
       throw new FennecError(`${f} is ${v}, which no JavaScript number holds, and a replica finds its rows by numbers`);
     }
+    d = { ...d, [f]: f === 'id' ? x : shownId(x) };
   }
   return d;
 }
@@ -3395,7 +3411,8 @@ export class FennecSync {
       let next = this.#nextTemp;
       const local = docs.map((d) => {
         if (d.id != null) {
-          if (!held.has(d.id)) fresh.push(d.id);
+          const id = shownId(d.id);
+          if (!held.has(id)) fresh.push(id);
           return d;
         }
         const t = next++;
@@ -3504,19 +3521,20 @@ export class FennecSync {
     const made = [];
     const local = list.map((d) => {
       const k = key && d[key] != null && (absent || d.id == null) ? keyText(d[key]) : null;
-      let id = d.id != null ? one('id', d.id) : null;
+      const given = shownId(d.id);
+      let id = given != null ? one('id', given) : null;
       if (id === null && k !== null) id = found.get(k) ?? one(key, d[key]);
-      const mine = id === null && !fresh.has(d.id);
+      const mine = id === null && !fresh.has(given);
       if (id !== null && !fresh.has(id)) held.add(id);
       if (id === null) {
-        id = d.id ?? next++;
+        id = given ?? next++;
         fresh.add(id);
-        if (d.id == null) temps.push([c, k, id]);
+        if (given == null) temps.push([c, k, id]);
       }
       made.push(mine ? [id] : []);
       if (k !== null) found.set(k, id);
       const { id: _, ...rest } = d;
-      return { id, ...rest };
+      return { id: writtenId(id), ...rest };
     });
     return { local, held, made, temps, next };
   }
@@ -3634,7 +3652,7 @@ export class FennecSync {
 
   #deleteLocal(collection, ids) {
     if (ids.length === 0) return 0;
-    return this.#local.run(...from(collection).where('id', 'in', ids).toDelete()).count ?? 0;
+    return this.#local.run(...from(collection).where('id', 'in', ids.map(writtenId)).toDelete()).count ?? 0;
   }
 
   // ----------------------------------------------------------- driving
@@ -4555,6 +4573,10 @@ export class FennecSync {
     // A listing under way may be from before the seed.
     s.fresh = s.first = s.asked = false;
     this.#afterApply(s, true);
+    if (s.merged && !s.toldMerged) {
+      s.toldMerged = true;
+      this.#told(new FennecError(`${s.merged} of the rows of \`${s.collection}\` are not in the replica: their ids, past 2^53, round to the number of another row's, and it finds its rows by numbers`));
+    }
     return true;
   }
 
@@ -4579,6 +4601,7 @@ export class FennecSync {
     const c = s.collection;
     const held = (this.#local.run(`get ${c} select id`).rows ?? []).map((r) => r.id);
     const came = new Set();
+    let sent = 0;
     const mark = !inBlock && kept.has(this.#local);
     let begun = false;
     try {
@@ -4592,6 +4615,7 @@ export class FennecSync {
         }
         if (!begun && mark) this.#local.run(PUT_SHAPE, [s.row, c, s.fingerprint, LANDING, false]);
         begun = true;
+        sent += rows.length;
         for (const r of rows) came.add(r.id);
         this.#reconcile(s, rows);
         const exact = longIn(s.ints, rows);
@@ -4611,6 +4635,7 @@ export class FennecSync {
       // Every id but the temporary rows kept: a row an unanswered write
       // deleted is not held, so a seed lacking it names it too.
       this.#heard(c, null, keep);
+      s.merged = sent - came.size;
       if (!s.first) this.#local.run(PUT_SCHEMA, [s.row, c, s.text, false]);
       this.#local.run(PUT_SHAPE, [s.row, c, s.fingerprint, seq, true]);
       this.#local.run(PUT_HISTORY, [s.row, c, seedHistory(last) ?? '']);
@@ -4640,7 +4665,7 @@ export class FennecSync {
    * than half a seed.
    */
   #emptyShape(s) {
-    this.#local.run(`del ${s.collection} where id < $1 or id >= $2`, [TEMP_BASE, 2 * TEMP_BASE]);
+    this.#local.run(`del ${s.collection} where id < $1 or id >= $2`, [TEMP_BASE, TEMP_END]);
     Object.assign(s, { cursor: 0, seeded: false });
     this.#local.run(PUT_SHAPE, [s.row, s.collection, s.fingerprint, 0, false]);
   }
@@ -4804,7 +4829,7 @@ export class FennecSync {
     const c = ident(s.collection, 'collection');
     for (let i = 0; i < rows.length; i += PUT_ROWS) {
       let chunk = rows.slice(i, i + PUT_ROWS);
-      if (exact) chunk = chunk.map((r) => (r.id >= 2 ** 53 ? { ...r, id: `\ud800${r.id < 2 ** 63 ? BigInt(r.id) : '9223372036854775807'}` } : r));
+      if (exact) chunk = chunk.map((r) => (r.id >= 2 ** 53 ? { ...r, id: `\ud800${writtenId(r.id)}` } : r));
       yield s.apart ? [...from(c).toInsert(chunk), exact ? EXACT : undefined] : [`put ${c} $1`, [chunk], exact ? EXACT : PARSED];
     }
   }
@@ -4982,14 +5007,14 @@ export class FennecSync {
    * and the replica does not hold, is gone: 1.0.0-rc.1 took it away as the
    * server's copy came and told no write waiting over it. Marked as
    * `#dropTemps` marks one, or a write refused, or a row short, brought it back
-   * for good. An id from 2^53 on is a server's own. The native core's
+   * for good. An id from `TEMP_END` on is a server's own. The native core's
    * `forget_gone`.
    */
   #forgetGone() {
     const named = new Set(this.#temps.map((t) => t.temp));
     const gone = new Map();
     for (const op of this.#queue) {
-      for (const [c, ids] of op.touched) for (const id of ids) if (id >= TEMP_BASE && id < 2 * TEMP_BASE && !named.has(id)) under(gone, c).add(id);
+      for (const [c, ids] of op.touched) for (const id of ids) if (id >= TEMP_BASE && id < TEMP_END && !named.has(id)) under(gone, c).add(id);
     }
     for (const [c, ids] of gone) {
       // One a page that ended before it kept the record left here is there.
@@ -5485,9 +5510,9 @@ export class FennecSync {
         else this.stored().then(() => tell(), (e) => tell(e?.message || none));
       } else if (msg.t === 'hello') {
         // Hand the new tab what we have, its own rows not among it: a
-        // temporary id is this replica's alone. A server's go on past them,
-        // from 2^53: read up to them, a second tab over ids made by the clock
-        // held none of the rows till each changed.
+        // temporary id is this replica's alone. A server's go on past them
+        // (`TEMP_END`): read up to them, a second tab over ids made by the
+        // clock held none of the rows till each changed.
         // In parts as a stream's seed comes, read in this task so they are
         // one moment; then the parts of a seed it is being sent, which the
         // new tab takes the rest of as they come. Of the shapes it names,
@@ -5504,7 +5529,7 @@ export class FennecSync {
           for (const s of mine) {
             const get = `get ${s.collection} where id > $1 and (id < $2 or id >= $3) limit $4`;
             for (let part = 0, after = -1; ; part++) {
-              const { rows, text } = this.#held(get, [after, TEMP_BASE, 2 * TEMP_BASE, HELLO_ROWS]);
+              const { rows, text } = this.#held(get, [after, TEMP_BASE, TEMP_END, HELLO_ROWS]);
               const more = rows.length === HELLO_ROWS;
               const head = JSON.stringify({ seq: s.cursor, ...(part && { part }) }).slice(0, -1);
               const tail = more ? ',"more":true' : s.history ? `,"history":${JSON.stringify(s.history)}` : '';
@@ -5859,6 +5884,10 @@ function normalizeShape(spec, url) {
     tries: 0,
     // What its collection was made without, as the app is told it, until it is made whole.
     lacks: null,
+    // The rows of its last seed under a number another's id rounds to, and
+    // whether the app was told (`#landSeed`).
+    merged: 0,
+    toldMerged: false,
     // A seed in parts under way: its change and its parts' texts (`#seedPart`).
     parts: null,
     // The last message of its leader's taken in, or on its turn (`#onRelay`).

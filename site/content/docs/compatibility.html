@@ -424,7 +424,11 @@ as a break:</p>
     512 of an int64's end stopped the replica's stream. A row there is found
     by the <code>bigint</code> now, as on the server, and no more by the
     rounded number a row showed (<a
-    href="javascript.html">JavaScript client</a>).</li>
+    href="javascript.html">JavaScript client</a>). Its <code>id</code> is
+    still shown rounded, and a builder's write naming an <code>id</code> by a
+    number from 2<sup>53</sup> on is refused, in the page and over HTTP: it
+    was written to the row the server has under that number, another one or
+    none (<a href="sync.html#wide-ids">Sync</a>).</li>
   <li><b>A replica puts back what its server did not write.</b> An update or
     a delete of a row a policy shows and does not let be written is answered
     <code>200</code> with a count of 0. v0.2.0's replica, in the page and on a

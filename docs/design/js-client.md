@@ -2436,6 +2436,28 @@ page reads the rows `JSON.parse` made, by whose numbers a replica finds its
 own: an id past 2^53 is still the number it rounds to, in every digit of that
 number, one past an int64 the end itself.
 
+<a id="rounded-ids"></a>**No write goes by a rounded id.** The number a row
+shows for an id past 2^53 is its neighbours' too. With rows under 2^60 and
+2^60 + 1, as a table has them whose first row came with such an id, each later
+one the highest and one more, the page held the second alone, under the number
+2^60, and its `where('id', row.id).delete()` deleted the first on the server; a
+`put` of the row read wrote over it. So the builder's texts refuse a `Number`
+from 2^53 on where a write names an `id`: any condition on it, `!=` and a range
+too, and a document's (`exactId`). Over HTTP the same number came from the same
+rounding, so both clients refuse it, and the studio, whose grid also goes by
+offsets past such a row. A read by it goes as it did, and so does a statement
+the app wrote itself. What the replica writes of its own accord names each id in
+digits (`writtenId`).
+
+Two ids that round alike are still one row in the page. `#landParts` counts the
+rows a seed brought against the ids it held, which costs a comparison a part,
+and `onError` is told once how many are missing. A change that brings one such
+row over another is not told of: the replica keeps no digits of an id, and
+asking by the shape's key whether the row held is the same one would take a row
+whose key was edited for another. Keeping the ids apart -- a `BigInt` in every
+set, step and record that holds one -- is left for a 1.x release, which the
+frozen API allows: what a row shows stays the number.
+
 *What writes rows it read back does so by their text.* What a refused write
 puts back, what a second refusal leaves for the write behind it (`#rebase`),
 the rows kept while a collection is made again and the parts a new tab is
@@ -2574,11 +2596,10 @@ core's ([native-and-sync.md](native-and-sync.md#unwritten)); `#unwritten` holds
 both it and the insert `if absent` above. Before, a page under a
 policy that shows every row and lets an account write its own was told 1 of a
 delete of another's, and went on without the row. The same of a row whose own
-`id` is past 2^53, written by the number it reads as: that number finds the row
-in the replica and none on the server. Its answer is 0 now and the row is as it
-was; by the id's own digits, a `BigInt`, the server's row is written, and the
-promise still answers the replica's count, 0, the change coming with the
-stream. Only the lesser of the two is ever answered: a shape holds a part of
+`id` is past 2^53, written by the number it reads as, which the builder refuses
+since ([above](#rounded-ids)); by the id's own digits, a `BigInt`, the server's
+row is written, and the promise answers the replica's count, 0, the change
+coming with the stream. Only the lesser of the two is ever answered: a shape holds a part of
 the server's rows, and a count past the replica's says nothing of what the page
 shows. `batch` answers its statements, as it did.
 

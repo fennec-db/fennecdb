@@ -595,9 +595,10 @@ that one too, and in the place of a row made since under the same id. So a start
 marks as gone, in each undo that holds it, a temporary row that no record of
 `_sync_temps` names and the replica does not hold (`forget_gone`,
 `#forgetGone`). One it holds is of a page that ended between a write and its
-rows' records, and goes with its write; an id from 2^53 on is a server's own, a
-snowflake's, and no temporary one: taken for one, a delete refused after a
-restart left the row off the device. The counts are kept
+rows' records, and goes with its write; an id past the 2^32 from 2^52 is a
+server's own (`TEMP_END`), a clock's, `ms * 4096 + n`, or a snowflake's, and no
+temporary one: taken for one, a delete refused after a restart left the row off
+the device, and a page handed none of them to a second tab. The counts are kept
 beside the undo in memory (`Op::counts`, `op.counts`) and read from its text at
 a start alone: looked for in the text at each answer they cost the native
 library 4% of an update of 500 rows, and the undo parsed for them the page 1.2%

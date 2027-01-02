@@ -81,6 +81,14 @@ test('a delete is one row by id, required', () => {
   assert.equal(S.shown(S.deleteRow('orders', 12)), 'del orders where id = $1 require 1\n  $1 = 12');
 });
 
+// Rounded, the id of one row is another's: its cell was written there.
+test('no row is written by an id past 2^53', () => {
+  for (const write of [() => S.setCell('orders', 'note', 1, 2 ** 60), () => S.deleteRow('orders', 2 ** 53)]) {
+    assert.throws(write, (e) => e instanceof S.StatementError && /^row \d+'s id is past 2\^53/.test(e.message));
+  }
+  assert.deepEqual(S.deleteRow('orders', 2 ** 53 - 1).params, [2 ** 53 - 1]);
+});
+
 test('quick filters bind every value they read', () => {
   const run = (field, type, input) => {
     const params = [];

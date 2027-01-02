@@ -1386,21 +1386,23 @@
       ]
     },
     {
-      "name": "a write kept across a restart over a row whose id is past 2^53 is put back as any other",
-      "covers": "sync.html#wide-ids: such an id is a server's own, never a temporary one, whose rows end below 2^53; taken for one that was gone, a refused delete left the row off the device for good",
+      "name": "a write kept across a restart over a row whose id is past 2^53, or one a clock made below it, is put back as any other",
+      "covers": "sync.html#wide-ids: such an id is a server's own, never a temporary one, which lie in the 2^32 from 2^52; taken for one that was gone, a refused delete left the row off the device for good",
       "steps": [
         {"do": "start"},
-        {"do": "seed", "seq": 3, "rows": [{"id": 1, "key": "a", "status": "open", "title": "one"}, {"id": 9007199254740992, "key": "w", "status": "open", "title": "wide"}]},
-        {"do": "write", "write": {"delete": "tasks", "where": {"key": "w"}}, "expect": {"rows": {"tasks": [{"id": 1}]}}},
+        {"do": "seed", "seq": 3, "rows": [
+          {"id": 1, "key": "a", "status": "open", "title": "one"}, {"id": 7366311936000000, "key": "c", "status": "open", "title": "clock", "priority": 7},
+          {"id": 9007199254740992, "key": "w", "status": "open", "title": "wide", "priority": 7}]},
+        {"do": "write", "write": {"delete": "tasks", "where": {"priority": 7}}, "expect": {"rows": {"tasks": [{"id": 1}]}}},
         {"do": "write", "write": {"update": "tasks", "set": {"title": "x"}, "where": {"status": "open"}}, "expect": {"pending": 2}},
         {"do": "restart", "expect": {"pending": 2, "rows": {"tasks": [{"id": 1, "title": "x"}]}}},
         {"do": "answer", "status": 403, "body": {"error": "not yours to write"}, "expect": {
-          "pending": 1, "refused": [403], "rows": {"tasks": [{"id": 1, "title": "x"}, {"id": 9007199254740992, "title": "wide"}]}}},
+          "pending": 1, "refused": [403], "rows": {"tasks": [{"id": 1, "title": "x"}, {"id": 7366311936000000, "title": "clock"}, {"id": 9007199254740992, "title": "wide"}]}}},
         {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 0}},
-        {"do": "write", "write": {"update": "tasks", "set": {"title": "y"}, "where": {"key": "w"}}},
-        {"do": "restart", "expect": {"pending": 1, "rows": {"tasks": [{"id": 1}, {"id": 9007199254740992, "title": "y"}]}}},
-        {"do": "answer", "status": 200, "seq": 5, "body": {"affected": 1}, "expect": {"pending": 0, "rows": {"tasks": [{"id": 1}, {"id": 9007199254740992, "title": "y"}]}}},
-        {"do": "change", "seq": 5, "puts": [], "dels": [], "expect": {"rows": {"tasks": [{"id": 1}, {"id": 9007199254740992, "title": "wide"}]}}}
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "y"}, "where": {"priority": 7}}},
+        {"do": "restart", "expect": {"pending": 1, "rows": {"tasks": [{"id": 1}, {"id": 7366311936000000, "title": "y"}, {"id": 9007199254740992, "title": "y"}]}}},
+        {"do": "answer", "status": 200, "seq": 5, "body": {"affected": 2}, "expect": {"pending": 0, "rows": {"tasks": [{"id": 1}, {"id": 7366311936000000, "title": "y"}, {"id": 9007199254740992, "title": "y"}]}}},
+        {"do": "change", "seq": 5, "puts": [], "dels": [], "expect": {"rows": {"tasks": [{"id": 1}, {"id": 7366311936000000, "title": "clock"}, {"id": 9007199254740992, "title": "wide"}]}}}
       ]
     },
     {
