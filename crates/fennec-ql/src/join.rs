@@ -339,7 +339,7 @@ pub(crate) fn relate(
 ) -> Result<Select, Refused> {
     let n = from.tables.len();
     if n == 1 {
-        bare(&mut sel, &from, None);
+        alone(&mut sel, &from, distinct)?;
         return Ok(sel);
     }
     in_order(null_safe);
@@ -1041,16 +1041,66 @@ fn over_items(sel: &mut Select, from: &From, list: &[Column], key: Key) -> Resul
     Ok(())
 }
 
-/// The key of `sel`, as written, that is a field to SQL and an item of the
-/// list here, and what to write: one its table qualifies, `z.s`, of a group,
-/// `having` or an order over groups, where the list gives `s` to something
-/// else; and, `by` written, one the list gives to what reads that very field,
-/// `select upper(status) as status, count(*) .. group by status`. SQL groups
-/// both by the field, and here a name of the list stands first, as
-/// FennecQL's `group s` says it. `distinct`: the list's items are the groups;
-/// over one table's whole rows the word itself is told, `select distinct *`.
-/// A JOIN's qualified names are told once the table it reads is known
-/// ([`over_items`]).
+/// `sel` of one table under an alias, its names written bare: the list's, and
+/// then its keys, each told apart from an item called what it is
+/// ([`over_items`]) where they are of groups or of `distinct` rows.
+#[inline(never)]
+fn alone(sel: &mut Select, from: &From, distinct: bool) -> Result<(), Refused> {
+    for c in sel.aggregate.iter_mut().chain(&mut sel.computed) {
+        if Some(&c.name) == label_of(&c.expr).as_ref() {
+            c.name = from.label(&c.name);
+        }
+        from.strip(&mut c.expr, None);
+    }
+    let mut worked = Called::new(&sel.computed);
+    for p in sel.project.as_mut().map_or(&mut [][..], |p| &mut p[..]) {
+        if worked.first(p).is_none() {
+            *p = from.owner(p).1.to_string();
+        }
+    }
+    if matches!(sel.project.as_deref(), Some([one]) if one == "*") {
+        sel.project = None;
+    }
+    for m in &mut sel.marks {
+        m.field = from.owner(&m.field).1.to_string();
+    }
+    for f in &mut sel.facets {
+        f.field = from.owner(&f.field).1.to_string();
+    }
+    let folds = !sel.aggregate.is_empty();
+    if crate::stored() || !(folds || distinct || !sel.group.is_empty()) {
+        bare(sel, from, None);
+        return Ok(());
+    }
+    // As an aggregating list holds them, in the list's order.
+    let mut worked = sel.computed.iter().peekable();
+    let item = |p: &String| Column {
+        expr: match worked.next_if(|c| c.name == *p) {
+            Some(c) => c.expr.duplicate(),
+            None => Expr::Field(p.clone()),
+        },
+        name: p.clone(),
+    };
+    let list = match folds {
+        true => std::mem::take(&mut sel.aggregate),
+        false => sel.project.iter().flatten().map(item).collect(),
+    };
+    let told = over_items(sel, from, &list, None);
+    if folds {
+        sel.aggregate = list;
+    }
+    if let Some(f) = &mut sel.filter {
+        from.strip(f, None);
+    }
+    told
+}
+
+/// What a text says that SQL reads otherwise, and what to write, at its word:
+/// `by` written, a key of a group with no table before it that the list gives to
+/// what reads that very field, `select upper(status) as status, count(*) ..
+/// group by status`. SQL groups by the field, and here a name of the list stands
+/// first, as FennecQL's `group s` says it. `distinct`: over one table's whole
+/// rows the word itself is told, `select distinct *`.
 #[inline(never)]
 pub(crate) fn misread<'a>(
     sel: &'a Select,
@@ -1065,8 +1115,7 @@ pub(crate) fn misread<'a>(
         Some(p) => p.iter().any(|t| t.ends_with(".*")),
         None => sel.aggregate.is_empty(),
     };
-    let one = from.is_none_or(|f| f.tables.len() == 1);
-    if distinct && whole && one {
+    if distinct && whole && from.is_none_or(|f| f.tables.len() == 1) {
         let why = "every row has an `id`, so `distinct` over whole rows drops none: name the \
                    fields, `select distinct city from users`";
         return Some(("distinct", why.into()));
@@ -1075,108 +1124,39 @@ pub(crate) fn misread<'a>(
         true => &sel.computed,
         false => &sel.aggregate,
     };
-    if list.is_empty() || !(distinct || !sel.group.is_empty() || !sel.aggregate.is_empty()) {
-        return None;
-    }
     // `f` as its table's, with no table before it.
     fn bare<'a>(from: Option<&From>, f: &'a str) -> &'a str {
         from.map_or(f, |from| from.owner(f).1)
     }
     let mut called = Called::new(list);
-    // `after`: whether `f` is a key after `by`, else one of `having`'s names
-    // or an order's.
-    let mut ask = |f: &'a str, after: bool| {
-        let name = bare(from, f);
-        let qualified = name.len() < f.len();
-        if !(if qualified { one } else { after }) {
+    sel.group.iter().filter(|_| by).find_map(|g| {
+        let Expr::Field(f) = g else {
             return None;
-        }
-        // The item it names, where that is not the field itself.
-        let (at, Column { expr: e, .. }) = called.first(name)?;
-        if matches!(e, Expr::Field(g) if bare(from, g) == name) {
-            return None;
-        }
-        let why = if qualified {
-            format!(
-                "`{f}` is the field, and `{name}` names another item of the list: give the item \
-                 another name"
-            )
-        } else {
-            let mut read = Vec::new();
-            e.referenced_fields(&mut read);
-            // The field, or a path into it.
-            let own = |r: &String| {
-                let rest = bare(from, r).as_bytes().strip_prefix(f.as_bytes());
-                matches!(rest, Some([] | [b'.', ..]))
-            };
-            if e.has_aggregate() || !read.iter().any(own) {
-                return None;
-            }
-            format!(
-                "`group by {f}` is the field to SQL, and here the list's `{f}`: write `group by \
-                 {}` for the item, or give it another name to group by the field",
-                at.saturating_add(1)
-            )
         };
-        Some((f, why))
-    };
-    for g in &sel.group {
-        if let Expr::Field(f) = g {
-            if let told @ Some(_) = ask(f, by) {
-                return told;
-            }
+        if bare(from, f) != f {
+            return None;
         }
-    }
-    if let (Some(h), Some(from), true) = (&sel.having, from, one) {
-        let mut ask = |f| ask(f, false);
-        // A group's key written again is that key, whatever the list calls it:
-        // looked for in the few that would be refused.
-        if outside(h, &Again::default(), &mut ask).is_some() {
-            let mut called = Called::new(list);
-            let mut key = |g: &'a Expr| {
-                let item = match g {
-                    Expr::Lit(Value::Int(n)) if by => {
-                        list.get(usize::try_from(*n).ok()?.checked_sub(1)?)?
-                    }
-                    Expr::Field(f) => called.first(from.owner(f).1)?.1,
-                    _ => return None,
-                };
-                Some(&item.expr)
-            };
-            let keys: Vec<&Expr> = sel.group.iter().map(|g| key(g).unwrap_or(g)).collect();
-            let of =
-                |f: &str, out: &mut Vec<u8>| out.extend_from_slice(bare(Some(from), f).as_bytes());
-            let again = Again::written(&keys, h, Some(&of), Some(&of));
-            if let told @ Some(_) = outside(h, &again, &mut ask) {
-                return told;
-            }
+        let (at, Column { expr: e, .. }) = called.first(f)?;
+        // The field, or a path into it, and not the field itself.
+        let own = |r: &String| {
+            let rest = bare(from, r).as_bytes().strip_prefix(f.as_bytes());
+            matches!(rest, Some([] | [b'.', ..]))
+        };
+        let mut read = Vec::new();
+        e.referenced_fields(&mut read);
+        if matches!(e, Expr::Field(g) if bare(from, g) == f)
+            || e.has_aggregate()
+            || !read.iter().any(own)
+        {
+            return None;
         }
-    }
-    let mut order = sel.order.iter().filter(|s| s.expr.is_none());
-    order.find_map(|s| ask(&s.field, false))
-}
-
-/// The first `ask` tells of the fields `e` reads outside an aggregate, whose
-/// argument is its rows', and outside a key of its group written `again`.
-fn outside<'a, T>(
-    e: &'a Expr,
-    again: &Again,
-    ask: &mut dyn FnMut(&'a str) -> Option<T>,
-) -> Option<T> {
-    match e {
-        e if again.key(e).is_some() => None,
-        Expr::Field(f) => ask(f),
-        e if e.aggregate_name().is_some() => None,
-        e => {
-            let mut told = None;
-            e.each_child(&mut |c| {
-                if told.is_none() {
-                    told = outside(c, again, ask);
-                }
-            });
-            told
-        }
-    }
+        let why = format!(
+            "`group by {f}` is the field to SQL, and here the list's `{f}`: write `group by {}` \
+             for the item, or give it another name to group by the field",
+            at.saturating_add(1)
+        );
+        Some((f.as_str(), why))
+    })
 }
 
 /// The keys of an order over rows that name an item, as the item reads:
@@ -1434,34 +1414,6 @@ fn bare(sel: &mut Select, from: &From, key: Option<(&str, &str)>) {
                     s.field = f;
                 }
             }
-        }
-    }
-    // An alias alone: the list's names too.
-    if from.tables.len() == 1 {
-        for c in sel.aggregate.iter_mut().chain(&mut sel.computed) {
-            if Some(&c.name) == label_of(&c.expr).as_ref() {
-                c.name = from.label(&c.name);
-            }
-            from.strip(&mut c.expr, None);
-        }
-        let mut worked = Called::new(&sel.computed);
-        for p in sel.project.as_mut().map_or(&mut [][..], |p| &mut p[..]) {
-            if worked.first(p).is_none() {
-                *p = from.owner(p).1.to_string();
-            }
-        }
-        if let Some(p) = &sel.project {
-            if let [one] = &p[..] {
-                if one == "*" {
-                    sel.project = None;
-                }
-            }
-        }
-        for m in &mut sel.marks {
-            m.field = from.owner(&m.field).1.to_string();
-        }
-        for f in &mut sel.facets {
-            f.field = from.owner(&f.field).1.to_string();
         }
     }
 }

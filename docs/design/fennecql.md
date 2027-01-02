@@ -520,7 +520,9 @@ aggregated nor grouped by, met where the item's own expression is the key,
 the text refused here. An item that has another field's name cannot be told, no
 schema being read, and the page says it. A name its table qualifies, `z.s`, is
 the field: as a key, in `having` or as an order over groups its table was
-stripped and it read the list's `s`.
+stripped and it read the list's `s`. It is told from the list as [a join's
+names](#sql-joins-subqueries-and-schema) are (`join::over_items`): by the item
+that is that field, `z.s as town`, or refused.
 
 **A list says what it answers.** `select distinct *` over one table dropped no
 row, each having an `id`, and no more did `distinct e.*, e.city`; over a join,

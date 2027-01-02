@@ -4475,7 +4475,7 @@ impl<'s> Parser<'s> {
         // asked before a number after `by` is that item's name; and a
         // `distinct` that drops no row.
         let (word, distinct) = (distinct, distinct > 0);
-        if (by.0 || distinct || from.is_some()) && !crate::stored() {
+        if (by.0 || distinct) && !crate::stored() {
             if let Some((key, why)) = crate::join::misread(&sel, from.as_ref(), by.0, distinct) {
                 // The word's own place, an inner query having its own
                 // `distinct`.

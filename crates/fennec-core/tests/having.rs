@@ -359,6 +359,8 @@ fn an_order_over_groups_is_by_the_item_it_is() {
         ("select z.s as k, max(n) as most from t z group by z.s order by max(z.n) desc", "a 9, c 5, b 2"),
         ("select distinct z.s as k from t z order by z.s desc", "c, b, a"),
         ("select z.s as k from t z group by z.s order by s desc", "c, b, a"),
+        // A field the list calls something else, beside an item of its name.
+        ("select z.s as k, sum(z.n) as s from t z group by z.s having z.s > 'a' order by z.s desc", "c 5, b 3"),
     ] {
         assert_eq!(told(&db, sql), want, "{sql}");
     }
