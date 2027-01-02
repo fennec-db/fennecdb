@@ -2797,9 +2797,6 @@ const keyText = (k) => (typeof k === 'string' ? k : JSON.stringify(k));
 /** An id as a replica's rows show it: a BigInt's number. */
 const shownId = (id) => (typeof id === 'bigint' ? Number(id) : id);
 
-/** An id a row shows as a statement names it: past 2^53 every digit of its number, and of one past an int64 the end its row is kept under. */
-const writtenId = (id) => (id < 2 ** 53 ? id : id < 2 ** 63 ? BigInt(id) : 2n ** 63n - 1n);
-
 /**
  * `d`, a BigInt its shape's `key` the number a replica reads its row back by,
  * or as the app writes one (`unsent`), and its id past 2^53 the BigInt still,
@@ -3472,7 +3469,7 @@ export class FennecSync {
     }
     const { local, held, made, temps, next } = this.#placed(c, key, list);
     const before = held.size ? this.#held(...from(c).where('id', 'in', [...held]).toFennecQL()) : { rows: [], text: '[]' };
-    const count = this.#local.run(...from(c).toUpsert(local, patch, opts)).count ?? 0;
+    const count = this.#local.run(...from(c).toUpsert(local, patch, opts, true)).count ?? 0;
     this.#nextTemp = next;
     return { lines: [line], undo: { c, del: made.flat(), put: before.text }, ids: [...held, ...made.flat()], temps, count, ran: true };
   }
@@ -3499,7 +3496,7 @@ export class FennecSync {
       return { lines, undo: docs.map(() => step([])), ids: [], temps: [], count: docs.length, absent: true };
     }
     const { local, made, temps, next } = this.#placed(c, key, docs, true);
-    const count = this.#local.run(...from(c).toInsert(local, opts)).count ?? 0;
+    const count = this.#local.run(...from(c).toInsert(local, opts, true)).count ?? 0;
     this.#nextTemp = next;
     return { lines, undo: made.map(step), ids: made.flat(), temps, count, absent: true };
   }
@@ -3534,7 +3531,7 @@ export class FennecSync {
       made.push(mine ? [id] : []);
       if (k !== null) found.set(k, id);
       const { id: _, ...rest } = d;
-      return { id: writtenId(id), ...rest };
+      return { id, ...rest };
     });
     return { local, held, made, temps, next };
   }
@@ -3652,7 +3649,7 @@ export class FennecSync {
 
   #deleteLocal(collection, ids) {
     if (ids.length === 0) return 0;
-    return this.#local.run(...from(collection).where('id', 'in', ids.map(writtenId)).toDelete()).count ?? 0;
+    return this.#local.run(...from(collection).where('id', 'in', ids).toDelete(undefined, true)).count ?? 0;
   }
 
   // ----------------------------------------------------------- driving
@@ -4829,7 +4826,7 @@ export class FennecSync {
     const c = ident(s.collection, 'collection');
     for (let i = 0; i < rows.length; i += PUT_ROWS) {
       let chunk = rows.slice(i, i + PUT_ROWS);
-      if (exact) chunk = chunk.map((r) => (r.id >= 2 ** 53 ? { ...r, id: `\ud800${writtenId(r.id)}` } : r));
+      if (exact) chunk = chunk.map((r) => (r.id >= 2 ** 53 ? { ...r, id: `\ud800${r.id < 2 ** 63 ? BigInt(r.id) : '9223372036854775807'}` } : r));
       yield s.apart ? [...from(c).toInsert(chunk), exact ? EXACT : undefined] : [`put ${c} $1`, [chunk], exact ? EXACT : PARSED];
     }
   }

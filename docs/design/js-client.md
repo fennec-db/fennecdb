@@ -2446,8 +2446,8 @@ from 2^53 on where a write names an `id`: any condition on it, `!=` and a range
 too, and a document's (`exactId`). Over HTTP the same number came from the same
 rounding, so both clients refuse it, and the studio, whose grid also goes by
 offsets past such a row. A read by it goes as it did, and so does a statement
-the app wrote itself. What the replica writes of its own accord names each id in
-digits (`writtenId`).
+the app wrote itself. What the replica writes of its own accord, by the numbers
+it keeps its rows' ids as, is not asked (`own`).
 
 Two ids that round alike are still one row in the page. `#landParts` counts the
 rows a seed brought against the ids it held, which costs a comparison a part,

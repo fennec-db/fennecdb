@@ -1671,8 +1671,8 @@ export class Query {
    * answers the rows it wrote, ids and all, in the documents' order: `true`
    * every field, or the fields named.
    */
-  toInsert(docs, opts) {
-    return this.#put('put', docs, only(opts, 'insert', PUT));
+  toInsert(docs, opts, own) {
+    return this.#put('put', docs, only(opts, 'insert', PUT), own);
   }
 
   /**
@@ -1689,10 +1689,12 @@ export class Query {
     return this.#put('insert', docs, only(opts, 'insertNew', MADE));
   }
 
-  #put(verb, docs, opts) {
+  // `own`, a replica's: its rows go by the numbers it keeps their ids as.
+  #put(verb, docs, opts, own) {
     this.#assertPlain('insert');
     const list = Array.isArray(docs) ? docs : [docs];
     if (list.length === 0) throw new FennecError('cannot write an empty document list');
+    if (!own) for (const d of list) exactId(d?.id);
     const params = [];
     const bind = binder(params);
     const body = list.map((d) => renderDoc(d, bind, 'insert')).join(', ');
@@ -1734,11 +1736,12 @@ export class Query {
    *
    * The documents' parameters are numbered first, then the patch's.
    */
-  toUpsert(docs, patch, opts) {
+  toUpsert(docs, patch, opts, own) {
     opts = only(opts, 'upsert', MADE);
     this.#assertPlain('upsert');
     const list = Array.isArray(docs) ? docs : [docs];
     if (list.length === 0) throw new FennecError('cannot write an empty document list');
+    if (!own) for (const d of list) exactId(d?.id);
     const params = [];
     const bind = binder(params);
     const body = list.map((d) => renderDoc(d, bind, 'insert')).join(', ');
@@ -1751,12 +1754,12 @@ export class Query {
    * The `del` text; `order`, `limit` and `{ returning }` as `toUpdate`'s,
    * the rows answered as they were: a pop.
    */
-  toDelete(opts) {
+  toDelete(opts, own) {
     opts = only(opts, 'delete', PICKED);
     this.#assertPlain('delete');
     const params = [];
     const bind = binder(params);
-    const where = this.#requireFilter('delete', opts, bind);
+    const where = this.#requireFilter('delete', opts, bind, own);
     return [`del ${this.#s.collection}${where}${this.#pick(opts, bind)}${requireClause(opts)}`, params];
   }
 
@@ -1875,8 +1878,8 @@ export class Query {
   // An unfiltered `update`/`delete` covers the whole collection. That is far
   // too easy to do by accident and impossible to undo: we want it spelled out.
   // A `limit` bounds it: `del jobs order id limit 10` pops ten.
-  #requireFilter(verb, opts, bind) {
-    this.#s.cond.forEach(exactIds);
+  #requireFilter(verb, opts, bind, own) {
+    if (!own) this.#s.cond.forEach(exactIds);
     const where = this.#where(bind);
     if (where) return ` where ${where}`;
     if (opts.all === true || this.#s.limit !== undefined) return '';
@@ -2043,7 +2046,6 @@ function returningClause(opts) {
 
 function renderDoc(doc, bind, write) {
   if (!isSpec(doc)) throw new FennecError('expected a document object');
-  if (write === 'insert') exactId(doc.id);
   const pairs = Object.entries(doc)
     .filter(([, v]) => v !== undefined)
     .map(([k, v]) => `${path(k)}: ${value(k, v, bind, write)}`);

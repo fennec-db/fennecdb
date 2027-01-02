@@ -65,6 +65,10 @@ children per parent.</p>
     index, or an index over several fields it leads.</b> A key of several
     fields is written <code>on (org, order) = (org, id)</code>.</li>
   <li><b><code>required</code> keeps only parents that have a match.</b></li>
+  <li><b>The children nest under their collection's name.</b> A column of
+    that name stands behind them, as a field <code>items</code> does beside
+    <code>lookup items</code>: list it under another, <code>select id, items
+    as ordered</code>.</li>
   <li><b>A level's list may aggregate</b> — <code>lookup orders on shop
     select count(*) as n, sum(total) as revenue</code> — each parent's
     children folded, one row a parent; and a <code>get</code> whose list
