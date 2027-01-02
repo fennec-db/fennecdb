@@ -52,14 +52,14 @@ alone.
 ## Language features
 
 **The rest of the language is features too, and the smallest module is
-226 KB brotli.** `language` is what a page may go without past the
+227 KB brotli.** `language` is what a page may go without past the
 indexes: `geo` (`distance`, `within`, `near` over a point and `@geo`,
 which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 (which marks what `match` found, so needs `text`) and `analytics` (the
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (644.5 KB, 225.9 brotli, against 948.8 and 328.5 with
+module with none (646.1 KB, 226.7 brotli, against 950.4 and 328.8 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 22.3 and 19.5, `sorted` 8.9 and 23.2 (with `composite`), `composite` 11.1 and 10.5
 (beside it), `collate` 8.6 and 8.0, `text` 18.9 and 18.9
@@ -121,7 +121,7 @@ plugin is an extra one kind of app needs: geo, sparse vectors, a
 language's collation, `bucket` and the HLL sketches. Held to that rule
 the core is about 309 KB brotli and the extras about 20 together (`geo`
 5.6, `collate` 8.0, `sparse` 1.0, `bucket` and the sketches 4.9), 6% of
-the full module's 328: too little to pay for modules built ahead
+the full module's 329: too little to pay for modules built ahead
 for sets of features and a choice of one per page (a Durable Object, which
 no page loads, has one of its own: [js-client.md](js-client.md#an-objects-own-module)), let alone a module a
 plugin loaded beside the engine, which would carry its own copy of the

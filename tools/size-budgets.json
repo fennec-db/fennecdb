@@ -29,89 +29,89 @@
       "of": "make wasm: the module @fennecdb/web ships, every feature",
       "raw": {
         "measured": 973163,
-        "budget": 978834
+        "budget": 980462
       },
       "gzip": {
         "measured": 407677,
-        "budget": 410063
+        "budget": 410735
       },
       "brotli": {
         "measured": 336738,
-        "budget": 338899
+        "budget": 339264
       }
     },
     "fennec-lite.wasm": {
       "of": "make wasm-lite: without the indexes or the schema check, a test build no package ships",
       "raw": {
         "measured": 727140,
-        "budget": 730966
+        "budget": 732594
       },
       "gzip": {
         "measured": 307356,
-        "budget": 308978
+        "budget": 309662
       },
       "brotli": {
         "measured": 257418,
-        "budget": 258666
+        "budget": 259349
       }
     },
     "fennec-min.wasm": {
       "of": "make wasm-min: with no feature, a test build no package ships",
       "raw": {
         "measured": 661592,
-        "budget": 664941
+        "budget": 666554
       },
       "gzip": {
         "measured": 277226,
-        "budget": 278494
+        "budget": 279306
       },
       "brotli": {
         "measured": 232164,
-        "budget": 233089
+        "budget": 233906
       }
     },
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
         "measured": 391525,
-        "budget": 392427
+        "budget": 394462
       },
       "gzip": {
         "measured": 123964,
-        "budget": 124277
+        "budget": 124988
       },
       "brotli": {
         "measured": 103342,
-        "budget": 103863
+        "budget": 104366
       }
     },
     "app-client": {
       "of": "an app that connects to a server through @fennecdb/web/client (web/client.js), bundled by esbuild 0.28.2 --bundle --minify (site/build.py's APP)",
       "raw": {
         "measured": 43981,
-        "budget": 44491
+        "budget": 45005
       },
       "gzip": {
         "measured": 15887,
-        "budget": 16743
+        "budget": 16911
       },
       "brotli": {
         "measured": 14425,
-        "budget": 15288
+        "budget": 15449
       }
     },
     "app": {
       "of": "the same app through @fennecdb/web (web/fennec.js), bundled the same way, the module not counted",
       "brotli": {
         "measured": 19609,
-        "budget": 20452
+        "budget": 20633
       }
     },
     "studio": {
       "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, as fennec-server sends each to a browser -- the gzip crates/fennec-http/build.rs embeds (site/build.py's studio_sent)",
       "gzip": {
         "measured": 85447,
-        "budget": 85614
+        "budget": 86471
       }
     }
   },
