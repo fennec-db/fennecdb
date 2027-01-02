@@ -483,6 +483,11 @@ pub(crate) fn relate(
     }
     let from = &from;
     let items = items(&mut sel, from);
+    let same = |t: usize, f: &str| match (from.joins.get(t.wrapping_sub(1)), keys.get(t)) {
+        (Some(j), Some((a, b))) => !j.left && a.iter().zip(b).any(|(a, b)| a == f && b == f),
+        _ => false,
+    };
+    starred(&mut sel.order, from, &items, distinct, &same)?;
     // What the answer reads beyond each table's filters: the list, the
     // keys, `having` and the order. A name the list gives an item stands
     // for it there. As often as they are written: they are told apart
@@ -956,17 +961,19 @@ fn taken(from: &From, f: &str, name: &str) -> Refused {
     Refused::At(word.to_string(), why)
 }
 
-/// An order's keys over groups by the names of the items they are: a field
-/// listed `as city`, an aggregate `as n`, as [`Items::order`] has a join's. One
-/// no item is, is left for the engine to refuse, and `count(*)` was the item
-/// called `count`, whatever that was. A stored definition's stay as read.
+/// An `order`'s keys over groups by the names of the items they are: a field
+/// `list` has `as city`, an aggregate it has `as n`, as [`Items::order`] has a
+/// join's. One no item is, is left for the engine to refuse, and `count(*)` was
+/// the item called `count`, whatever that was. For whoever makes a query of a
+/// text, once its clauses are read: the parser, and REST's query string. A
+/// stored definition's stay as they read.
 #[inline(never)]
-pub(crate) fn by_item(sel: &mut Select) {
-    if sel.group.is_empty() || crate::stored() {
+pub fn by_item(list: &[Column], order: &mut [Sort]) {
+    if list.is_empty() || crate::stored() {
         return;
     }
-    let mut items = Items::new(&sel.aggregate);
-    for s in sel.order.iter_mut().filter(|s| s.expr.is_none()) {
+    let mut items = Items::new(list);
+    for s in order.iter_mut().filter(|s| s.expr.is_none()) {
         if items.called.first(&s.field).is_none() {
             if let Some(c) = items.that_is(&s.field) {
                 s.field = c.name.clone();
@@ -1294,6 +1301,47 @@ fn in_get(
         ..Select::default()
     };
     Ok(Expr::InSelect(Box::new(Expr::Field(left)), Box::new(inner)))
+}
+
+/// An `order`'s names with no table beside a list that answers every column of
+/// a table after the first, `select o.* from users u join orders o .. order by
+/// created_at`: SQL's is the list's, `o`'s where it has one, and with no schema
+/// read it was `u`'s, whose `created_at` or `id` put the rows in another order.
+/// `id` every table has, and a `distinct` orders by what it lists; any other is
+/// refused. `same`: a key by one name in both, which `using` pairs.
+#[inline(never)]
+fn starred(
+    order: &mut [Sort],
+    from: &From,
+    items: &[Item],
+    distinct: bool,
+    same: &dyn Fn(usize, &str) -> bool,
+) -> Result<(), Refused> {
+    let table = items.iter().find_map(|i| i.star.filter(|t| *t > 0));
+    let Some((t, of)) = table.and_then(|t| Some((t, from.tables.get(t)?))) else {
+        return Ok(());
+    };
+    if crate::stored() {
+        return Ok(());
+    }
+    let of = of.alias.as_ref().unwrap_or(&of.collection);
+    let mut called = Listed::new(from, items);
+    for s in order.iter_mut().filter(|s| s.expr.is_none()) {
+        let f = &s.field;
+        if from.owner(f).0.is_some() || f.contains('(') || called.first(f).is_some() || same(t, f) {
+            continue;
+        }
+        let named = format!("{of}.{f}");
+        if !distinct && f != "id" {
+            let why = format!(
+                "`{f}` may be `{named}`, which the list answers, or the first table's: name its \
+                 table"
+            );
+            return Err(Refused::At(f.clone(), why));
+        }
+        s.field = named;
+    }
+    Ok(())
 }
 
 /// `sel` as the `get` of one table -- the first, or with `key` the second,

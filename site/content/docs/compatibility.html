@@ -251,10 +251,13 @@ as a break:</p>
     asked the user's <code>id</code>, and a <code>delete</code> that picked
     its rows so took others. Each name is its own table's now, and one the
     list gives to another column is refused: call that column something
-    else, <code>u.id as who</code>. And <code>order by count(*)</code> goes by
-    the column that counts, where it went by one called <code>count</code>,
-    a sum too. A named statement defined before reads as it did until it is
-    defined again.</li>
+    else, <code>u.id as who</code>. Beside <code>select o.*</code> an
+    <code>order by id</code> with no table is the orders', as in SQL, where
+    it was the users'; any other name there is refused until it says its
+    table, <code>order by o.created_at</code>. And <code>order by
+    count(*)</code> goes by the column that counts, where it went by one
+    called <code>count</code>, a sum too. A named statement defined before
+    reads as it did until it is defined again.</li>
   <li><b>A <code>nocase</code> field folds wherever it is compared</b>, and a
     collated one compares in its collation. v0.2.0 did so in a
     <code>where</code> and went by the bytes in a select list, an aggregate

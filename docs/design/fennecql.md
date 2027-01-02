@@ -237,7 +237,8 @@ names, and else the item it is (`join::by_item`): `order by count(*)` was
 looked for by its label, `count`, so `select s, sum(n) as count .. order by
 count(*) desc` came in the order of the sum, and `order by city` beside `city
 as town` was no column of the list. It is the item that counts, whatever it is
-called, and refused where none does.
+called, and refused where none does; a `lookup` level's order over its groups
+and REST's `order=count(*)` are asked so too.
 
 **SQL pages the row an aggregate answers**, and FennecQL's clauses pick the
 rows it folds, so `select count(*) from docs limit 1`, which hands and
@@ -623,7 +624,15 @@ and a name that is a key of either table and another item's too is refused. A
 definition stored before keeps its tree. Found by drawing joins whose columns,
 aliases and keys share six names beside PostgreSQL 17, and held by 90 000 of
 them, of which 40 000 are answered, each with PostgreSQL's rows;
-`tests/having.rs` keeps the ones that were not. **`using` after another join** pairs the column SQL merged of those before
+`tests/having.rs` keeps the ones that were not. **An order's name beside
+`o.*`** (`join::starred`), with no table before it, was the first table's, as
+every such name is: SQL's is the list's first, so `select o.* from users u join
+orders o .. order by id` was in the users' order, and `order by created_at` too
+where both tables have one, a page of it other rows, with no word of either.
+`id` is the listed table's now, which every table has, and so is a `distinct`'s
+key, which SQL holds to the list; any other is refused, no schema being read:
+name its table. A key `using` pairs is one value in both, and stands.
+**`using` after another join** pairs the column SQL merged of those before
 it, the first table's, which a chain hanging each table off the one before it
 holds only where every join so far is an inner `using` of that column
 (`tables_after`, `merged`): after a left one the table before may hold a null

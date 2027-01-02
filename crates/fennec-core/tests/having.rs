@@ -362,7 +362,33 @@ fn an_order_over_groups_is_by_the_item_it_is() {
     ] {
         assert_eq!(told(&db, sql), want, "{sql}");
     }
+    // A level's too, over each parent's children.
+    run(&mut db, "create collection p (name text)");
+    run(
+        &mut db,
+        "create collection c (p_id int @hash, v int, n int)",
+    );
+    run(&mut db, "put p {id: 1, name: 'one'}");
+    run(
+        &mut db,
+        "put c [{p_id: 1, v: 1, n: 9}, {p_id: 1, v: 2, n: 1}, {p_id: 1, v: 2, n: 1}]",
+    );
+    for list in [
+        "v, count(*)",
+        "v, count(*) as c",
+        "v as n, sum(n) as count, count(*) as c",
+    ] {
+        let sql =
+            format!("get p lookup c on p_id select {list} group v order count(*) desc limit 1");
+        let stmt = fennec_ql::parse_one(&sql).unwrap();
+        let Ok(Response::Rows(rs)) = db.query(&stmt, &[]) else {
+            panic!("{sql}");
+        };
+        let level = format!("{:?}", rs.nested);
+        assert!(level.contains("values: [Int(2), "), "{sql}: {level}");
+    }
     for sql in [
+        "get p lookup c on p_id select v, sum(n) as count group v order count(*) desc",
         "select s, sum(n) as count from t group by s order by count(*) desc",
         "get t select s, sum(n) as count group s order count(*) desc",
     ] {

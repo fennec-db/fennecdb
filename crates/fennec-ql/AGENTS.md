@@ -74,7 +74,10 @@ form moves with a renamed field as with a changed meaning.
 the other's rows a filter](../../docs/design/fennecql.md#sql-joins-subqueries-and-schema)**
 (`join::relate`). The flat rows are `Select::flat`, set by SQL alone and
 rendered by `ResultSet::answered` after a token's masks; a join that would
-answer otherwise is refused. Every table it names is held to a token's read
+answer otherwise is refused. Read as one table's, its keys, `having` and order
+are told apart by their tables before a name is written bare
+(`join::over_items`), a definition stored before keeping its tree. Every table
+it names is held to a token's read
 rules (`Scope::select`) and every name to its table's fields (`Flat::names`,
 a `*`'s to what the rules show, `Flat::shown`), read or not; a join found by
 `id` whose list passes 100 000 values is read as the `lookup`'s probe
@@ -82,7 +85,9 @@ a `*`'s to what the rules show, `Flat::shown`), read or not; a join found by
 `fennec_ql::sqltypes`, as `fennec import` does; pgvector's `<->` is `near`
 held to the index's metric (`Near::metric`); SQL's `order by 1` names the
 list's first item, and over rows a key naming an item is the item, whatever
-field has its name (`Select::order_by_items`).
+field has its name (`Select::order_by_items`); over groups, a level's and
+REST's too, one that names none is the item it is, `count(*)` the one that
+counts (`join::by_item`).
 
 **[`limit`, `offset` and `top` take a parameter, read where the plan reads
 them](../../docs/design/fennecql.md#count-parameters)** (`Count::at`); a value is

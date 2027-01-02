@@ -4534,7 +4534,7 @@ impl<'s> Parser<'s> {
             self.distinct(&mut sel)?;
         }
         keys_alone(&mut sel);
-        crate::join::by_item(&mut sel);
+        crate::join::by_item(&sel.aggregate, &mut sel.order);
         if !sel.order.is_empty() {
             self.distance(&mut sel)?;
         }
@@ -4843,7 +4843,7 @@ impl<'s> Parser<'s> {
         };
         sel.group.extend(names.iter().cloned().map(Expr::Field));
         items_alone(sel, names);
-        crate::join::by_item(sel);
+        crate::join::by_item(&sel.aggregate, &mut sel.order);
         // Each a row's, once made one, the rows hold no other to go by: SQL
         // refuses it too, and the engine at the run, naming no `distinct`.
         let named = sel.order.iter().filter(|s| s.expr.is_none());
@@ -5215,6 +5215,7 @@ impl<'s> Parser<'s> {
                 l.aggregate.push(Column { expr, name });
             }
         }
+        crate::join::by_item(&l.aggregate, &mut l.order);
         Ok(l)
     }
 

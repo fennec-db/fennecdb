@@ -214,7 +214,10 @@ FennecQL text asks for.</p>
     <code>LIMIT</code> counts the flat rows, the first table read as far
     as the page could need. Ordering by a joined table's column would put
     each row's matches in order rather than the rows: refused, saying to
-    name that table first.</li>
+    name that table first. Beside every column of a table that is not the
+    first, <code>SELECT o.*</code>, a name with no table is <code>o</code>'s
+    in SQL where it has one: <code>id</code> is, and any other is refused,
+    saying to name its table.</li>
   <li><b>Aggregates and <code>DISTINCT</code></b> read one table's columns,
     the other's rows a filter, where each row of it is counted once:
     folded over pairs, a row matching three times would be counted three

@@ -560,6 +560,7 @@ fn select_from_query(db: &Database, schema: &Schema, req: &Request) -> Result<Se
         }
     }
     sel.order_by_items();
+    fennec_ql::by_item(&sel.aggregate, &mut sel.order);
     sel.check()?;
     let one_row = !sel.aggregate.is_empty() && sel.group.is_empty();
     one_row_unpaged(one_row && sel.order.is_empty(), &sel.limit, &sel.offset)?;
@@ -673,7 +674,7 @@ fn order_of_columns(raw: &str) -> Vec<Sort> {
         };
         let name = match name.split_once('(') {
             Some((f, rest)) => match (f.to_ascii_lowercase().as_str(), rest) {
-                ("count", "*)" | ")") => "count".to_string(),
+                ("count", "*)" | ")") => "count(*)".to_string(),
                 (f, rest) => format!("{f}({rest}"),
             },
             None => name.to_string(),
@@ -762,6 +763,7 @@ fn lookup_level(
     l.filter = parts.done();
     let one_row = !l.aggregate.is_empty() && l.group.is_empty();
     one_row_unpaged(one_row && l.order.is_empty(), &l.limit, &l.offset)?;
+    fennec_ql::by_item(&l.aggregate, &mut l.order);
     Ok(l)
 }
 
@@ -840,7 +842,7 @@ fn order(schema: &Schema, raw: &str, column: &dyn Fn(&str) -> bool) -> Result<Ve
         let name = if let Some((f, rest)) = name.split_once('(') {
             // The function's name folds as FennecQL folds it; the field's does not.
             match (f.to_ascii_lowercase().as_str(), rest) {
-                ("count", "*)" | ")") => "count".to_string(),
+                ("count", "*)" | ")") => "count(*)".to_string(),
                 (f, rest) => format!("{f}({rest}"),
             }
         } else {

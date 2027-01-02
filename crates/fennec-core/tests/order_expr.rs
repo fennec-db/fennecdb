@@ -357,6 +357,78 @@ fn a_distinct_over_a_join_is_ordered_by_its_items_names() {
     }
 }
 
+/// Beside every column of a table after the first, `o.*`, a name with no table is
+/// that table's to SQL: `id` was the first table's, and put the rows, and the page
+/// cut from them, in another order. PostgreSQL 17's answers, and what no schema
+/// says is refused.
+#[test]
+fn an_order_beside_a_whole_table_s_columns_is_by_that_table_s() {
+    let mut db = Database::new();
+    for sql in [
+        "create collection u (name text, n int)",
+        "create collection o (user_id int @hash, n int)",
+        "create collection v (user_id int @hash)",
+        "put v [{id: 7, user_id: 3}, {id: 8, user_id: 3}]",
+        "put u [{id: 1, name: 'Ada', n: 3}, {id: 2, name: 'Bob', n: 2}, {id: 3, name: 'Cem', n: 1}]",
+        "put o [{id: 1, user_id: 3, n: 5}, {id: 2, user_id: 2, n: 1}, {id: 3, user_id: 1, n: 5},
+                {id: 4, user_id: 2, n: 3}, {id: 5, user_id: 1, n: 1}, {id: 6, user_id: 3, n: 2}]",
+    ] {
+        run(&mut db, sql, &[]).unwrap();
+    }
+    let join = "from u join o on o.user_id = u.id";
+    for (sql, want) in [
+        (
+            "select o.* from u join o on o.user_id = u.id order by id desc limit 2".into(),
+            vec![6, 5],
+        ),
+        (
+            "select distinct o.* from u join o on o.user_id = u.id order by id limit 3".into(),
+            vec![1, 2, 3],
+        ),
+        (
+            format!("select distinct o.* {join} order by n desc, id limit 3"),
+            vec![1, 3, 4],
+        ),
+        (
+            format!("select o.* {join} order by o.n desc, o.id limit 3"),
+            vec![1, 3, 4],
+        ),
+        (
+            format!("select o.* {join} order by u.id, o.id limit 3"),
+            vec![3, 5, 2],
+        ),
+        (
+            format!("select distinct u.* {join} order by n"),
+            vec![3, 2, 1],
+        ),
+        (
+            format!("select u.* {join} order by id limit 3"),
+            vec![1, 1, 2],
+        ),
+        (
+            "select v.* from o join v using (user_id) where o.id = 1 order by user_id".into(),
+            vec![7, 8],
+        ),
+    ] {
+        let rs = rows(&mut db, &sql, &[]);
+        let got: Vec<Value> = rs
+            .answered()
+            .rows
+            .iter()
+            .map(|r| r.values[0].clone())
+            .collect();
+        assert_eq!(
+            got,
+            want.into_iter().map(Value::Int).collect::<Vec<_>>(),
+            "{sql}"
+        );
+    }
+    let unsaid = "select o.* from u join o on o.user_id = u.id order by n";
+    let e = run(&mut db, unsaid, &[]).unwrap_err();
+    let why = "`n` may be `o.n`, which the list answers, or the first table's: name its table";
+    assert!(e.to_string().contains(why), "{e}");
+}
+
 /// A write picks as the `get` with the same clauses answers.
 #[test]
 fn a_write_picks_the_rows_its_order_puts_first() {

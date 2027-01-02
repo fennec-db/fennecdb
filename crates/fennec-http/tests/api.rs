@@ -406,6 +406,9 @@ fn aggregates_over_the_query_string() {
         "select=article_id%20as%20a,sum(stars)%20as%20s&group=article_id&order=s.desc",
         "order=s.desc,a&group=article_id&select=article_id%20as%20a,sum(stars)%20as%20s",
         "select=article_id%20as%20a,sum(stars)%20as%20s&group=a&order=a.asc",
+        // And by what it is.
+        "select=article_id%20as%20a,sum(stars)%20as%20s&group=article_id&order=sum(stars).desc",
+        "select=article_id%20as%20a,sum(stars)%20as%20s&group=article_id&order=article_id",
     ] {
         let r = get(h.port, &format!("/remarks?{query}"));
         assert_eq!(r.status, 200, "{query}: {}", r.body);
@@ -3126,6 +3129,29 @@ fn a_level_that_folds_from_the_query_string() {
         r.body,
         r#"[{"name":"Merkez","orders":[{"status":"paid","count":2}]},{"name":"Depo","orders":[]}]"#
     );
+    // The item that counts, whatever it is called, and not one called `count`.
+    let counted = "orders.group=status&orders.order=count(*).desc&orders.limit=1";
+    let level = "/shops?select=name&limit=1&lookup=orders&orders.on=shop";
+    let r = get(
+        h.port,
+        &format!(
+            "{level}&orders.select=status,count(*)%20as%20n,min(total)%20as%20count&{counted}"
+        ),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains(r#"{"status":"paid","n":2,"#), "{}", r.body);
+    for query in [
+        format!("{level}&orders.select=status,sum(total)%20as%20count&{counted}"),
+        "/orders?select=status,sum(total)%20as%20count&group=status&order=count(*).desc".into(),
+    ] {
+        let r = get(h.port, &query);
+        assert_eq!(r.status, 400, "{query}: {}", r.body);
+        assert!(
+            r.body.contains("`order count(*)`: not a column"),
+            "{}",
+            r.body
+        );
+    }
     let r = get(
         h.port,
         "/orders?select=shop,sum(total)&group=shop\
