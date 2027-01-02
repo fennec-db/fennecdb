@@ -142,7 +142,7 @@ its bundle.</p>
 <tr><td><code>fennec-server</code>, as a release ships it: <code>--release</code>, default features</td><td class="n">9761 KB</td><td class="n">—</td><td class="n">—</td></tr>
 <tr><td>wasm32, browser</td><td class="n"><b>949 KB</b></td><td class="n"><b>329 KB</b></td><td class="n">398 KB</td></tr>
 <tr><td>wasm32, no index or schema check, <code>make wasm FEATURES=language SCHEMA=0</code></td><td class="n">709 KB</td><td class="n">251 KB</td><td class="n">300 KB</td></tr>
-<tr><td>wasm32, no feature at all, <code>make wasm FEATURES=none SCHEMA=0</code></td><td class="n">645 KB</td><td class="n">226 KB</td><td class="n">270 KB</td></tr>
+<tr><td>wasm32, no feature at all, <code>make wasm FEATURES=none SCHEMA=0</code></td><td class="n">645 KB</td><td class="n">226 KB</td><td class="n">273 KB</td></tr>
 <tr><td><code>web/fennec.js</code> and its modules, the client</td><td class="n">380 KB</td><td class="n">100 KB</td><td class="n">120 KB</td></tr>
 <tr><td><code>@fennecdb/web/client</code> in an app's bundle, <code>connect</code> and a query's rows, esbuild, minified</td><td class="n">43 KB</td><td class="n">14 KB</td><td class="n">15 KB</td></tr>
 <tr><td>container image, scratch + musl, amd64: its one file, <code>fennec-server</code></td><td class="n">10.00 MB</td><td class="n">—</td><td class="n">—</td></tr>
@@ -218,7 +218,7 @@ change.</p>
 
 <div class="tbl">
 <table>
-<thead><tr><th>Code, 783.3 KB of the 950.4</th><th class="n">KB</th><th class="n">Share</th></tr></thead>
+<thead><tr><th>Code, 783.3 KB of the 955.4</th><th class="n">KB</th><th class="n">Share</th></tr></thead>
 <tbody>
 <tr><td><b>fennecdb's own</b></td><td class="n"><b>646.4</b></td><td class="n"><b>82.5%</b></td></tr>
 <tr><td>the engine, <code>fennec_core::engine</code></td><td class="n">236.6</td><td class="n">30.2%</td></tr>
@@ -270,8 +270,8 @@ WHY=&lt;pattern&gt;</code> names what pulls a part in.</p>
 
 <p>A page that does not search text, needs no graph behind its vector
 search, or asks no facets, can load a smaller module built without what it
-does not use. With every feature the module is 328.8 KB brotli; with none,
-226.7 KB, 32% less, and a <code>near</code> still answers, every vector
+does not use. With every feature the module is 330.8 KB brotli; with none,
+228.2 KB, 32% less, and a <code>near</code> still answers, every vector
 measured. The release ships the module with every feature; any other set
 is a build option.</p>
 
@@ -300,7 +300,7 @@ is a build option.</p>
 href="javascript.html#features">A smaller module</a>): <code>make wasm
 FEATURES="text sorted"</code>, <code>FEATURES=indexes</code> or
 <code>language</code> for a group. <code>make wasm-sizes</code> builds the
-module with every feature (950.4 KB on disk), with none (646.1 KB), with
+module with every feature (955.4 KB on disk), with none (651.2 KB), with
 each added to none and with every one but each, and measures each under
 gzip -9 and brotli -q 11. The two columns differ where features share
 code: the sort and the map the sparse index ranks through are the other
